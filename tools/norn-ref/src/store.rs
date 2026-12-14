@@ -4,10 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::catalog::{Catalog, Object};
-use crate::ir::Path;
 use crate::labels::Label;
 use crate::value::Value;
-use crate::{Fault, Result};
+use crate::{Fault, Result, ensure};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -28,9 +27,7 @@ pub(crate) struct Key {
 
 impl Key {
     pub fn from(ty: &str, id: &str) -> Result<Self> {
-        if id.is_empty() || ty.is_empty() {
-            return Err(Fault::Code("binding"));
-        }
+        ensure(!id.is_empty() && !ty.is_empty(), "binding")?;
         Ok(Self {
             ty: ty.into(),
             id: id.into(),
@@ -54,11 +51,12 @@ pub(crate) fn path(
     catalog: &Catalog,
     rows: &Rows,
     root: &Key,
-    p: &Path,
+    hops: &[String],
+    property: &str,
     check: impl Fn(&Object, &Row) -> Result<()>,
 ) -> Result<Option<Json>> {
     let mut key = root.clone();
-    for hop in &p.hops {
+    for hop in hops {
         let obj = catalog.object(&key.ty)?;
         let link = obj.links.get(hop).ok_or(Fault::Code("link"))?;
         let row = key.get(rows)?;
@@ -69,12 +67,10 @@ pub(crate) fn path(
         key = Key::from(&link.target, id)?;
     }
     let obj = catalog.object(&key.ty)?;
-    if !obj.properties.contains_key(&p.property) {
-        return Err(Fault::Code("property"));
-    }
+    ensure(obj.properties.contains_key(property), "property")?;
     let row = key.get(rows)?;
     check(obj, row)?;
-    Ok(row.values.get(&p.property).cloned())
+    Ok(row.values.get(property).cloned())
 }
 
 pub(crate) fn field(obj: &Object, row: &Row, prop: &str) -> Result<Value> {

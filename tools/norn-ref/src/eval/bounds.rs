@@ -1,35 +1,29 @@
+use std::borrow::Cow;
+
 use super::Registers;
 use crate::ir::{Op, Param};
-use crate::value::{MAX_LIST_CANONICAL_BYTES, MAX_TEXT_BYTES, Ty, text_weight};
+use crate::value::{MAX_LIST_CANONICAL_BYTES, MAX_LIST_ITEMS, MAX_TEXT_BYTES, Ty, text_weight};
 
-// Mirror value::MAX_LIST_ITEMS / norn-ir's hard collection item limit without linking the engine.
-pub(super) const MAX_LIST_ITEMS: usize = 10_000;
-
-// Static structural walk weight matching norn-core's Abs::weight formula under
-// clamped hard limits (MAX_TEXT_BYTES, MAX_LIST_ITEMS). norn-ref keeps its
-// 1-unit per-binding convention plus new-op extras rather than global cost
-// parity with norn-core.
+/// Static structural walk weight matching `norn-core`'s `Abs::weight` under clamped limits.
 pub(super) fn type_weight(ty: &Ty) -> u64 {
     let (nodes, text) = walk_cost(ty);
     nodes.saturating_add(text)
 }
 
-// Match the engine's conservative eight-byte pre-normalization allowance
-// per canonical byte. This cap never discounts the list's structural work.
 fn walk_cost(ty: &Ty) -> (u64, u64) {
     match ty {
         Ty::Text { max_bytes } => (1, text_weight(*max_bytes).saturating_sub(1)),
         Ty::Option { inner } => {
-            let (nodes, text) = walk_cost(inner);
-            (nodes.saturating_add(1), text)
+            let (n, t) = walk_cost(inner);
+            (n.saturating_add(1), t)
         }
         Ty::List { elem, max_len } => {
             let len = u64::try_from((*max_len).min(MAX_LIST_ITEMS)).unwrap_or(u64::MAX);
-            let (nodes, text) = walk_cost(elem);
+            let (n, t) = walk_cost(elem);
             let cap = MAX_LIST_CANONICAL_BYTES * 8 / 64;
             (
-                nodes.saturating_mul(len).saturating_add(1),
-                text.saturating_mul(len).min(cap),
+                n.saturating_mul(len).saturating_add(1),
+                t.saturating_mul(len).min(cap),
             )
         }
         Ty::Record { members } => members
@@ -38,228 +32,129 @@ fn walk_cost(ty: &Ty) -> (u64, u64) {
                 let (n, t) = walk_cost(field);
                 (nodes.saturating_add(n), text.saturating_add(t))
             }),
-        Ty::Bool
-        | Ty::Int { .. }
-        | Ty::Decimal(_)
-        | Ty::Quantity { .. }
-        | Ty::Currency
-        | Ty::Enum { .. }
-        | Ty::Instant
-        | Ty::Duration
-        | Ty::Date
-        | Ty::JsonExt => (1, 0),
+        _ => (1, 0),
     }
 }
 
-fn clamp_ty(ty: &Ty) -> Ty {
-    match ty {
-        Ty::Text { max_bytes } => Ty::Text {
-            max_bytes: (*max_bytes).min(MAX_TEXT_BYTES),
-        },
-        Ty::Option { inner } => Ty::Option {
-            inner: Box::new(clamp_ty(inner)),
-        },
-        Ty::List { elem, max_len } => Ty::List {
-            elem: Box::new(clamp_ty(elem)),
-            max_len: (*max_len).min(MAX_LIST_ITEMS),
-        },
-        Ty::Record { members } => Ty::Record {
-            members: members
-                .iter()
-                .map(|(name, member)| (name.clone(), clamp_ty(member)))
-                .collect(),
-        },
-        Ty::Bool
-        | Ty::Int { .. }
-        | Ty::Decimal(_)
-        | Ty::Quantity { .. }
-        | Ty::Currency
-        | Ty::Enum { .. }
-        | Ty::Instant
-        | Ty::Duration
-        | Ty::Date
-        | Ty::JsonExt => ty.clone(),
-    }
-}
-
-fn narrow_ty(inferred: &Ty, declared: &Ty) -> Ty {
-    match (inferred, declared) {
-        (Ty::Text { max_bytes: src }, Ty::Text { max_bytes: dst }) => Ty::Text {
-            max_bytes: (*src).min(*dst).min(MAX_TEXT_BYTES),
-        },
-        (Ty::Option { inner: src }, Ty::Option { inner: dst }) => Ty::Option {
-            inner: Box::new(narrow_ty(src, dst)),
-        },
-        (src, Ty::Option { inner: dst }) => Ty::Option {
-            inner: Box::new(narrow_ty(src, dst)),
-        },
-        (
-            Ty::List {
-                elem: src_elem,
-                max_len: src_len,
-            },
-            Ty::List {
-                elem: dst_elem,
-                max_len: dst_len,
-            },
-        ) => Ty::List {
-            elem: Box::new(narrow_ty(src_elem, dst_elem)),
-            max_len: (*src_len).min(*dst_len).min(MAX_LIST_ITEMS),
-        },
-        (Ty::Record { members: src }, Ty::Record { members: dst }) if src.keys().eq(dst.keys()) => {
-            Ty::Record {
-                members: src
-                    .iter()
-                    .zip(dst.values())
-                    .map(|((name, src_ty), dst_ty)| (name.clone(), narrow_ty(src_ty, dst_ty)))
-                    .collect(),
-            }
-        }
-        _ => clamp_ty(declared),
-    }
-}
-
-fn join_ty(left: &Ty, right: &Ty, declared: &Ty) -> Ty {
-    match (left, right, declared) {
-        (Ty::Text { max_bytes: a }, Ty::Text { max_bytes: b }, Ty::Text { max_bytes: cap }) => {
+fn merge_ty(a: Option<&Ty>, b: Option<&Ty>, declared: &Ty) -> Ty {
+    match declared {
+        Ty::Text { max_bytes: d } => {
+            let max_bytes = match (a, b) {
+                (Some(Ty::Text { max_bytes: x }), Some(Ty::Text { max_bytes: y })) => {
+                    (*x).max(*y).min(*d)
+                }
+                (Some(Ty::Text { max_bytes: s }), None) => (*s).min(*d),
+                _ => *d,
+            };
             Ty::Text {
-                max_bytes: (*a).max(*b).min(*cap).min(MAX_TEXT_BYTES),
+                max_bytes: max_bytes.min(MAX_TEXT_BYTES),
             }
         }
-        (Ty::Option { inner: a }, Ty::Option { inner: b }, Ty::Option { inner: cap }) => {
+        Ty::Option { inner: d } => {
+            let inner = match (a, b) {
+                (Some(Ty::Option { inner: x }), Some(Ty::Option { inner: y })) => {
+                    merge_ty(Some(x), Some(y), d)
+                }
+                (Some(Ty::Option { inner: s }), None) => merge_ty(Some(s), None, d),
+                (Some(s), None) => merge_ty(Some(s), None, d),
+                _ => merge_ty(None, None, d),
+            };
             Ty::Option {
-                inner: Box::new(join_ty(a, b, cap)),
+                inner: Box::new(inner),
             }
         }
-        (
+        Ty::List {
+            elem: de,
+            max_len: dl,
+        } => {
+            let (elem, max_len) = match (a, b) {
+                (
+                    Some(Ty::List {
+                        elem: x,
+                        max_len: xl,
+                    }),
+                    Some(Ty::List {
+                        elem: y,
+                        max_len: yl,
+                    }),
+                ) => (merge_ty(Some(x), Some(y), de), (*xl).max(*yl).min(*dl)),
+                (
+                    Some(Ty::List {
+                        elem: s,
+                        max_len: sl,
+                    }),
+                    None,
+                ) => (merge_ty(Some(s), None, de), (*sl).min(*dl)),
+                _ => (merge_ty(None, None, de), *dl),
+            };
             Ty::List {
-                elem: a_elem,
-                max_len: a_len,
-            },
-            Ty::List {
-                elem: b_elem,
-                max_len: b_len,
-            },
-            Ty::List {
-                elem: cap_elem,
-                max_len: cap_len,
-            },
-        ) => Ty::List {
-            elem: Box::new(join_ty(a_elem, b_elem, cap_elem)),
-            max_len: (*a_len).max(*b_len).min(*cap_len).min(MAX_LIST_ITEMS),
-        },
-        (Ty::Record { members: a }, Ty::Record { members: b }, Ty::Record { members: cap })
-            if a.keys().eq(b.keys()) && a.keys().eq(cap.keys()) =>
-        {
-            Ty::Record {
-                members: a
+                elem: Box::new(elem),
+                max_len: max_len.min(MAX_LIST_ITEMS),
+            }
+        }
+        Ty::Record { members: dm } => {
+            let members = match (a, b) {
+                (Some(Ty::Record { members: am }), Some(Ty::Record { members: bm }))
+                    if am.keys().eq(dm.keys()) && bm.keys().eq(dm.keys()) =>
+                {
+                    am.iter()
+                        .zip(bm.values())
+                        .zip(dm.values())
+                        .map(|(((k, at), bt), dt)| (k.clone(), merge_ty(Some(at), Some(bt), dt)))
+                        .collect()
+                }
+                (Some(Ty::Record { members: sm }), None) if sm.keys().eq(dm.keys()) => sm
                     .iter()
-                    .zip(b.values())
-                    .zip(cap.values())
-                    .map(|(((name, a_ty), b_ty), cap_ty)| {
-                        (name.clone(), join_ty(a_ty, b_ty, cap_ty))
-                    })
+                    .zip(dm.values())
+                    .map(|((k, st), dt)| (k.clone(), merge_ty(Some(st), None, dt)))
                     .collect(),
-            }
+                _ => dm
+                    .iter()
+                    .map(|(k, dt)| (k.clone(), merge_ty(None, None, dt)))
+                    .collect(),
+            };
+            Ty::Record { members }
         }
-        _ => clamp_ty(declared),
+        _ => declared.clone(),
     }
 }
 
-fn effective_list_ty(items: &[u32], ty: &Ty, regs: &Registers) -> Ty {
-    let Ty::List { elem, max_len } = ty else {
-        return clamp_ty(ty);
-    };
-    let mut narrowed_elem: Option<Ty> = None;
-    for id in items {
-        if let Some(slot) = regs.get(id) {
-            let item_ty = narrow_ty(&slot.ty, elem);
-            narrowed_elem = Some(match narrowed_elem {
-                Some(acc) => join_ty(&acc, &item_ty, elem),
-                None => item_ty,
-            });
-        }
-    }
-    Ty::List {
-        elem: Box::new(narrowed_elem.unwrap_or_else(|| clamp_ty(elem))),
-        max_len: items.len().min(*max_len).min(MAX_LIST_ITEMS),
-    }
-}
-
-fn effective_list_concat_ty(lhs: u32, rhs: u32, ty: &Ty, regs: &Registers) -> Ty {
-    if let Ty::List { elem, max_len } = ty
-        && let Some(left_slot) = regs.get(&lhs)
-        && let Some(right_slot) = regs.get(&rhs)
-        && let Ty::List {
-            elem: left_elem,
-            max_len: left_len,
-        } = &left_slot.ty
-        && let Ty::List {
-            elem: right_elem,
-            max_len: right_len,
-        } = &right_slot.ty
-    {
-        let left_cap = (*left_len).min(MAX_LIST_ITEMS);
-        let right_cap = (*right_len).min(MAX_LIST_ITEMS);
-        let narrowed_elem = match (left_cap > 0, right_cap > 0) {
-            (true, true) => {
-                let fitted_left = narrow_ty(left_elem, elem);
-                let fitted_right = narrow_ty(right_elem, elem);
-                join_ty(&fitted_left, &fitted_right, elem)
-            }
-            (true, false) => narrow_ty(left_elem, elem),
-            (false, true) => narrow_ty(right_elem, elem),
-            (false, false) => clamp_ty(elem),
-        };
-        return Ty::List {
-            elem: Box::new(narrowed_elem),
-            max_len: left_cap
-                .saturating_add(right_cap)
-                .min(*max_len)
-                .min(MAX_LIST_ITEMS),
-        };
-    }
-    clamp_ty(ty)
+fn narrow(src: &Ty, dst: &Ty) -> Ty {
+    merge_ty(Some(src), None, dst)
 }
 
 pub(super) fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers, param_defs: &[Param]) -> Ty {
-    match op {
-        Op::Param { param } => param_defs
-            .get(*param)
-            .map_or_else(|| clamp_ty(ty), |def| narrow_ty(&def.ty, ty)),
-        Op::Bin { fun, .. } if fun == "nearest-quotients" => {
-            if let Ty::List { elem, max_len } = ty {
-                return Ty::List {
-                    elem: Box::new(clamp_ty(elem)),
-                    max_len: (*max_len).min(2),
-                };
-            }
-            clamp_ty(ty)
+    let slot_ty = |id: &u32| regs.get(id).map(|s| &s.ty);
+    let inferred: Option<Cow<'_, Ty>> = match op {
+        Op::Param { param } => param_defs.get(*param).map(|d| Cow::Borrowed(&d.ty)),
+        Op::Un { fun, arg: id } if fun == "trim" => slot_ty(id).map(Cow::Borrowed),
+        Op::Declassify { value: id, .. } | Op::Endorse { value: id, .. } => {
+            slot_ty(id).map(Cow::Borrowed)
         }
-        Op::Un { fun, arg } if fun == "trim" => regs
-            .get(arg)
-            .map_or_else(|| clamp_ty(ty), |slot| narrow_ty(&slot.ty, ty)),
-        Op::Take { text, count } => {
-            if let Some(slot) = regs.get(text)
-                && let Ty::Text { max_bytes: src } = slot.ty
-            {
-                let limit = usize::try_from(*count).unwrap_or(usize::MAX);
-                let inferred = Ty::Text {
-                    max_bytes: src.min(MAX_TEXT_BYTES).min(limit.saturating_mul(4)),
-                };
-                return narrow_ty(&inferred, ty);
+        Op::Unwrap { value } => match slot_ty(value) {
+            Some(Ty::Option { inner }) => Some(Cow::Borrowed(inner)),
+            _ => None,
+        },
+        Op::Field { record, field } => match slot_ty(record) {
+            Some(Ty::Record { members }) => members.get(field).map(Cow::Borrowed),
+            _ => None,
+        },
+        Op::Take { text, count } => match slot_ty(text) {
+            Some(Ty::Text { max_bytes: src }) => {
+                let lim = usize::try_from(*count).unwrap_or(usize::MAX);
+                Some(Cow::Owned(Ty::Text {
+                    max_bytes: (*src).min(MAX_TEXT_BYTES).min(lim.saturating_mul(4)),
+                }))
             }
-            clamp_ty(ty)
-        }
+            _ => None,
+        },
         Op::Tokens {
             text,
             max_count,
             max_bytes,
-        } => {
-            if let Some(slot) = regs.get(text)
-                && let Ty::Text { max_bytes: src } = slot.ty
-            {
-                let src = src.min(MAX_TEXT_BYTES);
+        } => match slot_ty(text) {
+            Some(Ty::Text { max_bytes: src }) => {
+                let src = (*src).min(MAX_TEXT_BYTES);
                 let bytes = src.min(usize::try_from(*max_bytes).unwrap_or(usize::MAX));
                 let count = if bytes == 0 {
                     0
@@ -267,55 +162,82 @@ pub(super) fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers, param_defs: 
                     src.div_ceil(2)
                         .min(usize::try_from(*max_count).unwrap_or(usize::MAX))
                 };
-                let inferred = Ty::List {
+                Some(Cow::Owned(Ty::List {
                     elem: Box::new(Ty::Text { max_bytes: bytes }),
                     max_len: count,
+                }))
+            }
+            _ => None,
+        },
+        Op::Bin { fun, .. } if fun == "nearest-quotients" => match ty {
+            Ty::List { elem, max_len } => {
+                return Ty::List {
+                    elem: Box::new(merge_ty(None, None, elem)),
+                    max_len: (*max_len).min(2),
                 };
-                return narrow_ty(&inferred, ty);
             }
-            clamp_ty(ty)
-        }
-        Op::Unwrap { value } => {
-            if let Some(slot) = regs.get(value)
-                && let Ty::Option { inner } = &slot.ty
-            {
-                return narrow_ty(inner, ty);
+            _ => None,
+        },
+        Op::Record { fields } => match ty {
+            Ty::Record { members } if fields.keys().eq(members.keys()) => {
+                return Ty::Record {
+                    members: fields
+                        .iter()
+                        .zip(members.values())
+                        .map(|((k, id), m)| (k.clone(), merge_ty(slot_ty(id), None, m)))
+                        .collect(),
+                };
             }
-            clamp_ty(ty)
-        }
-        Op::Record { fields } => {
-            if let Ty::Record { members } = ty
-                && fields.keys().eq(members.keys())
-            {
-                let narrowed = fields
-                    .iter()
-                    .zip(members.values())
-                    .map(|((name, id), member_ty)| {
-                        let resolved = regs.get(id).map_or_else(
-                            || clamp_ty(member_ty),
-                            |slot| narrow_ty(&slot.ty, member_ty),
-                        );
-                        (name.clone(), resolved)
-                    })
-                    .collect();
-                return Ty::Record { members: narrowed };
+            _ => None,
+        },
+        Op::List { items } => match ty {
+            Ty::List { elem, max_len } => {
+                let mut acc: Option<Ty> = None;
+                for id in items {
+                    if let Some(st) = slot_ty(id) {
+                        let item = narrow(st, elem);
+                        acc = Some(acc.map_or_else(
+                            || item.clone(),
+                            |a| merge_ty(Some(&a), Some(&item), elem),
+                        ));
+                    }
+                }
+                return Ty::List {
+                    elem: Box::new(acc.unwrap_or_else(|| merge_ty(None, None, elem))),
+                    max_len: items.len().min(*max_len).min(MAX_LIST_ITEMS),
+                };
             }
-            clamp_ty(ty)
-        }
-        Op::List { items } => effective_list_ty(items, ty, regs),
-        Op::ListConcat { lhs, rhs } => effective_list_concat_ty(*lhs, *rhs, ty, regs),
-        Op::Field { record, field } => {
-            if let Some(slot) = regs.get(record)
-                && let Ty::Record { members } = &slot.ty
-                && let Some(member_ty) = members.get(field)
-            {
-                return narrow_ty(member_ty, ty);
+            _ => None,
+        },
+        Op::ListConcat { lhs, rhs } => match (ty, slot_ty(lhs), slot_ty(rhs)) {
+            (
+                Ty::List { elem, max_len },
+                Some(Ty::List {
+                    elem: le,
+                    max_len: ll,
+                }),
+                Some(Ty::List {
+                    elem: re,
+                    max_len: rl,
+                }),
+            ) => {
+                let (lc, rc) = ((*ll).min(MAX_LIST_ITEMS), (*rl).min(MAX_LIST_ITEMS));
+                let e = match (lc > 0, rc > 0) {
+                    (true, true) => {
+                        merge_ty(Some(&narrow(le, elem)), Some(&narrow(re, elem)), elem)
+                    }
+                    (true, false) => narrow(le, elem),
+                    (false, true) => narrow(re, elem),
+                    (false, false) => merge_ty(None, None, elem),
+                };
+                return Ty::List {
+                    elem: Box::new(e),
+                    max_len: lc.saturating_add(rc).min(*max_len).min(MAX_LIST_ITEMS),
+                };
             }
-            clamp_ty(ty)
-        }
-        Op::Declassify { value, .. } | Op::Endorse { value, .. } => regs
-            .get(value)
-            .map_or_else(|| clamp_ty(ty), |slot| narrow_ty(&slot.ty, ty)),
-        _ => clamp_ty(ty),
-    }
+            _ => None,
+        },
+        _ => None,
+    };
+    merge_ty(inferred.as_deref(), None, ty)
 }

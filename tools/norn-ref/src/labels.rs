@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
-use crate::{Fault, Result, string};
+use crate::{Fault, Result, ensure, string};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,13 +28,16 @@ fn covers(parent: &str, child: &str) -> bool {
             .is_some_and(|s| s.starts_with('.'))
 }
 
+fn valid_grant(grant: &str, catalog: &Catalog) -> bool {
+    !grant.split('.').any(str::is_empty) && catalog.markings.keys().any(|id| covers(grant, id))
+}
+
 impl Clearance<'_> {
     fn names<'a>(&'a self, label: &'a Label) -> Result<BTreeSet<&'a str>> {
         let mut names: BTreeSet<_> = label.overflow.iter().map(String::as_str).collect();
         for bit in 0..64 {
             if label.bits & (1_u64 << bit) != 0 {
-                let name = self.order.get(bit).ok_or(Fault::Code("unknown-marking"))?;
-                names.insert(name);
+                names.insert(self.order.get(bit).ok_or(Fault::Code("unknown-marking"))?);
             }
         }
         Ok(names)
@@ -43,16 +46,13 @@ impl Clearance<'_> {
     pub fn validate(&self) -> Result<()> {
         let mut seen = BTreeSet::new();
         for name in self.order {
-            if !self.catalog.markings.contains_key(name) || !seen.insert(name) {
-                return Err(Fault::Code("unknown-marking"));
-            }
+            ensure(
+                self.catalog.markings.contains_key(name) && seen.insert(name),
+                "unknown-marking",
+            )?;
         }
         for grant in self.names(self.label)? {
-            if grant.split('.').any(str::is_empty)
-                || !self.catalog.markings.keys().any(|id| covers(grant, id))
-            {
-                return Err(Fault::Code("unknown-marking"));
-            }
+            ensure(valid_grant(grant, self.catalog), "unknown-marking")?;
         }
         Ok(())
     }
@@ -70,8 +70,8 @@ impl Clearance<'_> {
             "critical" => 4,
             _ => return Err(Fault::Code("unknown-marking")),
         };
-        let category = string(&marking["category"])?;
-        let local = covers("local_only", name) || covers("local_only", category);
+        let local =
+            covers("local_only", name) || covers("local_only", string(&marking["category"])?);
         Ok(self.label.level >= level
             && (self.label.local_only || !local)
             && grants.iter().any(|g| covers(g, name)))

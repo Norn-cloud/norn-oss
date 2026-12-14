@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
 
-use super::bounds::{MAX_LIST_ITEMS, type_weight};
+use super::bounds::type_weight;
 use super::{Registers, charge_units};
 use crate::decimal::Dec;
 use crate::ir::{RowComparison, TallyFilter, TallyMeasure};
-use crate::value::{Ty, Value};
-use crate::{Fault, Result};
+use crate::value::{MAX_LIST_ITEMS, Ty, Value};
+use crate::{Fault, Result, ensure};
 
 pub(super) struct Plan {
     cost: u64,
@@ -24,17 +24,21 @@ fn holds(cmp: RowComparison, order: Ordering) -> bool {
 }
 
 fn comparable(cmp: RowComparison, lhs: &Ty, rhs: &Ty) -> Result<()> {
-    let equality = matches!(cmp, RowComparison::Equal | RowComparison::NotEqual);
-    let ok = match (lhs, rhs) {
-        (l, r) if l.is_numeric() && r.is_numeric() => l.unit() == r.unit(),
-        (Ty::Date, Ty::Date) | (Ty::Instant, Ty::Instant) | (Ty::Duration, Ty::Duration) => true,
-        (Ty::Bool, Ty::Bool)
-        | (Ty::Text { .. }, Ty::Text { .. })
-        | (Ty::Enum { .. }, Ty::Enum { .. })
-        | (Ty::Currency, Ty::Currency) => equality,
-        _ => false,
-    };
-    if ok { Ok(()) } else { Err(Fault::Code("type")) }
+    let eq = matches!(cmp, RowComparison::Equal | RowComparison::NotEqual);
+    ensure(
+        match (lhs, rhs) {
+            (l, r) if l.is_numeric() && r.is_numeric() => l.unit() == r.unit(),
+            (Ty::Date, Ty::Date) | (Ty::Instant, Ty::Instant) | (Ty::Duration, Ty::Duration) => {
+                true
+            }
+            (Ty::Bool, Ty::Bool)
+            | (Ty::Text { .. }, Ty::Text { .. })
+            | (Ty::Enum { .. }, Ty::Enum { .. })
+            | (Ty::Currency, Ty::Currency) => eq,
+            _ => false,
+        },
+        "type",
+    )
 }
 
 fn order(lhs: &Value, rhs: &Value) -> Result<Ordering> {
@@ -58,11 +62,7 @@ fn exact(value: &Value, ty: &Ty) -> Result<()> {
     };
     let dec = value.number()?;
     dec.validate_scaled()?;
-    if dec.scale == scale {
-        Ok(())
-    } else {
-        Err(Fault::Code("type"))
-    }
+    ensure(dec.scale == scale, "type")
 }
 
 fn member<'v>(item: &'v Value, name: &str) -> Result<&'v Value> {
@@ -89,7 +89,6 @@ pub(super) fn plan<'a>(
     let Ty::List { elem, max_len } = ty_of(list)? else {
         return Err(Fault::Code("type"));
     };
-    let elem: &Ty = elem;
     let mut per_item = 1_u64;
     if let Some(f) = filter {
         let (lhs, rhs) = (member_ty(elem, &f.field)?, ty_of(f.rhs)?);
@@ -100,14 +99,10 @@ pub(super) fn plan<'a>(
     }
     let scale = match measure {
         TallyMeasure::Count {} if matches!(out, Ty::Int { .. }) => 0,
-        TallyMeasure::SumCompare {
-            field: name,
-            cmp,
-            rhs,
-        } if matches!(out, Ty::Bool) => {
-            let term = name
+        TallyMeasure::SumCompare { field, cmp, rhs } if matches!(out, Ty::Bool) => {
+            let term = field
                 .as_deref()
-                .map_or(Ok(elem), |name| member_ty(elem, name))?;
+                .map_or(Ok(elem.as_ref()), |n| member_ty(elem, n))?;
             let scale = term.numeric_scale().ok_or(Fault::Code("type"))?;
             comparable(*cmp, term, ty_of(*rhs)?)?;
             per_item = per_item.saturating_add(1);
@@ -158,15 +153,13 @@ pub(super) fn eval(
             }
         }
         count = count.checked_add(1).ok_or(Fault::Code("overflow"))?;
-        if let TallyMeasure::SumCompare { field: name, .. } = measure {
-            let term = match name {
+        if let TallyMeasure::SumCompare { field, .. } = measure {
+            let term = match field {
                 Some(name) => member(item, name)?.number()?,
                 None => item.number()?,
             };
             term.validate_scaled()?;
-            if term.scale != scale {
-                return Err(Fault::Code("type"));
-            }
+            ensure(term.scale == scale, "type")?;
             sum = sum
                 .checked_add(term.mantissa)
                 .ok_or(Fault::Code("overflow"))?;

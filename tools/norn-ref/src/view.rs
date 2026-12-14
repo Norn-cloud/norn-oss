@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -10,7 +10,7 @@ use crate::ir::Path;
 use crate::labels::{Clearance, Label};
 use crate::store::{Key, Rows, path};
 use crate::value::{Ty, Value};
-use crate::{Fault, Result, calendar, decode, optional, string};
+use crate::{Fault, Result, decode, ensure, opt_date, optional};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,16 +61,6 @@ struct Stored {
     property: String,
 }
 
-impl Stored {
-    fn path(&self) -> Path {
-        Path {
-            alias: String::new(),
-            hops: self.hops.clone(),
-            property: self.property.clone(),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Selection {
@@ -103,31 +93,33 @@ struct Query<'a> {
 }
 
 impl Query<'_> {
-    fn property(&self, p: &Path) -> Result<&Property> {
+    fn property(&self, hops: &[String], property: &str) -> Result<&Property> {
         let c = self.clearance.catalog;
         let mut obj = c.object(&self.view.from)?;
-        for hop in &p.hops {
+        for hop in hops {
             obj = c.object(&obj.links.get(hop).ok_or(Fault::Code("link"))?.target)?;
-            if !self.clearance.visible(&Label::default(), &obj.markings)? {
-                return Err(Fault::Code("unrevealable"));
-            }
+            ensure(
+                self.clearance.visible(&Label::default(), &obj.markings)?,
+                "unrevealable",
+            )?;
         }
-        if !p.hops.is_empty()
-            && !self
-                .view
-                .joins
-                .iter()
-                .any(|j| j.hops == p.hops && j.target == obj.name)
-        {
-            return Err(Fault::Code("undeclared-join"));
-        }
+        ensure(
+            hops.is_empty()
+                || self
+                    .view
+                    .joins
+                    .iter()
+                    .any(|j| j.hops == hops && j.target == obj.name),
+            "undeclared-join",
+        )?;
         let prop = obj
             .properties
-            .get(&p.property)
+            .get(property)
             .ok_or(Fault::Code("property"))?;
-        if !self.clearance.visible(&Label::default(), &prop.markings)? {
-            return Err(Fault::Code("unrevealable"));
-        }
+        ensure(
+            self.clearance.visible(&Label::default(), &prop.markings)?,
+            "unrevealable",
+        )?;
         Ok(prop)
     }
 
@@ -135,45 +127,48 @@ impl Query<'_> {
         match raw {
             Json::Object(map) => {
                 if matches!(raw["kind"].as_str(), Some("read" | "exists")) {
-                    self.property(&decode(&raw["path"])?)?;
+                    let p: Path = decode(&raw["path"])?;
+                    self.property(&p.hops, &p.property)?;
                 }
-                for v in map.values() {
-                    self.program_paths(v)?;
-                }
+                map.values().try_for_each(|v| self.program_paths(v))
             }
-            Json::Array(items) => {
-                for v in items {
-                    self.program_paths(v)?;
-                }
-            }
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => {}
+            Json::Array(items) => items.iter().try_for_each(|v| self.program_paths(v)),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    fn read(&self, key: &Key, p: &Path) -> Result<Option<Json>> {
-        self.property(p)?;
-        path(self.clearance.catalog, self.rows, key, p, |obj, row| {
-            if self.clearance.visible(&row.label, &obj.markings)? {
-                Ok(())
-            } else {
-                Err(Fault::Code("unrevealable"))
-            }
-        })
+    fn read_checked(&self, key: &Key, hops: &[String], property: &str) -> Result<Option<Json>> {
+        path(
+            self.clearance.catalog,
+            self.rows,
+            key,
+            hops,
+            property,
+            |obj, row| {
+                ensure(
+                    self.clearance.visible(&row.label, &obj.markings)?,
+                    "unrevealable",
+                )
+            },
+        )
     }
 
-    fn cell(&self, key: &Key, p: &Path) -> Result<Value> {
-        let raw = self.read(key, p)?.unwrap_or(Json::Null);
-        self.property(p)?.ty.read(&raw)
+    fn cell(&self, key: &Key, hops: &[String], property: &str) -> Result<Value> {
+        let prop = self.property(hops, property)?;
+        let raw = self
+            .read_checked(key, hops, property)?
+            .unwrap_or(Json::Null);
+        prop.ty.read(&raw)
     }
 
     fn rule(&self, key: &Key, raw: &Json, fuel: &mut u64) -> Result<Value> {
-        let read = |p: &Path| self.read(key, p);
-        let peek = |p: &Path| self.read(key, p).ok().flatten();
+        let read = |p: &Path| {
+            self.property(&p.hops, &p.property)?;
+            self.read_checked(key, &p.hops, &p.property)
+        };
         let ctx = Context {
             input: &Json::Null,
             read: &read,
-            peek_read: &peek,
             settings: &self.clearance.catalog.settings,
             today: self.today,
         };
@@ -187,20 +182,11 @@ impl Query<'_> {
             || v.select
                 .iter()
                 .any(|c| matches!(c.value, Selection::Aggregate { .. }));
-        let paths: Vec<_> = v
-            .group_by
-            .iter()
-            .map(|property| Path {
-                alias: String::new(),
-                hops: Vec::new(),
-                property: property.clone(),
-            })
-            .collect();
-        for p in &paths {
-            self.property(p)?;
+        for prop in &v.group_by {
+            self.property(&[], prop)?;
         }
         let mut groups = BTreeMap::<Vec<Value>, Vec<Key>>::new();
-        if grouped && paths.is_empty() {
+        if grouped && v.group_by.is_empty() {
             groups.insert(Vec::new(), Vec::new());
         }
         let mut singles = Vec::new();
@@ -215,36 +201,34 @@ impl Query<'_> {
                 continue;
             }
             if grouped {
-                let tuple = paths
+                let tuple = v
+                    .group_by
                     .iter()
-                    .map(|p| self.cell(&key, p))
+                    .map(|p| self.cell(&key, &[], p))
                     .collect::<Result<_>>()?;
                 groups.entry(tuple).or_default().push(key);
             } else {
                 singles.push(vec![key]);
             }
         }
-        if grouped {
-            Ok(groups.into_values().collect())
+        Ok(if grouped {
+            groups.into_values().collect()
         } else {
-            Ok(singles)
-        }
+            singles
+        })
     }
 
     fn aggregate(&self, fun: Aggregate, p: Option<&Stored>, members: &[Key]) -> Result<Value> {
         if matches!(fun, Aggregate::Count) {
-            if p.is_some() {
-                return Err(Fault::Code("count-path"));
-            }
-            let count = i64::try_from(members.len()).map_err(Fault::number("overflow"))?;
-            return Ok(Value::Int(count));
+            ensure(p.is_none(), "count-path")?;
+            return Ok(Value::Int(
+                i64::try_from(members.len()).map_err(Fault::number("overflow"))?,
+            ));
         }
-        let p = p.ok_or(Fault::Code("aggregate-path"))?.path();
-        let mut total = None;
-        let mut sum = crate::decimal::Dec::from(0);
-        let mut decimal = false;
+        let p = p.ok_or(Fault::Code("aggregate-path"))?;
+        let (mut total, mut sum, mut decimal) = (None, crate::decimal::Dec::from(0), false);
         for key in members {
-            let item = match self.cell(key, &p)? {
+            let item = match self.cell(key, &p.hops, &p.property)? {
                 Value::Option(None) => continue,
                 Value::Option(Some(v)) => *v,
                 other => other,
@@ -255,18 +239,21 @@ impl Query<'_> {
             } else {
                 total = Some(match total {
                     None => item,
-                    Some(previous) if matches!(fun, Aggregate::Min) => Value::min(previous, item),
-                    Some(previous) => Value::max(previous, item),
+                    Some(prev) if matches!(fun, Aggregate::Min) => Value::min(prev, item),
+                    Some(prev) => Value::max(prev, item),
                 });
             }
         }
-        match fun {
-            Aggregate::Sum if decimal => Ok(Value::Dec(sum)),
-            Aggregate::Sum => Ok(Value::Int(
-                i64::try_from(sum.mantissa).map_err(Fault::number("overflow"))?,
-            )),
-            Aggregate::Min | Aggregate::Max => Ok(total.unwrap_or(Value::Option(None))),
-            Aggregate::Count => Err(Fault::Code("count-path")),
+        if matches!(fun, Aggregate::Sum) {
+            if decimal {
+                Ok(Value::Dec(sum))
+            } else {
+                Ok(Value::Int(
+                    i64::try_from(sum.mantissa).map_err(Fault::number("overflow"))?,
+                ))
+            }
+        } else {
+            Ok(total.unwrap_or(Value::Option(None)))
         }
     }
 
@@ -277,7 +264,7 @@ impl Query<'_> {
             .map(|col| {
                 let first = || members.first().ok_or(Fault::Code("empty-group"));
                 let v = match &col.value {
-                    Selection::Field { path } => self.cell(first()?, &path.path())?,
+                    Selection::Field { path } => self.cell(first()?, &path.hops, &path.property)?,
                     Selection::Computed { rule } => self.rule(first()?, rule, fuel)?,
                     Selection::Aggregate { fun, path } => {
                         self.aggregate(*fun, path.as_ref(), members)?
@@ -291,26 +278,26 @@ impl Query<'_> {
     fn run(&self, limit: usize, fuel: &mut u64) -> Result<Json> {
         self.clearance.validate()?;
         let from_obj = self.clearance.catalog.object(&self.view.from)?;
-        if !self
-            .clearance
-            .visible(&Label::default(), &from_obj.markings)?
-        {
-            return Err(Fault::Code("unrevealable"));
-        }
-        let mut names = BTreeSet::new();
-        for col in &self.view.select {
-            if !names.insert(&col.name) {
-                return Err(Fault::Code("duplicate-column"));
-            }
+        ensure(
+            self.clearance
+                .visible(&Label::default(), &from_obj.markings)?,
+            "unrevealable",
+        )?;
+        let mut col_idx = BTreeMap::new();
+        for (i, col) in self.view.select.iter().enumerate() {
+            ensure(
+                col_idx.insert(col.name.as_str(), i).is_none(),
+                "duplicate-column",
+            )?;
             match &col.value {
                 Selection::Computed { rule } => {
-                    self.program_paths(rule.get("program").unwrap_or(rule))?;
+                    self.program_paths(rule.get("program").unwrap_or(rule))?
                 }
                 Selection::Field { path }
                 | Selection::Aggregate {
                     path: Some(path), ..
                 } => {
-                    self.property(&path.path())?;
+                    self.property(&path.hops, &path.property)?;
                 }
                 Selection::Aggregate { path: None, .. } => {}
             }
@@ -318,25 +305,28 @@ impl Query<'_> {
         if let Some(filter) = &self.view.filter {
             self.program_paths(filter.get("program").unwrap_or(filter))?;
         }
-        let mut order = Vec::new();
-        for spec in &self.view.order_by {
-            let i = self
-                .view
-                .select
-                .iter()
-                .position(|c| c.name == spec.column)
-                .ok_or(Fault::Code("order-column"))?;
-            order.push((i, &spec.direction));
-        }
+        let order = self
+            .view
+            .order_by
+            .iter()
+            .map(|s| {
+                Ok((
+                    *col_idx
+                        .get(s.column.as_str())
+                        .ok_or(Fault::Code("order-column"))?,
+                    &s.direction,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut out = self
             .groups(fuel)?
             .iter()
-            .map(|members| self.project(members, fuel))
+            .map(|m| self.project(m, fuel))
             .collect::<Result<Vec<_>>>()?;
         out.sort_by(|a, b| {
             order
                 .iter()
-                .map(|(i, dir)| match dir {
+                .map(|(i, d)| match d {
                     Direction::Asc => a[*i].cmp(&b[*i]),
                     Direction::Desc => b[*i].cmp(&a[*i]),
                 })
@@ -346,12 +336,12 @@ impl Query<'_> {
         let rows: Vec<Json> = out
             .into_iter()
             .take(limit)
-            .map(|values| {
+            .map(|vals| {
                 self.view
                     .select
                     .iter()
-                    .zip(values)
-                    .map(|(col, v)| (col.name.clone(), v.wire()))
+                    .zip(vals)
+                    .map(|(c, v)| (c.name.clone(), v.wire()))
                     .collect()
             })
             .collect();
@@ -361,10 +351,9 @@ impl Query<'_> {
 
 pub(crate) fn evaluate(request: &Json, fuel: &mut u64) -> Result<Json> {
     let c = Catalog::load(&request["pack"])?;
-    let raw = if let Some(id) = request["view"].as_str() {
-        c.views.get(id).ok_or(Fault::Code("view"))?
-    } else {
-        &request["view"]
+    let raw = match request["view"].as_str() {
+        Some(id) => c.views.get(id).ok_or(Fault::Code("view"))?,
+        None => &request["view"],
     };
     let view: View = decode(raw)?;
     let limit = request
@@ -372,16 +361,11 @@ pub(crate) fn evaluate(request: &Json, fuel: &mut u64) -> Result<Json> {
         .map(decode)
         .transpose()?
         .unwrap_or(view.default_limit);
-    if limit == 0 || limit > view.max_limit {
-        return Err(Fault::Code("limit"));
-    }
+    ensure(limit > 0 && limit <= view.max_limit, "limit")?;
     let label: Label = decode(&request["clearance"])?;
     let order: Vec<String> = optional(request, "markingOrder")?;
     let rows = optional(request, "rows")?;
-    let today = request
-        .get("today")
-        .map(|s| calendar::date(string(s)?))
-        .transpose()?;
+    let today = opt_date(request, "today")?;
     let clearance = Clearance {
         label: &label,
         order: &order,

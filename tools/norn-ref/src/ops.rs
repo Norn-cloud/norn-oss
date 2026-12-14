@@ -1,4 +1,4 @@
-use crate::decimal::Rounding;
+use crate::decimal::{Dec, Rounding};
 use crate::ir::{Literal, Pattern};
 use crate::value::Value;
 use crate::{Fault, Result, calendar};
@@ -19,24 +19,24 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
     Ok(match (fun, a) {
         ("not", Value::Bool(b)) => Value::Bool(!b),
         ("is-some", Value::Option(v)) => Value::Bool(v.is_some()),
-        ("neg" | "abs", Value::Int(i)) => Value::Int(
-            if fun == "neg" {
+        ("neg" | "abs", Value::Int(i)) => {
+            let v = if fun == "neg" {
                 i.checked_neg()
             } else {
                 i.checked_abs()
-            }
-            .ok_or(Fault::Code("overflow"))?,
-        ),
+            };
+            Value::Int(v.ok_or(Fault::Code("overflow"))?)
+        }
         ("neg" | "abs", Value::Dec(d)) => {
-            let mut d = *d;
-            let n = d.mantissa;
-            d.mantissa = if fun == "neg" {
-                n.checked_neg()
+            let m = if fun == "neg" {
+                d.mantissa.checked_neg()
             } else {
-                n.checked_abs()
-            }
-            .ok_or(Fault::Code("overflow"))?;
-            Value::Dec(d)
+                d.mantissa.checked_abs()
+            };
+            Value::Dec(Dec {
+                mantissa: m.ok_or(Fault::Code("overflow"))?,
+                scale: d.scale,
+            })
         }
         ("len", Value::List(items)) => {
             Value::Int(i64::try_from(items.len()).map_err(Fault::number("overflow"))?)
@@ -50,20 +50,6 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
 }
 
 pub(crate) fn binary(fun: &str, a: &Value, b: &Value) -> Result<Value> {
-    if fun == "try-mul" {
-        let (Value::Dec(left), Value::Dec(right)) = (a, b) else {
-            return Err(Fault::Code("type"));
-        };
-        let out = left.try_mul(*right)?.map(|dec| Box::new(Value::Dec(dec)));
-        return Ok(Value::Option(out));
-    }
-    if fun == "nearest-quotients" {
-        let (Value::Dec(left), Value::Dec(right)) = (a, b) else {
-            return Err(Fault::Code("type"));
-        };
-        let items = left.nearest_quotients(*right)?;
-        return Ok(Value::List(items.into_iter().map(Value::Dec).collect()));
-    }
     if matches!(fun, "add" | "sub" | "mul") {
         let d = a.number()?.arithmetic(b.number()?, fun)?;
         return if matches!((a, b), (Value::Int(_), Value::Int(_))) {
@@ -104,12 +90,8 @@ pub(crate) fn matches(pat: &Pattern, v: &Value) -> Result<bool> {
         (Pattern::Bool { value }, Value::Bool(x)) => x == value,
         (Pattern::IntRange { lo, hi }, Value::Int(x)) => lo <= x && x <= hi,
         (Pattern::DecInterval { scale, lo, hi }, Value::Dec(d)) => {
-            let lo = lo
-                .parse::<crate::decimal::Dec>()?
-                .rescale(*scale, Rounding::Refuse)?;
-            let hi = hi
-                .parse::<crate::decimal::Dec>()?
-                .rescale(*scale, Rounding::Refuse)?;
+            let lo = lo.parse::<Dec>()?.rescale(*scale, Rounding::Refuse)?;
+            let hi = hi.parse::<Dec>()?.rescale(*scale, Rounding::Refuse)?;
             (lo..=hi).contains(d)
         }
         (Pattern::EnumIn { values }, Value::Enum(s))

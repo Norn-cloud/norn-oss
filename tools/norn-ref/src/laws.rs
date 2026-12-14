@@ -7,9 +7,9 @@ use crate::decimal::Dec;
 use crate::eval::{Context, rule};
 use crate::store::{Key, Rows, dimension, field, path};
 use crate::value::{Ty, Value};
-use crate::{Fault, Result};
+use crate::{Result, ensure};
 
-// A signed opening contra account, keyed by book then unit. It is fixed at genesis.
+/// Signed opening contra account keyed by book then unit, fixed at genesis.
 pub(crate) type Offsets = BTreeMap<String, BTreeMap<String, String>>;
 
 pub(crate) fn check(
@@ -28,12 +28,17 @@ pub(crate) fn check(
                 field(obj, row, k)?;
             }
             for (prop, spec) in &obj.properties {
-                if !matches!(spec.ty, Ty::Option { .. }) && !row.values.contains_key(prop) {
-                    return Err(Fault::Code("missing-property"));
-                }
+                ensure(
+                    matches!(spec.ty, Ty::Option { .. }) || row.values.contains_key(prop),
+                    "missing-property",
+                )?;
             }
             for (link, target) in &row.links {
-                let t = &obj.links.get(link).ok_or(Fault::Code("link"))?.target;
+                let t = &obj
+                    .links
+                    .get(link)
+                    .ok_or(crate::Fault::Code("link"))?
+                    .target;
                 Key::from(t, target)?.get(rows)?;
             }
             for (seen, props) in unique.iter_mut().zip(&obj.unique) {
@@ -41,33 +46,32 @@ pub(crate) fn check(
                     .iter()
                     .map(|p| field(obj, row, p))
                     .collect::<Result<Vec<_>>>()?;
-                if !seen.insert(tuple) {
-                    return Err(Fault::Code("unique"));
-                }
+                ensure(seen.insert(tuple), "unique")?;
             }
+            let reader =
+                |p: &crate::ir::Path| path(c, rows, &key, &p.hops, &p.property, |_, _| Ok(()));
+            let ctx = Context {
+                input: &Json::Null,
+                read: &reader,
+                settings: &c.settings,
+                today,
+            };
             for law in obj
                 .invariants
                 .iter()
                 .chain(c.laws.get(name).into_iter().flatten())
             {
-                let reader = |p: &crate::ir::Path| path(c, rows, &key, p, |_, _| Ok(()));
-                let peek =
-                    |p: &crate::ir::Path| path(c, rows, &key, p, |_, _| Ok(())).ok().flatten();
-                let ctx = Context {
-                    input: &Json::Null,
-                    read: &reader,
-                    peek_read: &peek,
-                    settings: &c.settings,
-                    today,
-                };
-                if !rule(law, &ctx, fuel)?.boolean()? {
-                    return Err(Fault::Code("invariant"));
-                }
+                ensure(rule(law, &ctx, fuel)?.boolean()?, "invariant")?;
             }
         }
     }
     intervals(c, rows)?;
     conserve(c, rows, offsets)
+}
+
+fn check_ranges(ranges: &mut [(Value, Value)]) -> Result<()> {
+    ranges.sort();
+    ensure(!ranges.windows(2).any(|w| w[1].0 < w[0].1), "no-overlap")
 }
 
 fn intervals(c: &Catalog, rows: &Rows) -> Result<()> {
@@ -84,22 +88,18 @@ fn intervals(c: &Catalog, rows: &Rows) -> Result<()> {
                 .iter()
                 .map(|p| dimension(obj, row, p))
                 .collect::<Result<_>>()?;
-            let start = field(obj, row, &law.start)?;
-            let end = field(obj, row, &law.end)?;
-            if !matches!(
-                (&start, &end),
-                (Value::Date(_), Value::Date(_)) | (Value::Instant(_), Value::Instant(_))
-            ) || start >= end
-            {
-                return Err(Fault::Code("interval"));
-            }
+            let (start, end) = (field(obj, row, &law.start)?, field(obj, row, &law.end)?);
+            ensure(
+                matches!(
+                    (&start, &end),
+                    (Value::Date(_), Value::Date(_)) | (Value::Instant(_), Value::Instant(_))
+                ) && start < end,
+                "interval",
+            )?;
             partitions.entry(key).or_default().push((start, end));
         }
         for ranges in partitions.values_mut() {
-            ranges.sort();
-            if ranges.windows(2).any(|w| w[1].0 < w[0].1) {
-                return Err(Fault::Code("no-overlap"));
-            }
+            check_ranges(ranges)?;
         }
     }
     Ok(())
@@ -107,12 +107,15 @@ fn intervals(c: &Catalog, rows: &Rows) -> Result<()> {
 
 fn conserve(c: &Catalog, rows: &Rows, offsets: &Offsets) -> Result<()> {
     for (book, units) in offsets {
-        let ledger = c.ledgers.get(book).ok_or(Fault::Code("ledger"))?;
-        if units
-            .keys()
-            .any(|u| u != ledger.unit.as_deref().unwrap_or(""))
-        {
-            return Err(Fault::Code("ledger-unit"));
+        let expected = c
+            .ledgers
+            .get(book)
+            .ok_or(crate::Fault::Code("ledger"))?
+            .unit
+            .as_deref()
+            .unwrap_or("");
+        for u in units.keys() {
+            ensure(u == expected, "ledger-unit")?;
         }
     }
     for ledger in c.ledgers.values() {
@@ -127,14 +130,10 @@ fn conserve(c: &Catalog, rows: &Rows, offsets: &Offsets) -> Result<()> {
             .unwrap_or(zero);
         for row in rows.get(&obj.name).into_iter().flat_map(BTreeMap::values) {
             let balance = field(obj, row, &ledger.property)?.number()?;
-            if !ledger.negative && balance < zero {
-                return Err(Fault::Code("negative-balance"));
-            }
+            ensure(ledger.negative || balance >= zero, "negative-balance")?;
             sum = sum.arithmetic(balance, "add")?;
         }
-        if sum != zero {
-            return Err(Fault::Code("unbalanced"));
-        }
+        ensure(sum == zero, "unbalanced")?;
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 
 use crate::ir::Setting;
 use crate::value::Ty;
-use crate::{Fault, Result, array, decode, string};
+use crate::{Fault, Result, array, decode, ensure, items, string};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,10 +69,7 @@ pub(crate) struct Catalog {
 }
 
 fn insert<T>(map: &mut BTreeMap<String, T>, id: String, value: T) -> Result<()> {
-    if map.insert(id, value).is_some() {
-        return Err(Fault::Code("duplicate-definition"));
-    }
-    Ok(())
+    ensure(map.insert(id, value).is_none(), "duplicate-definition")
 }
 
 impl Catalog {
@@ -91,7 +88,7 @@ impl Catalog {
     }
 
     fn envelope(&mut self, payload: &Json) -> Result<()> {
-        for marking in crate::items(payload, "markings")? {
+        for marking in items(payload, "markings")? {
             insert(
                 &mut self.markings,
                 string(&marking["id"])?.into(),
@@ -118,7 +115,7 @@ impl Catalog {
             ("views", "view"),
             ("laws", "law"),
         ] {
-            for v in crate::items(ext, field)? {
+            for v in items(ext, field)? {
                 self.add(kind, v)?;
             }
         }
@@ -133,9 +130,7 @@ impl Catalog {
             }
             "action" => {
                 let contract = &data["contract"];
-                if contract["actionVersion"] != "2" {
-                    return Err(Fault::Code("action-version"));
-                }
+                ensure(contract["actionVersion"] == "2", "action-version")?;
                 insert(
                     &mut self.actions,
                     string(&contract["actionId"])?.into(),

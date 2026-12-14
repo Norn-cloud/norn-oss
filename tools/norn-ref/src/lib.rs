@@ -84,6 +84,10 @@ impl std::error::Error for Fault {}
 
 pub type Result<T> = std::result::Result<T, Fault>;
 
+fn ensure(ok: bool, code: &'static str) -> Result<()> {
+    ok.then_some(()).ok_or(Fault::Code(code))
+}
+
 fn decode<T: DeserializeOwned>(v: &Json) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(Fault::json("invalid-ir"))
 }
@@ -104,35 +108,33 @@ fn string(v: &Json) -> Result<&str> {
     v.as_str().ok_or(Fault::Code("string"))
 }
 
+fn opt_date(v: &Json, field: &str) -> Result<Option<i32>> {
+    v.get(field).map(|s| calendar::date(string(s)?)).transpose()
+}
+
 fn lookup_read(reads: &Json, p: &ir::Path) -> Option<Json> {
-    let mut current = reads.get(&p.alias);
+    let mut cur = reads.get(&p.alias);
     for hop in &p.hops {
-        current = current.and_then(|v| v.get(hop));
+        cur = cur.and_then(|v| v.get(hop));
     }
-    current.and_then(|v| v.get(&p.property)).cloned()
+    cur.and_then(|v| v.get(&p.property)).cloned()
 }
 
 fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
     let read = |p: &ir::Path| Ok(lookup_read(&request["reads"], p));
-    let peek = |p: &ir::Path| lookup_read(&request["reads"], p);
     let settings = optional::<Vec<ir::Setting>>(request, "settings")?;
-    let today = request
-        .get("today")
-        .map(|v| calendar::date(string(v)?))
-        .transpose()?;
     let ctx = eval::Context {
         input: &request["input"],
         read: &read,
-        peek_read: &peek,
         settings: &settings,
-        today,
+        today: opt_date(request, "today")?,
     };
-    let program = if request.get("ruleVersion").is_some() {
+    let prog = if request.get("ruleVersion").is_some() {
         request
     } else {
         request.get("program").unwrap_or(request)
     };
-    Ok(eval::rule(program, &ctx, fuel)?.wire())
+    Ok(eval::rule(prog, &ctx, fuel)?.wire())
 }
 
 /// Execute one JSON request in a fresh evaluator.
@@ -149,9 +151,9 @@ pub fn execute(command: &str, request: &Json) -> Result<Json> {
     match command {
         "eval-program" => {
             let value = program(request, &mut fuel)?;
-            Ok(json!({"value":value,"fuelUsed":initial - fuel}))
+            Ok(json!({"value": value, "fuelUsed": initial - fuel}))
         }
-        "eval-view" => Ok(json!({"rows":view::evaluate(request, &mut fuel)?})),
+        "eval-view" => Ok(json!({"rows": view::evaluate(request, &mut fuel)?})),
         "replay-trace" => state::replay(request, &mut fuel),
         _ => Err(Fault::Code("unknown-command")),
     }
