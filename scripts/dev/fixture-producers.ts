@@ -4,8 +4,9 @@ import { homedir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
 import { canonicalJson, parseArtifactJson, toJson } from "../../tools/norn-ts/src/canonical.ts"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
-import { call, gt, lit, lowerCore, ref } from "../../tools/norn-ts/src/builder/expr.ts"
-import { text } from "../../tools/norn-ts/src/builder/schema.ts"
+import { and, binary, call, eq, gt, lit, lowerCore, lt, ref, type Binding } from "../../tools/norn-ts/src/builder/expr.ts"
+import { coreConstBool, coreConstText, type CoreWireProgram } from "../../tools/norn-ts/src/builder/core-program.ts"
+import { boolean, integer, text } from "../../tools/norn-ts/src/builder/schema.ts"
 import { lowerFlow, type FlowDef } from "../../tools/norn-ts/src/builder/index.ts"
 import { compileDefinitionFiles, compileDefinitions, compileFile } from "../../tools/norn-ts/src/native-compiler.ts"
 import retryTimer from "../../tools/norn-ts/fixtures/flows/retry-timer.builder.ts"
@@ -93,6 +94,77 @@ export function refreshJewelryDemo(): void {
   const artifacts = definitions(join(root, sourcePath), sourcePath)
   assert(artifacts.length > 0, `${sourcePath} produced no artifacts`)
   writeLike("crates/norn-checker/tests/fixtures/jewelry_demo.json", artifacts)
+}
+
+export function refreshRetailPrograms(): void {
+  const scope = new Map<string, Binding>([
+    ["quantity", { zen: "input.quantity", schema: integer }],
+    ["unitCost", { zen: "input.unitCost", schema: integer }],
+    ["total", { zen: "input.total", schema: integer }],
+    ["supplierTier", { zen: "input.supplierTier", schema: text() }],
+    ["requestId", { zen: "input.requestId", schema: text() }],
+  ])
+  const cancel = "fixtures/ir/retail-cancel-reorder.action.json"
+  const action = read(cancel) as { payload: { preconditions: unknown[] } }
+  assert.equal(action.payload.preconditions.length, 1)
+  action.payload.preconditions = [lowerCore(gt(call("len", ref("requestId")), lit(0)), scope)]
+  writeFileSync(join(root, cancel), compactCanonicalJson(action))
+
+  const path = "fixtures/ir/retail-reorder-routing.rule.json"
+  type Row = { _id: string; c_total?: unknown; o_route: unknown; o_review?: unknown }
+  type Content = { expressions: { id: string; value: unknown }[]; statements: { id: string; condition: unknown; isDefault?: boolean }[]; rules: Row[] }
+  const rule = read(path) as { payload: { graph: { nodes: { id: string; content: Content }[] } } }
+  const node = (id: string) => {
+    const found = rule.payload.graph.nodes.find(n => n.id === id)
+    assert(found, id)
+    return found.content
+  }
+  const [total] = node("totals").expressions
+  assert(total?.id === "e1")
+  total.value = lowerCore(binary("*", ref("quantity"), ref("unitCost")), scope)
+  const [preferred, other] = node("tier").statements
+  assert(preferred?.id === "preferred" && other?.id === "other")
+  preferred.condition = lowerCore(eq(ref("supplierTier"), lit("preferred")), scope)
+  other.condition = coreConstBool(true)
+  other.isDefault = true
+  const [large, standard] = node("preferred_table").rules
+  const [anyTier] = node("other_table").rules
+  assert(large?._id === "large" && standard?._id === "standard" && anyTier?._id === "any")
+  const comparison = lowerCore(gt(ref("total"), lit(10000)), scope)
+  const [input, ...rest] = comparison.body.lets
+  assert(input?.op.kind === "read" && input.op.path.property === "total")
+  large.c_total = {
+    params: [{ name: "$", ty: input.ty }],
+    body: { ...comparison.body, lets: [{ ...input, op: { kind: "param", param: 0 } }, ...rest] },
+  } satisfies CoreWireProgram
+  large.o_route = coreConstText("approval")
+  large.o_review = coreConstBool(true)
+  delete standard.c_total
+  standard.o_route = coreConstText("auto")
+  standard.o_review = coreConstBool(false)
+  delete anyTier.c_total
+  anyTier.o_route = coreConstText("buyer_review")
+  writeFileSync(join(root, path), compactCanonicalJson(rule))
+}
+
+export function refreshGradeGuards(): void {
+  const path = "crates/norn-checker-wasm/tests/parity/cases.json"
+  const corpus = read(path) as { cases: { name: string; artifactsText: string }[] }
+  const probe = corpus.cases.find(c => c.name === "derived-checks-seeded-bugs")
+  assert(probe)
+  const raw = readFileSync(join(root, path), "utf8")
+  const original = JSON.stringify(probe.artifactsText)
+  assert.equal(raw.split(original).length, 2)
+  const artifacts = JSON.parse(probe.artifactsText)
+  const [close, archive] = artifacts[0].payload.objectType.lifecycles[0].transitions
+  assert(close.id === "close" && archive.id === "archive")
+  const scope = new Map<string, Binding>([
+    ["urgent", { zen: "self.urgent", schema: boolean }],
+    ["amount", { zen: "self.amount", schema: { type: "number", nornType: { kind: "decimal", scale: 2 } } }],
+  ])
+  close.guards = [lowerCore(eq(ref("urgent"), lit(false)), scope)]
+  archive.guards = [lowerCore(and(gt(ref("amount"), lit(5)), lt(ref("amount"), lit(3))), scope)]
+  writeFileSync(join(root, path), raw.replace(original, () => JSON.stringify(JSON.stringify(artifacts))))
 }
 
 export function refreshSalesOrderGuard(): void {

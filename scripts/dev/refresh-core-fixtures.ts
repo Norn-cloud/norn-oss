@@ -17,6 +17,8 @@ import {
   refreshInventory,
   refreshJewelryDemo,
   refreshPacks,
+  refreshGradeGuards,
+  refreshRetailPrograms,
   refreshSalesOrderGuard,
   refreshStress,
   root,
@@ -260,6 +262,8 @@ if (import.meta.main) await Effect.runPromise(Effect.gen(function* () {
   refreshPacks()
   refreshInventory()
   refreshIdentityFixtures()
+  refreshGradeGuards()
+  refreshRetailPrograms()
   refreshSalesOrderGuard()
   refreshStress()
   yield* refreshBusinessPacks(nornBin)

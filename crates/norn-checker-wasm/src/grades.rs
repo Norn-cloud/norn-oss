@@ -90,7 +90,7 @@ pub fn rule_grades_with_context_json(
         "checks": grading.checks,
         "refused": grading.refused(),
     });
-    serde_json::to_string(&document).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(document))
 }
 
 fn pin(value: &Value) -> Result<ArtifactRef, AbiError> {
@@ -149,5 +149,5 @@ pub fn grades_sidecar_with_context_json(
     let grading = grading_with_context(artifacts_json, context_json, Some(admitted))?;
     let document =
         sidecar(&grading, receipt, &pins).map_err(|error| AbiError::Receipt(error.to_string()))?;
-    serde_json::to_string(&document).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(document))
 }
