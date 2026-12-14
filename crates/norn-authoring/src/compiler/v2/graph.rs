@@ -62,6 +62,7 @@ pub(super) fn duplicates(exports: &Exports) -> Vec<ProfileDiagnostic> {
 /// import cycle.
 pub(super) fn order(
     sources: &BTreeMap<String, P<SourceFile>>,
+    tool_root: &str,
 ) -> Result<Vec<String>, Vec<ProfileDiagnostic>> {
     let mut edges: BTreeMap<&str, Vec<(String, P<Node>)>> = BTreeMap::new();
     let mut diagnostics = Vec::new();
@@ -86,6 +87,7 @@ pub(super) fn order(
         }
     }
     let mut walk = Walk {
+        tool_root: tool_root.trim_end_matches('/'),
         edges: &edges,
         done: BTreeSet::new(),
         path: Vec::new(),
@@ -104,6 +106,7 @@ pub(super) fn order(
 }
 
 struct Walk<'e> {
+    tool_root: &'e str,
     edges: &'e BTreeMap<&'e str, Vec<(String, P<Node>)>>,
     done: BTreeSet<String>,
     path: Vec<String>,
@@ -124,6 +127,13 @@ impl Walk<'_> {
                 let mut cycle: Vec<&str> =
                     self.path.iter().skip(start).map(String::as_str).collect();
                 cycle.push(target);
+                for name in &mut cycle {
+                    if let Some(relative) = name.strip_prefix(self.tool_root)
+                        && relative.starts_with('/')
+                    {
+                        *name = relative;
+                    }
+                }
                 self.diagnostics.push(error(
                     "NORN-V2-IMPORT",
                     format!("circular import: {}", cycle.join(" -> ")),

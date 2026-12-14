@@ -343,7 +343,7 @@ pub fn compile_program_graph(
             program.source_file(file)?,
         );
     }
-    let order = match graph::order(&sources) {
+    let order = match graph::order(&sources, &options.tool_root) {
         Ok(order) => order,
         Err(diagnostics) => return Ok(Outcome::Err { diagnostics }),
     };
