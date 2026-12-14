@@ -211,7 +211,7 @@ fn assert_report_goldens(
         let out =
             na::compile_definitions_program(checker, program, &[vp.as_str()], |_| opts.clone())?;
         let [DefOut::Ok(out)] = out.as_slice() else {
-            return Err(format!("`{stem}` failed").into());
+            return Err(format!("`{stem}` failed with {out:?}").into());
         };
         let arr = Value::Array(out.artifacts.clone());
         let actual = if stem.contains("jewelry") {

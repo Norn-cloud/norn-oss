@@ -29,7 +29,7 @@ function parity(artifacts: readonly unknown[], context: unknown, admitted: boole
       writeFileSync(base, JSON.stringify(context))
       writeFileSync(file, JSON.stringify(artifacts))
       const result = spawnSync(resolveNornBin(), ["check", "--artifacts", file, "--context", base, "--json"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
-      assert.equal(result.status, admitted ? 0 : 1, result.stderr)
+      assert.equal(result.status, admitted ? 0 : 1, result.stderr || result.stdout)
       if (!checker) assert.fail("WASM checker required")
       const web = checker.checkArtifactSet(artifacts, context)
       assert.equal(web.admitted, admitted, JSON.stringify(web.diagnostics))
