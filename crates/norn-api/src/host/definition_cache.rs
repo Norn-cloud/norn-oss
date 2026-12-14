@@ -615,21 +615,20 @@ mod tests {
             assert_eq!(sealed(&host.check_pack_seal(&active, &original)), !ok);
         }
         assert!(sealed(&install(&host, &drift, "v2", 2, 1)?));
-        let combining = ref_err(review(
-            &at_env("cafe\u{301}"),
-            &cell_id,
-            &active,
-            &changed,
-            REASON,
-        )?)?;
-        let precomposed = ref_err(review(
-            &at_env("caf\u{e9}"),
-            &cell_id,
-            &active,
-            &changed,
-            REASON,
-        )?)?;
-        assert_ne!(precomposed, combining);
+        let signable = |s: &CellScope, set: &InstalledDefinitionSet| {
+            ref_err(review(s, &cell_id, set, &changed, REASON)?)
+        };
+        let exact = signable(&scope, &active)?;
+        let mut alternate = active.clone();
+        alternate.canonical_set.clone_from(&drift);
+        let mut other_org = scope.clone();
+        other_org.org_id = "other".into();
+        assert_ne!(exact, signable(&scope, &alternate)?);
+        assert_ne!(exact, signable(&other_org, &active)?);
+        assert_ne!(
+            signable(&at_env("cafe\u{301}"), &active)?,
+            signable(&at_env("caf\u{e9}"), &active)?
+        );
         let other = CellId::try_from("f".repeat(32))?;
         let signed_scope = at_env(if foreign { "other" } else { "dev" });
         let signed_cell = if other_cell { &other } else { &cell_id };
@@ -658,7 +657,6 @@ mod tests {
         let v2 = if let Ok(set) = attempt {
             set.commit_seq
         } else {
-            let exact = ref_err(review(&scope, &cell_id, &active, &changed, REASON)?)?;
             host = approve(host, &original, 7, REASON, &exact)?;
             ref_err(install(&host, &changed, "v2", 2, 1)?)?.commit_seq
         };
