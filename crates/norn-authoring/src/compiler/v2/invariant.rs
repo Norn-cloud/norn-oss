@@ -1,6 +1,7 @@
 //! Classified `EntityIR` invariant construction from typed authoring rules.
 
 use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{ConstraintClass, Invariant, InvariantId};
 
 /// Store the typed rule once on the object, bound to its final snapshot.
@@ -16,7 +17,7 @@ pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
     for slice in &mut rule.slice {
         "self".clone_into(&mut slice.name);
     }
-    rewrite_snapshot_alias(&mut rule.program, "self");
+    rewrite_snapshot_reads(&mut rule.program, "self");
     Invariant {
         id: InvariantId(id.clone()),
         classification: ConstraintClass::Integrity,
@@ -26,11 +27,21 @@ pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
     }
 }
 
-fn rewrite_snapshot_alias(program: &mut CoreProgram, alias: &str) {
+/// Projected `EntityIR` text has no scalar limit. Its snapshot reader must
+/// accept the default UTF-8 envelope, even when the v2 field is narrower.
+/// Keep the original write contract and all non-read bindings unchanged.
+fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
     fn visit(current: &mut Block, alias: &str) {
         for binding in &mut current.lets {
             match &mut binding.op {
-                Op::Read { path } | Op::Exists { path } => alias.clone_into(&mut path.alias),
+                Op::Read { path } => {
+                    alias.clone_into(&mut path.alias);
+                    if let CoreType::Text { max_bytes } = &mut binding.ty {
+                        let limit = norn_ir::ValueLimits::DEFAULT.effective_string_max_bytes(None);
+                        *max_bytes = (*max_bytes).max(u32::try_from(limit).unwrap_or(u32::MAX));
+                    }
+                }
+                Op::Exists { path } => alias.clone_into(&mut path.alias),
                 Op::If {
                     then, otherwise, ..
                 } => {
