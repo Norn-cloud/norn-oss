@@ -6,7 +6,7 @@
 //! cargo build --locked -p norn-checker --example completeness
 //! bin=target/debug/examples/completeness
 //! dir=fixtures/completeness
-//! "$bin" < "$dir/commerce.json" > "$dir/commerce.report.json"
+//! "$bin" < "$dir/commerce.json"
 //! "$bin" probe-schema > "$dir/probe.schema.json"
 //! "$bin" report-schema > "$dir/report.schema.json"
 //! cargo test --locked -p norn-checker --test suites completeness::

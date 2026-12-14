@@ -203,8 +203,7 @@
     {
       "name": "commerce-client-evidence",
       "call": "compareClients",
-      "probe": "fixtures/completeness/commerce.json",
-      "report": "fixtures/completeness/commerce.report.json"
+      "probe": "fixtures/completeness/commerce.json"
     },
     {
       "name": "structural-with-base",

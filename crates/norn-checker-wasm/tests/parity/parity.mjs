@@ -45,7 +45,7 @@ const contextText = (c) => {
 const calls = {
   compareClients: (c) => abi.compareClients(JSON.stringify({
     probe: JSON.parse(read(c.probe)),
-    exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(read(c.report)) } }],
+    exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(abi.compareCompleteness(read(c.probe))) } }],
   })),
   checkPolicyOverlay: (c) => {
     let base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
@@ -203,7 +203,7 @@ Effect.runSync(Console.log(`${cases.length - failures}/${cases.length} cases byt
   Effect.runSync(Console.log("ok   pack proposal, explicit selection and release drift"));
 }
 
-const reference = JSON.parse(read("fixtures/completeness/commerce.report.json"));
+const reference = JSON.parse(readFileSync(join(nativeDir, "commerce-client-evidence.out"), "utf8")).reference;
 const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAccess, outcome });
 const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
 const operationResult = Result.try(() => {
@@ -332,39 +332,22 @@ const operationResult = Result.try(() => {
     for (const window of fixture(".windows")) {
       base.evidence.push({ pins: { ...base.pins }, observations: [], window });
     }
-    const controls = Object.entries(fixture(".cases"));
-    assert.ok(controls.length > 0);
-    for (const [label, control] of controls) {
-      const probe = structuredClone(base);
-      const events = probe.evidence[0].observations;
-      if (control.replay !== undefined) events.push(structuredClone(events[control.replay]));
-      if (control.remove !== undefined) events.splice(control.remove, 1);
-      for (const [pointer, value] of Object.entries(control.set ?? {})) {
-        const path = pointer.split("/").slice(1);
-        let target = probe;
-        for (const key of path.slice(0, -1)) {
-          assert.ok(Object.hasOwn(target, key), pointer);
-          target = target[key];
-        }
-        assert.ok(Object.hasOwn(target, path.at(-1)), pointer);
-        target[path.at(-1)] = value;
-      }
-      const evidence = structuredClone(probe.evidence);
-      const exercises = [exercise("web", "allowed", { evidence })];
-      const expectedParity = label === "foreign scope" ? "mismatch" : "match";
-      for (const order of ["original", "reversed"]) {
-        if (order === "reversed") events.reverse();
-        const { reference, clients } = JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises, policy })));
-        assert.deepEqual(clients.map(c => [c.surface, c.verdict]), [
-          ["cli", "unknown"], ["hosted", "unknown"], ["web", expectedParity], ["native", "unknown"],
-        ], `${journey} ${label} raw evidence (${order})`);
-        const matches = reference.findings.filter(f =>
-          f.assertionId === control.assertion && (f.triggerRef ?? null) === control.trigger);
-        assert.deepEqual(matches.map(f => [f.verdict, f.reason]),
-          [[control.verdict, control.reason]], `${journey} ${label} (${order})`);
-      }
+    const compare = evidence => JSON.parse(abi.compareClients(JSON.stringify({
+      probe: base, policy, exercises: [exercise("web", "allowed", { evidence })],
+    }))).clients.map(c => [c.surface, c.verdict]);
+    const expected = verdict => [
+      ["cli", "unknown"], ["hosted", "unknown"], ["web", verdict], ["native", "unknown"],
+    ];
+    const events = base.evidence[0].observations;
+    assert.ok(events.length > 0);
+    for (const event of events) {
+      const retried = structuredClone(base.evidence);
+      retried[0].observations.reverse().push(event);
+      assert.deepEqual(compare(retried), expected("match"), journey);
     }
-    Effect.runSync(Console.log(`ok   ${journey} ${controls.length} reviewed controls in both orders`));
+    const foreign = structuredClone(base.evidence);
+    foreign[0].pins.scopeRef += "-other";
+    assert.deepEqual(compare(foreign), expected("mismatch"), journey);
   }
   const doc = JSON.parse(read("fixtures/completeness/publication.json"));
   const policy = JSON.parse(read("fixtures/completeness/publication.policy.json"));

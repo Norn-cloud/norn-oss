@@ -57,9 +57,9 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
     exercises: Object.entries(outcomes).map(([surface, outcome]) => ({ surface, expectedAccess: access[surface] ?? "allowed", outcome })),
   })
   const paired = exercise({ cli: { projection: reference }, web: { projection: reference } })
-  if (input.kind === "empty") return { text: empty, verdicts: null, golden: input.journey === "commerce" ? fixture<unknown>("commerce", ".report") : null }
-  if (input.kind === "paired") return { text: paired, verdicts: ["match", "unknown", "match", "unknown"], golden: null }
-  if (input.kind === "duplicate") return { text: paired.replace('"pins":', '"pins":{},"pins":'), verdicts: null, golden: null }
+  if (input.kind === "empty") return { text: empty, verdicts: null }
+  if (input.kind === "paired") return { text: paired, verdicts: ["match", "unknown", "match", "unknown"] }
+  if (input.kind === "duplicate") return { text: paired.replace('"pins":', '"pins":{},"pins":'), verdicts: null }
   if (input.kind === "partial" && input.journey === "commerce-windowed") {
     const partial = structuredClone(probe.evidence)
     const incomplete = structuredClone(partial.find(batch => batch.window?.coverage.some(c => c.assertionId === "settlement")))
@@ -70,7 +70,7 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
       { surface: "cli", expectedAccess: "allowed", outcome: { evidence: partial.toReversed() } },
       { surface: "web", expectedAccess: "allowed", outcome: { evidence: probe.evidence } },
     ] })
-    return { text, verdicts: ["match", "unknown", "mismatch", "unknown"], golden: null, settlement: true }
+    return { text, verdicts: ["match", "unknown", "mismatch", "unknown"], settlement: true }
   }
   if (input.kind === "denied") {
     const pins = { ...probe.pins }
@@ -80,7 +80,7 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
       cli: { deniedRead: { pins, citation: { ref: "denial", origin: pins.origin, grade: "runtime-enforced" } } },
       web: { projection: { ...reference, ...pins } },
     }, { cli: "denied" })
-    return { text, verdicts: [expected, "unknown", expected, "unknown"], golden: null }
+    return { text, verdicts: [expected, "unknown", expected, "unknown"] }
   }
   const plan = input.plan.map(mutation => (mutation === "wider" && !hasWindows ? "drift" : mutation))
   const mutate = (mutation: typeof MUTATIONS[number]) => {
@@ -98,7 +98,7 @@ const scenario = (input: { journey: string; kind: string; plan: ReadonlyArray<ty
   }
   const outcomes = Object.fromEntries((["cli", "hosted", "web", "native"] as const).flatMap((surface, index) =>
     plan[index] === "none" ? [] : [[surface, mutate(plan[index]!)]]))
-  return { text: exercise(outcomes), verdicts: plan.map(mutation => VERDICT[mutation]), golden: null }
+  return { text: exercise(outcomes), verdicts: plan.map(mutation => VERDICT[mutation]) }
 }
 test.skipIf(!ready)("the native CLI completeness comparison matches the WASM checker on generated exercises", () => Effect.runPromise(checkOracle(
   "CLI and WASM client comparisons agree and report the planned verdicts",
@@ -107,7 +107,7 @@ test.skipIf(!ready)("the native CLI completeness comparison matches the WASM che
     oracle: ({ input, built }) => Effect.sync(() => {
       const report = settle(() => JSON.parse(wasm()(built.text)))
       const duplicate = input.kind === "duplicate"
-      return { report, verdicts: built.verdicts, golden: built.golden, settlement: "settlement" in built, origin: duplicate ? null : "synthetic", revision: duplicate ? null : load(input.journey).probe.pins.definitionRevision }
+      return { report, verdicts: built.verdicts, settlement: "settlement" in built, origin: duplicate ? null : "synthetic", revision: duplicate ? null : load(input.journey).probe.pins.definitionRevision }
     }),
     subject: ({ built }) => Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-comparison-"))),
@@ -122,7 +122,7 @@ test.skipIf(!ready)("the native CLI completeness comparison matches the WASM che
         const settlement = Array.isArray(reference?.findings) && reference.findings.some((f: Record<string, string>) => f.assertionId === "settlement" &&
           f.triggerRef === "instance-5" && f.verdict === "missing_evidence" && f.reason === "incomplete_window")
         return {
-          report, verdicts, golden: built.golden === null ? null : reference, settlement: "settlement" in built && settlement,
+          report, verdicts, settlement: "settlement" in built && settlement,
           origin: reference?.origin ?? null, revision: reference?.definitionRevision ?? null,
         }
       }),

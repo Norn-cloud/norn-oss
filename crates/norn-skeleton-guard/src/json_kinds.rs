@@ -111,7 +111,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (Exact("tools/lint/oxlint.json"), ToolConfig, Parse),
         (Exact("crates/norn-api/tests/fixtures/retained-receipt-mutations.json"), TestFixture, Parse),
         (Exact("crates/norn-api/tests/function_receipt_set.json"), TestFixture, Parse),
-        (Exact("fixtures/refusal/receipt.admin.json"), TestFixture, Parse),
         (Prefix("crates/norn-builtins/src/schemas/"), Authored, Parse),
         (Prefix("crates/norn-checker/conformance/messages/"), Authored, Parse),
         (Prefix("crates/norn-kernel/schema/"), Authored, Parse),

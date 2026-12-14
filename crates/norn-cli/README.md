@@ -6,7 +6,7 @@ Native `norn` CLI for compiling, checking, formatting and running typed definiti
 
 From the repository root, run `norn completeness fixtures/completeness/commerce.json`.
 This synthetic probe deliberately lacks coverage. The command prints the
-[reference findings](../../fixtures/completeness/commerce.report.json) and exits
+findings for the supplied observations and exits
 with status 1. Success requires at least one satisfied assertion and no missing
 evidence, proven absences or counterexamples.
 
@@ -22,9 +22,8 @@ and identical retries are equivalent. Empty evidence leaves the surface unknown.
 Include a top-level `policy` when the reviewed binding requires independent actors
 or a decision before an effect. Its `bindingRevision` must match the probe.
 For example, the [commerce policy](../../fixtures/completeness/commerce.policy.json)
-compares the reporter and collector on a settlement. The [synthetic controls](../../fixtures/completeness/commerce.cases.json)
-exercise distinct actors, equivalent Unicode spellings, withheld identities,
-duplicate delivery and a hold without a settlement.
+compares the reporter and collector on a settlement. Supply independently
+collected observations to evaluate your own deployment.
 
 For a denied read, supply a `deniedRead` with its citation and pins. Denial requires a sampled or
 runtime-enforced observation from the client. A policy proof alone leaves that

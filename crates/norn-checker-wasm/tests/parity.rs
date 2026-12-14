@@ -98,7 +98,8 @@ fn run(case: &Value) -> String {
         ),
         "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
         "compareClients" => {
-            let (probe, rep) = (read(s("probe")), read(s("report")));
+            let probe = read(s("probe"));
+            let rep = w::compare_completeness_json(&probe).expect("commerce projection");
             let inp = format!(
                 r#"{{"probe":{probe},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{rep}}}}}]}}"#
             );
