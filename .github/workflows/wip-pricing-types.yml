@@ -1,0 +1,47 @@
+name: pricing-types
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-pricing-types]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - name: Check types and authoring profiles
+        run: |
+          cd tools/norn-ts
+          bun install --frozen-lockfile --ignore-scripts
+          ./node_modules/.bin/tsrs --noEmit
+          ./node_modules/.bin/tsrs --noEmit -p ../../tsconfig.fixtures.json
+      - name: Compare decimal reference to integer rational arithmetic
+        if: always()
+        run: |
+          cargo test --locked --manifest-path tools/norn-ref/Cargo.toml --lib -- nearest_quotients_and_try_mul_match_rational_oracles | tee "$RUNNER_TEMP/rational.log"
+          grep '1 passed' "$RUNNER_TEMP/rational.log"
+      - name: Lint native authoring
+        if: always()
+        run: cargo clippy --locked -p norn-authoring -p norn-core --all-targets -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm
