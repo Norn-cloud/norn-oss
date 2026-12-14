@@ -48,7 +48,7 @@ mod helpers {
     pub fn vj(s: &str) -> Value { Value::from_json_text(s).expect("v") }
     pub fn mk(id: &str) -> FactKey { FactKey::new(MEAS, id) }
     pub fn sraw(r: &mut Delivery, k: &str, v: Value) { r.input.as_object_mut().expect("r").insert(k.into(), v); }
-    pub fn assert_hegel(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { hegel::Hegel::new(f).settings(hegel::Settings::new().test_cases(n).derandomize(true).database(None)).run(); }
+    pub fn assert_hegel(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { norn_testkit::assert_hegel(n, f); }
     pub fn fnd(st: &HostStore, id: &str) -> Vec<DataQualityFinding> { st.read().observation_findings(MAIN_WORLD, MEAS, id).expect("f") }
     pub fn auth(st: &HostStore, id: &str) -> Option<norn_cell::read::ObjectRecord> { st.read().authoritative_object(MAIN_WORLD, MEAS, id).expect("a") }
     pub fn pg(st: &HostStore, w: &str) -> crate::AuthoritativePage { st.read().authoritative_page(w, MEAS, None, 10).expect("p") }

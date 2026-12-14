@@ -10,7 +10,7 @@ use norn_kernel::{
     NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
-use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
+use norn_testkit::hegel::{TestCase, generators as gs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::cell::{Cell as Counter, Ref, RefCell};
@@ -27,8 +27,7 @@ pub(crate) fn jv<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("fixture value")
 }
 pub(crate) fn assert_hegel(test: impl FnMut(TestCase)) {
-    let settings = Settings::new().test_cases(16).database(None);
-    Hegel::new(test).settings(settings).run();
+    norn_testkit::assert_hegel(16, test);
 }
 pub(crate) fn pick<T: Clone + Send + Sync + std::fmt::Debug>(
     tc: &TestCase,

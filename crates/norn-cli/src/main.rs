@@ -915,7 +915,7 @@ mod tests {
 
 #[cfg(test)]
 mod test_support {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase, generators as gs};
+    use norn_testkit::hegel::{TestCase, generators as gs};
     use std::path::{Path, PathBuf};
 
     type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -950,16 +950,10 @@ mod test_support {
     }
 
     pub(crate) fn assert_hegel(cases: u64, mut property: impl FnMut(TestCase) -> Fallible<()>) {
-        let settings = Settings::new()
-            .test_cases(cases)
-            .database(Database::Disabled)
-            .suppress_health_check([HealthCheck::TooSlow]);
-        Hegel::new(|tc| {
+        norn_testkit::assert_hegel(cases, |tc| {
             let outcome = property(tc);
             assert!(outcome.is_ok(), "{outcome:?}");
-        })
-        .settings(settings)
-        .run();
+        });
     }
 
     pub(crate) fn rx(tc: &TestCase, pat: &str) -> String {

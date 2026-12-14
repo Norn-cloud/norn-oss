@@ -1,11 +1,5 @@
 pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled)
-        .suppress_health_check([HealthCheck::TooSlow]);
-    Hegel::new(property).settings(settings).run();
+    norn_testkit::assert_hegel(cases, property);
 }
 
 #[allow(

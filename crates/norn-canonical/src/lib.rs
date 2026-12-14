@@ -2234,7 +2234,7 @@ mod tests {
     use super::*;
     #[cfg(not(target_arch = "wasm32"))]
     use norn_testkit::hegel::{
-        self, Hegel, Settings,
+        self, Hegel,
         generators::{self as gs, Generator as _, PrintableGenerator},
     };
 
@@ -2293,7 +2293,7 @@ mod tests {
             assert_eq!(roundtrip, bytes);
             assert_eq!(parse(&roundtrip), Ok(parsed));
         })
-        .settings(Settings::new().test_cases(256))
+        .settings(norn_testkit::hegel_settings(256))
         .run();
     }
 
@@ -2376,7 +2376,7 @@ mod direct_equivalence {
 
     #[cfg(not(target_arch = "wasm32"))]
     use norn_testkit::hegel::{
-        self, Hegel, Settings,
+        self, Hegel,
         generators::{self as gs, Generator as _, PrintableGenerator},
     };
     use serde::Serialize;
@@ -2486,7 +2486,7 @@ mod direct_equivalence {
             let raw = serde_json::value::RawValue::from_string(literal).unwrap();
             assert!(accepted(&raw) && agrees(&vec![raw.clone(), raw]));
         })
-        .settings(Settings::new().test_cases(256))
+        .settings(norn_testkit::hegel_settings(256))
         .run();
     }
 
@@ -2596,7 +2596,7 @@ mod direct_equivalence {
                 super::canonical_json_of(&value).map(|bytes| bytes.len())
             );
         })
-        .settings(Settings::new().test_cases(2_000))
+        .settings(norn_testkit::hegel_settings(2_000))
         .run();
     }
 
@@ -2609,7 +2609,7 @@ mod direct_equivalence {
             super::write_string(&value, &mut output);
             assert_eq!(output, write_string_by_character(&value));
         })
-        .settings(Settings::new().test_cases(2_000))
+        .settings(norn_testkit::hegel_settings(2_000))
         .run();
     }
 }

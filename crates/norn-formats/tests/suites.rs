@@ -20,9 +20,7 @@
 mod support;
 
 fn hegel_cases(cases: u64) -> hegel::Settings {
-    use hegel::{Database::Disabled, HealthCheck::TooSlow};
-    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
-    settings.suppress_health_check([TooSlow])
+    norn_testkit::hegel_settings(cases)
 }
 #[path = "owl.rs"]
 mod owl;

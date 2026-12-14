@@ -1,43 +1,8 @@
-//! `norn-testkit`: shared property-test harness for Norn Deciders (dev-only;
-//! skeleton guard rejects it as a normal or build dependency — see `AGENTS.md`).
+//! `norn-testkit`: shared property-test harness for Norn Deciders (dev-only).
 //!
-//! [`DeciderMachine`] adapts a [`DeciderModel`] (an independent reference model
-//! for one [`norn_kernel::Decider`]) into a hegel state machine. Each
-//! generated turn runs through the kernel's [`step`](norn_kernel::step) and is
-//! checked against these Decider laws:
-//!
-//! 1. **Determinism.** `decide` and `step` return equal results when called
-//!    twice with the same state, input, and [`Observations`](norn_kernel::Observations).
-//! 2. **Step = decide, check, evolve.** `step` equals an independent oracle:
-//!    historical worlds are refused before `decide`; a rejection becomes
-//!    `StepError::Rejected`; envelope caps are checked in order
-//!    (events, commands, timers); a non-main world may not `perform`; and an
-//!    accepted turn's state is `fold(evolve)` over its events. A refused turn
-//!    carries zero events and zero effects and leaves state untouched.
-//! 3. **Replay.** After every turn, `replay(ledger) == state`, and folding is
-//!    a monoid action: `fold(replay(prefix), suffix) == replay(ledger)` at
-//!    every split point.
-//! 4. **Refinement.** The decider agrees with the model: same accept/reject
-//!    verdict, same decision shape (event/perform/timer counts), and
-//!    [`DeciderModel::project`] of the state equals the model state.
-//!
-//! Beyond the model-based machine, [`laws`] states the Decider laws that need
-//! no model — the step law, replay over every ledger split, purity across
-//! fresh instances, and rejection transparency — for any decider and any
-//! initial state, and [`compose`] states the composition (monoid) law over
-//! [`compose::Product`]. [`run_property`] / [`check_property`] run them with
-//! the same seed and regression conventions. Each law takes the `step`
-//! function as a parameter so a mutant self-test can prove it fails.
-//!
-//! [`cell_host`] holds the in-memory reference
-//! [`CellHost`](norn_kernel::CellHost) ([`cell_host::MemoryCell`]) and the
-//! host-agnostic `CellHost` laws ([`cell_host::check_cell_host`]) every host
-//! driver runs.
-//!
-//! [`run`] / [`check`] drive the machine with a deterministic seed, shrink
-//! failures to a minimal transition sequence, and return
-//! [`Coverage`] counters so a test can assert every transition, outcome, and
-//! effect kind was actually exercised.
+//! Provides [`DeciderMachine`], [`DeciderModel`], model-free [`laws`], [`compose::Product`],
+//! reference [`cell_host`], and deterministic Hegel runners ([`run`], [`check`],
+//! [`run_property`], [`check_property`], [`hegel_settings`], [`assert_hegel`]).
 
 pub mod cell_host;
 pub mod compose;
@@ -73,8 +38,8 @@ pub use model::{
     DeciderModel, DecisionShape, EventOf, InputOf, Outcome, Prediction, StateOf, Turn, TurnOf,
 };
 pub use runner::{
-    DEFAULT_CASES, DEFAULT_SEED, Failure, Settings, assert_hegel, check, check_property, run,
-    run_property,
+    DEFAULT_CASES, DEFAULT_SEED, Failure, Settings, TestProfile, assert_hegel, check,
+    check_property, effective_cases, hegel_settings, run, run_property,
 };
 
 /// Property and stateful tests powered by Hegel.

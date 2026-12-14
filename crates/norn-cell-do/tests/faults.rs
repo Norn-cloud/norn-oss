@@ -514,10 +514,7 @@ fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Respons
     Ok(transcript)
 }
 fn cases() -> u64 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|cases| cases.parse().ok())
-        .unwrap_or(CASES)
+    norn_testkit::effective_cases(CASES)
 }
 /// Runs the fixed case set on storage `S`; the first violation names its
 /// seed, case and steps.

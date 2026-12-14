@@ -3,18 +3,10 @@ use std::ops::{Range, RangeInclusive};
 pub(crate) use norn_testkit::hegel::TestCase;
 pub(crate) use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::generators::PrintableGenerator;
-use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+use norn_testkit::hegel::{Hegel, Settings};
 
 pub(crate) fn cases(count: u64) -> Settings {
-    Settings::new()
-        .test_cases(count)
-        .database(Database::Disabled)
-        .derandomize(true)
-        .suppress_health_check([
-            HealthCheck::TooSlow,
-            HealthCheck::TestCasesTooLarge,
-            HealthCheck::LargeInitialTestCase,
-        ])
+    norn_testkit::hegel_settings(count)
 }
 
 #[track_caller]

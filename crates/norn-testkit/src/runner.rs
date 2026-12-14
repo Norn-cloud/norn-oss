@@ -13,15 +13,104 @@ use crate::coverage::{self, Coverage};
 use crate::machine::DeciderMachine;
 use crate::model::{DeciderModel, TurnOf};
 
-/// Cases per run unless `HEGEL_TEST_CASES` is set.
+/// Execution profile controlling property, Hegel, and simulation case budgets (`NORN_TEST_PROFILE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestProfile {
+    /// Bounded PR budget for release-evidence and transitional PR properties.
+    Pr,
+    /// Authored local/default budget.
+    Default,
+    /// Medium-deep staging pre-promotion budget.
+    Staging,
+    /// Scheduled nightly heavy sweep budget.
+    Nightly,
+    /// Release-gate heavy sweep budget.
+    Release,
+}
+
+impl TestProfile {
+    /// Parses `pr`, `staging`, `nightly`, or `release`, defaulting to [`Self::Default`].
+    #[must_use]
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("pr") => Self::Pr,
+            Some(s) if s.eq_ignore_ascii_case("staging") => Self::Staging,
+            Some(s) if s.eq_ignore_ascii_case("nightly") => Self::Nightly,
+            Some(s) if s.eq_ignore_ascii_case("release") => Self::Release,
+            _ => Self::Default,
+        }
+    }
+
+    /// Reads the active profile from `NORN_TEST_PROFILE`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::parse(std::env::var("NORN_TEST_PROFILE").ok().as_deref())
+    }
+
+    /// Scales an authored `base` case count for this profile (always >= 1).
+    #[must_use]
+    pub fn scale_cases(self, base: u64) -> u64 {
+        let base = base.max(1);
+        match self {
+            Self::Default => base,
+            Self::Pr if base <= 8 => base,
+            Self::Pr if base <= 32 => (base >> 1).max(8),
+            Self::Pr => (base >> 2).clamp(16, 64),
+            Self::Staging => base.saturating_mul(2).min(512).max(base),
+            Self::Nightly | Self::Release => base.saturating_mul(4).min(2_000).max(base),
+        }
+    }
+
+    /// Whether this profile uses fresh randomized seeds when `HEGEL_SEED` is unset.
+    #[must_use]
+    pub const fn randomize_unseeded(self) -> bool {
+        matches!(self, Self::Staging | Self::Nightly | Self::Release)
+    }
+}
+
+/// Computes the effective case count, honoring `HEGEL_TEST_CASES`/`PROPTEST_CASES` before `NORN_TEST_PROFILE`.
+#[must_use]
+pub fn effective_cases(base: u64) -> u64 {
+    for var in ["HEGEL_TEST_CASES", "PROPTEST_CASES"] {
+        if let Some(n) = std::env::var(var)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|&count| count > 0)
+        {
+            return n;
+        }
+    }
+    TestProfile::from_env().scale_cases(base)
+}
+
+/// Standard Hegel settings for `base_cases` with tiered profile scaling and seed handling.
+#[must_use]
+pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
+    let profile = TestProfile::from_env();
+    let mut settings = hegel::Settings::new()
+        .test_cases(effective_cases(base_cases))
+        .database(Database::Disabled)
+        .suppress_health_check([
+            HealthCheck::TooSlow,
+            HealthCheck::TestCasesTooLarge,
+            HealthCheck::LargeInitialTestCase,
+        ]);
+    if let Some(seed) = std::env::var("HEGEL_SEED")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+    {
+        settings = settings.seed(Some(seed));
+    } else if !profile.randomize_unseeded() {
+        settings = settings.derandomize(true);
+    }
+    settings
+}
+
+/// Cases per run unless `HEGEL_TEST_CASES` or `NORN_TEST_PROFILE` overrides it.
 pub const DEFAULT_CASES: u32 = 64;
-
-/// Seed used unless `HEGEL_SEED` is set, so a plain `cargo test` is
-/// reproducible run to run.
+/// Seed used unless `HEGEL_SEED` is set.
 pub const DEFAULT_SEED: u64 = 0x6e6f_726e_2d70_736d;
-
-/// How one hegel run is configured. `HEGEL_TEST_CASES` and `HEGEL_SEED`
-/// override the case count and seed.
+/// How one hegel run is configured (`HEGEL_TEST_CASES` and `HEGEL_SEED` override).
 #[derive(Debug, Clone)]
 pub struct Settings {
     source_file: &'static str,
@@ -90,11 +179,9 @@ impl Settings {
     #[must_use]
     pub fn hegel(&self) -> hegel::Settings {
         let mut settings = hegel::Settings::new()
+            .test_cases(effective_cases(u64::from(self.cases.max(1))))
             .database(Database::Disabled)
             .suppress_health_check(HealthCheck::all());
-        if std::env::var_os("HEGEL_TEST_CASES").is_none() {
-            settings = settings.test_cases(u64::from(self.cases.max(1)));
-        }
         if std::env::var_os("HEGEL_SEED").is_none() {
             settings = settings.seed(Some(self.seed));
         }
@@ -306,11 +393,9 @@ pub(crate) fn replay_machine<M: MachineTest>(
     }
 }
 
-/// Runs model `M`'s machine and returns its coverage, or the minimal
-/// counterexample.
+/// Runs model `M`'s machine and returns its coverage, or the minimal counterexample.
 ///
 /// # Errors
-///
 /// Returns the shrunk [`Failure`] if any law or model check fails.
 pub fn run<M: DeciderModel>(settings: &Settings) -> Result<Coverage, Failure<TurnOf<M>>> {
     coverage::reset();
@@ -322,14 +407,10 @@ pub fn run<M: DeciderModel>(settings: &Settings) -> Result<Coverage, Failure<Tur
 /// [`run`], panicking with the minimal counterexample on failure.
 ///
 /// # Panics
-///
 /// Panics if any law or model check fails.
 #[must_use = "assert the coverage with `Coverage::assert_covered`"]
 #[track_caller]
-#[expect(
-    clippy::panic,
-    reason = "test-support entry point: a failed property must fail the calling test"
-)]
+#[expect(clippy::panic, reason = "test-support entry point")]
 pub fn check<M: DeciderModel>(settings: &Settings) -> Coverage {
     match run::<M>(settings) {
         Ok(coverage) => coverage,
@@ -337,12 +418,10 @@ pub fn check<M: DeciderModel>(settings: &Settings) -> Coverage {
     }
 }
 
-/// Runs a model-free property over values drawn from `generator` under the
-/// same seed and case-count conventions as [`run`].
+/// Runs a model-free property over values drawn from `generator`.
 ///
 /// # Errors
-///
-/// Returns the shrunk (minimal) failing value as a one-element [`Failure`].
+/// Returns the shrunk failing value as a one-element [`Failure`].
 pub fn run_property<T: Clone, E: fmt::Display>(
     settings: &Settings,
     generator: &impl Generator<T>,
@@ -360,13 +439,9 @@ pub fn run_property<T: Clone, E: fmt::Display>(
 /// [`run_property`], panicking with the minimal failing value on failure.
 ///
 /// # Panics
-///
 /// Panics if the property fails.
 #[track_caller]
-#[expect(
-    clippy::panic,
-    reason = "test-support entry point: a failed property must fail the calling test"
-)]
+#[expect(clippy::panic, reason = "test-support entry point")]
 pub fn check_property<T: Clone + fmt::Debug, E: fmt::Display>(
     settings: &Settings,
     generator: &impl Generator<T>,
@@ -377,19 +452,10 @@ pub fn check_property<T: Clone + fmt::Debug, E: fmt::Display>(
     }
 }
 
-/// Runs `property` over `cases` hegel test cases with the example database
-/// disabled.
+/// Runs `property` over `cases` hegel test cases scaled by [`effective_cases`].
 ///
 /// # Panics
-///
 /// Panics with the shrunk counterexample if the property fails.
 pub fn assert_hegel(cases: u64, property: impl FnMut(TestCase)) {
-    Hegel::new(property)
-        .settings(
-            hegel::Settings::new()
-                .test_cases(cases)
-                .database(Database::Disabled)
-                .suppress_health_check([HealthCheck::TooSlow]),
-        )
-        .run();
+    Hegel::new(property).settings(hegel_settings(cases)).run();
 }

@@ -168,9 +168,7 @@ mod action_cell;
 mod test_disclosure;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn hegel_cases(cases: u64) -> hegel::Settings {
-    use hegel::{Database::Disabled, HealthCheck::TooSlow};
-    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
-    settings.suppress_health_check([TooSlow])
+    norn_testkit::hegel_settings(cases)
 }
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn ints<T: hegel::generators::Integer>(lo: T, hi: T) -> hegel::generators::IntegerGenerator<T> {

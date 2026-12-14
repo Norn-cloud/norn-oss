@@ -41,7 +41,7 @@ use norn_testkit::cell_host::{
     check_cell_host, law_command, law_key, law_link_key, law_responder, law_values, run_cell_host,
     run_cell_host_sequence,
 };
-use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase};
+use norn_testkit::hegel::TestCase;
 use norn_testkit::{Coverage, Failure, Settings};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -89,7 +89,7 @@ mod harness {
     pub fn law_due(d: DueTimer<WireInput>) -> DueTimer<LawInput> { DueTimer { timer: Timer { id: d.timer.id, due: d.timer.due, payload: d.timer.payload.into() }, incarnation: d.incarnation } }
     pub fn law_resp(cmd: &Command<LawCommand>) -> WireInput { WireInput::from(&law_responder(cmd)) }
     pub fn sim_dir() -> tempfile::TempDir { Path::new("/dev/shm").is_dir().then(|| tempfile::tempdir_in("/dev/shm").ok()).flatten().unwrap_or_else(|| tempfile::tempdir().expect("tmp")) }
-    pub fn hegel(test: impl Fn(TestCase) + Send + Sync + 'static) { Hegel::new(test).settings(HegelSettings::new().test_cases(64).derandomize(true).database(None)).run(); }
+    pub fn hegel(test: impl Fn(TestCase) + Send + Sync + 'static) { norn_testkit::assert_hegel(64, test); }
     pub fn consume(c: &mut LawNative, p: &Performed<WireInput>) { c.commit(CellCommit::empty().consuming(Consumed::Result { command: p.command.clone(), generation: p.generation })).expect("cons"); }
     pub fn jcell<S: SqlEngine>(st: HostStore<S>) -> JsonHost<S> { SqliteCell::new(st, "org_demo/dev", |c: &Command<JsonObject>| c.payload.clone()).expect("c") }
     pub fn mem(m: Model) -> JsonHost { jcell(HostStore::open_in_memory(m).expect("s")) }
