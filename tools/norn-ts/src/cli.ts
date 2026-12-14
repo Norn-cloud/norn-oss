@@ -90,7 +90,7 @@ function option(name: string): string | undefined {
 }
 const hasFlag = (name: string): boolean => flags.includes(name)
 if (!input || (command !== "check" && command !== "compile" && command !== "profile" && command !== "question" && command !== "dashboard")) {
-  currentProcess().stderr.write("usage: norn-ts <check|compile|profile> <pack-dir|file.ts> --org ID --env ID [--forbid-unsafe-zen] [--out FILE]\n       norn-ts question <file.ts> [--out FILE]\n       norn-ts dashboard <file.ts> [--out FILE]\n       norn-ts codegen --ts <artifacts.json|dir|pack-dir> [--base SET]... [--out FILE.d.ts] [--check]\n       norn-ts setup [--version TAG] [--base-url URL]\n       norn-ts init <dir> | norn-ts dev [--port N] [--json] | norn-ts seed [--json] | norn-ts fmt\n       norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR)\n")
+  currentProcess().stderr.write("usage: norn-ts <check|compile|profile> <pack-dir|file.ts> --org ID --env ID [--forbid-unsafe-zen] [--out FILE]\n       norn-ts question <file.ts> [--out FILE]\n       norn-ts dashboard <file.ts> [--out FILE]\n       norn-ts explain <action|law|concept> <id> [--wording FILE --locale TAG] [--json]\n       norn-ts codegen --ts <artifacts.json|dir|pack-dir> [--base SET]... [--out FILE.d.ts] [--check]\n       norn-ts setup [--version TAG] [--base-url URL]\n       norn-ts init <dir> | norn-ts dev [--port N] [--json] | norn-ts seed [--json] | norn-ts fmt\n       norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR)\n")
   exit(2)
 }
 if (!existsSync(input)) {

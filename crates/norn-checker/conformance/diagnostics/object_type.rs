@@ -124,7 +124,7 @@ pub(super) const CODES: &[CodeDecl] = &[
         code: "object_type.validation.empty_invariant_expression",
         tier: Tier::T2,
         severity: Severity::Error,
-        message: "the expression of invariant {invariant} is blank",
+        message: "invariant {invariant} has no executable Core rule body",
         since: "0.1.0",
     },
     CodeDecl {
@@ -257,7 +257,7 @@ pub(super) const CODES: &[CodeDecl] = &[
         code: "object_type.validation.invalid_invariant_expression",
         tier: Tier::T2,
         severity: Severity::Error,
-        message: "the expression of invariant {invariant} is not a ZEN Expression: {error}",
+        message: "invariant {invariant} has an invalid Core rule: {error}",
         since: "0.1.0",
     },
     CodeDecl {

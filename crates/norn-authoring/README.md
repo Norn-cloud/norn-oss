@@ -1,12 +1,12 @@
 # norn-authoring
 
-Native TypeScript authoring compiler and formatter. See the [Rust API](src/lib.rs), [authoring declarations](../../tools/norn-ts/profile/norn-authoring.d.ts), [checked recipes](../../docs/authoring/agent-handbook.md) and [compiler parity tests](tests/compiler_parity.rs).
+Native TypeScript authoring compiler and formatter. See the [Rust API](src/lib.rs), [authoring declarations](../../tools/norn-ts/profile/norn-authoring.d.ts), [v2 API](../../tools/norn-ts/src/v2/index.ts), [authoring handbook](../../docs/authoring/agent-handbook.md) and [compiler parity tests](tests/compiler_parity.rs).
 
-## Norn v2 agent skill
+## Norn v2 agent skill (typed Core)
 
-Pinned to `@norn/authoring` 0.1.0-alpha.0, RuleIR v3 (`ruleVersion: "3"`) and ActionContract v2 (`actionVersion: "2"`).
+Pinned to `@norn/authoring` 0.1.0-alpha.0, typed Core (`norn-core/1`), RuleIR v3 (`ruleVersion: "3"`) and ActionContract v2 (`actionVersion: "2"`).
 
-Import only from `@norn/authoring/v2`: `Norn` (`rule`, `law`, `affine`, `declassify`), `T` (types) and `E` (expressions). A module holds imports, type declarations and `const` bindings. [`v2::compile_program`](src/compiler/v2/mod.rs) lowers it to `RulePayloadV3` and `ActionContractV2` plus an out-of-band origin map.
+Import only from `@norn/authoring/v2`: `Norn` (`domain`, `object`, `action`, `rule`, `law`, `affine`, `access`, `declassify`, `view`, `ledger`, `noOverlap`, `refusal`, `setting`, `lexicon`), `T` (refined Core types), `E` (expressions), `P`, `Agg`, `collaborative`, `marking`. A module holds imports, type declarations and `const` bindings. [`v2::compile_program`](src/compiler/v2/mod.rs) lowers it to canonical envelopes (`CoreProgram`, `RulePayloadV3`, `ActionContractV2`) plus an out-of-band origin map. Check with `norn check --source <path> --org <org> --env <env> [--foundation]` and generate a typed client with `norn compile <path> --org <org> --env <env> --client-out generated/norn.ts`.
 
 - Decimals are strings: `E.dec("0.05")`, `T.decimal({ scale: 2, lo: "0", hi: "100.00" })`. A float literal is `NORN-V2-NUMERIC`.
 - `E.div(num, den, { scale, rounding })` and `E.dateAddMonths(date, months, "clamp" | "reject")` state their mode (`NORN-V2-ROUNDING`, `NORN-V2-OVERFLOW-MODE`).

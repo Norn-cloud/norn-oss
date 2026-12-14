@@ -181,7 +181,7 @@ const secretCaseArb = oneOf(
   Arbitrary.map(literals(["Code" + "Rabbit", "Gre" + "ptile"]), payload => ({
     payload, expected: "residue-reviewer" as string | null,
   })),
-  Arbitrary.map(matching(/^[A-Z][A-Z0-9]{0,5}$/), tag => ({
+  Arbitrary.map(oneOf(matching(/^[A-Z][A-Z0-9]{0,5}$/), matching(/^D[0-9]{2,3}$/)), tag => ({
     payload: "la" + "ne-" + tag, expected: "residue-lane" as string | null,
   })),
   Arbitrary.map(literals(["this", "next", "a later"]), prefix => ({
@@ -253,7 +253,9 @@ describe("name-gate", () => {
           if (sample.expected === null) {
             assert.deepEqual(hits, [])
           } else {
-            assert.deepEqual(hits, [[beforeLines.length + 1, sample.expected]])
+            const expected = new Set([sample.expected])
+            if (/\bD[0-9]{2,3}\b/.test(sample.payload)) expected.add("residue-decision-id")
+            assert.deepEqual(hits, [...expected].sort().map(id => [beforeLines.length + 1, id]))
             assert(!formatReport("text", hits).join("\n").includes(sample.payload))
           }
         }),

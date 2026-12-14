@@ -16,10 +16,10 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
     summary: "Author typed definitions; IR and typed clients are compiled, never hand-edited.",
     rule: "Every object, action, law and label is a typed builder call that the compiler lowers to canonical JSON IR.",
     do: [
-      "In `@norn/authoring` modules (the starter profile), declare a `const domain = Norn.domain({ version })` and build with `domain.type`, `domain.action`, `domain.upsertAction` and `domain.access`, or the top-level `Norn.type`, `Norn.object`, `Norn.action`, `Norn.law` and `Norn.labels`.",
-      "In `@norn/authoring/v2` modules, use the v2 builders `Norn.object`, `Norn.action`, `Norn.rule`, `Norn.law`, `Norn.access` and `Norn.declassify`; v2 modules import only from `@norn/authoring/v2`.",
+      "In `@norn/authoring/v2` modules (typed Core / `norn-core/1`), import only from `@norn/authoring/v2` and use `Norn` (`domain`, `object`, `action`, `rule`, `law`, `affine`, `access`, `declassify`, `view`, `ledger`, `noOverlap`, `refusal`, `setting`, `lexicon`), `T`, and `E`.",
+      "In `@norn/authoring` modules (the starter profile), declare `const domain = Norn.domain({ version })` and build with `domain.type`, `domain.action`, `domain.upsertAction` and `domain.access`, or top-level `Norn.type`, `Norn.object`, `Norn.action`, `Norn.law` and `Norn.labels`.",
       "Keep definitions declarative: the compiler reads their syntax, so runtime callbacks and computed builder arguments do not survive extraction.",
-      "Compile with `norn compile src --out .norn/ir.json` and generate typed clients with `norn-ts codegen --ts .norn/ir.json`.",
+      "Compile with `norn compile src --out .norn/ir.json` (add `--client-out generated/norn.ts` for v2 typed clients, or use `norn-ts codegen --ts .norn/ir.json` for `@norn/sdk` types).",
     ],
     avoid: [
       "Editing generated IR or clients by hand; change the definition and regenerate.",
@@ -29,11 +29,11 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
   },
   {
     id: "lexicon-not-locale-maps",
-    summary: "User-facing text lives in Norn labels, never in `{ en, ar }` maps in code.",
-    rule: "Translations are checked data: a definition's `label` fields or a `Norn.labels` catalog from `@norn/authoring`, so `requiredLocales` and review are enforced.",
+    summary: "User-facing text lives in Norn labels/lexicons, never in `{ en, ar }` maps in code.",
+    rule: "Translations are checked data: definition `label` fields, `@norn/authoring` `Norn.labels`, or `@norn/authoring/v2` `Norn.lexicon(...)` synced with `norn i18n`, so `requiredLocales` and review are enforced.",
     do: [
       "Put `label`, `localizedDescription`, `propertyLabels` and `valueLabels` on the `domain.type` or `Norn.type` they name.",
-      "Collect shared strings in one `Norn.labels({ id, title, version, requiredLocales, types, actions })` catalog; a label reused across entries is a module-level `const` typed `Norn.LocaleText`.",
+      "Collect shared strings in `Norn.labels({ id, title, version, requiredLocales, types, actions })` (`@norn/authoring`) or `Norn.lexicon(...)` (`@norn/authoring/v2`). For shared label constants, use `Norn.LocaleText` in v1 or `import type { LocaleText } from \"@norn/authoring/v2\"` in v2.",
       "List machine-proposed locales in `needsReview` until a person has read them; a required locale with no label reports `labels.lint.missing_label`.",
     ],
     avoid: [
@@ -62,7 +62,8 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
     summary: "Verify on the machine or in the browser with the `norn` CLI; downstream apps carry no CI.",
     rule: "The checker that admits a change runs locally, so a passing local check is the evidence.",
     do: [
-      "Run `norn fmt --check src`, `norn check --source src` and `norn explain outline --defs .norn/ir.json` before declaring a change done.",
+      "Run `norn fmt --check src`, `norn check --source src` (add `--foundation` or `--base` for base packs) and `norn explain outline --defs .norn/ir.json` before declaring a change done.",
+      "Manage locked upstream packs with `norn add <pack> --from <repo>` and `norn pack diff|update <pack>`.",
       "Exercise behaviour with `norn test --source src <scenarios>` and bounded exploration with `norn test --source src --explore <target>`.",
       "Report evidence at the strength the run established: admitted, scenario-tested or explored.",
     ],

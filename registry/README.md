@@ -1,9 +1,8 @@
 # Ontology registry
 
 [catalog.json](catalog.json) lists packs by ID, kind, path, dependencies, and
-profile pin. Both pack paths and projection evidence paths are relative to the
-repository root. Each optional `artifacts` path is relative to its pack. Packs
-without that field use their existing registry layout.
+profile pin. Pack and projection evidence paths are repository-relative.
+Optional `artifacts` paths are pack-relative.
 
 | Kind | Purpose | Packs |
 | --- | --- | --- |
@@ -30,27 +29,27 @@ terms.
 | [business-work-hr](packs/business-work-hr) | Work, time, approvals, and payroll | business-party-org |
 | [business-xpa](packs/business-xpa) | Provenanced market observations and planning questions | business-work-hr (transitively business-party-org) |
 
-The Git distribution uses [norn-packs.json](norn-packs.json) and `packs/` at its
-root. With a checkout of that distribution, run
-`norn add business-accounting --from /path/to/pack-distribution` from your
-project. Add each business dependency separately. Once copied, compile the
-pack's `src` for your project's organization and environment. The committed
-`compiled/artifacts.json` arrays use each pack's demo scope and the same
-artifact envelopes accepted by `norn check` and `norn test`.
+From a project, add dependencies separately, then run
+`norn add business-accounting --from /path/to/pack-distribution`
+(see [norn-packs.json](norn-packs.json)). Review upstream changes with
+`norn pack diff business-accounting` and apply them with
+`norn pack update business-accounting`. Compile `src` for your
+project's org and env. Committed `compiled/artifacts.json` arrays use each pack's
+demo scope and the same envelopes accepted by `norn check` and `norn test`.
 
 ## Verify the business packs
 
-Run from the repository root with the `norn` CLI. Set `pack` to any name in
-the table. The examples use a common set of foundations for the scenarios.
+Run from the repository root with `norn`. `--foundation` (or `--base std`) loads
+all canonical foundation packs (`core`, `quantity-units`, `rea`, `org`, `place`,
+`time`, `data`, `goals`, `governance`, `agreements`, `canon`, `analytics`,
+`sources`) plus `privacy` markings. Governed or sensitive types need
+`norn.read` or `norn.read.slice` coverage. Slice access alone grants no direct reads.
 
 ```bash
 pack=business-accounting
 path="registry/packs/$pack"
 scope=(--org org_demo --env env_test)
-bases=(--base registry/core/artifacts)
-for base in rea org place time goals governance agreements data analytics sources canon; do
-  bases+=(--base "registry/packs/$base/artifacts")
-done
+bases=(--foundation)
 if [[ "$pack" != business-party-org ]]; then
   bases+=(--base registry/packs/business-party-org/compiled/artifacts.json)
 fi
@@ -59,7 +58,7 @@ if [[ "$pack" == business-xpa ]]; then
 fi
 
 norn check --artifacts "$path/compiled/artifacts.json" "${scope[@]}" "${bases[@]}" \
-  --strict-anchoring --forbid-structural-duplicates --forbid-unscoped-reads
+  --strict-anchoring --forbid-structural-duplicates
 
 if [[ "$pack" == business-xpa ]]; then
   norn test --source "$path/src/xpa.ts" "${scope[@]}" "${bases[@]}" "$path/scenarios"
@@ -68,9 +67,8 @@ else
 fi
 ```
 
-To regenerate the artifact arrays, compile each pack's main module from the
-repository root. The separate `xpa-questions.ts` module supplies questions
-and a dashboard to the corresponding CLI compilers.
+Regenerate a pack's artifact array from its main module (`xpa-questions.ts`
+supplies questions and a dashboard to `norn question` / `norn dashboard`):
 
 ```bash
 module="${pack#business-}"

@@ -36,7 +36,10 @@ pub(crate) const PLATFORM_TOOLS: &[&str] = &[
 ];
 
 /// Plain-language guidance returned by `initialize`.
-pub(crate) const MCP_INSTRUCTIONS: &str = "Norn authoring loop: norn.check a source, norn.test its scenarios, norn.explain any diagnostic code.\nOutputs default to detail \"summary\"; pass detail \"full\" for receipts or raw IR.";
+pub(crate) const MCP_INSTRUCTIONS: &str = r#"Run norn.check on source with base ["std"] if needed, norn.explain on diagnostic codes, and norn.test on scenarios. For check, compile and explain, detail defaults to "summary". Request "full" for complete results."#;
+
+/// Plain-language guidance returned by `initialize` when `--explore` is enabled.
+pub(crate) const MCP_EXPLORE_INSTRUCTIONS: &str = r#"Run norn.check on source with base ["std"] if needed, norn.explain on diagnostic codes, and norn.test on scenarios. For check, compile and explain, detail defaults to "summary". Request "full" for complete results. Use norn.explore_open to start an in-memory session."#;
 
 /// JSON type of one advertised argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +76,11 @@ const fn param(key: &'static str, kind: ParamKind, help: &'static str) -> ParamS
 
 const ORG: ParamSpec = param("org", ParamKind::Text, "");
 const ENV: ParamSpec = param("env", ParamKind::Text, "");
-const BASE: ParamSpec = param("base", ParamKind::TextList, "Base pack paths.");
+const BASE: ParamSpec = param(
+    "base",
+    ParamKind::TextList,
+    "Base pack paths or \"std\"/\"foundation\".",
+);
 
 pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
@@ -97,14 +104,14 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             param(
                 "source",
                 ParamKind::Text,
-                "TS file, or a norn.json app dir.",
+                "TS file/dir (@norn/authoring or /v2), or norn.json app dir.",
             ),
             ORG,
             ENV,
             param(
                 "artifacts",
                 ParamKind::Text,
-                "Compiled artifact JSON (needs context).",
+                "Compiled artifact JSON file or dir (pair with org/env, norn.json, or context).",
             ),
             param("context", ParamKind::Text, "Checker context JSON."),
             BASE,
@@ -121,7 +128,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "compile",
         subcommand: None,
-        description: "Compile TS authoring source to Norn IR artifacts.",
+        description: "Compile @norn/authoring or @norn/authoring/v2 TS source to canonical Norn IR.",
         params: &[
             param("path", ParamKind::Text, "TS file or directory."),
             ORG,
@@ -256,12 +263,14 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             param(
                 "definitions",
                 ParamKind::Text,
-                "Candidate artifact array JSON file.",
+                "Artifact JSON array, pack bundle, dir, or .ts source. Pair org and env for standalone TS inputs, including bases.",
             ),
+            ORG,
+            ENV,
             param(
                 "base",
                 ParamKind::TextList,
-                "Optional retained base artifact array JSON files or foundation alias.",
+                "Optional retained base artifact JSON files, dirs, or .ts sources.",
             ),
         ],
         required: &["definitions"],

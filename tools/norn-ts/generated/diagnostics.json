@@ -4338,8 +4338,8 @@
     },
     {
       "code": "object_type.validation.empty_invariant_expression",
-      "fix": "Provide a non-blank boolean ZEN Expression for the invariant, or remove the unused invariant.",
-      "message": "the expression of invariant {invariant} is blank",
+      "fix": "Define a Boolean invariant over the owning object and recompile the source.",
+      "message": "invariant {invariant} has no executable Core rule body",
       "no_fix": null,
       "severity": "error",
       "tier": "T2"
@@ -4490,8 +4490,8 @@
     },
     {
       "code": "object_type.validation.invalid_invariant_expression",
-      "fix": "Rewrite the invariant's expression using valid boolean ZEN Expression syntax.",
-      "message": "the expression of invariant {invariant} is not a ZEN Expression: {error}",
+      "fix": "Use a parameter-free Boolean rule over this object's snapshot. Check that each read covers the property's full range, byte limit, nullability and unit.",
+      "message": "invariant {invariant} has an invalid Core rule: {error}",
       "no_fix": null,
       "severity": "error",
       "tier": "T2"

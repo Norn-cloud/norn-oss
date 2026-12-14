@@ -2169,7 +2169,7 @@
   },
   {
     "code": "object_type.validation.empty_invariant_expression",
-    "fix": "Provide a non-blank boolean ZEN Expression for the invariant, or remove the unused invariant."
+    "fix": "Define a Boolean invariant over the owning object and recompile the source."
   },
   {
     "code": "object_type.validation.empty_invariant_message",
@@ -2245,7 +2245,7 @@
   },
   {
     "code": "object_type.validation.invalid_invariant_expression",
-    "fix": "Rewrite the invariant's expression using valid boolean ZEN Expression syntax."
+    "fix": "Use a parameter-free Boolean rule over this object's snapshot. Check that each read covers the property's full range, byte limit, nullability and unit."
   },
   {
     "code": "object_type.validation.invalid_invariant_id",
