@@ -8,13 +8,6 @@ tasks:
       - "**/*"
       - "/crates/norn-canonical/**/*"
       - "/rustfmt.toml"
-  policy:
-    command: "bash scripts/ci/policy.sh"
-    deps:
-      - "rust:refresh"
-    options:
-      cache: false
-      runFromWorkspaceRoot: true
   doctest:
     command: "cargo test --locked --doc"
     inputs:

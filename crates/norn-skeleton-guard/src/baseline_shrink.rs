@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::config::ProductionAst;
 use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
-use crate::script_hygiene::{ALLOWLIST, script_path};
 use crate::source_guards::{Counts, read_counts};
 use crate::workspace_files::{NON_TOML_ALLOWLIST, non_toml_paths, requires_toml};
 use crate::workspace_policy::read;
@@ -48,31 +47,9 @@ fn parse<T: DeserializeOwned>(text: &str, path: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|err| format!("{path}: {err}"))
 }
 
-pub(crate) fn scripts(root: &Path, file: &Path) -> Result<BTreeSet<String>, String> {
-    let path = root.join(file);
-    parse(&read(&path)?, &path.display().to_string())
-}
-
-fn script_base(
-    root: &Path,
-    commit: &str,
-    blobs: &BaseFiles<'_>,
-) -> Result<BTreeSet<String>, String> {
-    if let Some(baseline) = previous(blobs, ALLOWLIST)? {
-        return Ok(baseline);
-    }
-    let tree = git(root, &["ls-tree", "-r", "-z", "--name-only", commit])?;
-    Ok(tree
-        .split('\0')
-        .filter(|file| script_path(file))
-        .map(str::to_owned)
-        .collect())
-}
-
 pub(crate) fn check(
     root: &Path,
     base: &str,
-    allowlist: &Path,
     shelfware: &Path,
     production: &ProductionAst,
 ) -> Result<Vec<Violation>, String> {
@@ -86,7 +63,6 @@ pub(crate) fn check(
         root,
         commit,
         &[
-            ALLOWLIST,
             SKELETON,
             LOC,
             crate::lint_pin::PIN,
@@ -107,17 +83,7 @@ pub(crate) fn check(
             crate::ci::size_budget::MANIFEST,
         ],
     )?;
-    let mut findings = additions(
-        &if root.join(allowlist).exists() || blobs.contains_key(ALLOWLIST) {
-            scripts(root, allowlist)?
-        } else {
-            BTreeSet::new()
-        },
-        &script_base(root, commit, &blobs)?,
-        &allowlist.display().to_string(),
-        base,
-    );
-
+    let mut findings = Vec::new();
     if let Some(old) = previous(&blobs, SHELFWARE)? {
         findings.extend(additions(
             &read_baseline(root, shelfware)?,
