@@ -29,4 +29,5 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Replay fold oracles
-        run: cargo test --locked -p norn-expr --test suites -- decision_evaluate:: ordered_fold_oracles::
+        run: |
+          cargo test --locked -p norn-expr --test suites -- decision_evaluate:: ordered_fold_oracles::
