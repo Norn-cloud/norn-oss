@@ -15,7 +15,22 @@ const { definitions, cases } = JSON.parse(readFileSync(resolve(nativeDir, "cases
 function fail(message: string): never {
   assert.fail(message)
 }
-const snapshotOf = (name: string): string => (cases.find((c: { name: string }) => c.name === name) ?? fail(`no case ${name}`)).snapshot
+type NativeCase = {
+  msg: { actionId: string; idempotencyKey: string }
+  preflight: { canRun: boolean; refusal: { code: string } | null }
+  snapshot: string
+}
+
+function snapshotOf(actionId: string, refusal: string | null): string {
+  const matches = cases.filter(({ msg, preflight, snapshot }: NativeCase) => {
+    if (msg.actionId !== actionId || msg.idempotencyKey !== "t1") return false
+    const { principal } = JSON.parse(snapshot)
+    return principal.subject === "sam" && principal.kind === "user" &&
+      preflight.canRun === (refusal === null) && (preflight.refusal?.code ?? null) === refusal
+  })
+  if (matches.length !== 1) fail(`expected one sam/t1 snapshot for ${actionId} (${refusal ?? "ok"}), got ${matches.length}`)
+  return matches[0].snapshot
+}
 
 const replies = createInterface({ input: currentProcess().stdin })[Symbol.asyncIterator]()
 const viaHost: Send = (url, init) => Effect.runPromise(Effect.gen(function* () {
@@ -33,7 +48,7 @@ const reconcile = actionCaller<{ ids: Record<string, string>; input: { counted: 
   { counted: { kind: "decimal", scale: 2, lo: "0", hi: "1000000.00" } },
 )
 const call = (turn: string) => ({ ids: { shift: "s1", drawer: "d1", count: `c-${turn}` }, input: { counted: "990.00" } })
-const open = snapshotOf("sam:reconcile_count:t1:ok")
+const open = snapshotOf("treasury.reconcile_count", null)
 const now = () => 1_000
 const client = (transport: NornTransport, snapshot: string, turn: string) => createNornClient(transport, { local: wasmLocalCell(wasm, definitions, snapshot), nextTurn: () => turn, now })
 
@@ -51,7 +66,7 @@ if (!result.ok || settled?.status !== "committed" || !settled.receiptHash.starts
 if (states.join(",") !== "pending,committed") fail(`settlement ${states.join(",")}`)
 
 const begin = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.begin_count", { shift: "treasury.CashShift" }, {})
-const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:begin_count:t1:treasury.shift_not_open"))
+const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("treasury.begin_count", "treasury.shift_not_open"))
 const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t1", now }).check(begin, { ids: { shift: "s1" }, input: {} })
 if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_open" || blocked.refusal.reason === null) fail(`expected shift_not_open with a reason, got ${JSON.stringify(blocked.refusal)}`)
 const fix = closedCell.explain(blocked.refusal).fix
