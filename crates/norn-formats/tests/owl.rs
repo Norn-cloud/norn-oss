@@ -7,18 +7,11 @@
     missing_docs,
     reason = "integration tests"
 )]
-//! The OWL reader on a synthetic, finance-shaped ontology
-//! (`fixtures/synthetic/ledger.ttl`, normalised to `ledger.nt` by the pinned
-//! rdflib used for a pack's
-//! originals). Not FIBO content: three small modules that exercise every
-//! lowering rule and every deferral reason.
-
-use super::support;
-use hegel::generators as gs;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
-use super::support::{synthetic_ledger_config as config, synthetic_ledger_graph as graph};
+use hegel::generators as gs;
 use norn_formats::SchemaImporter;
 use norn_formats::contract::{Disposition, SourceElement, sha256_hex};
 use norn_formats::owl::{
@@ -26,6 +19,129 @@ use norn_formats::owl::{
     WitnessPolicy::{self, Closed, Open},
 };
 use serde_json::Value;
+
+use super::support::{
+    self, flip_hex_byte, synthetic_ledger_config as config, synthetic_ledger_graph as graph,
+};
+
+const RT: &str = "https://example.org/onto/Ratios/";
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+const XSD_NNI: &str = "http://www.w3.org/2001/XMLSchema#nonNegativeInteger";
+const FILLERS: [&str; 3] = ["Lease", "Asset", "Holding"];
+const LTV_PRINCIPAL: &str =
+    "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:Principal))";
+const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:AppraisedValue))";
+
+fn expand(token: &str) -> String {
+    if token.starts_with("_:") || token.starts_with('"') || token.starts_with('<') {
+        token.to_owned()
+    } else if token == "a" {
+        format!("<{RDF}type>")
+    } else if let Some(local) = token.strip_prefix("owl:") {
+        format!("<{OWL}{local}>")
+    } else if let Some(local) = token.strip_prefix("rdf:") {
+        format!("<{RDF}{local}>")
+    } else if let Some(local) = token.strip_prefix("rdfs:") {
+        format!("<{RDFS}{local}>")
+    } else if let Some(local) = token.strip_prefix("rt:") {
+        format!("<{RT}{local}>")
+    } else {
+        format!("<{token}>")
+    }
+}
+
+fn push_triples(out: &mut String, rows: &[(&str, &str, &str)]) {
+    for &(s, p, o) in rows {
+        writeln!(out, "{} {} {} .", expand(s), expand(p), expand(o)).unwrap();
+    }
+}
+
+fn ratios_base() -> String {
+    let mut nt = String::new();
+    push_triples(
+        &mut nt,
+        &[
+            ("rt:", "a", "owl:Ontology"),
+            ("rt:Ratio", "a", "owl:Class"),
+            ("rt:LoanToValueRatio", "a", "owl:Class"),
+            ("rt:LoanToValueRatio", "rdfs:subClassOf", "rt:Ratio"),
+            ("rt:Quantity", "a", "owl:Class"),
+            ("rt:Principal", "a", "owl:Class"),
+            ("rt:Principal", "rdfs:subClassOf", "rt:Quantity"),
+            ("rt:AppraisedValue", "a", "owl:Class"),
+            ("rt:AppraisedValue", "rdfs:subClassOf", "rt:Quantity"),
+            ("rt:Holder", "a", "owl:Class"),
+            ("rt:Gadget", "a", "owl:Class"),
+            ("rt:Widget", "a", "owl:Class"),
+            ("rt:Widget", "rdfs:subClassOf", "rt:Gadget"),
+            ("rt:hasArgument", "a", "owl:ObjectProperty"),
+            ("rt:hasArgument", "rdfs:domain", "rt:Ratio"),
+            ("rt:hasArgument", "rdfs:range", "rt:Quantity"),
+            ("rt:LoanToValueRatio", "rdfs:subClassOf", "_:r1"),
+            ("_:r1", "a", "owl:Restriction"),
+            ("_:r1", "owl:onProperty", "rt:hasArgument"),
+            ("_:r1", "owl:someValuesFrom", "rt:Principal"),
+            ("rt:LoanToValueRatio", "rdfs:subClassOf", "_:r2"),
+            ("_:r2", "a", "owl:Restriction"),
+            ("_:r2", "owl:onProperty", "rt:hasArgument"),
+            ("_:r2", "owl:someValuesFrom", "rt:AppraisedValue"),
+            ("rt:holds", "a", "owl:ObjectProperty"),
+            ("rt:holds", "rdfs:domain", "rt:Holder"),
+            ("rt:holds", "rdfs:range", "rt:Gadget"),
+            ("rt:Holder", "rdfs:subClassOf", "_:r3"),
+            ("_:r3", "a", "owl:Restriction"),
+            ("_:r3", "owl:onProperty", "rt:holds"),
+            (
+                "_:r3",
+                "owl:minQualifiedCardinality",
+                &format!("\"0\"^^<{XSD_NNI}>"),
+            ),
+            ("_:r3", "owl:onClass", "rt:Widget"),
+            ("rt:owns", "a", "owl:ObjectProperty"),
+            ("rt:owns", "rdfs:domain", "rt:Holder"),
+            ("rt:owns", "rdfs:range", "rt:Gadget"),
+            ("rt:Holder", "rdfs:subClassOf", "_:r4"),
+            ("_:r4", "a", "owl:Restriction"),
+            ("_:r4", "owl:onProperty", "rt:owns"),
+            (
+                "_:r4",
+                "owl:maxQualifiedCardinality",
+                &format!("\"1\"^^<{XSD_NNI}>"),
+            ),
+            ("_:r4", "owl:onClass", "rt:Widget"),
+            ("rt:cites", "a", "owl:ObjectProperty"),
+            ("rt:cites", "rdfs:range", "rt:Gadget"),
+            ("rt:cites", "rdfs:domain", "_:u"),
+            ("_:u", "a", "owl:Class"),
+            ("_:u", "owl:unionOf", "_:l1"),
+            ("_:l1", "rdf:first", "rt:Ratio"),
+            ("_:l1", "rdf:rest", "_:l2"),
+            ("_:l2", "rdf:first", "rt:Holder"),
+            ("_:l2", "rdf:rest", "rdf:nil"),
+            ("rt:Holder", "rdfs:subClassOf", "_:r5"),
+            ("_:r5", "a", "owl:Restriction"),
+            ("_:r5", "owl:onProperty", "rt:cites"),
+            ("_:r5", "owl:allValuesFrom", "rt:Widget"),
+            ("rt:keeps", "a", "owl:ObjectProperty"),
+            ("rt:Keeper", "a", "owl:Class"),
+            ("rt:Minder", "a", "owl:Class"),
+            ("rt:KeeperMinder", "a", "owl:Class"),
+            ("rt:KeeperMinder", "rdfs:subClassOf", "rt:Keeper"),
+            ("rt:KeeperMinder", "rdfs:subClassOf", "rt:Minder"),
+            ("rt:Keeper", "rdfs:subClassOf", "_:r6"),
+            ("_:r6", "a", "owl:Restriction"),
+            ("_:r6", "owl:onProperty", "rt:keeps"),
+            ("_:r6", "owl:allValuesFrom", "rt:Widget"),
+            ("rt:Minder", "rdfs:subClassOf", "_:r7"),
+            ("_:r7", "a", "owl:Restriction"),
+            ("_:r7", "owl:onProperty", "rt:keeps"),
+            ("_:r7", "owl:allValuesFrom", "rt:Quantity"),
+        ],
+    );
+    nt
+}
 
 fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
     import.layers[0]
@@ -44,147 +160,26 @@ fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
         .collect()
 }
 
-#[hegel::test(crate::hegel_cases(4))]
-fn the_ledger_import_conforms_under_either_witness_policy(tc: hegel::TestCase) {
-    let mut config = config();
-    config.witnesses = if tc.draw(gs::booleans()) {
-        Closed
-    } else {
-        Open
-    };
-    let import = support::check_conformance(&OwlReader, graph(), &config, "ledger");
-    assert!(!interfaces(&import).is_empty(), "{:?}", config.witnesses);
-}
-
-#[hegel::test(crate::hegel_cases(256))]
-fn owl_unpinned_graph_fails_closed_with_complete_inventory(tc: hegel::TestCase) {
-    let index = tc.draw(gs::integers::<usize>().max_value(63));
-    let mut config = config();
-    let digest = &mut config.graph_sha256;
-    let old = digest.as_bytes()[index];
-    let replacement = if old == b'0' { "1" } else { "0" };
-    digest.replace_range(index..=index, replacement);
-    let import = OwlReader.import(graph(), &config);
-    assert!(import.source_schema.is_none() && import.layers.is_empty());
-    let diagnostics = &import.diagnostics;
-    assert!(diagnostics.iter().any(|d| d.code == "format.owl.invalid"));
-    let inventory = OwlReader.inventory(graph(), &config);
-    assert!(import.loss_report.validate_inventory(&inventory).is_empty());
-    assert_eq!(import.loss_report.summary().unexplained, 0);
-}
-#[hegel::test(crate::hegel_cases(256))]
-fn owl_malformed_graph_is_refused(tc: hegel::TestCase) {
-    let relative = tc.draw(gs::from_regex("[a-z]{1,32}"));
-    let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
-    let bytes = text.as_bytes();
-    let mut config = config();
-    config.graph_sha256 = sha256_hex(bytes);
-    let import = OwlReader.import(
-        OwlGraph {
-            path: "bad.nt",
-            bytes,
-        },
-        &config,
-    );
-    let diagnostics = &import.diagnostics;
-    let error = diagnostics.iter().find(|d| d.code == "format.owl.invalid");
-    let message = &error.unwrap().message;
-    assert!(message.contains("not absolute"), "{message}");
-}
-
-/// A small ratio ontology for the restriction rules: two
-/// `some` restrictions with different fillers on one property, a qualified
-/// `min 0`, a qualified `max 1`, a class-expression domain, and a range no
-/// member takes its target from.
-const RATIOS: &str = concat!(
-    "<https://example.org/onto/Ratios/> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology> .\n",
-    "<https://example.org/onto/Ratios/Ratio> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/LoanToValueRatio> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/LoanToValueRatio> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Ratio> .\n",
-    "<https://example.org/onto/Ratios/Quantity> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Principal> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Principal> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Quantity> .\n",
-    "<https://example.org/onto/Ratios/AppraisedValue> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/AppraisedValue> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Quantity> .\n",
-    "<https://example.org/onto/Ratios/Holder> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Gadget> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Widget> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Widget> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Gadget> .\n",
-    "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
-    "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Ratio> .\n",
-    "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Quantity> .\n",
-    "<https://example.org/onto/Ratios/LoanToValueRatio> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r1 .\n",
-    "_:r1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r1 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/hasArgument> .\n",
-    "_:r1 <http://www.w3.org/2002/07/owl#someValuesFrom> <https://example.org/onto/Ratios/Principal> .\n",
-    "<https://example.org/onto/Ratios/LoanToValueRatio> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r2 .\n",
-    "_:r2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r2 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/hasArgument> .\n",
-    "_:r2 <http://www.w3.org/2002/07/owl#someValuesFrom> <https://example.org/onto/Ratios/AppraisedValue> .\n",
-    "<https://example.org/onto/Ratios/holds> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
-    "<https://example.org/onto/Ratios/holds> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Holder> .\n",
-    "<https://example.org/onto/Ratios/holds> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
-    "<https://example.org/onto/Ratios/Holder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r3 .\n",
-    "_:r3 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r3 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/holds> .\n",
-    "_:r3 <http://www.w3.org/2002/07/owl#minQualifiedCardinality> \"0\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger> .\n",
-    "_:r3 <http://www.w3.org/2002/07/owl#onClass> <https://example.org/onto/Ratios/Widget> .\n",
-    "<https://example.org/onto/Ratios/owns> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
-    "<https://example.org/onto/Ratios/owns> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Holder> .\n",
-    "<https://example.org/onto/Ratios/owns> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
-    "<https://example.org/onto/Ratios/Holder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r4 .\n",
-    "_:r4 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r4 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/owns> .\n",
-    "_:r4 <http://www.w3.org/2002/07/owl#maxQualifiedCardinality> \"1\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger> .\n",
-    "_:r4 <http://www.w3.org/2002/07/owl#onClass> <https://example.org/onto/Ratios/Widget> .\n",
-    "<https://example.org/onto/Ratios/cites> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
-    "<https://example.org/onto/Ratios/cites> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
-    "<https://example.org/onto/Ratios/cites> <http://www.w3.org/2000/01/rdf-schema#domain> _:u .\n",
-    "_:u <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "_:u <http://www.w3.org/2002/07/owl#unionOf> _:l1 .\n",
-    "_:l1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> <https://example.org/onto/Ratios/Ratio> .\n",
-    "_:l1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:l2 .\n",
-    "_:l2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> <https://example.org/onto/Ratios/Holder> .\n",
-    "_:l2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .\n",
-    "<https://example.org/onto/Ratios/Holder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r5 .\n",
-    "_:r5 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r5 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/cites> .\n",
-    "_:r5 <http://www.w3.org/2002/07/owl#allValuesFrom> <https://example.org/onto/Ratios/Widget> .\n",
-    "<https://example.org/onto/Ratios/keeps> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
-    "<https://example.org/onto/Ratios/Keeper> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/Minder> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/KeeperMinder> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
-    "<https://example.org/onto/Ratios/KeeperMinder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Keeper> .\n",
-    "<https://example.org/onto/Ratios/KeeperMinder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Minder> .\n",
-    "<https://example.org/onto/Ratios/Keeper> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r6 .\n",
-    "_:r6 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r6 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/keeps> .\n",
-    "_:r6 <http://www.w3.org/2002/07/owl#allValuesFrom> <https://example.org/onto/Ratios/Widget> .\n",
-    "<https://example.org/onto/Ratios/Minder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:r7 .\n",
-    "_:r7 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
-    "_:r7 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/keeps> .\n",
-    "_:r7 <http://www.w3.org/2002/07/owl#allValuesFrom> <https://example.org/onto/Ratios/Quantity> .\n",
-);
-
 fn ratios_config(bytes: &[u8], witnesses: WitnessPolicy) -> norn_formats::owl::OwlConfig {
-    let mut config = config();
-    config.graph_sha256 = sha256_hex(bytes);
-    config.namespaces = vec![OwlNamespace {
-        iri: "https://example.org/onto/Ratios/".into(),
+    let mut cfg = config();
+    cfg.graph_sha256 = sha256_hex(bytes);
+    cfg.namespaces = vec![OwlNamespace {
+        iri: RT.into(),
         prefix: "ex-rt".into(),
     }];
-    config.witnesses = witnesses;
-    config
+    cfg.witnesses = witnesses;
+    cfg
 }
 
-/// Import `text` with the `ex-rt` namespace owned.
 fn import_ratios(text: &str, witnesses: WitnessPolicy) -> norn_formats::SchemaImport {
-    let config = ratios_config(text.as_bytes(), witnesses);
-    let graph = OwlGraph {
-        path: "ratios.nt",
-        bytes: text.as_bytes(),
-    };
-    let import = OwlReader.import(graph, &config);
+    let cfg = ratios_config(text.as_bytes(), witnesses);
+    let import = OwlReader.import(
+        OwlGraph {
+            path: "ratios.nt",
+            bytes: text.as_bytes(),
+        },
+        &cfg,
+    );
     assert!(
         import
             .diagnostics
@@ -205,54 +200,50 @@ fn link<'a>(interfaces: &'a BTreeMap<String, Value>, class: &str, id: &str) -> O
         .find(|link| link["id"] == id)
 }
 
-const LTV_PRINCIPAL: &str =
-    "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:Principal))";
-const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:AppraisedValue))";
-
-const RT: &str = "https://example.org/onto/Ratios/";
-const OWL: &str = "http://www.w3.org/2002/07/owl#";
-const IS_A: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
-const SUB: &str = "<http://www.w3.org/2000/01/rdf-schema#subClassOf>";
-const FILLERS: [&str; 3] = ["Lease", "Asset", "Holding"];
-
 fn restricted_graph(rows: &[(u8, u8, usize)]) -> String {
-    use std::fmt::Write as _;
-    let mut nt = String::from(RATIOS);
-    let mut fact = |s: &str, p: &str, o: &str| writeln!(nt, "{s} {p} {o} .").unwrap();
-    for class in FILLERS {
-        fact(&format!("<{RT}{class}>"), IS_A, &format!("<{OWL}Class>"));
-    }
-    fact(&format!("<{RT}Lease>"), SUB, &format!("<{RT}Asset>"));
-    fact(&format!("<{RT}Asset>"), SUB, &format!("<{RT}Holding>"));
-    fact(
-        &format!("<{RT}bears>"),
-        IS_A,
-        &format!("<{OWL}ObjectProperty>"),
+    let mut nt = ratios_base();
+    push_triples(
+        &mut nt,
+        &[
+            ("rt:Lease", "a", "owl:Class"),
+            ("rt:Asset", "a", "owl:Class"),
+            ("rt:Holding", "a", "owl:Class"),
+            ("rt:Lease", "rdfs:subClassOf", "rt:Asset"),
+            ("rt:Asset", "rdfs:subClassOf", "rt:Holding"),
+            ("rt:bears", "a", "owl:ObjectProperty"),
+            ("rt:bears", "rdfs:range", "rt:Asset"),
+        ],
     );
-    let range = "<http://www.w3.org/2000/01/rdf-schema#range>";
-    fact(&format!("<{RT}bears>"), range, &format!("<{RT}Asset>"));
     for (index, &(kind, count, filler)) in rows.iter().enumerate() {
-        let (class, node) = (format!("<{RT}Bearer{index}>"), format!("_:w{index}"));
-        let filler = format!("<{RT}{}>", FILLERS[filler]);
-        fact(&class, IS_A, &format!("<{OWL}Class>"));
-        fact(&class, SUB, &node);
-        fact(&node, IS_A, &format!("<{OWL}Restriction>"));
-        fact(
-            &node,
-            &format!("<{OWL}onProperty>"),
-            &format!("<{RT}bears>"),
+        let (class, node, filler) = (
+            format!("rt:Bearer{index}"),
+            format!("_:w{index}"),
+            format!("rt:{}", FILLERS[filler]),
         );
-        let qualified = match kind {
-            0 => None,
-            1 => Some("minQualifiedCardinality"),
-            _ => Some("maxQualifiedCardinality"),
-        };
-        if let Some(bound) = qualified {
-            let n = format!("\"{count}\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger>");
-            fact(&node, &format!("<{OWL}{bound}>"), &n);
-            fact(&node, &format!("<{OWL}onClass>"), &filler);
-        } else {
-            fact(&node, &format!("<{OWL}someValuesFrom>"), &filler);
+        push_triples(
+            &mut nt,
+            &[
+                (&class, "a", "owl:Class"),
+                (&class, "rdfs:subClassOf", &node),
+                (&node, "a", "owl:Restriction"),
+                (&node, "owl:onProperty", "rt:bears"),
+            ],
+        );
+        match kind {
+            0 => push_triples(&mut nt, &[(&node, "owl:someValuesFrom", &filler)]),
+            1 | 2 => {
+                let pred = if kind == 1 {
+                    "owl:minQualifiedCardinality"
+                } else {
+                    "owl:maxQualifiedCardinality"
+                };
+                let lit = format!("\"{count}\"^^<{XSD_NNI}>");
+                push_triples(
+                    &mut nt,
+                    &[(&node, pred, &lit), (&node, "owl:onClass", &filler)],
+                );
+            }
+            _ => unreachable!(),
         }
     }
     nt
@@ -270,97 +261,156 @@ fn outcome(disposition: Disposition) -> (bool, bool) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(4))]
+fn the_ledger_import_conforms_under_either_witness_policy(tc: hegel::TestCase) {
+    let mut cfg = config();
+    cfg.witnesses = if tc.draw(gs::booleans()) {
+        Closed
+    } else {
+        Open
+    };
+    let import = support::check_conformance(&OwlReader, graph(), &cfg, "ledger");
+    assert!(!interfaces(&import).is_empty(), "{:?}", cfg.witnesses);
+}
+
+#[hegel::test(crate::hegel_cases(256))]
+fn owl_unpinned_graph_fails_closed_with_complete_inventory(tc: hegel::TestCase) {
+    let index = tc.draw(gs::integers::<usize>().max_value(63));
+    let mut cfg = config();
+    flip_hex_byte(&mut cfg.graph_sha256, index);
+    let import = OwlReader.import(graph(), &cfg);
+    assert!(import.source_schema.is_none() && import.layers.is_empty());
+    assert!(
+        import
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "format.owl.invalid")
+    );
+    let inventory = OwlReader.inventory(graph(), &cfg);
+    assert!(import.loss_report.validate_inventory(&inventory).is_empty());
+    assert_eq!(import.loss_report.summary().unexplained, 0);
+}
+
+#[hegel::test(crate::hegel_cases(256))]
+fn owl_malformed_graph_is_refused(tc: hegel::TestCase) {
+    let relative = tc.draw(gs::from_regex("[a-z]{1,32}"));
+    let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
+    let mut cfg = config();
+    cfg.graph_sha256 = sha256_hex(text.as_bytes());
+    let import = OwlReader.import(
+        OwlGraph {
+            path: "bad.nt",
+            bytes: text.as_bytes(),
+        },
+        &cfg,
+    );
+    let message = &import
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "format.owl.invalid")
+        .unwrap()
+        .message;
+    assert!(message.contains("not absolute"), "{message}");
+}
+
 #[hegel::test(crate::hegel_cases(8))]
 fn restriction_witnesses_follow_the_policy_and_the_filler_scope(tc: hegel::TestCase) {
     let small = |lo: u8, hi: u8| gs::integers::<u8>().min_value(lo).max_value(hi);
-    let filler = gs::integers::<usize>().min_value(0).max_value(2);
-    let row = hegel::tuples!(small(0, 2), small(1, 3), filler);
+    let row = hegel::tuples!(
+        small(0, 2),
+        small(1, 3),
+        gs::integers::<usize>().max_value(2)
+    );
     let rows = tc.draw(gs::vecs(row).min_size(1).max_size(4));
     let text = restricted_graph(&rows);
     for policy in [Open, Closed] {
         let closed = policy == Closed;
         let import = import_ratios(&text, policy);
-        let interfaces = interfaces(&import);
+        let ifaces = interfaces(&import);
         let entry = |axiom: &str| {
-            let element = SourceElement::definition("owl.axiom", axiom);
-            outcome(
-                import
-                    .loss_report
-                    .entry(&element)
-                    .unwrap()
-                    .disposition
-                    .clone(),
-            )
+            let el = SourceElement::definition("owl.axiom", axiom);
+            outcome(import.loss_report.entry(&el).unwrap().disposition.clone())
         };
         for (index, &(kind, count, filler)) in rows.iter().enumerate() {
             let least = [1, count, 0][usize::from(kind)];
             let covered = filler > 0;
             let witnessed = covered || (closed && least >= 1);
-            let bears = link(&interfaces, &format!("ex.rt.Bearer{index}"), "bears");
+            let bears = link(&ifaces, &format!("ex.rt.Bearer{index}"), "bears");
             assert_eq!(bears.is_some(), witnessed, "{rows:?} {policy:?}");
             if let Some(bears) = bears {
                 assert_eq!(bears["target"], "ex.rt.Asset");
-                let to = if covered && kind == 2 && count == 1 {
-                    "one"
-                } else {
-                    "many"
-                };
-                assert_eq!(bears["cardinality"]["to"], to);
-                let required = bears["cardinality"]["required"] == true;
-                assert_eq!(required, least >= 1 && closed);
+                assert_eq!(
+                    bears["cardinality"]["to"],
+                    if covered && kind == 2 && count == 1 {
+                        "one"
+                    } else {
+                        "many"
+                    }
+                );
+                assert_eq!(
+                    bears["cardinality"]["required"] == true,
+                    least >= 1 && closed
+                );
             }
             let shape = match kind {
                 0 => "ObjectSomeValuesFrom(".to_owned(),
                 1 => format!("ObjectMinCardinality({count} "),
                 _ => format!("ObjectMaxCardinality({count} "),
             };
-            let filler = FILLERS[filler];
-            let axiom =
-                format!("SubClassOf(ex-rt:Bearer{index} {shape}ex-rt:bears ex-rt:{filler}))");
+            let axiom = format!(
+                "SubClassOf(ex-rt:Bearer{index} {shape}ex-rt:bears ex-rt:{}))",
+                FILLERS[filler]
+            );
             assert_eq!(entry(&axiom), (witnessed, !covered), "{axiom} {policy:?}");
         }
-        let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument");
-        let required = argument.map(|a| a["cardinality"]["required"] == true);
-        assert_eq!(required, closed.then_some(true));
+        let argument = link(&ifaces, "ex.rt.LoanToValueRatio", "has_argument");
+        assert_eq!(
+            argument.map(|a| a["cardinality"]["required"] == true),
+            closed.then_some(true)
+        );
         for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
             assert_eq!(entry(axiom), (closed, true), "{axiom} {policy:?}");
         }
-        let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
-        assert_eq!(owns["cardinality"]["to"], "many");
+        assert_eq!(
+            link(&ifaces, "ex.rt.Holder", "owns").unwrap()["cardinality"]["to"],
+            "many"
+        );
     }
 }
 
 #[hegel::test(crate::hegel_cases(4))]
 fn owl_dag_blank_node_blowup_is_refused_within_budget(tc: hegel::TestCase) {
-    use std::fmt::Write as _;
     let depth = tc.draw(gs::integers::<u32>().min_value(24).max_value(29));
-
-    let mut nt = String::from(
-        "<https://example.org/onto/Ratios/A> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n\
-         <https://example.org/onto/Ratios/A> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:b0 .\n",
+    let mut nt = String::new();
+    push_triples(
+        &mut nt,
+        &[
+            ("rt:A", "a", "owl:Class"),
+            ("rt:A", "rdfs:subClassOf", "_:b0"),
+        ],
     );
     for level in 0..depth {
         let next = level.saturating_add(1);
         writeln!(
             nt,
-            "_:b{level} <https://example.org/onto/Ratios/l> _:b{next} .\n\
-             _:b{level} <https://example.org/onto/Ratios/r> _:b{next} ."
+            "_:b{level} <{RT}l> _:b{next} .\n_:b{level} <{RT}r> _:b{next} ."
         )
         .unwrap();
     }
-    let leaf = format!("_:b{depth} <https://example.org/onto/Ratios/leaf> \"x\" .\n");
-    nt.push_str(&leaf);
-    let config = ratios_config(nt.as_bytes(), WitnessPolicy::Open);
+    writeln!(nt, "_:b{depth} <{RT}leaf> \"x\" .").unwrap();
+    let cfg = ratios_config(nt.as_bytes(), Open);
     let import = OwlReader.import(
         OwlGraph {
             path: "ratios.nt",
             bytes: nt.as_bytes(),
         },
-        &config,
+        &cfg,
     );
-    let refused = |d: &norn_ir::Diagnostic| d.message.contains("rendering size limit");
     assert!(
-        import.diagnostics.iter().any(refused),
+        import
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("rendering size limit")),
         "{:?}",
         import.diagnostics
     );

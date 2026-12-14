@@ -21,7 +21,6 @@
 
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 
@@ -563,78 +562,74 @@ impl norn_canonical::JsonTree for JsonValue {
     }
 }
 
-/// Closed, declarative authority-bearing operations admitted by ActionIR.
-///
-/// This is intentionally an enum rather than an open callback or expression
-/// language. Every added variant expands the trusted execution surface and
-/// therefore requires validation, correspondence tests, and proof obligations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ActionEffectProgram {
-    /// Derive exactly one object upsert from the already schema-checked action
-    /// input and a pinned Entity artifact identity.
-    UpsertInputObject {
-        object_id_field: String,
-        object_kind: String,
-        entity_artifact_id: String,
-        entity_artifact_version: String,
-        /// Additional admission rule for an existing object. Omitted for a
-        /// normal upsert, which may create or update while the lifecycle is
-        /// writable.
-        #[serde(default, skip_serializing_if = "UpsertWriteMode::is_upsert")]
-        write_mode: UpsertWriteMode,
-    },
-    /// Fire one declared transition of the object the action input names
-    /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
-    /// the lifecycle property and `transition` the transition id it declares;
-    /// the lifecycle owns the source states, the target state, and the
-    /// guards, so the effect writes that one property and nothing else.
-    FireTransition {
-        object_id_field: String,
-        object_kind: String,
-        entity_artifact_id: String,
-        entity_artifact_version: String,
-        lifecycle: PropertyId,
-        transition: TransitionId,
-        /// Bind a host-authenticated Function result before firing the transition.
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::members::present_non_null"
-        )]
-        #[schemars(with = "ReceiptAcceptance")]
-        accept_receipt: Option<ReceiptAcceptance>,
-        /// TRANSITION-PATCH-1: writable target properties patched from derived/validated
-        /// action input fields atomically with the transition (e.g. `generation -> next_generation`).
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        set_fields: BTreeMap<PropertyId, String>,
-    },
-    /// Atomically mutate a parent and its declared ordered child rows.
-    /// Membership and order are checked against the host's protected
-    /// `norn.OwnedRows` manifest, never against a caller-provided row list.
-    MutateParentWithRows {
-        object_id_field: String,
-        object_kind: String,
-        entity_artifact_id: String,
-        entity_artifact_version: String,
-        /// Input object holding parent property changes.
-        parent_values_field: String,
-        /// Input array holding closed row operations.
-        row_ops_field: String,
-        /// Input canonical decimal-string expected parent version.
-        parent_version_field: String,
-        /// Optional input bool requesting a parent delete.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent_delete_field: Option<String>,
-        /// Trusted row conditions and derivations per owned collection.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        collections: Vec<OwnedCollectionAction>,
-    },
+crate::members::ir_types! {
+    /// Closed, declarative authority-bearing operations admitted by ActionIR.
+    ///
+    /// This is intentionally an enum rather than an open callback or expression
+    /// language. Every added variant expands the trusted execution surface and
+    /// therefore requires validation, correspondence tests, and proof obligations.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum ActionEffectProgram {
+        /// Derive exactly one object upsert from the already schema-checked action
+        /// input and a pinned Entity artifact identity.
+        UpsertInputObject {
+            object_id_field: String,
+            object_kind: String,
+            entity_artifact_id: String,
+            entity_artifact_version: String,
+            /// Additional admission rule for an existing object. Omitted for a
+            /// normal upsert, which may create or update while the lifecycle is
+            /// writable.
+            #[serde(default, skip_serializing_if = "UpsertWriteMode::is_upsert")]
+            write_mode: UpsertWriteMode,
+        },
+        /// Fire one declared transition of the object the action input names
+        /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
+        /// the lifecycle property and `transition` the transition id it declares;
+        /// the lifecycle owns the source states, the target state, and the
+        /// guards, so the effect writes that one property and nothing else.
+        FireTransition {
+            object_id_field: String,
+            object_kind: String,
+            entity_artifact_id: String,
+            entity_artifact_version: String,
+            lifecycle: PropertyId,
+            transition: TransitionId,
+            /// Bind a host-authenticated Function result before firing the transition.
+            opt accept_receipt: ReceiptAcceptance,
+            /// TRANSITION-PATCH-1: writable target properties patched from derived/validated
+            /// action input fields atomically with the transition (e.g. `generation -> next_generation`).
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            set_fields: BTreeMap<PropertyId, String>,
+        },
+        /// Atomically mutate a parent and its declared ordered child rows.
+        /// Membership and order are checked against the host's protected
+        /// `norn.OwnedRows` manifest, never against a caller-provided row list.
+        MutateParentWithRows {
+            object_id_field: String,
+            object_kind: String,
+            entity_artifact_id: String,
+            entity_artifact_version: String,
+            /// Input object holding parent property changes.
+            parent_values_field: String,
+            /// Input array holding closed row operations.
+            row_ops_field: String,
+            /// Input canonical decimal-string expected parent version.
+            parent_version_field: String,
+            /// Optional input bool requesting a parent delete.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            parent_delete_field: Option<String>,
+            /// Trusted row conditions and derivations per owned collection.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            collections: Vec<OwnedCollectionAction>,
+        },
+    }
 }
 
 /// RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.
@@ -1017,7 +1012,27 @@ macro_rules! define_payload_root {
 
         impl Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                self.to_json_value().serialize(serializer)
+                let mut entries: Vec<(&str, payload_root::BorrowedPayloadEntry<'_, $wire>)> =
+                    Vec::with_capacity(self.unknown_field_values.len().saturating_add(8));
+                $(
+                    if let Some(value) = self.$required_field.as_value() {
+                        entries.push(($required_wire_name, payload_root::BorrowedPayloadEntry::Value(value)));
+                    }
+                )*
+                $(
+                    if let Some(value) = self.$optional_field.as_value() {
+                        entries.push(($optional_wire_name, payload_root::BorrowedPayloadEntry::Value(value)));
+                    }
+                )*
+                if let Some(extensions) = &self.extensions {
+                    entries.push(("extensions", payload_root::BorrowedPayloadEntry::Object(extensions)));
+                } else if let Some(raw_extensions) = &self.invalid_extensions {
+                    entries.push(("extensions", payload_root::BorrowedPayloadEntry::Value(raw_extensions)));
+                }
+                for (key, value) in &self.unknown_field_values {
+                    entries.push((key.as_str(), payload_root::BorrowedPayloadEntry::Value(value)));
+                }
+                payload_root::serialize_sorted_payload_entries(serializer, entries)
             }
         }
 
@@ -1460,175 +1475,116 @@ define_payload_root!(DerivedPayload {
     }
 });
 
-/// The closed root set for canonical artifact payloads, adjacently tagged by `kind`.
-///
-/// On its own the enum encodes as `{"kind": "<kind>", "payload": {..}}`. Flattened into
-/// the envelope wire form that is exactly the existing `ArtifactEnvelope` shape: the
-/// envelope's `kind` is the tag and its `payload` is the kind root's object, so legacy
-/// envelopes keep their wire bytes and hashes. Use [`ArtifactPayload::to_json_value`]
-/// for the bare payload object.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-pub enum ArtifactPayload {
-    Entity(EntityPayload),
-    Relation(RelationPayload),
-    Action(ActionPayload),
-    Rule(RulePayload),
-    Connector(ConnectorPayload),
-    Widget(WidgetPayload),
-    Customization(CustomizationPayload),
-    Setting(SettingPayload),
-    BusinessPack(BusinessPackPayload),
-    Policy(PolicyPayload),
-    Derived(DerivedPayload),
-    SourceSchema(SourceSchemaPayload),
-    Mapping(MappingPayload),
-    Law(LawPayload),
-    DefinedConcept(DefinedConceptPayload),
-    Labels(LabelsPayload),
-    Model(ModelPayload),
+macro_rules! define_artifact_payload {
+    ($($variant:ident => $payload:ty),+ $(,)?) => {
+        /// The closed root set for canonical artifact payloads, adjacently tagged by `kind`.
+        ///
+        /// On its own the enum encodes as `{"kind": "<kind>", "payload": {..}}`. Flattened into
+        /// the envelope wire form that is exactly the existing `ArtifactEnvelope` shape: the
+        /// envelope's `kind` is the tag and its `payload` is the kind root's object, so legacy
+        /// envelopes keep their wire bytes and hashes. Use [`ArtifactPayload::to_json_value`]
+        /// for the bare payload object.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+        pub enum ArtifactPayload {
+            $($variant($payload),)+
+        }
+
+        impl ArtifactPayload {
+            pub fn from_kind_json(
+                kind: &ArtifactKind,
+                value: JsonValue,
+            ) -> Result<Self, PayloadRootDecodeError> {
+                let JsonValue::Object(object) = value else {
+                    return Err(PayloadRootDecodeError);
+                };
+
+                Ok(Self::from_kind_object(kind, object))
+            }
+
+            /// Construct a closed root from an already checked JSON object.
+            #[must_use]
+            pub fn from_kind_object(
+                kind: &ArtifactKind,
+                object: BTreeMap<String, JsonValue>,
+            ) -> Self {
+                match kind {
+                    $(ArtifactKind::$variant => Self::$variant(<$payload>::from_json_object(object)),)+
+                }
+            }
+
+            /// The artifact kind whose closed root this payload is.
+            #[must_use]
+            pub const fn kind(&self) -> ArtifactKind {
+                match self {
+                    $(Self::$variant(_) => ArtifactKind::$variant,)+
+                }
+            }
+
+            /// The bare payload object, as it appears under the envelope's `payload` key.
+            #[must_use]
+            pub fn to_json_value(&self) -> JsonValue {
+                match self {
+                    $(Self::$variant(payload) => payload.to_json_value(),)+
+                }
+            }
+
+            /// Top-level payload members that are not declared by the selected closed root.
+            #[must_use]
+            pub const fn unknown_fields(&self) -> &BTreeSet<String> {
+                match self {
+                    $(Self::$variant(payload) => payload.unknown_fields(),)+
+                }
+            }
+
+            /// Whether the wire `extensions` member was present but not an object map.
+            #[must_use]
+            pub const fn has_invalid_extensions(&self) -> bool {
+                match self {
+                    $(Self::$variant(payload) => payload.has_invalid_extensions(),)+
+                }
+            }
+        }
+
+        struct ArtifactPayloadWire<'a>(&'a ArtifactPayload);
+
+        impl Serialize for ArtifactPayloadWire<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self.0 {
+                    $(ArtifactPayload::$variant(payload) => payload.serialize(serializer),)+
+                }
+            }
+        }
+
+        /// Emit the JSON Schema for the closed payload root selected by an envelope kind.
+        #[must_use]
+        pub fn artifact_payload_schema(kind: &ArtifactKind) -> Schema {
+            match kind {
+                $(ArtifactKind::$variant => schema_for!($payload),)+
+            }
+        }
+    };
 }
 
-impl ArtifactPayload {
-    pub fn from_kind_json(
-        kind: &ArtifactKind,
-        value: JsonValue,
-    ) -> Result<Self, PayloadRootDecodeError> {
-        let JsonValue::Object(object) = value else {
-            return Err(PayloadRootDecodeError);
-        };
-
-        Ok(Self::from_kind_object(kind, object))
-    }
-
-    /// Construct a closed root from an already checked JSON object.
-    #[must_use]
-    pub fn from_kind_object(kind: &ArtifactKind, object: BTreeMap<String, JsonValue>) -> Self {
-        match kind {
-            ArtifactKind::Entity => Self::Entity(EntityPayload::from_json_object(object)),
-            ArtifactKind::Relation => Self::Relation(RelationPayload::from_json_object(object)),
-            ArtifactKind::Action => Self::Action(ActionPayload::from_json_object(object)),
-            ArtifactKind::Rule => Self::Rule(RulePayload::from_json_object(object)),
-            ArtifactKind::Connector => Self::Connector(ConnectorPayload::from_json_object(object)),
-            ArtifactKind::Widget => Self::Widget(WidgetPayload::from_json_object(object)),
-            ArtifactKind::Customization => {
-                Self::Customization(CustomizationPayload::from_json_object(object))
-            }
-            ArtifactKind::Setting => Self::Setting(SettingPayload::from_json_object(object)),
-            ArtifactKind::BusinessPack => {
-                Self::BusinessPack(BusinessPackPayload::from_json_object(object))
-            }
-            ArtifactKind::Policy => Self::Policy(PolicyPayload::from_json_object(object)),
-            ArtifactKind::Derived => Self::Derived(DerivedPayload::from_json_object(object)),
-            ArtifactKind::SourceSchema => {
-                Self::SourceSchema(SourceSchemaPayload::from_json_object(object))
-            }
-            ArtifactKind::Mapping => Self::Mapping(MappingPayload::from_json_object(object)),
-            ArtifactKind::Law => Self::Law(LawPayload::from_json_object(object)),
-            ArtifactKind::DefinedConcept => {
-                Self::DefinedConcept(DefinedConceptPayload::from_json_object(object))
-            }
-            ArtifactKind::Labels => Self::Labels(LabelsPayload::from_json_object(object)),
-            ArtifactKind::Model => Self::Model(ModelPayload::from_json_object(object)),
-        }
-    }
-
-    /// The artifact kind whose closed root this payload is.
-    #[must_use]
-    pub const fn kind(&self) -> ArtifactKind {
-        match self {
-            Self::Entity(_) => ArtifactKind::Entity,
-            Self::Relation(_) => ArtifactKind::Relation,
-            Self::Action(_) => ArtifactKind::Action,
-            Self::Rule(_) => ArtifactKind::Rule,
-            Self::Connector(_) => ArtifactKind::Connector,
-            Self::Widget(_) => ArtifactKind::Widget,
-            Self::Customization(_) => ArtifactKind::Customization,
-            Self::Setting(_) => ArtifactKind::Setting,
-            Self::BusinessPack(_) => ArtifactKind::BusinessPack,
-            Self::Policy(_) => ArtifactKind::Policy,
-            Self::Derived(_) => ArtifactKind::Derived,
-            Self::SourceSchema(_) => ArtifactKind::SourceSchema,
-            Self::Mapping(_) => ArtifactKind::Mapping,
-            Self::Law(_) => ArtifactKind::Law,
-            Self::DefinedConcept(_) => ArtifactKind::DefinedConcept,
-            Self::Labels(_) => ArtifactKind::Labels,
-            Self::Model(_) => ArtifactKind::Model,
-        }
-    }
-
-    /// The bare payload object, as it appears under the envelope's `payload` key.
-    #[must_use]
-    pub fn to_json_value(&self) -> JsonValue {
-        match self {
-            Self::Entity(payload) => payload.to_json_value(),
-            Self::Relation(payload) => payload.to_json_value(),
-            Self::Action(payload) => payload.to_json_value(),
-            Self::Rule(payload) => payload.to_json_value(),
-            Self::Connector(payload) => payload.to_json_value(),
-            Self::Widget(payload) => payload.to_json_value(),
-            Self::Customization(payload) => payload.to_json_value(),
-            Self::Setting(payload) => payload.to_json_value(),
-            Self::BusinessPack(payload) => payload.to_json_value(),
-            Self::Policy(payload) => payload.to_json_value(),
-            Self::Derived(payload) => payload.to_json_value(),
-            Self::SourceSchema(payload) => payload.to_json_value(),
-            Self::Mapping(payload) => payload.to_json_value(),
-            Self::Law(payload) => payload.to_json_value(),
-            Self::DefinedConcept(payload) => payload.to_json_value(),
-            Self::Labels(payload) => payload.to_json_value(),
-            Self::Model(payload) => payload.to_json_value(),
-        }
-    }
-
-    /// Top-level payload members that are not declared by the selected closed root.
-    #[must_use]
-    pub const fn unknown_fields(&self) -> &BTreeSet<String> {
-        match self {
-            Self::Entity(payload) => payload.unknown_fields(),
-            Self::Relation(payload) => payload.unknown_fields(),
-            Self::Action(payload) => payload.unknown_fields(),
-            Self::Rule(payload) => payload.unknown_fields(),
-            Self::Connector(payload) => payload.unknown_fields(),
-            Self::Widget(payload) => payload.unknown_fields(),
-            Self::Customization(payload) => payload.unknown_fields(),
-            Self::Setting(payload) => payload.unknown_fields(),
-            Self::BusinessPack(payload) => payload.unknown_fields(),
-            Self::Policy(payload) => payload.unknown_fields(),
-            Self::Derived(payload) => payload.unknown_fields(),
-            Self::SourceSchema(payload) => payload.unknown_fields(),
-            Self::Mapping(payload) => payload.unknown_fields(),
-            Self::Law(payload) => payload.unknown_fields(),
-            Self::DefinedConcept(payload) => payload.unknown_fields(),
-            Self::Labels(payload) => payload.unknown_fields(),
-            Self::Model(payload) => payload.unknown_fields(),
-        }
-    }
-
-    /// Whether the wire `extensions` member was present but not an object map.
-    #[must_use]
-    pub const fn has_invalid_extensions(&self) -> bool {
-        match self {
-            Self::Entity(payload) => payload.has_invalid_extensions(),
-            Self::Relation(payload) => payload.has_invalid_extensions(),
-            Self::Action(payload) => payload.has_invalid_extensions(),
-            Self::Rule(payload) => payload.has_invalid_extensions(),
-            Self::Connector(payload) => payload.has_invalid_extensions(),
-            Self::Widget(payload) => payload.has_invalid_extensions(),
-            Self::Customization(payload) => payload.has_invalid_extensions(),
-            Self::Setting(payload) => payload.has_invalid_extensions(),
-            Self::BusinessPack(payload) => payload.has_invalid_extensions(),
-            Self::Policy(payload) => payload.has_invalid_extensions(),
-            Self::Derived(payload) => payload.has_invalid_extensions(),
-            Self::SourceSchema(payload) => payload.has_invalid_extensions(),
-            Self::Mapping(payload) => payload.has_invalid_extensions(),
-            Self::Law(payload) => payload.has_invalid_extensions(),
-            Self::DefinedConcept(payload) => payload.has_invalid_extensions(),
-            Self::Labels(payload) => payload.has_invalid_extensions(),
-            Self::Model(payload) => payload.has_invalid_extensions(),
-        }
-    }
-}
+define_artifact_payload!(
+    Entity => EntityPayload,
+    Relation => RelationPayload,
+    Action => ActionPayload,
+    Rule => RulePayload,
+    Connector => ConnectorPayload,
+    Widget => WidgetPayload,
+    Customization => CustomizationPayload,
+    Setting => SettingPayload,
+    BusinessPack => BusinessPackPayload,
+    Policy => PolicyPayload,
+    Derived => DerivedPayload,
+    SourceSchema => SourceSchemaPayload,
+    Mapping => MappingPayload,
+    Law => LawPayload,
+    DefinedConcept => DefinedConceptPayload,
+    Labels => LabelsPayload,
+    Model => ModelPayload,
+);
 
 impl PartialEq<JsonValue> for ArtifactPayload {
     fn eq(&self, other: &JsonValue) -> bool {
@@ -1689,7 +1645,7 @@ impl Serialize for ArtifactEnvelope {
             scope: ScopeRefWire(&self.scope),
             dependencies: &self.dependencies,
             provenance: ArtifactProvenanceWire(&self.provenance),
-            payload: self.payload.to_json_value(),
+            payload: ArtifactPayloadWire(&self.payload),
         }
         .serialize(serializer)
     }
@@ -1708,7 +1664,7 @@ struct ArtifactEnvelopeSerializer<'a> {
     scope: ScopeRefWire<'a>,
     dependencies: &'a [ArtifactDependency],
     provenance: ArtifactProvenanceWire<'a>,
-    payload: JsonValue,
+    payload: ArtifactPayloadWire<'a>,
 }
 
 struct ScopeRefWire<'a>(&'a ScopeRef);
@@ -1799,92 +1755,24 @@ struct ArtifactEnvelopeWire {
     payload: ArtifactPayload,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ArtifactEnvelopeWireDecoded {
-    ir_version: String,
-    artifact_id: String,
-    namespace: String,
-    name: String,
-    version: String,
-    lifecycle: ArtifactLifecycle,
-    scope: ScopeRef,
-    dependencies: Vec<ArtifactDependency>,
-    provenance: ArtifactProvenance,
-    #[serde(flatten)]
-    payload: ArtifactPayload,
-}
-
-impl From<ArtifactEnvelopeWireDecoded> for ArtifactEnvelopeWire {
-    fn from(wire: ArtifactEnvelopeWireDecoded) -> Self {
-        Self {
-            ir_version: wire.ir_version,
-            artifact_id: wire.artifact_id,
-            namespace: wire.namespace,
-            name: wire.name,
-            version: wire.version,
-            lifecycle: wire.lifecycle,
-            scope: wire.scope,
-            dependencies: wire.dependencies,
-            provenance: wire.provenance,
-            payload: wire.payload,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ArtifactEnvelopeWidgetProbe {
-    kind: ArtifactKind,
-    payload: Box<RawValue>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WidgetPayloadUxProbe {
-    ux: Option<Box<RawValue>>,
-}
-
 impl<'de> Deserialize<'de> for ArtifactEnvelopeWire {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        if crate::runtime::is_serde_json_value_deserializer::<D>() {
-            let value = serde_json::Value::deserialize(deserializer)?;
-            if value.get("kind").and_then(serde_json::Value::as_str) == Some("widget")
-                && let Some(ux) = value.get("payload").and_then(|payload| payload.get("ux"))
-            {
-                crate::runtime::guard_definition_numbers_value("Widget UX", ux)
-                    .map_err(serde::de::Error::custom)?;
-            }
-
-            let decoded: ArtifactEnvelopeWireDecoded =
-                serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-            return Ok(Self::from(decoded));
-        }
-
-        let is_json_text = crate::runtime::is_serde_json_text_deserializer::<D>()
-            && deserializer.is_human_readable();
-        if !is_json_text {
-            return ArtifactEnvelopeWireDecoded::deserialize(deserializer).map(Self::from);
-        }
-
-        let raw = Box::<RawValue>::deserialize(deserializer)?;
-        let probe: ArtifactEnvelopeWidgetProbe =
-            serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
-        if probe.kind == ArtifactKind::Widget {
-            let payload: WidgetPayloadUxProbe =
-                serde_json::from_str(probe.payload.get()).map_err(serde::de::Error::custom)?;
-            if let Some(ux) = payload.ux {
-                crate::runtime::guard_definition_numbers_text("Widget UX", ux.get())
-                    .map_err(serde::de::Error::custom)?;
-            }
-        }
-
-        let decoded: ArtifactEnvelopeWireDecoded =
-            serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
-        Ok(Self::from(decoded))
+        let decoded = payload_root::deserialize_envelope(deserializer)?;
+        Ok(Self {
+            ir_version: decoded.ir_version,
+            artifact_id: decoded.artifact_id,
+            namespace: decoded.namespace,
+            name: decoded.name,
+            version: decoded.version,
+            lifecycle: decoded.lifecycle,
+            scope: decoded.scope,
+            dependencies: decoded.dependencies,
+            provenance: decoded.provenance,
+            payload: decoded.payload,
+        })
     }
 }
 
@@ -2067,30 +1955,6 @@ pub fn diagnostic_severity_schema() -> Schema {
 #[must_use]
 pub fn diagnostic_remediation_schema() -> Schema {
     schema_for!(DiagnosticRemediation)
-}
-
-/// Emit the JSON Schema for the closed payload root selected by an envelope kind.
-#[must_use]
-pub fn artifact_payload_schema(kind: &ArtifactKind) -> Schema {
-    match kind {
-        ArtifactKind::Entity => schema_for!(EntityPayload),
-        ArtifactKind::Relation => schema_for!(RelationPayload),
-        ArtifactKind::Action => schema_for!(ActionPayload),
-        ArtifactKind::Rule => schema_for!(RulePayload),
-        ArtifactKind::Connector => schema_for!(ConnectorPayload),
-        ArtifactKind::Widget => schema_for!(WidgetPayload),
-        ArtifactKind::Customization => schema_for!(CustomizationPayload),
-        ArtifactKind::Setting => schema_for!(SettingPayload),
-        ArtifactKind::BusinessPack => schema_for!(BusinessPackPayload),
-        ArtifactKind::Policy => schema_for!(PolicyPayload),
-        ArtifactKind::Derived => schema_for!(DerivedPayload),
-        ArtifactKind::SourceSchema => schema_for!(SourceSchemaPayload),
-        ArtifactKind::Mapping => schema_for!(MappingPayload),
-        ArtifactKind::Law => schema_for!(LawPayload),
-        ArtifactKind::DefinedConcept => schema_for!(DefinedConceptPayload),
-        ArtifactKind::Labels => schema_for!(LabelsPayload),
-        ArtifactKind::Model => schema_for!(ModelPayload),
-    }
 }
 
 #[cfg(test)]

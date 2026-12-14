@@ -26,58 +26,48 @@ use crate::{JsonValue, UiSemanticAnchor};
 /// Exact version of the first closed Widget UX contract.
 pub const WIDGET_UX_V1_VERSION: &str = "0.1";
 
-/// The typed UX contract nested in a legacy `widget` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetUx {
-    /// Version of this nested UX contract, independent of the legacy widget
-    /// envelope members.
-    pub ux_version: IrVersion01,
-    /// Optional application shell that composes pages and navigation.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetApp")]
-    pub app: Option<WidgetApp>,
-    /// Named pages owned by this widget UX contract.
-    pub pages: Vec<WidgetPage>,
-    /// Exact object reads used by pages, fields, and actions.
-    pub data_bindings: Vec<WidgetDataBinding>,
-    /// Typed Norn action calls available to placements and forms.
-    pub action_bindings: Vec<WidgetUxActionBinding>,
-    /// Field presentation keyed by stable field ids and property references.
-    pub fields: Vec<WidgetFieldPresentation>,
-    /// Forms submit through an action binding, never a raw CRUD handle.
-    pub forms: Vec<WidgetForm>,
-    /// Where a declared action binding appears in a page.
-    pub action_placements: Vec<WidgetActionPlacement>,
-    /// Closed error/result handlers supplied by the application shell.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetShellHandlers")]
-    pub shell_handlers: Option<WidgetShellHandlers>,
-    /// Typed navigation destinations and capability requirements.
-    pub navigation_items: Vec<WidgetNavigationItem>,
-    /// Bounded changes to semantic ids of composed baseline components.
-    pub overrides: Vec<WidgetOverride>,
-    /// Catalog components this contract declares: custom UI written in any
-    /// framework, each with a typed props contract, declared events and its machine.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub catalog: Vec<WidgetCatalogEntry>,
-    /// Reads of one object whose type and key a page's context supplies.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub context_reads: Vec<WidgetContextRead>,
-    /// Optional UI-to-backend ontology semantic anchors.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub semantic_anchors: Vec<UiSemanticAnchor>,
-    /// Composition tier and its optional waiver.
-    #[serde(flatten)]
-    pub composition: WidgetCompositionTier,
+crate::members::ir_types! {
+    /// The typed UX contract nested in a legacy `widget` payload.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetUx {
+        /// Version of this nested UX contract, independent of the legacy widget
+        /// envelope members.
+        pub ux_version: IrVersion01,
+        /// Optional application shell that composes pages and navigation.
+        opt pub app: WidgetApp,
+        /// Named pages owned by this widget UX contract.
+        pub pages: Vec<WidgetPage>,
+        /// Exact object reads used by pages, fields, and actions.
+        pub data_bindings: Vec<WidgetDataBinding>,
+        /// Typed Norn action calls available to placements and forms.
+        pub action_bindings: Vec<WidgetUxActionBinding>,
+        /// Field presentation keyed by stable field ids and property references.
+        pub fields: Vec<WidgetFieldPresentation>,
+        /// Forms submit through an action binding, never a raw CRUD handle.
+        pub forms: Vec<WidgetForm>,
+        /// Where a declared action binding appears in a page.
+        pub action_placements: Vec<WidgetActionPlacement>,
+        /// Closed error/result handlers supplied by the application shell.
+        opt pub shell_handlers: WidgetShellHandlers,
+        /// Typed navigation destinations and capability requirements.
+        pub navigation_items: Vec<WidgetNavigationItem>,
+        /// Bounded changes to semantic ids of composed baseline components.
+        pub overrides: Vec<WidgetOverride>,
+        /// Catalog components this contract declares: custom UI written in any
+        /// framework, each with a typed props contract, declared events and its machine.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub catalog: Vec<WidgetCatalogEntry>,
+        /// Reads of one object whose type and key a page's context supplies.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub context_reads: Vec<WidgetContextRead>,
+        /// Optional UI-to-backend ontology semantic anchors.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub semantic_anchors: Vec<UiSemanticAnchor>,
+        /// Composition tier and its optional waiver.
+        #[serde(flatten)]
+        pub composition: WidgetCompositionTier,
+    }
 }
 
 #[derive(Deserialize)]
@@ -170,41 +160,31 @@ pub struct PropertyRef {
     pub property_id: String,
 }
 
-/// One named page with typed context and a stable-id component tree.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetPage {
-    /// Stable page id. “Page” is an interaction surface, not computed data.
-    pub page_id: String,
-    /// Human-readable page name.
-    pub name: String,
-    /// Typed values supplied by routes or the host when opening this page.
-    pub context_params: Vec<WidgetContextParam>,
-    /// Root of the page component tree.
-    pub root: WidgetNode,
-    /// What this page is in the UI ontology: a semantic view
-    /// kind bound to the domain concept it presents. Renderer-neutral.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetView")]
-    pub view: Option<WidgetView>,
-    /// Declared interaction statechart of this page. The
-    /// renderer executes only this machine; the checker proves it has no
-    /// absorbing non-terminal state and that every pending state handles
-    /// every server outcome.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetMachine")]
-    pub machine: Option<WidgetMachine>,
-    /// Composition tier and its optional waiver.
-    #[serde(flatten)]
-    pub composition: WidgetPageComposition,
+crate::members::ir_types! {
+    /// One named page with typed context and a stable-id component tree.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetPage {
+        /// Stable page id. “Page” is an interaction surface, not computed data.
+        pub page_id: String,
+        /// Human-readable page name.
+        pub name: String,
+        /// Typed values supplied by routes or the host when opening this page.
+        pub context_params: Vec<WidgetContextParam>,
+        /// Root of the page component tree.
+        pub root: WidgetNode,
+        /// What this page is in the UI ontology: a semantic view
+        /// kind bound to the domain concept it presents. Renderer-neutral.
+        opt pub view: WidgetView,
+        /// Declared interaction statechart of this page. The
+        /// renderer executes only this machine; the checker proves it has no
+        /// absorbing non-terminal state and that every pending state handles
+        /// every server outcome.
+        opt pub machine: WidgetMachine,
+        /// Composition tier and its optional waiver.
+        #[serde(flatten)]
+        pub composition: WidgetPageComposition,
+    }
 }
 
 /// A page's place in the UI ontology.
@@ -358,26 +338,22 @@ pub struct WidgetLifecycleAssumption {
     pub lifecycle_states: Vec<String>,
 }
 
-/// One typed client-state field, or one typed member of an event payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetMachineField {
-    /// Stable field id, unique within its record.
-    pub field_id: String,
-    /// Scalar type.
-    #[serde(rename = "type")]
-    pub value_type: WidgetValueType,
-    /// Whether the value is always present (otherwise it may be null).
-    pub required: bool,
-    /// Initial value of a state field. Required fields need one; payload
-    /// members never carry one.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub initial: Option<JsonValue>,
+crate::members::ir_types! {
+    /// One typed client-state field, or one typed member of an event payload.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetMachineField {
+        /// Stable field id, unique within its record.
+        pub field_id: String,
+        /// Scalar type.
+        #[serde(rename = "type")]
+        pub value_type: WidgetValueType,
+        /// Whether the value is always present (otherwise it may be null).
+        pub required: bool,
+        /// Initial value of a state field. Required fields need one; payload
+        /// members never carry one.
+        opt pub initial: JsonValue,
+    }
 }
 
 /// One declared event.
@@ -394,56 +370,40 @@ pub struct WidgetMachineEvent {
     pub payload: Vec<WidgetMachineField>,
 }
 
-/// Closed event sources. Every source is an input: a person, the server, a
-/// subscription, or a deadline the machine itself declared.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum WidgetMachineEventSource {
-    /// The page was opened by the host.
-    PageOpened,
-    /// A person used the control at `node_id` in this page's tree. For a
-    /// catalog component node, `emits` names the entry event it raises.
-    User {
-        node_id: String,
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        emits: Option<String>,
-    },
-    /// The server answered the call or read the current state awaits.
-    Outcome {
-        outcome: WidgetCallOutcome,
-        /// For `refused` only: the refusal category matched. Omitted, it
-        /// matches every category.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "WidgetRefusalCategory")]
-        category: Option<WidgetRefusalCategory>,
-        /// For `refused` only: an error code the awaited action declares. It
-        /// refines its category and never covers it.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        code: Option<String>,
-    },
-    /// A subscribed data binding delivered a new snapshot.
-    Subscription { binding_id: String },
-    /// Fires `after_ms` after the source state of its transition is entered.
-    Timer { after_ms: WholeNumber },
+crate::members::ir_types! {
+    /// Closed event sources. Every source is an input: a person, the server, a
+    /// subscription, or a deadline the machine itself declared.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum WidgetMachineEventSource {
+        /// The page was opened by the host.
+        PageOpened,
+        /// A person used the control at `node_id` in this page's tree. For a
+        /// catalog component node, `emits` names the entry event it raises.
+        User {
+            node_id: String,
+            opt emits: String,
+        },
+        /// The server answered the call or read the current state awaits.
+        Outcome {
+            outcome: WidgetCallOutcome,
+            /// For `refused` only: the refusal category matched. Omitted, it
+            /// matches every category.
+            opt category: WidgetRefusalCategory,
+            /// For `refused` only: an error code the awaited action declares. It
+            /// refines its category and never covers it.
+            opt code: String,
+        },
+        /// A subscribed data binding delivered a new snapshot.
+        Subscription { binding_id: String },
+        /// Fires `after_ms` after the source state of its transition is entered.
+        Timer { after_ms: WholeNumber },
+    }
 }
 
 /// Every way a call or read the page awaits can end.
@@ -512,31 +472,21 @@ pub enum WidgetStateRole {
     Terminal,
 }
 
-/// One declared state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetMachineState {
-    /// Stable state id.
-    pub state_id: String,
-    /// Role of the state.
-    pub role: WidgetStateRole,
-    /// The call or read a `pending` state waits for.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetMachineCall")]
-    pub awaits: Option<WidgetMachineCall>,
-    /// Deadline of a `pending` state; when it passes the runtime cancels the
-    /// call and raises the `timeout` outcome.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WholeNumber")]
-    pub deadline_ms: Option<WholeNumber>,
+crate::members::ir_types! {
+    /// One declared state.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetMachineState {
+        /// Stable state id.
+        pub state_id: String,
+        /// Role of the state.
+        pub role: WidgetStateRole,
+        /// The call or read a `pending` state waits for.
+        opt pub awaits: WidgetMachineCall,
+        /// Deadline of a `pending` state; when it passes the runtime cancels the
+        /// call and raises the `timeout` outcome.
+        opt pub deadline_ms: WholeNumber,
+    }
 }
 
 /// A server call or read named by a pending state or an effect.
@@ -556,45 +506,35 @@ pub enum WidgetMachineCall {
     Operation { operation_id: String },
 }
 
-/// One declared transition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetMachineTransition {
-    /// Stable transition id.
-    pub transition_id: String,
-    /// Source state.
-    pub from: String,
-    /// Triggering event.
-    pub on: String,
-    /// Target state.
-    pub target: String,
-    /// Boolean Core guard over `input.fields` and `input.event`. A guarded
-    /// transition refines; it never counts as covering an outcome.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub guard: Option<CoreProgram>,
-    /// A guard the catalog component's own code decides (a Foldkit `when` or
-    /// `otherwise` edge), named for reviewers. The checker treats the
-    /// transition as possibly disabled (May); the host accepts it only with
-    /// the target the component reports. Catalog entry machines only.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub component_guard: Option<String>,
-    /// New field values, each a Core program over `input.fields` and
-    /// `input.event`, typed as the field.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub assign: BTreeMap<String, CoreProgram>,
-    /// Effects run when the transition fires, in order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<WidgetMachineEffect>,
+crate::members::ir_types! {
+    /// One declared transition.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetMachineTransition {
+        /// Stable transition id.
+        pub transition_id: String,
+        /// Source state.
+        pub from: String,
+        /// Triggering event.
+        pub on: String,
+        /// Target state.
+        pub target: String,
+        /// Boolean Core guard over `input.fields` and `input.event`. A guarded
+        /// transition refines; it never counts as covering an outcome.
+        opt pub guard: CoreProgram,
+        /// A guard the catalog component's own code decides (a Foldkit `when` or
+        /// `otherwise` edge), named for reviewers. The checker treats the
+        /// transition as possibly disabled (May); the host accepts it only with
+        /// the target the component reports. Catalog entry machines only.
+        opt pub component_guard: String,
+        /// New field values, each a Core program over `input.fields` and
+        /// `input.event`, typed as the field.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub assign: BTreeMap<String, CoreProgram>,
+        /// Effects run when the transition fires, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub effects: Vec<WidgetMachineEffect>,
+    }
 }
 
 /// Closed transition effects.
@@ -620,26 +560,22 @@ pub enum WidgetMachineEffect {
     Navigate { item_id: String },
 }
 
-/// One declared parameter in a page's context record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetContextParam {
-    /// Stable parameter id.
-    pub param_id: String,
-    /// Scalar type used to derive the page context record for ZEN checks.
-    #[serde(rename = "type")]
-    pub value_type: WidgetValueType,
-    /// Whether the host must supply the parameter.
-    pub required: bool,
-    /// Marks this required text parameter as the runtime object key for one
-    /// exact entity artifact.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ArtifactRef")]
-    pub runtime_key_of: Option<ArtifactRef>,
+crate::members::ir_types! {
+    /// One declared parameter in a page's context record.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetContextParam {
+        /// Stable parameter id.
+        pub param_id: String,
+        /// Scalar type used to derive the page context record for ZEN checks.
+        #[serde(rename = "type")]
+        pub value_type: WidgetValueType,
+        /// Whether the host must supply the parameter.
+        pub required: bool,
+        /// Marks this required text parameter as the runtime object key for one
+        /// exact entity artifact.
+        opt pub runtime_key_of: ArtifactRef,
+    }
 }
 
 /// Scalar value types allowed in page context parameters.
@@ -664,47 +600,37 @@ pub enum WidgetValueType {
     Json,
 }
 
-/// One node in the page component tree.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetNode {
-    /// Stable id unique within the UX contract.
-    pub node_id: String,
-    /// Optional id used by bounded customization overrides.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub semantic_id: Option<String>,
-    /// Closed component kind and its typed reference.
-    pub component: WidgetComponent,
-    /// Effects handled by this component for actions in its subtree.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handlers: Vec<WidgetEffectHandler>,
-    /// Accessibility behaviours this node requires.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub behaviors: Vec<WidgetBehavior>,
-    /// Child components in presentation order.
-    pub children: Vec<WidgetNode>,
-}
+crate::members::ir_types! {
+    /// One node in the page component tree.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetNode {
+        /// Stable id unique within the UX contract.
+        pub node_id: String,
+        /// Optional id used by bounded customization overrides.
+        opt pub semantic_id: String,
+        /// Closed component kind and its typed reference.
+        pub component: WidgetComponent,
+        /// Effects handled by this component for actions in its subtree.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub handlers: Vec<WidgetEffectHandler>,
+        /// Accessibility behaviours this node requires.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub behaviors: Vec<WidgetBehavior>,
+        /// Child components in presentation order.
+        pub children: Vec<WidgetNode>,
+    }
 
-/// A catalog component named by a page: an entry of this contract's
-/// catalog, or of a pinned widget artifact's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetCatalogRef {
-    /// The widget artifact whose catalog holds the entry; omitted, this one.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ArtifactRef")]
-    pub widget: Option<ArtifactRef>,
-    /// The entry id.
-    pub entry_id: String,
+    /// A catalog component named by a page: an entry of this contract's
+    /// catalog, or of a pinned widget artifact's.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetCatalogRef {
+        /// The widget artifact whose catalog holds the entry; omitted, this one.
+        opt pub widget: ArtifactRef,
+        /// The entry id.
+        pub entry_id: String,
+    }
 }
 
 /// Where a catalog component stands on the trust ladder.
@@ -749,73 +675,51 @@ pub struct WidgetCatalogEvent {
     pub payload: Vec<WidgetMachineField>,
 }
 
-/// One catalog component: custom UI in any framework, joined
-/// to Norn only through these typed contracts. A renderer is an
-/// implementation of the catalog.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetCatalogEntry {
-    /// Stable entry id.
-    pub entry_id: String,
-    /// Human-readable name.
-    pub label: WidgetText,
-    /// Trust ladder position.
-    pub trust: WidgetTrust,
-    /// The framework the implementation is written in (informational, for
-    /// renderers and reviewers): `ui-sdk`, `foldkit`, `solid`, `react`, ...
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub framework: Option<String>,
-    /// Typed props: the only data the component receives.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub props: Vec<WidgetMachineField>,
-    /// Declared output events: the only things the component can say.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<WidgetCatalogEvent>,
-    /// The component's own interaction machine; an opaque island has none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetMachine")]
-    pub machine: Option<WidgetMachine>,
-    /// Accessibility behaviours the component implements.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub behaviors: Vec<WidgetBehavior>,
-    /// Density and the field value type this component renders.
-    #[serde(flatten)]
-    pub rendering: WidgetCatalogRendering,
-    /// Values it draws faithfully beyond plain ones (a masked value, an exact decimal).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handles: Vec<WidgetValueHandling>,
-}
+crate::members::ir_types! {
+    /// One catalog component: custom UI in any framework, joined
+    /// to Norn only through these typed contracts. A renderer is an
+    /// implementation of the catalog.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetCatalogEntry {
+        /// Stable entry id.
+        pub entry_id: String,
+        /// Human-readable name.
+        pub label: WidgetText,
+        /// Trust ladder position.
+        pub trust: WidgetTrust,
+        /// The framework the implementation is written in (informational, for
+        /// renderers and reviewers): `ui-sdk`, `foldkit`, `solid`, `react`, ...
+        opt pub framework: String,
+        /// Typed props: the only data the component receives.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub props: Vec<WidgetMachineField>,
+        /// Declared output events: the only things the component can say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub events: Vec<WidgetCatalogEvent>,
+        /// The component's own interaction machine; an opaque island has none.
+        opt pub machine: WidgetMachine,
+        /// Accessibility behaviours the component implements.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub behaviors: Vec<WidgetBehavior>,
+        /// Density and the field value type this component renders.
+        #[serde(flatten)]
+        pub rendering: WidgetCatalogRendering,
+        /// Values it draws faithfully beyond plain ones (a masked value, an exact decimal).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub handles: Vec<WidgetValueHandling>,
+    }
 
-/// Density and the field value type this component renders.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetCatalogRendering {
-    /// Density tier the component is drawn at.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetDensity")]
-    pub density: Option<WidgetDensity>,
-    /// The field type this component renders everywhere it appears (one
-    /// renderer per field type: grid, record, inspector and tooltips alike).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetValueType")]
-    pub renders: Option<WidgetValueType>,
+    /// Density and the field value type this component renders.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WidgetCatalogRendering {
+        /// Density tier the component is drawn at.
+        opt pub density: WidgetDensity,
+        /// The field type this component renders everywhere it appears (one
+        /// renderer per field type: grid, record, inspector and tooltips alike).
+        opt pub renders: WidgetValueType,
+    }
 }
 
 /// Values a field renderer declares it draws faithfully.
@@ -844,104 +748,94 @@ pub enum WidgetControlInput {
     Text,
 }
 
-/// Supported page components.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum WidgetComponent {
-    /// A named section or tab with explicit field inclusion and order.
-    Section { section: WidgetSection },
-    /// A bounded object list.
-    List {
-        data_binding_id: String,
-        /// Fields explicitly included in each row.
-        fields: Vec<PropertyRef>,
-        /// Selection cardinality exposed to actions and record-value bindings.
-        selection: WidgetSelectionMode,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        states: Vec<WidgetListState>,
-    },
-    /// One object detail view.
-    Detail { data_binding_id: String },
-    /// A dialog scope for in-flight actions and their outcomes.
-    Dialog {
-        /// Action binding whose pending invocation makes this dialog blocking.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        binding_id: Option<String>,
-        /// Whether dismissal is disabled while the bound command is pending.
-        blocking: bool,
-        /// Declared ways to leave a terminal dialog state.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        dismissal_methods: Vec<WidgetDismissalMethod>,
-    },
-    /// A declared form.
-    Form { form_id: String },
-    /// An editable, bounded ordered child collection owned by a form.
-    ChildGrid {
-        /// Form whose submit action owns the parent and row mutations.
-        form_id: String,
-        /// Localized label used as the grid's accessible region and heading.
-        label: WidgetText,
-        /// Owned link id declared by the form action's pinned entity.
-        collection_id: String,
-        /// Owned collection ordering property copied for renderer ordering; checker proves it matches EntityIR.
-        ordering_key: String,
-        /// Authoritative traversal snapshot for edits; omitted for a create form.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        data_binding_id: Option<String>,
-        /// Action input member populated by this grid's ordered row operations.
-        row_ops_input_name: String,
-        /// Maximum row count, checked against the owned collection declaration.
-        max_rows: WholeNumber,
-        /// Field presentations rendered for every row.
-        field_ids: Vec<String>,
-    },
-    /// One explicitly included presentation, including action-only form inputs.
-    Field { field_id: String },
-    /// An action placement.
-    Action { placement_id: String },
-    /// A navigation item.
-    Navigation { item_id: String },
-    /// An instance of a catalog component: its props bound by
-    /// ZEN expressions over the page machine's `input.fields`, its declared
-    /// events raised as the page machine's `user` events that name this node.
-    /// The entry `ui-sdk:<component>` is that UI SDK primitive at the version
-    /// the checker's catalog pins: props are its options, events its callbacks.
-    Catalog {
-        entry: WidgetCatalogRef,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        props: BTreeMap<String, CoreProgram>,
-        /// Page machine states the layer is open in; one that refuses a
-        /// dismissal there must be waiting, asking or offering Cancel.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        held_in: Vec<String>,
-    },
-    /// A control whose only effect is to raise the page machine's `user`
-    /// events that name this node. A `choice` or `text`
-    /// control sends its value as the event payload member `value`.
-    Control {
-        label: WidgetText,
-        input: WidgetControlInput,
-    },
-    /// An exact page of a pinned widget artifact composed as a baseline.
-    Composition {
-        widget: ArtifactRef,
-        page_id: String,
-    },
+crate::members::ir_types! {
+    /// Supported page components.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum WidgetComponent {
+        /// A named section or tab with explicit field inclusion and order.
+        Section { section: WidgetSection },
+        /// A bounded object list.
+        List {
+            data_binding_id: String,
+            /// Fields explicitly included in each row.
+            fields: Vec<PropertyRef>,
+            /// Selection cardinality exposed to actions and record-value bindings.
+            selection: WidgetSelectionMode,
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            states: Vec<WidgetListState>,
+        },
+        /// One object detail view.
+        Detail { data_binding_id: String },
+        /// A dialog scope for in-flight actions and their outcomes.
+        Dialog {
+            /// Action binding whose pending invocation makes this dialog blocking.
+            opt binding_id: String,
+            /// Whether dismissal is disabled while the bound command is pending.
+            blocking: bool,
+            /// Declared ways to leave a terminal dialog state.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            dismissal_methods: Vec<WidgetDismissalMethod>,
+        },
+        /// A declared form.
+        Form { form_id: String },
+        /// An editable, bounded ordered child collection owned by a form.
+        ChildGrid {
+            /// Form whose submit action owns the parent and row mutations.
+            form_id: String,
+            /// Localized label used as the grid's accessible region and heading.
+            label: WidgetText,
+            /// Owned link id declared by the form action's pinned entity.
+            collection_id: String,
+            /// Owned collection ordering property copied for renderer ordering; checker proves it matches EntityIR.
+            ordering_key: String,
+            /// Authoritative traversal snapshot for edits; omitted for a create form.
+            opt data_binding_id: String,
+            /// Action input member populated by this grid's ordered row operations.
+            row_ops_input_name: String,
+            /// Maximum row count, checked against the owned collection declaration.
+            max_rows: WholeNumber,
+            /// Field presentations rendered for every row.
+            field_ids: Vec<String>,
+        },
+        /// One explicitly included presentation, including action-only form inputs.
+        Field { field_id: String },
+        /// An action placement.
+        Action { placement_id: String },
+        /// A navigation item.
+        Navigation { item_id: String },
+        /// An instance of a catalog component: its props bound by
+        /// ZEN expressions over the page machine's `input.fields`, its declared
+        /// events raised as the page machine's `user` events that name this node.
+        /// The entry `ui-sdk:<component>` is that UI SDK primitive at the version
+        /// the checker's catalog pins: props are its options, events its callbacks.
+        Catalog {
+            entry: WidgetCatalogRef,
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            props: BTreeMap<String, CoreProgram>,
+            /// Page machine states the layer is open in; one that refuses a
+            /// dismissal there must be waiting, asking or offering Cancel.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            held_in: Vec<String>,
+        },
+        /// A control whose only effect is to raise the page machine's `user`
+        /// events that name this node. A `choice` or `text`
+        /// control sends its value as the event payload member `value`.
+        Control {
+            label: WidgetText,
+            input: WidgetControlInput,
+        },
+        /// An exact page of a pinned widget artifact composed as a baseline.
+        Composition {
+            widget: ArtifactRef,
+            page_id: String,
+        },
+    }
 }
 
 /// One closed UI-law handler provided by a component or action invocation.
@@ -1307,51 +1201,23 @@ pub struct WidgetUxActionBinding {
     pub required_capability: String,
 }
 
-/// Explicit typed sources available under the ZEN `input` record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetExpressionInputs {
-    /// A data binding that supplies `input.record`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub record_binding_id: Option<String>,
-    /// A form whose explicit action input members supply `input.draft`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub draft_form_id: Option<String>,
-    /// A list binding that supplies selected records as `input.selection`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub selection_binding_id: Option<String>,
-    /// A page whose declared context parameters supply `input.context`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub context_page_id: Option<String>,
-    /// ChildGrid node whose current stable row supplies `input.row` in that
-    /// grid's child-row field conditions only.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub row_grid_id: Option<String>,
+crate::members::ir_types! {
+    /// Explicit typed sources available under the ZEN `input` record.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetExpressionInputs {
+        /// A data binding that supplies `input.record`.
+        opt pub record_binding_id: String,
+        /// A form whose explicit action input members supply `input.draft`.
+        opt pub draft_form_id: String,
+        /// A list binding that supplies selected records as `input.selection`.
+        opt pub selection_binding_id: String,
+        /// A page whose declared context parameters supply `input.context`.
+        opt pub context_page_id: String,
+        /// ChildGrid node whose current stable row supplies `input.row` in that
+        /// grid's child-row field conditions only.
+        opt pub row_grid_id: String,
+    }
 }
 
 /// A Boolean Core condition over explicitly named Widget UX inputs.
@@ -1364,121 +1230,81 @@ pub struct WidgetCondition {
     pub inputs: WidgetExpressionInputs,
 }
 
-/// A localized presentation of one property or explicitly included form input.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetFieldPresentation {
-    /// Stable field presentation id.
-    pub field_id: String,
-    /// Explicit object property or included form input presented by this field.
-    pub target: WidgetFieldTarget,
-    /// Localized visible label.
-    pub label: WidgetText,
-    /// Optional localized help text.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetText")]
-    pub help: Option<WidgetText>,
-    /// Control selected for the property's value type.
-    pub control: WidgetFieldControl,
-    /// Optional display format hint.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetFieldFormat")]
-    pub format: Option<WidgetFieldFormat>,
-    /// Data binding that supplies options for a select or link control.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub option_query_binding_id: Option<String>,
+crate::members::ir_types! {
+    /// A localized presentation of one property or explicitly included form input.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetFieldPresentation {
+        /// Stable field presentation id.
+        pub field_id: String,
+        /// Explicit object property or included form input presented by this field.
+        pub target: WidgetFieldTarget,
+        /// Localized visible label.
+        pub label: WidgetText,
+        /// Optional localized help text.
+        opt pub help: WidgetText,
+        /// Control selected for the property's value type.
+        pub control: WidgetFieldControl,
+        /// Optional display format hint.
+        opt pub format: WidgetFieldFormat,
+        /// Data binding that supplies options for a select or link control.
+        opt pub option_query_binding_id: String,
+        /// Conditions governing field visibility, requiredness, and editability.
+        #[serde(flatten)]
+        pub conditions: FieldConditions,
+    }
+
     /// Conditions governing field visibility, requiredness, and editability.
-    #[serde(flatten)]
-    pub conditions: FieldConditions,
-}
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FieldConditions {
+        /// Whether this field is visible.
+        opt pub visible_when: WidgetCondition,
+        /// Whether this field is required.
+        opt pub required_when: WidgetCondition,
+        /// Whether this field is read-only.
+        opt pub read_only_when: WidgetCondition,
+    }
 
-/// Conditions governing field visibility, requiredness, and editability.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FieldConditions {
-    /// Whether this field is visible.
+    /// The authoritative source of a field's value and type.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
+        tag = "kind",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
     )]
-    #[schemars(with = "WidgetCondition")]
-    pub visible_when: Option<WidgetCondition>,
-    /// Whether this field is required.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetCondition")]
-    pub required_when: Option<WidgetCondition>,
-    /// Whether this field is read-only.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetCondition")]
-    pub read_only_when: Option<WidgetCondition>,
-}
-
-/// The authoritative source of a field's value and type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum WidgetFieldTarget {
-    /// A resolved property on an exact data binding.
-    Property { property: PropertyRef },
-    /// One included ActionIR input of a form, with an optional typed prefill.
-    FormInput {
-        /// Form whose submit action owns this input.
-        form_id: String,
-        /// Input member explicitly included by `WidgetForm.inputNames`.
-        input_name: String,
-        /// Property whose current record value initializes the local draft.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "PropertyRef")]
-        initial: Option<PropertyRef>,
-    },
-    /// One property nested in the parent-values object owned by a parent+rows form.
-    ParentProperty {
-        /// Form whose submit action owns the parent values.
-        form_id: String,
-        /// Included ActionIR object input populated by this property.
-        input_name: String,
-        /// Property on the action's pinned parent entity.
-        property_id: String,
-    },
-    /// One editable property on each child row in an ordered grid.
-    ChildRowProperty {
-        /// Form whose submit action owns the child collection.
-        form_id: String,
-        /// Owned link id declared by the form action's pinned entity.
-        collection_id: String,
-        /// Property on the child entity reached by the grid's traversal.
-        property_id: String,
-    },
+    pub enum WidgetFieldTarget {
+        /// A resolved property on an exact data binding.
+        Property { property: PropertyRef },
+        /// One included ActionIR input of a form, with an optional typed prefill.
+        FormInput {
+            /// Form whose submit action owns this input.
+            form_id: String,
+            /// Input member explicitly included by `WidgetForm.inputNames`.
+            input_name: String,
+            /// Property whose current record value initializes the local draft.
+            opt initial: PropertyRef,
+        },
+        /// One property nested in the parent-values object owned by a parent+rows form.
+        ParentProperty {
+            /// Form whose submit action owns the parent values.
+            form_id: String,
+            /// Included ActionIR object input populated by this property.
+            input_name: String,
+            /// Property on the action's pinned parent entity.
+            property_id: String,
+        },
+        /// One editable property on each child row in an ordered grid.
+        ChildRowProperty {
+            /// Form whose submit action owns the child collection.
+            form_id: String,
+            /// Owned link id declared by the form action's pinned entity.
+            collection_id: String,
+            /// Property on the child entity reached by the grid's traversal.
+            property_id: String,
+        },
+    }
 }
 
 /// Closed set of field controls.
@@ -1530,37 +1356,27 @@ pub enum WidgetFieldFormat {
     MetricBuckets,
 }
 
-/// A form that submits through a declared Norn action binding.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetForm {
-    /// Stable form id.
-    pub form_id: String,
-    /// Whether the form creates an object, edits one, or supplies action input.
-    pub mode: WidgetFormMode,
-    /// ActionIR input members explicitly included by this form. This includes
-    /// action-only values, such as a reason or note, that are not entity fields.
-    pub input_names: Vec<String>,
-    /// Read context for typed prefill; required object detail for edit mode.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub data_binding_id: Option<String>,
-    /// Action binding used to submit this form.
-    pub submit_binding_id: String,
-    /// Presentation and confirmation for the form's own effectful submit.
-    pub submit: WidgetFormSubmit,
-    /// Version field and conflict behavior for optimistic edit submission.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetVersionConflictBinding")]
-    pub version_conflict_binding: Option<WidgetVersionConflictBinding>,
+crate::members::ir_types! {
+    /// A form that submits through a declared Norn action binding.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetForm {
+        /// Stable form id.
+        pub form_id: String,
+        /// Whether the form creates an object, edits one, or supplies action input.
+        pub mode: WidgetFormMode,
+        /// ActionIR input members explicitly included by this form. This includes
+        /// action-only values, such as a reason or note, that are not entity fields.
+        pub input_names: Vec<String>,
+        /// Read context for typed prefill; required object detail for edit mode.
+        opt pub data_binding_id: String,
+        /// Action binding used to submit this form.
+        pub submit_binding_id: String,
+        /// Presentation and confirmation for the form's own effectful submit.
+        pub submit: WidgetFormSubmit,
+        /// Version field and conflict behavior for optimistic edit submission.
+        opt pub version_conflict_binding: WidgetVersionConflictBinding,
+    }
 }
 
 /// The single submit control owned by a form.
@@ -1608,62 +1424,40 @@ pub enum WidgetConflictBehavior {
     RejectAndRetainDraft,
 }
 
-/// A placement of a bound action in a page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetActionPlacement {
-    /// Stable placement id.
-    pub placement_id: String,
-    /// Action binding to place.
-    pub binding_id: String,
-    /// Localized text shown on the action control.
-    pub label: WidgetText,
-    /// Opening this form defers invocation until its explicit submit.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub form_id: Option<String>,
-    /// Page location that hosts the action.
-    pub location: WidgetActionLocation,
-    /// Order within the location.
-    pub order: WholeNumber,
-    /// Optional group label for related actions.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub group: Option<String>,
-    /// List binding that provides a selected row or selection set.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub selection_binding_id: Option<String>,
-    /// Selected values mapped to the action input members.
-    pub selection_input_mapping: BTreeMap<String, CoreProgram>,
-    /// Boolean condition required to enable the placement.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetCondition")]
-    pub enabled_when: Option<WidgetCondition>,
-    /// Required severity and confirmation strength for this placement.
-    pub confirmation: WidgetActionConfirmation,
-    /// Whether this placement exposes a retry affordance.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub retry: bool,
-    /// Effects handled specifically by this invocation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handlers: Vec<WidgetEffectHandler>,
+crate::members::ir_types! {
+    /// A placement of a bound action in a page.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetActionPlacement {
+        /// Stable placement id.
+        pub placement_id: String,
+        /// Action binding to place.
+        pub binding_id: String,
+        /// Localized text shown on the action control.
+        pub label: WidgetText,
+        /// Opening this form defers invocation until its explicit submit.
+        opt pub form_id: String,
+        /// Page location that hosts the action.
+        pub location: WidgetActionLocation,
+        /// Order within the location.
+        pub order: WholeNumber,
+        /// Optional group label for related actions.
+        opt pub group: String,
+        /// List binding that provides a selected row or selection set.
+        opt pub selection_binding_id: String,
+        /// Selected values mapped to the action input members.
+        pub selection_input_mapping: BTreeMap<String, CoreProgram>,
+        /// Boolean condition required to enable the placement.
+        opt pub enabled_when: WidgetCondition,
+        /// Required severity and confirmation strength for this placement.
+        pub confirmation: WidgetActionConfirmation,
+        /// Whether this placement exposes a retry affordance.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub retry: bool,
+        /// Effects handled specifically by this invocation.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub handlers: Vec<WidgetEffectHandler>,
+    }
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -1686,30 +1480,20 @@ pub enum WidgetActionLocation {
     FormFooter,
 }
 
-/// Action severity and confirmation strength.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetActionConfirmation {
-    /// Impact if the action is executed.
-    pub severity: WidgetActionSeverity,
-    /// User confirmation required before execution.
-    pub strength: WidgetConfirmationStrength,
-    /// Optional localized explanation of the action's consequences.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetText")]
-    pub message: Option<WidgetText>,
-    /// Required localized phrase for typed confirmation; absent otherwise.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetText")]
-    pub phrase: Option<WidgetText>,
+crate::members::ir_types! {
+    /// Action severity and confirmation strength.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetActionConfirmation {
+        /// Impact if the action is executed.
+        pub severity: WidgetActionSeverity,
+        /// User confirmation required before execution.
+        pub strength: WidgetConfirmationStrength,
+        /// Optional localized explanation of the action's consequences.
+        opt pub message: WidgetText,
+        /// Required localized phrase for typed confirmation; absent otherwise.
+        opt pub phrase: WidgetText,
+    }
 }
 
 /// Impact category of an action.
@@ -1738,26 +1522,22 @@ pub enum WidgetConfirmationStrength {
     Typed,
 }
 
-/// A typed navigation item with an authorization requirement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetNavigationItem {
-    /// Stable navigation item id.
-    pub item_id: String,
-    /// Localized item label.
-    pub label: WidgetText,
-    /// Closed destination kind.
-    pub destination: WidgetNavigationDestination,
-    /// Capability required to show or follow the item; never a grant.
-    pub required_capability: String,
-    /// Boolean condition required to show the item.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetCondition")]
-    pub visible_when: Option<WidgetCondition>,
+crate::members::ir_types! {
+    /// A typed navigation item with an authorization requirement.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetNavigationItem {
+        /// Stable navigation item id.
+        pub item_id: String,
+        /// Localized item label.
+        pub label: WidgetText,
+        /// Closed destination kind.
+        pub destination: WidgetNavigationDestination,
+        /// Capability required to show or follow the item; never a grant.
+        pub required_capability: String,
+        /// Boolean condition required to show the item.
+        opt pub visible_when: WidgetCondition,
+    }
 }
 
 /// Supported navigation destinations.

@@ -937,9 +937,12 @@ pub(crate) fn is_serde_json_value_deserializer<D>() -> bool {
     std::any::type_name::<D>().contains("serde_json::value::Value")
 }
 
-/// Reject JSON text whose numbers change exact value through the definition [`JsonValue`]
-/// representation; `subject` names the document in the error.
-pub(crate) fn guard_definition_numbers_text(subject: &str, raw: &str) -> Result<(), String> {
+/// Decode JSON text into [`JsonValue`] while rejecting numbers that change exact value through
+/// the definition representation; `subject` names the document in the error.
+pub(crate) fn decode_guarded_definition_json_text(
+    subject: &str,
+    raw: &str,
+) -> Result<JsonValue, String> {
     let exact = RuntimeValue::from_json_text(raw).map_err(|error| error.to_string())?;
     let definition: JsonValue = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     let converted = RuntimeValue::from_ir(&definition).map_err(|error| error.to_string())?;
@@ -948,7 +951,29 @@ pub(crate) fn guard_definition_numbers_text(subject: &str, raw: &str) -> Result<
             "{subject} number changes value through the definition JSON representation"
         ));
     }
-    Ok(())
+    Ok(definition)
+}
+
+/// Reject JSON text whose numbers change exact value through the definition [`JsonValue`]
+/// representation; `subject` names the document in the error.
+pub(crate) fn guard_definition_numbers_text(subject: &str, raw: &str) -> Result<(), String> {
+    decode_guarded_definition_json_text(subject, raw).map(|_| ())
+}
+
+/// [`decode_guarded_definition_json_text`] for a constructed `serde_json::Value`.
+pub(crate) fn decode_guarded_definition_json_value(
+    subject: &str,
+    value: serde_json::Value,
+) -> Result<JsonValue, String> {
+    let exact = RuntimeValue::from_json(value.clone()).map_err(|error| error.to_string())?;
+    let definition: JsonValue = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let converted = RuntimeValue::from_ir(&definition).map_err(|error| error.to_string())?;
+    if exact != converted {
+        return Err(format!(
+            "{subject} number changes value through the definition JSON representation"
+        ));
+    }
+    Ok(definition)
 }
 
 /// [`guard_definition_numbers_text`] for a constructed `serde_json::Value`.
@@ -956,14 +981,5 @@ pub(crate) fn guard_definition_numbers_value(
     subject: &str,
     value: &serde_json::Value,
 ) -> Result<(), String> {
-    let exact = RuntimeValue::from_json(value.clone()).map_err(|error| error.to_string())?;
-    let definition: JsonValue =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    let converted = RuntimeValue::from_ir(&definition).map_err(|error| error.to_string())?;
-    if exact != converted {
-        return Err(format!(
-            "{subject} number changes value through the definition JSON representation"
-        ));
-    }
-    Ok(())
+    decode_guarded_definition_json_value(subject, value.clone()).map(|_| ())
 }

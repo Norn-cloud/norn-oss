@@ -50,7 +50,6 @@ use super::lifecycle_meet::{
     interface_effective_lifecycles, merge_inherited_lifecycles,
 };
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
-use crate::members::present_non_null;
 use crate::v2::core::{CoreProgram, ReadPath};
 
 /// Id of a [`Transition`], unique within its lifecycle. Same grammar as a
@@ -69,55 +68,51 @@ impl TransitionId {
     }
 }
 
-/// The declared state machine of one `enum` property of an object type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Lifecycle {
-    /// The lifecycle property: a stored, non-nullable `enum` property of the
-    /// type (declared, inherited, or added by an extension). Its values are
-    /// the states.
-    pub property: PropertyId,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The states a new object may be created in; non-empty. The property's
-    /// default, if any, must be one of them.
-    pub initial: Vec<String>,
-    /// Absorbing states: no transition leaves them. Every other state has at
-    /// least one outgoing transition. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub terminal: Vec<String>,
-    /// States in which non-lifecycle properties cannot be written. Declared
-    /// transitions may still leave these states. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub immutable: Vec<String>,
-    /// The allowed transitions, in presentation order. A write that changes
-    /// the property from `a` to `b` is allowed exactly when a transition has
-    /// `a` in `from` and `to == b`. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transitions: Vec<Transition>,
-    /// Structural ordering laws, checked over every declared transition path.
-    /// Guards can remove paths but cannot introduce a path that avoids `via`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub path_properties: Vec<LifecyclePathProperty>,
-    /// LIFE-SOUND-1: the declared endings and their outcomes. A run is sound
-    /// when it can always reach one. A non-`resting` ending is a terminal
-    /// state; a `resting` ending is a non-terminal state a perpetual object
-    /// may stay in (an account, an item). A terminal state with no entry here
-    /// is an unclassified ending. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub endings: Vec<LifecycleEnding>,
-    /// LIFE-SOUND-6: the external event kinds an object of this lifecycle can
-    /// receive (connector observations, provider results, counterparty
-    /// cancellations). Every reachable non-terminal state handles each one by
-    /// an event-triggered transition or an explicit `ignoredIn` entry.
-    /// Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<LifecycleEvent>,
+crate::members::ir_types! {
+    /// The declared state machine of one `enum` property of an object type.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Lifecycle {
+        /// The lifecycle property: a stored, non-nullable `enum` property of the
+        /// type (declared, inherited, or added by an extension). Its values are
+        /// the states.
+        pub property: PropertyId,
+        opt pub description: String,
+        /// The states a new object may be created in; non-empty. The property's
+        /// default, if any, must be one of them.
+        pub initial: Vec<String>,
+        /// Absorbing states: no transition leaves them. Every other state has at
+        /// least one outgoing transition. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub terminal: Vec<String>,
+        /// States in which non-lifecycle properties cannot be written. Declared
+        /// transitions may still leave these states. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub immutable: Vec<String>,
+        /// The allowed transitions, in presentation order. A write that changes
+        /// the property from `a` to `b` is allowed exactly when a transition has
+        /// `a` in `from` and `to == b`. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub transitions: Vec<Transition>,
+        /// Structural ordering laws, checked over every declared transition path.
+        /// Guards can remove paths but cannot introduce a path that avoids `via`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub path_properties: Vec<LifecyclePathProperty>,
+        /// LIFE-SOUND-1: the declared endings and their outcomes. A run is sound
+        /// when it can always reach one. A non-`resting` ending is a terminal
+        /// state; a `resting` ending is a non-terminal state a perpetual object
+        /// may stay in (an account, an item). A terminal state with no entry here
+        /// is an unclassified ending. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub endings: Vec<LifecycleEnding>,
+        /// LIFE-SOUND-6: the external event kinds an object of this lifecycle can
+        /// receive (connector observations, provider results, counterparty
+        /// cancellations). Every reachable non-terminal state handles each one by
+        /// an event-triggered transition or an explicit `ignoredIn` entry.
+        /// Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub events: Vec<LifecycleEvent>,
+    }
 }
 
 /// How a lifecycle run ended.
@@ -363,70 +358,43 @@ impl Lifecycle {
     }
 }
 
-/// One named, allowed change of the lifecycle property.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Transition {
-    /// Unique id within the lifecycle (`submit`, `cancel`).
-    pub id: TransitionId,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The source states, non-empty and distinct; none is `to`.
-    pub from: Vec<String>,
-    /// The target state.
-    pub to: String,
-    /// Typed Boolean Core programs over the object's pre-transition state;
-    /// every program must return true for the transition to be taken. A
-    /// program reads the object through the `self` snapshot alias. A subtype
-    /// that redeclares a transition restates every inherited guard program
-    /// structurally and may append its own, so this is the full effective
-    /// guard set; dropping or replacing an inherited guard is a checker
-    /// error. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub guards: Vec<CoreProgram>,
-    /// GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.
-    /// Omission inherits a parent's diagnostic; guard evidence is retained.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub guard_refusal_code: Option<String>,
-    /// LIFE-SOUND-3: a timer or external event that fires this transition.
-    /// Omitted: an action fires it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TransitionTrigger")]
-    pub trigger: Option<TransitionTrigger>,
-    /// LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger
-    /// makes it a fact.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TransitionMode")]
-    pub mode: Option<TransitionMode>,
-    /// LIFE-SOUND-8: this transition dispatches an irreversible external
-    /// effect, and the named transition compensates it. A run that dispatched
-    /// it may end `cancelled`, `compensated` or `breached_visible` only after
-    /// the compensating transition. Omitted when the transition dispatches none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub compensated_by: Option<TransitionId>,
+crate::members::ir_types! {
+    /// One named, allowed change of the lifecycle property.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Transition {
+        /// Unique id within the lifecycle (`submit`, `cancel`).
+        pub id: TransitionId,
+        opt pub description: String,
+        /// The source states, non-empty and distinct; none is `to`.
+        pub from: Vec<String>,
+        /// The target state.
+        pub to: String,
+        /// Typed Boolean Core programs over the object's pre-transition state;
+        /// every program must return true for the transition to be taken. A
+        /// program reads the object through the `self` snapshot alias. A subtype
+        /// that redeclares a transition restates every inherited guard program
+        /// structurally and may append its own, so this is the full effective
+        /// guard set; dropping or replacing an inherited guard is a checker
+        /// error. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub guards: Vec<CoreProgram>,
+        /// GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.
+        /// Omission inherits a parent's diagnostic; guard evidence is retained.
+        opt pub guard_refusal_code: String,
+        /// LIFE-SOUND-3: a timer or external event that fires this transition.
+        /// Omitted: an action fires it.
+        opt pub trigger: TransitionTrigger,
+        /// LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger
+        /// makes it a fact.
+        opt pub mode: TransitionMode,
+        /// LIFE-SOUND-8: this transition dispatches an irreversible external
+        /// effect, and the named transition compensates it. A run that dispatched
+        /// it may end `cancelled`, `compensated` or `breached_visible` only after
+        /// the compensating transition. Omitted when the transition dispatches none.
+        #[schemars(with = "String")]
+        opt pub compensated_by: TransitionId,
+    }
 }
 
 impl Transition {

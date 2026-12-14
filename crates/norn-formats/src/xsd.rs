@@ -1,9 +1,8 @@
 //! Pure, offline XML Schema ingestion. XML syntax is owned by quick-xml;
 //! schema particles and facets remain source evidence until explicitly lowered.
-use crate::contract::{
-    ArtifactLayer, ComponentPin, Disposition, ImportProvenance, InputPin, LossLedger, NornHome,
-    SchemaImport, SchemaImporter, SourceElement, Target, sha256_hex,
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
 use norn_ir::source_schema::{
     DatasetKind, EvidenceRef, NormalizedType, Origin, SourceAdapter, SourceDataset, SourceField,
     SourceIdentity, SourceSchemaFormat, SourceSchemaIr, TypeCandidate,
@@ -11,16 +10,20 @@ use norn_ir::source_schema::{
 use norn_ir::{ArtifactEnvelope, Diagnostic, DiagnosticSeverity, OntologySource};
 use quick_xml::{Reader, events::Event};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
-pub(crate) const XS_PREFIX: &str = "{http://www.w3.org/2001/XMLSchema}";
-/// The quick-xml version recorded as this importer's parser in every import's provenance; a
-/// test holds it equal to the crate's exact `quick-xml = "=…"` requirement.
+use crate::contract::{
+    ArtifactLayer, ComponentPin, Degradation, Disposition, ImportProvenance, InputPin, LossLedger,
+    NornHome, SchemaImport, SchemaImporter, SourceElement, Target, TypeDecision, sha256_hex,
+};
+use crate::type_tables::{TableInput, TypeTable};
+
+const XS_PREFIX: &str = "{http://www.w3.org/2001/XMLSchema}";
 const QUICK_XML_VERSION: &str = "0.42.0";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const SCALARS: &str = include_str!("../tables/norn.formats.xsd.scalar_types.json");
+
 /// Largest admitted schema file.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Largest admitted bundle of schema files.
@@ -38,27 +41,21 @@ pub const MAX_SCOPES: usize = 4096;
 /// Most bytes of namespace prefixes and URIs declared in one file.
 pub const MAX_BINDING_BYTES: usize = 1024 * 1024;
 /// Longest admitted namespace URI (a declaration or a `targetNamespace`).
-/// Every expanded name copies its URI, so this bounds each copy.
 pub const MAX_URI_BYTES: usize = 512;
 /// Most bytes of expanded element and attribute names built for one file.
 pub const MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
 
-/// The namespace bindings in scope at an element: the element's own
-/// declarations, linked to the scope it inherits. Nothing is copied: an
-/// element that declares nothing shares its parent's scope, and one that does
-/// stores only its own declarations. Memory is bounded by the declared bytes
-/// (`MAX_BINDING_BYTES`), not by nodes times bindings.
+/// The namespace bindings in scope at an element: own declarations linked to
+/// the inherited scope, bounded by declared bytes.
 #[derive(Debug, Default)]
 pub struct Scope {
     own: Vec<(Rc<str>, Rc<str>)>,
     parent: Option<Rc<Scope>>,
-    /// How many declarations the chain holds here, shadowed ones included.
     bound: usize,
 }
 
 impl Scope {
-    /// The URI bound to `prefix` (`""` is the default namespace), searching
-    /// this element's declarations, then each enclosing scope.
+    /// The URI bound to `prefix` (`""` is the default namespace).
     #[must_use]
     pub fn lookup(&self, prefix: &str) -> Option<&str> {
         let mut scope = Some(self);
@@ -72,7 +69,6 @@ impl Scope {
     }
 }
 
-/// The scope every document starts with: only the reserved `xml` prefix.
 fn root_scope() -> Rc<Scope> {
     Rc::new(Scope {
         own: vec![(Rc::from("xml"), Rc::from(XML_NS))],
@@ -89,15 +85,15 @@ pub struct XsdFile<'a> {
     /// Original, unmodified XML bytes.
     pub bytes: &'a [u8],
 }
-/// Source declarations and observation are explicit inputs, never read from a
-/// clock. Output is a proposal: `norn-checker` applies the canonical
-/// `OntologySource` policy before the source schema can be admitted.
+
+/// Source declarations and observation supplied explicitly by the caller.
 pub struct XsdConfig {
     /// Licence, immutable release and file hashes submitted for checker admission.
     pub admission: OntologySource,
     /// RFC3339 timestamp supplied by the caller.
     pub observed_at: String,
 }
+
 /// The offline XSD importer.
 pub struct XsdReader;
 
@@ -111,10 +107,9 @@ pub struct XsdNode {
     pub name: String,
     /// Expanded attribute names and decoded lexical values.
     pub attributes: BTreeMap<String, String>,
-    /// The namespace bindings this element itself declares (`""` is the
-    /// default namespace). The in-scope set is the chain through `parent`.
+    /// Namespace bindings this element declares (`""` is the default namespace).
     pub namespaces: BTreeMap<String, String>,
-    /// The bindings in scope here, shared with the enclosing elements.
+    /// Bindings in scope here, shared with enclosing elements.
     #[serde(skip)]
     pub scope: Rc<Scope>,
     /// Parent node identity; absence denotes the document element.
@@ -122,14 +117,21 @@ pub struct XsdNode {
     /// Original text content, including documentation.
     pub text: String,
 }
+
 impl XsdNode {
-    pub(crate) fn attr(&self, key: &str) -> &str {
+    fn attr(&self, key: &str) -> &str {
         self.attributes.get(key).map_or("", String::as_str)
     }
-    pub(crate) fn is(&self, local: &str) -> bool {
-        self.name.strip_prefix(XS_PREFIX) == Some(local)
+
+    fn local(&self) -> Option<&str> {
+        self.name.strip_prefix(XS_PREFIX)
     }
-    pub(crate) fn qname(&self, value: &str) -> Result<String, String> {
+
+    fn is(&self, local: &str) -> bool {
+        self.local() == Some(local)
+    }
+
+    fn qname(&self, value: &str) -> Result<String, String> {
         let value = value.trim_matches([' ', '\t', '\r', '\n']);
         if value.starts_with(':') {
             return Err(format!("invalid QName {value}"));
@@ -145,8 +147,91 @@ impl XsdNode {
         Ok(format!("{{{}}}{local}", ns.unwrap_or("")))
     }
 }
-/// The Clark name of an element or attribute. `budget` is the file's
-/// running total of expanded bytes, charged before the string is built.
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum OccurrenceLimit {
+    Finite(String),
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Particle {
+    node: String,
+    kind: String,
+    min_occurs: String,
+    max_occurs: OccurrenceLimit,
+    nillable: Option<bool>,
+    parent: Option<String>,
+    name: Option<String>,
+    reference: Option<String>,
+    type_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Facet {
+    node: String,
+    parent: Option<String>,
+    kind: String,
+    lexical_value: String,
+    fixed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnumerationBinding {
+    type_node: String,
+    restriction_node: String,
+    value_nodes: Vec<String>,
+    lexical_values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct XsdProfile {
+    particles: Vec<Particle>,
+    facets: Vec<Facet>,
+    enumeration_bindings: Vec<EnumerationBinding>,
+    qualified_references: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+fn parse_bool(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!("invalid XSD boolean {value}")),
+    }
+}
+
+fn optional_bool(node: &XsdNode, key: &str) -> Result<Option<bool>, String> {
+    node.attributes.get(key).map(|v| parse_bool(v)).transpose()
+}
+
+fn parse_whole(value: &str) -> Result<u64, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|error| format!("invalid or out-of-profile occurrence {value}: {error}"))
+}
+
+fn occurrences(node: &XsdNode) -> Result<(u64, Option<u64>), String> {
+    let min = node
+        .attributes
+        .get("minOccurs")
+        .map_or(Ok(1), |v| parse_whole(v))?;
+    let max = match node.attr("maxOccurs").trim() {
+        "" => Some(1),
+        "unbounded" => None,
+        value => Some(parse_whole(value)?),
+    };
+    if max.is_some_and(|max| min > max) {
+        return Err(format!("minOccurs exceeds maxOccurs: {}", node.id));
+    }
+    Ok((min, max))
+}
+
 fn expanded(
     name: &str,
     scope: &Scope,
@@ -171,14 +256,13 @@ fn expanded(
     }
     Ok(uri.map_or_else(|| name.to_owned(), |uri| format!("{{{uri}}}{local}")))
 }
-/// Running totals that bound one file's namespace declarations.
+
 #[derive(Default)]
 struct Bindings {
     scopes: usize,
     bytes: usize,
 }
 
-/// Bundle-wide totals bounding element count and expanded Clark names across all files.
 #[derive(Default)]
 struct BundleBudget {
     nodes: usize,
@@ -237,11 +321,8 @@ fn parse_node(
         inherited
     } else {
         bindings.scopes = bindings.scopes.saturating_add(1);
-        if bindings.scopes > MAX_SCOPES {
-            return Err("namespace binding limit".into());
-        }
         let bound = inherited.bound.saturating_add(declarations.len());
-        if bound > MAX_IN_SCOPE {
+        if bindings.scopes > MAX_SCOPES || bound > MAX_IN_SCOPE {
             return Err("namespace binding limit".into());
         }
         Rc::new(Scope {
@@ -261,9 +342,8 @@ fn parse_node(
             return Err("duplicate expanded attribute".into());
         }
     }
-    let index = nodes.len();
     Ok(XsdNode {
-        id: format!("{path}#{index}"),
+        id: format!("{path}#{}", nodes.len()),
         name,
         attributes,
         namespaces: declarations.into_iter().collect(),
@@ -331,8 +411,7 @@ fn parse(file: XsdFile<'_>, budget: &mut BundleBudget) -> Result<Vec<XsdNode>, S
             }
             Event::DocType(_) => return Err("DTD is unsupported".into()),
             Event::GeneralRef(reference) => {
-                let name: &str = reference.as_ref();
-                let encoded = format!("&{name};");
+                let encoded = format!("&{};", reference.as_ref());
                 let decoded = quick_xml::escape::unescape(&encoded).map_err(|e| e.to_string())?;
                 if let Some(node) = stack.last().and_then(|i| nodes.get_mut(*i)) {
                     node.text.push_str(&decoded);
@@ -349,8 +428,9 @@ fn parse(file: XsdFile<'_>, budget: &mut BundleBudget) -> Result<Vec<XsdNode>, S
     }
     Ok(nodes)
 }
-pub(crate) fn semantic_nodes(nodes: &[XsdNode]) -> Vec<&XsdNode> {
-    let mut opaque = std::collections::BTreeSet::new();
+
+fn semantic_nodes(nodes: &[XsdNode]) -> Vec<&XsdNode> {
+    let mut opaque = BTreeSet::new();
     nodes
         .iter()
         .filter(|node| {
@@ -368,11 +448,330 @@ pub(crate) fn semantic_nodes(nodes: &[XsdNode]) -> Vec<&XsdNode> {
         .collect()
 }
 
-/// The parse of each file, in input order; computed once per import.
-type Parsed = Vec<Result<Vec<XsdNode>, String>>;
+/// Ancestor chain from `node` up to (excluding) the enclosing `complexType`.
+fn particle_ancestors<'a>(
+    node: &'a XsdNode,
+    index: &BTreeMap<&str, &'a XsdNode>,
+) -> Vec<&'a XsdNode> {
+    let mut chain = Vec::new();
+    let mut current = Some(node);
+    while let Some(particle) = current {
+        if particle.is("complexType") {
+            break;
+        }
+        chain.push(particle);
+        current = particle
+            .parent
+            .as_deref()
+            .and_then(|id| index.get(id).copied());
+    }
+    chain
+}
 
-/// Every source element, inventoried before lowering. Unadmitted bytes are
-/// never parsed: their inventory is the file alone.
+fn particle_flags(
+    node: &XsdNode,
+    index: &BTreeMap<&str, &XsdNode>,
+) -> Result<(bool, bool), String> {
+    if node.is("attribute") {
+        return Ok((node.attr("use") == "required", false));
+    }
+    let mut is_required = !matches!(node.attr("nillable").trim(), "true" | "1");
+    let mut is_repeating = false;
+    for particle in particle_ancestors(node, index) {
+        let (min, max) = occurrences(particle)?;
+        if particle.is("choice") || min == 0 {
+            is_required = false;
+        }
+        if max.is_none_or(|m| m > 1) {
+            is_repeating = true;
+        }
+    }
+    Ok((is_required, is_repeating))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "single pass over semantic nodes for XSD profile"
+)]
+fn describe_profile(
+    nodes: &[XsdNode],
+    by_id: &BTreeMap<&str, &XsdNode>,
+) -> Result<XsdProfile, String> {
+    const QNAME_ATTRS: [&str; 6] = [
+        "ref",
+        "type",
+        "base",
+        "itemType",
+        "substitutionGroup",
+        "memberTypes",
+    ];
+    const PARTICLE_KINDS: [&str; 6] = ["element", "sequence", "choice", "all", "any", "group"];
+    const FACET_KINDS: [&str; 14] = [
+        "enumeration",
+        "pattern",
+        "whiteSpace",
+        "length",
+        "minLength",
+        "maxLength",
+        "minInclusive",
+        "maxInclusive",
+        "minExclusive",
+        "maxExclusive",
+        "totalDigits",
+        "fractionDigits",
+        "assertion",
+        "explicitTimezone",
+    ];
+    let mut profile = XsdProfile::default();
+    for node in semantic_nodes(nodes) {
+        let mut references = BTreeMap::new();
+        for key in QNAME_ATTRS {
+            if let Some(value) = node.attributes.get(key) {
+                let values = value
+                    .split_whitespace()
+                    .map(|v| node.qname(v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if values.is_empty() || (key != "memberTypes" && values.len() != 1) {
+                    return Err(format!("invalid QName list {}@{key}", node.id));
+                }
+                references.insert(key.to_owned(), values);
+            }
+        }
+        if !references.is_empty() {
+            profile
+                .qualified_references
+                .insert(node.id.clone(), references);
+        }
+        let Some(local) = node.local() else { continue };
+        if PARTICLE_KINDS.contains(&local) {
+            let (min, max) = occurrences(node)?;
+            profile.particles.push(Particle {
+                node: node.id.clone(),
+                kind: local.to_owned(),
+                min_occurs: min.to_string(),
+                max_occurs: max.map_or(OccurrenceLimit::Unbounded, |m| {
+                    OccurrenceLimit::Finite(m.to_string())
+                }),
+                nillable: optional_bool(node, "nillable")?,
+                parent: node.parent.clone(),
+                name: node.attributes.get("name").cloned(),
+                reference: node
+                    .attributes
+                    .get("ref")
+                    .map(|v| node.qname(v))
+                    .transpose()?,
+                type_name: node
+                    .attributes
+                    .get("type")
+                    .map(|v| node.qname(v))
+                    .transpose()?,
+            });
+        } else if FACET_KINDS.contains(&local) {
+            profile.facets.push(Facet {
+                node: node.id.clone(),
+                parent: node.parent.clone(),
+                kind: local.to_owned(),
+                lexical_value: node.attributes.get("value").cloned().unwrap_or_default(),
+                fixed: optional_bool(node, "fixed")?,
+            });
+        }
+    }
+    let mut bindings: BTreeMap<String, EnumerationBinding> = BTreeMap::new();
+    for facet in profile.facets.iter().filter(|f| f.kind == "enumeration") {
+        let Some(restriction) = facet.parent.as_deref() else {
+            continue;
+        };
+        let mut parent = by_id
+            .get(restriction)
+            .and_then(|node| node.parent.as_deref());
+        while let Some(id) = parent {
+            let Some(node) = by_id.get(id) else { break };
+            if node.is("simpleType") || node.is("complexType") {
+                let binding =
+                    bindings
+                        .entry(restriction.to_owned())
+                        .or_insert_with(|| EnumerationBinding {
+                            type_node: node.id.clone(),
+                            restriction_node: restriction.to_owned(),
+                            value_nodes: Vec::new(),
+                            lexical_values: Vec::new(),
+                        });
+                binding.value_nodes.push(facet.node.clone());
+                binding.lexical_values.push(facet.lexical_value.clone());
+                break;
+            }
+            parent = node.parent.as_deref();
+        }
+    }
+    profile.enumeration_bindings = bindings.into_values().collect();
+    Ok(profile)
+}
+
+fn project_property(
+    index: usize,
+    field: &SourceField,
+    node: &XsdNode,
+    by_id: &BTreeMap<&str, &XsdNode>,
+    table: &mut TypeTable,
+) -> Result<(Value, TypeDecision), String> {
+    let mut scalar = true;
+    for ancestor in particle_ancestors(node, by_id) {
+        if ancestor.is("choice")
+            || ancestor.is("any")
+            || occurrences(ancestor)?.1.is_none_or(|max| max > 1)
+        {
+            scalar = false;
+            break;
+        }
+    }
+    let row = table.lookup(&[(
+        "scalar",
+        TableInput::Text(if scalar {
+            field.native_type.clone()
+        } else {
+            String::new()
+        }),
+    )])?;
+    let kind = match row.text("kind") {
+        "text" => "text",
+        "boolean" => "boolean",
+        _ => "json-ext",
+    };
+    Ok((
+        json!({
+            "id": format!("f{index}"),
+            "type": { "kind": kind },
+            "constraints": { "nullable": true },
+            "description": format!("{}; source field {}. Native lexical constraints, nil and presence remain separate source evidence; not enforced by this technical projection.", field.native_type, field.name),
+        }),
+        TypeDecision {
+            table: row.table,
+            row: row.row,
+        },
+    ))
+}
+
+fn builtin<'a>(
+    qname: &str,
+    types: &BTreeMap<String, &'a XsdNode>,
+    children: &BTreeMap<&'a str, Vec<&'a XsdNode>>,
+    depth: u8,
+) -> Result<Option<String>, String> {
+    if let Some(local) = qname.strip_prefix(XS_PREFIX) {
+        return Ok(Some(local.to_owned()));
+    }
+    if depth > 32 {
+        return Ok(None);
+    }
+    let Some(node) = types.get(qname) else {
+        return Ok(None);
+    };
+    let kids = |id: &str| children.get(id).map_or(&[][..], Vec::as_slice);
+    let mut frontier = kids(&node.id);
+    if node.is("complexType") {
+        let Some(content) = frontier.iter().find(|n| n.is("simpleContent")) else {
+            return Ok(None);
+        };
+        frontier = kids(&content.id);
+    }
+    for step in frontier {
+        if (step.is("restriction") || step.is("extension")) && !step.attr("base").is_empty() {
+            return builtin(
+                &step.qname(step.attr("base"))?,
+                types,
+                children,
+                depth.saturating_add(1),
+            );
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_fields(
+    nodes: &[XsdNode],
+    by_id: &BTreeMap<&str, &XsdNode>,
+    datasets: &mut [DiscoveredDataset],
+    repeating: &BTreeSet<String>,
+) -> Result<(), String> {
+    let mut global_elements = BTreeMap::new();
+    let mut global_attributes = BTreeMap::new();
+    let mut types: BTreeMap<String, &XsdNode> = BTreeMap::new();
+    for node in semantic_nodes(nodes) {
+        if node.attr("name").is_empty() {
+            continue;
+        }
+        let Some(root) = node.parent.as_deref().and_then(|id| by_id.get(id)) else {
+            continue;
+        };
+        if !root.is("schema") {
+            continue;
+        }
+        let key = format!("{{{}}}{}", root.attr("targetNamespace"), node.attr("name"));
+        if node.is("element") {
+            if global_elements.insert(key, node).is_some() {
+                return Err("duplicate global element".into());
+            }
+        } else if node.is("attribute") {
+            if global_attributes.insert(key, node).is_some() {
+                return Err("duplicate global attribute".into());
+            }
+        } else if (node.is("simpleType") || node.is("complexType"))
+            && types.insert(key.clone(), node).is_some()
+        {
+            return Err(format!("duplicate global type {key}"));
+        }
+    }
+    let mut children: BTreeMap<&str, Vec<&XsdNode>> = BTreeMap::new();
+    for node in nodes {
+        if let Some(parent) = node.parent.as_deref() {
+            children.entry(parent).or_default().push(node);
+        }
+    }
+    for (_, _, fields) in datasets {
+        for (field, node_id) in fields {
+            let node = by_id
+                .get(node_id.as_str())
+                .ok_or("field source identity is missing")?;
+            if !node.attr("ref").is_empty() {
+                let name = node.qname(node.attr("ref"))?;
+                let globals = if node.is("attribute") {
+                    &global_attributes
+                } else {
+                    &global_elements
+                };
+                if let Some(def) = globals.get(&name) {
+                    if !def.attr("type").is_empty() {
+                        field.native_type = def.qname(def.attr("type"))?;
+                    }
+                    if node.is("element") && matches!(def.attr("nillable").trim(), "true" | "1") {
+                        field.required = Some(false);
+                    }
+                }
+            }
+            let base = if repeating.contains(&field.name) {
+                None
+            } else {
+                builtin(&field.native_type, &types, &children, 0)?
+            };
+            field.type_candidate.normalized = match base.as_deref() {
+                Some(
+                    "string" | "normalizedString" | "token" | "anyURI" | "language" | "Name"
+                    | "NCName" | "NMTOKEN" | "ID" | "IDREF",
+                ) => NormalizedType::String,
+                Some("boolean") => NormalizedType::Boolean,
+                Some("date") => NormalizedType::Date,
+                Some("dateTime") => NormalizedType::Datetime,
+                Some("time") => NormalizedType::Time,
+                _ => NormalizedType::Json,
+            };
+        }
+    }
+    Ok(())
+}
+
+type Parsed = Vec<Result<Vec<XsdNode>, String>>;
+type DiscoveredDataset = (String, String, Vec<(SourceField, String)>);
+
 fn inventory_of(files: &[XsdFile<'_>], parsed: Option<&Parsed>) -> Vec<SourceElement> {
     let mut elements = Vec::new();
     for (i, file) in files.iter().enumerate() {
@@ -412,12 +811,14 @@ fn inventory_of(files: &[XsdFile<'_>], parsed: Option<&Parsed>) -> Vec<SourceEle
     }
     elements
 }
+
 fn rejected(detail: &str) -> Disposition {
     Disposition::Rejected {
         code: crate::codes::XSD_INVALID.code.into(),
         detail: detail.into(),
     }
 }
+
 fn deferred(detail: &str) -> Disposition {
     Disposition::Deferred {
         home: NornHome::EntityIr,
@@ -425,15 +826,18 @@ fn deferred(detail: &str) -> Disposition {
         detail: detail.into(),
     }
 }
+
 impl SchemaImporter for XsdReader {
     type Source<'a> = &'a [XsdFile<'a>];
     type Config = XsdConfig;
+
     fn adapter(&self) -> SourceAdapter {
         SourceAdapter {
             name: norn_ir::source_schema::XSD_READER_ADAPTER.into(),
             version: "0.1.0".into(),
         }
     }
+
     fn inventory(&self, source: Self::Source<'_>, config: &Self::Config) -> Vec<SourceElement> {
         let parsed = admit(source, config, None).is_ok().then(|| {
             let mut budget = BundleBudget::default();
@@ -444,6 +848,7 @@ impl SchemaImporter for XsdReader {
         });
         inventory_of(source, parsed.as_ref())
     }
+
     fn import(&self, files: Self::Source<'_>, config: &Self::Config) -> SchemaImport {
         let mut ledger = LossLedger::new();
         let mut output = SchemaImport {
@@ -502,11 +907,11 @@ impl SchemaImporter for XsdReader {
         output
     }
 }
-struct Lowered {
-    datasets: Vec<SourceDataset>,
-    fields: Vec<SourceField>,
-    artifacts: Vec<ArtifactEnvelope>,
-}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "single lowering pass over discovered XSD datasets"
+)]
 fn lower(
     files: &[XsdFile<'_>],
     config: &XsdConfig,
@@ -514,13 +919,22 @@ fn lower(
     output: &mut SchemaImport,
     ledger: &mut LossLedger,
 ) -> Result<(), String> {
-    let (nodes, datasets, repeating) = discover(parsed)?;
-    let profile = crate::xsd_profile::describe(&nodes)?;
+    let mut discovered = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut repeating = BTreeSet::new();
+    let file_nodes = parsed.into_iter().collect::<Result<Vec<_>, _>>()?;
+    for nodes in &file_nodes {
+        discover_file(nodes, &mut discovered, &mut names, &mut repeating)?;
+    }
+    let nodes: Vec<XsdNode> = file_nodes.into_iter().flatten().collect();
+    let by_id: BTreeMap<&str, &XsdNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    resolve_fields(&nodes, &by_id, &mut discovered, &repeating)?;
+    let profile = describe_profile(&nodes, &by_id)?;
     let documents = files
         .iter()
         .map(|file| {
             std::str::from_utf8(file.bytes)
-                .map(|xml| json!({"path":file.path,"xml":xml}))
+                .map(|xml| json!({"path": file.path, "xml": xml}))
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -533,75 +947,45 @@ fn lower(
         bundle.update(input.sha256.as_bytes());
     }
     let bundle_hash = format!("{:x}", bundle.finalize());
-    let mut scalar_table = crate::type_tables::TypeTable::load(crate::xsd_projection::SCALARS)?;
+    let mut scalar_table = TypeTable::load(SCALARS)?;
     output.provenance.tables = vec![scalar_table.pin().clone()];
     output.provenance.evaluator = Some(crate::type_tables::evaluator_pin());
-    let lowered = lower_datasets(datasets, &nodes, &mut scalar_table, ledger)?;
-    let mut slots = serde_json::Map::new();
-    slots.insert(
-        norn_ir::source_schema::XSD_READER_EXTENSION.to_owned(),
-        json!({
-            "profile": profile, "nodes": nodes, "admission": config.admission,
-            "documents": documents, "repeatingFields": repeating,
-        }),
-    );
-    let extensions = serde_json::from_value(serde_json::Value::Object(slots))
-        .map_err(|error| error.to_string())?;
-    output.source_schema = Some(SourceSchemaIr {
-        format: SourceSchemaFormat::V1,
-        source: SourceIdentity {
-            system: "XSD".into(),
-            instance: config.admission.source_id.clone(),
-            version: Some(config.admission.release_id.clone()),
-        },
-        observed_at: config.observed_at.clone(),
-        adapter: XsdReader.adapter(),
-        raw_metadata: EvidenceRef {
-            uri: format!("urn:norn:xsd-bundle:v2:sha256:{bundle_hash}"),
-            sha256: bundle_hash,
-        },
-        datasets: lowered.datasets,
-        fields: lowered.fields,
-        constraints: Vec::new(),
-        profiles: Vec::new(),
-        code_sets: Vec::new(),
-        lineage: Vec::new(),
-        extensions: Some(extensions),
-    });
-    output.layers.push(ArtifactLayer {
-        name: "xsd.technical".into(),
-        tenant: None,
-        artifacts: lowered.artifacts,
-    });
-    Ok(())
-}
-fn lower_datasets(
-    datasets: Vec<DiscoveredDataset>,
-    nodes: &[XsdNode],
-    scalar_table: &mut crate::type_tables::TypeTable,
-    ledger: &mut LossLedger,
-) -> Result<Lowered, String> {
-    let mut lowered = Lowered {
-        datasets: Vec::new(),
-        fields: Vec::new(),
-        artifacts: Vec::new(),
-    };
-    let by_id = nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect::<BTreeMap<_, _>>();
-    for (index, (id, name, fields)) in datasets.into_iter().enumerate() {
+
+    let mut datasets = Vec::new();
+    let mut all_fields = Vec::new();
+    let mut artifacts = Vec::new();
+    for (index, (id, name, fields)) in discovered.into_iter().enumerate() {
         let mut properties = Vec::new();
         let mut decisions = Vec::new();
-        for (i, (field, node)) in fields.iter().enumerate() {
-            let node = by_id.get(node.as_str()).ok_or("missing field node")?;
-            let (property, decision) =
-                crate::xsd_projection::property(i, field, node, &by_id, scalar_table)?;
+        for (i, (field, node_id)) in fields.iter().enumerate() {
+            let node = by_id.get(node_id.as_str()).ok_or("missing field node")?;
+            let (property, decision) = project_property(i, field, node, &by_id, &mut scalar_table)?;
             properties.push(property);
             decisions.push(decision);
         }
         let artifact_id = format!("xsd.Type{index}.entity");
-        let artifact:ArtifactEnvelope=serde_json::from_value(json!({"irVersion":"0.1","artifactId":artifact_id,"kind":"entity","namespace":"xsd","name":format!("Type{index}"),"version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"import","sourcePath":id},"payload":{"entityVersion":"2.0","objectType":{"name":format!("xsd.Type{index}"),"description":name,"properties":properties},"extensions":{"norn.formats.xsd/0.1.0":{"sourceDataset":id}}}})).map_err(|error|error.to_string())?;
+        let artifact: ArtifactEnvelope = serde_json::from_value(json!({
+            "irVersion": "0.1",
+            "artifactId": artifact_id,
+            "kind": "entity",
+            "namespace": "xsd",
+            "name": format!("Type{index}"),
+            "version": "0.1.0",
+            "lifecycle": "draft",
+            "scope": {},
+            "dependencies": [],
+            "provenance": { "source": "import", "sourcePath": id },
+            "payload": {
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": format!("xsd.Type{index}"),
+                    "description": name,
+                    "properties": properties,
+                },
+                "extensions": { "norn.formats.xsd/0.1.0": { "sourceDataset": id } },
+            },
+        }))
+        .map_err(|error| error.to_string())?;
         ledger.resolve(
             &SourceElement::dataset(&id),
             Disposition::Mapped {
@@ -615,7 +999,7 @@ fn lower_datasets(
                 &SourceElement::field(&id, &field.name),
                 Disposition::Mapped {
                     target: Target::member(&artifact_id, &format!("f{i}")),
-                    degraded: Some(crate::contract::Degradation {
+                    degraded: Some(Degradation {
                         code: crate::codes::XSD_DEFERRED.code.into(),
                         detail:
                             "Native particles, facets, nil and presence are preserved, not enforced"
@@ -625,42 +1009,59 @@ fn lower_datasets(
                 },
             );
         }
-        lowered.artifacts.push(artifact);
-        lowered.datasets.push(SourceDataset {
+        artifacts.push(artifact);
+        datasets.push(SourceDataset {
             id,
             native_name: name,
             namespace: None,
             kind: DatasetKind::Document,
             description: None,
         });
-        lowered
-            .fields
-            .extend(fields.into_iter().map(|(field, _)| field));
+        all_fields.extend(fields.into_iter().map(|(field, _)| field));
     }
-    Ok(lowered)
+
+    let mut slots = serde_json::Map::new();
+    slots.insert(
+        norn_ir::source_schema::XSD_READER_EXTENSION.to_owned(),
+        json!({
+            "profile": profile,
+            "nodes": nodes,
+            "admission": config.admission,
+            "documents": documents,
+            "repeatingFields": repeating,
+        }),
+    );
+    let extensions =
+        serde_json::from_value(Value::Object(slots)).map_err(|error| error.to_string())?;
+    output.source_schema = Some(SourceSchemaIr {
+        format: SourceSchemaFormat::V1,
+        source: SourceIdentity {
+            system: "XSD".into(),
+            instance: config.admission.source_id.clone(),
+            version: Some(config.admission.release_id.clone()),
+        },
+        observed_at: config.observed_at.clone(),
+        adapter: XsdReader.adapter(),
+        raw_metadata: EvidenceRef {
+            uri: format!("urn:norn:xsd-bundle:v2:sha256:{bundle_hash}"),
+            sha256: bundle_hash,
+        },
+        datasets,
+        fields: all_fields,
+        constraints: Vec::new(),
+        profiles: Vec::new(),
+        code_sets: Vec::new(),
+        lineage: Vec::new(),
+        extensions: Some(extensions),
+    });
+    output.layers.push(ArtifactLayer {
+        name: "xsd.technical".into(),
+        tenant: None,
+        artifacts,
+    });
+    Ok(())
 }
 
-pub(crate) type DiscoveredDataset = (String, String, Vec<(SourceField, String)>);
-
-/// Every file's nodes, its datasets, and the field names that can repeat.
-type Discovery = (Vec<XsdNode>, Vec<DiscoveredDataset>, BTreeSet<String>);
-
-/// Datasets and fields across every file, with the fields that can repeat.
-fn discover(parsed: Parsed) -> Result<Discovery, String> {
-    let mut datasets: Vec<DiscoveredDataset> = Vec::new();
-    let mut names = BTreeSet::new();
-    let mut repeating = BTreeSet::new();
-    let files = parsed.into_iter().collect::<Result<Vec<_>, _>>()?;
-    for nodes in &files {
-        discover_file(nodes, &mut datasets, &mut names, &mut repeating)?;
-    }
-    let all_nodes: Vec<XsdNode> = files.into_iter().flatten().collect();
-    crate::xsd_projection::resolve_fields(&all_nodes, &mut datasets, &repeating)?;
-    Ok((all_nodes, datasets, repeating))
-}
-
-/// One file's complex types as datasets and their elements and attributes as
-/// fields; records each field that can occur more than once.
 fn discover_file(
     nodes: &[XsdNode],
     datasets: &mut Vec<DiscoveredDataset>,
@@ -705,22 +1106,25 @@ fn discover_file(
         if !node.is("element") && !node.is("attribute") {
             continue;
         }
-        let Some(index) = inherited else {
+        let Some((name, _, fields)) = inherited.and_then(|index| datasets.get_mut(index)) else {
             continue;
         };
-        let Some((name, _, fields)) = datasets.get_mut(index) else {
-            continue;
+        let raw_name = if node.attr("ref").is_empty() {
+            node.attr("name")
+        } else {
+            node.attr("ref")
         };
-        let field_name = if child_name(node).is_empty() {
+        if raw_name.is_empty() {
             return Err("unnamed field".into());
-        } else if node.attr("ref").is_empty() {
+        }
+        let qualified_name = if node.attr("ref").is_empty() {
+            let default_attr = if node.is("attribute") {
+                "attributeFormDefault"
+            } else {
+                "elementFormDefault"
+            };
             let qualified = node.attr("form") == "qualified"
-                || (node.attr("form").is_empty()
-                    && root.attr(if node.is("attribute") {
-                        "attributeFormDefault"
-                    } else {
-                        "elementFormDefault"
-                    }) == "qualified");
+                || (node.attr("form").is_empty() && root.attr(default_attr) == "qualified");
             format!(
                 "{{{}}}{}",
                 if qualified { ns } else { "" },
@@ -729,8 +1133,9 @@ fn discover_file(
         } else {
             node.qname(node.attr("ref"))?
         };
-        let field_name = format!("{field_name}@{}", node.id);
-        if repeats(node, &node_index)? {
+        let field_name = format!("{qualified_name}@{}", node.id);
+        let (is_required, is_repeating) = particle_flags(node, &node_index)?;
+        if is_repeating {
             repeating.insert(field_name.clone());
         }
         let field = SourceField {
@@ -748,7 +1153,7 @@ fn discover_file(
                 normalized: NormalizedType::Json,
                 origin: Origin::Inferred,
             },
-            required: Some(required(node, &node_index)?),
+            required: Some(is_required),
             markings: Vec::new(),
             description: Some(format!(
                 "Source node {}; presence, nil, order and occurrence bounds remain distinct in the source graph",
@@ -759,6 +1164,7 @@ fn discover_file(
     }
     Ok(())
 }
+
 fn admit(
     files: &[XsdFile<'_>],
     config: &XsdConfig,
@@ -808,65 +1214,6 @@ fn admit(
     Ok(())
 }
 
-fn child_name(node: &XsdNode) -> &str {
-    if node.attr("ref").is_empty() {
-        node.attr("name")
-    } else {
-        node.attr("ref")
-    }
-}
-
-/// Whether every valid instance carries a non-null value: an attribute with
-/// `use="required"`, or a non-nillable element whose own and enclosing
-/// particles all have `minOccurs` ≥ 1 and that sits in no `choice`.
-fn required(node: &XsdNode, index: &BTreeMap<&str, &XsdNode>) -> Result<bool, String> {
-    if node.is("attribute") {
-        return Ok(node.attr("use") == "required");
-    }
-    if matches!(node.attr("nillable").trim(), "true" | "1") {
-        return Ok(false);
-    }
-    let mut current = Some(node);
-    while let Some(particle) = current {
-        if particle.is("complexType") {
-            return Ok(true);
-        }
-        if particle.is("choice") || crate::xsd_profile::occurrences(particle)?.0 == 0 {
-            return Ok(false);
-        }
-        current = particle
-            .parent
-            .as_deref()
-            .and_then(|id| index.get(id).copied());
-    }
-    Ok(true)
-}
-
-/// Whether the field can occur more than once in one record: its own or an
-/// enclosing particle allows more than one occurrence.
-fn repeats(node: &XsdNode, index: &BTreeMap<&str, &XsdNode>) -> Result<bool, String> {
-    if node.is("attribute") {
-        return Ok(false);
-    }
-    let mut current = Some(node);
-    while let Some(particle) = current {
-        if particle.is("complexType") {
-            return Ok(false);
-        }
-        if crate::xsd_profile::occurrences(particle)?
-            .1
-            .is_none_or(|max| max > 1)
-        {
-            return Ok(true);
-        }
-        current = particle
-            .parent
-            .as_deref()
-            .and_then(|id| index.get(id).copied());
-    }
-    Ok(false)
-}
-
 /// The fields of a reader-produced source schema that can repeat, by
 /// `(dataset, field)`; empty for schemas this reader did not produce.
 #[must_use]
@@ -880,14 +1227,7 @@ pub fn repeating_fields(schema: &SourceSchemaIr) -> BTreeSet<(String, String)> {
         .and_then(norn_ir::JsonValue::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|name| match name {
-            norn_ir::JsonValue::String(name) => Some(name.as_str()),
-            norn_ir::JsonValue::Null
-            | norn_ir::JsonValue::Bool(_)
-            | norn_ir::JsonValue::Number(_)
-            | norn_ir::JsonValue::Array(_)
-            | norn_ir::JsonValue::Object(_) => None,
-        })
+        .filter_map(norn_ir::JsonValue::as_string)
         .collect();
     schema
         .fields

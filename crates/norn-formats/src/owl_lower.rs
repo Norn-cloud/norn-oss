@@ -1,66 +1,26 @@
-//! Lowering an OWL [`Model`] to Norn interfaces: one interface per owned
-//! class, `extends` for named superclasses, a link per object property and a
-//! property per datatype property where a closed-world type can carry it, and
-//! one loss disposition per accounted [`Item`].
-//!
-//! # The closed-world reading
-//!
-//! - `SubClassOf(C D)`, both owned classes: `C extends D`. An edge that
-//!   closes a cycle is an implied equivalence and is not lowered.
-//! - `PropertyDomain(p D)`: an optional member `p` on `D` whose target is
-//!   `p`'s named range.
-//! - A restriction `SubClassOf(C R)` on `p` constrains the whole member `p`
-//!   on `C` only when it speaks of every `p`-value: `only F` (every value is
-//!   an `F`), or a count (`some`, `min n`, `max n`, `exactly n`) that is
-//!   unqualified or whose filler covers `p`'s established named range. Such a
-//!   member targets the range (or the `only` filler); `exactly 1`/`max 1` →
-//!   to one. A bound above one is kept as many with a degradation (Norn link
-//!   cardinality is one or many).
-//! - A qualified count whose filler does not cover the range counts only the
-//!   values that are `F`: OWL lets separate values satisfy two such
-//!   restrictions (`hasArgument some Principal` and `hasArgument some
-//!   AppraisedValue`), and `max 1 F` leaves other values free. Narrowing the
-//!   link's target or capping it would be wrong, so it is deferred
-//!   (`format.owl.filler_scoped`).
-//! - `min 0` constrains nothing: mapped to its class, adding no member.
-//! - Existence (`some`, `min n ≥ 1`, `exactly n ≥ 1`) is open-world: the
-//!   member stays optional with a `format.owl.open_world` degradation,
-//!   unless the import's witness policy is `closed`, which requires it. Under
-//!   `closed`, a filler-scoped existence claim lowers only its existence (a
-//!   required member targeting the range), degraded. A data member holds one
-//!   value, so for a datatype property that holds only where the property is
-//!   already bounded to one value (`FunctionalProperty`, or a `max 1` or
-//!   `exactly 1` over every value on the class or an ancestor); otherwise it
-//!   is deferred.
-//! - A member's or interface's description carries its `skos:definition`,
-//!   else its `rdfs:label`; only the annotation it carries is mapped, and a
-//!   label a definition displaces is deferred.
-//! - `FunctionalProperty(p)` → every member `p` links to one;
-//!   `InverseFunctionalProperty(p)` → the inverse multiplicity is one.
-//! - Datatype members take the type the datatype table chooses.
-//!
-//! Interfaces only narrow what they inherit, so the members `C` declares are
-//! the meet of its own axioms and its parents' effective members. When two
-//! parents require one member with unrelated targets (or types), the edge to
-//! the later parent is not lowered; when `C`'s own axiom cannot narrow what it
-//! inherits, that axiom is not lowered. Both are recorded with the reason, and
-//! the resolution repeats until it is stable, so the output always admits.
-
-mod link;
+//! Lowering an OWL [`Model`] to typed Norn [`InterfaceDef`]s with a
+//! table-driven loss disposition for every accounted [`Item`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use self::link::{LinkCardinality, LinkTarget, describe_restriction, reaches};
+use norn_ir::{
+    ConsumptionMode, InterfaceDef, InterfaceLink, InterfaceName, InterfaceProperty,
+    LinkCardinality as IrLinkCardinality, LinkId, Multiplicity, ObjectTypeName,
+    PropertyConstraints, PropertyId, PropertyType, ResourceStatus,
+};
 use serde_json::{Value, json};
 
 use crate::codes;
 use crate::contract::{Degradation, Disposition, NornHome, Target, TypeDecision};
 use crate::owl::WitnessPolicy;
-use crate::owl_model::{Axiom, Expr, Item, Model, OWL_THING, PropertyKind, Restriction};
+use crate::owl_model::{
+    Axiom, Expr, Item, Model, OWL_THING, PropertyKind, RDFS_LABEL, Restriction, SKOS_DEFINITION,
+};
 use crate::type_tables::{TableInput, TypeTable};
 
-/// One member requirement a class declares or inherits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Shape {
     Link {
         target: String,
@@ -69,21 +29,18 @@ pub(crate) enum Shape {
         from_one: bool,
     },
     Value {
-        kind: ValueType,
+        kind: Box<ValueType>,
         required: bool,
     },
 }
 
-/// A datatype member's Norn type and the table row that chose it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValueType {
-    pub json: Value,
+    pub property_type: PropertyType,
     pub decision: TypeDecision,
     pub degraded: Option<String>,
 }
 
-/// The Norn type the datatype table chooses for `datatype` (`""` when the
-/// range is unknown or not one named datatype).
 fn value_type(table: &mut TypeTable, datatype: &str) -> Result<ValueType, String> {
     let row = table.lookup(&[("datatype", TableInput::Text(datatype.to_owned()))])?;
     let mut fields = serde_json::Map::new();
@@ -93,9 +50,10 @@ fn value_type(table: &mut TypeTable, datatype: &str) -> Result<ValueType, String
             fields.insert(key.into(), json!(row.text(key)));
         }
     }
-    let json = Value::Object(fields);
+    let property_type: PropertyType =
+        serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())?;
     Ok(ValueType {
-        json,
+        property_type,
         decision: TypeDecision {
             table: row.table.clone(),
             row: row.row.clone(),
@@ -104,19 +62,15 @@ fn value_type(table: &mut TypeTable, datatype: &str) -> Result<ValueType, String
     })
 }
 
-/// What one axiom asks of one class's member.
 #[derive(Debug, Clone)]
 struct Own {
     item: usize,
     property: String,
     shape: Shape,
     degraded: Option<Degradation>,
-    /// Whether the shape's target or type is the property's named range.
     uses_range: bool,
 }
 
-/// What one axiom asks of a class: a member, nothing at all (`min 0`), or a
-/// deferral.
 enum Ask {
     Member {
         shape: Shape,
@@ -127,22 +81,126 @@ enum Ask {
     Deferred(Disposition),
 }
 
-/// `rdfs:Literal`: the unqualified filler of a datatype restriction.
-const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
-
-/// The lowered interfaces and the disposition of every item.
 pub(crate) struct Lowered {
-    /// Owned class IRI → interface name.
     pub names: BTreeMap<String, String>,
-    /// Property IRI → member id.
     pub members: BTreeMap<String, String>,
-    /// Interface payloads, by class IRI.
-    pub interfaces: BTreeMap<String, Value>,
-    /// Item index → disposition.
+    pub interfaces: BTreeMap<String, InterfaceDef>,
     pub dispositions: BTreeMap<usize, Disposition>,
 }
 
-fn deferred(code: &crate::codes::Code, home: NornHome, detail: String) -> Disposition {
+type DeferSpec = (&'static codes::Code, NornHome, &'static str);
+
+const DEFER_ONTOLOGY_HEADER: DeferSpec = (
+    &codes::OWL_ANNOTATION,
+    NornHome::MappingIr,
+    "the ontology header: its release, licence and imports are the pack's pinned source admission",
+);
+const DEFER_AXIOM_ANNOTATION: DeferSpec = (
+    &codes::OWL_ANNOTATION,
+    NornHome::WidgetIr,
+    "an annotation on an axiom or an all-different assertion over individuals",
+);
+const DEFER_LEFTOVER_STATEMENT: DeferSpec = (
+    &codes::OWL_DEFERRED,
+    NornHome::EntityIr,
+    "a statement outside the OWL 2 constructs this reader lowers",
+);
+const DEFER_UNPLACED_PROPERTY: DeferSpec = (
+    &codes::OWL_UNPLACED_PROPERTY,
+    NornHome::EntityIr,
+    "no domain or restriction gives the property an owner type, so no member carries it",
+);
+const DEFER_UNPLACED_NO_RANGE: DeferSpec = (
+    &codes::OWL_UNPLACED_PROPERTY,
+    NornHome::EntityIr,
+    "the property has no single named range in the import set, so a domain member has no link target",
+);
+const DEFER_UNPLACED_ANNOTATION: DeferSpec = (
+    &codes::OWL_UNPLACED_PROPERTY,
+    NornHome::EntityIr,
+    "an annotation property carries no member",
+);
+const DEFER_RANGE_UNUSED: DeferSpec = (
+    &codes::OWL_UNPLACED_PROPERTY,
+    NornHome::EntityIr,
+    "the range types no lowered member: every member of the property takes its target or type from a restriction's filler",
+);
+const DEFER_MULTIPLE_RANGES: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "one of several named ranges (their intersection): a link has one target",
+);
+const DEFER_CLASS_EXPR_RANGE: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "a class-expression range: a link target is one named type",
+);
+const DEFER_CLASS_EXPR_DOMAIN: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "a class-expression domain (a union, intersection or restriction): a member lives on one named type",
+);
+const DEFER_CLASS_EXPR_SUPER: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "a union, complement or enumeration as a superclass: a type extends named interfaces only",
+);
+const DEFER_INTERSECTION_SUPER: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "an intersection as a superclass: its named members would each be an edge; not lowered yet",
+);
+const DEFER_EXTERNAL_RESTRICTION: DeferSpec = (
+    &codes::OWL_EXTERNAL_REFERENCE,
+    NornHome::MappingIr,
+    "a restriction on a class outside every owned namespace",
+);
+const DEFER_EQUIVALENCE: DeferSpec = (
+    &codes::OWL_EQUIVALENCE,
+    NornHome::EntityIr,
+    "an equivalence is a sufficient condition: Norn types are asserted, never classified, so membership by definition needs defined concepts",
+);
+const DEFER_DISJOINTNESS: DeferSpec = (
+    &codes::OWL_DISJOINTNESS,
+    NornHome::RuleIr,
+    "disjointness of interfaces (no type implements both) has no construct; it needs a law",
+);
+const DEFER_PROPERTY_AXIOM: DeferSpec = (
+    &codes::OWL_PROPERTY_AXIOM,
+    NornHome::RuleIr,
+    "sub-, inverse, equivalent and chained properties and transitive, symmetric or reflexive characteristics are inference rules; a derived link is a question",
+);
+const DEFER_CLASS_ASSERTION: DeferSpec = (
+    &codes::OWL_INDIVIDUAL,
+    NornHome::MappingIr,
+    "a class assertion on a declared term (punning) is data about it",
+);
+const DEFER_PROHIBITION: DeferSpec = (
+    &codes::OWL_CARDINALITY_BOUND,
+    NornHome::RuleIr,
+    "a prohibition (no values) needs a law, not a member",
+);
+const DEFER_VALUE_RESTRICTION: DeferSpec = (
+    &codes::OWL_VALUE_RESTRICTION,
+    NornHome::RuleIr,
+    "a fixed value needs an invariant over the member; individuals are not imported",
+);
+const DEFER_FILLER_CLASS_EXPR: DeferSpec = (
+    &codes::OWL_CLASS_EXPRESSION,
+    NornHome::EntityIr,
+    "the filler is a class expression; a link target is one named type",
+);
+const DEFER_NO_LINK_TARGET: DeferSpec = (
+    &codes::OWL_UNPLACED_PROPERTY,
+    NornHome::EntityIr,
+    "no named filler and no single named range: the link has no target",
+);
+
+fn defer_spec((code, home, detail): DeferSpec) -> Disposition {
+    deferred(code, home, detail.to_owned())
+}
+
+fn deferred(code: &codes::Code, home: NornHome, detail: String) -> Disposition {
     Disposition::Deferred {
         home,
         code: code.code.to_owned(),
@@ -150,12 +208,18 @@ fn deferred(code: &crate::codes::Code, home: NornHome, detail: String) -> Dispos
     }
 }
 
-/// The interface artifact id of an interface name.
+fn mapped(target: Target) -> Disposition {
+    Disposition::Mapped {
+        target,
+        degraded: None,
+        decision: None,
+    }
+}
+
 pub(crate) fn artifact_id(name: &str) -> String {
     format!("{name}.interface")
 }
 
-/// `PascalCase` for a class local name; `None` when nothing usable remains.
 fn pascal(local: &str) -> Option<String> {
     let mut out: String = local.chars().filter(char::is_ascii_alphanumeric).collect();
     let first = out.chars().next()?;
@@ -167,7 +231,6 @@ fn pascal(local: &str) -> Option<String> {
     Some(out)
 }
 
-/// `snake_case` for a property local name or a prefix.
 pub(crate) fn snake(local: &str) -> String {
     let chars: Vec<char> = local.chars().collect();
     let mut out = String::new();
@@ -196,7 +259,6 @@ pub(crate) fn snake(local: &str) -> String {
     }
 }
 
-/// The Norn namespace of a prefix: `fibo-be-le-lp` → `fibo.be.le.lp`.
 pub(crate) fn namespace_of(prefix: &str) -> String {
     prefix
         .split(['-', '.', '_'])
@@ -215,8 +277,6 @@ pub(crate) fn namespace_of(prefix: &str) -> String {
         .join(".")
 }
 
-/// Name every owned class and member; refuse a collision.
-/// Class IRI → interface name, and member IRI → member id.
 type Names = (BTreeMap<String, String>, BTreeMap<String, String>);
 
 fn name(model: &Model) -> Result<Names, String> {
@@ -235,10 +295,9 @@ fn name(model: &Model) -> Result<Names, String> {
     }
     let mut by_id: BTreeMap<String, Vec<&String>> = BTreeMap::new();
     for (iri, kind) in &model.properties {
-        if *kind == PropertyKind::Annotation {
-            continue;
-        }
-        if let Some((_, local)) = model.split(iri) {
+        if *kind != PropertyKind::Annotation
+            && let Some((_, local)) = model.split(iri)
+        {
             by_id.entry(snake(local)).or_default().push(iri);
         }
     }
@@ -249,8 +308,8 @@ fn name(model: &Model) -> Result<Names, String> {
             let id = if iris.len() == 1 {
                 id.clone()
             } else {
-                let (namespace, _) = model.split(iri).ok_or("unowned property")?;
-                format!("{}_{id}", snake(&namespace.prefix))
+                let (ns, _) = model.split(iri).ok_or("unowned property")?;
+                format!("{}_{id}", snake(&ns.prefix))
             };
             if !used.insert(id.clone()) {
                 return Err(format!("two properties name member {id}"));
@@ -261,11 +320,123 @@ fn name(model: &Model) -> Result<Names, String> {
     Ok((names, members))
 }
 
-/// Lower `model` with `table` choosing datatype member types.
+/// Depth-first reachability in any adjacency map.
+fn graph_reaches<'a, I: Iterator<Item = &'a str>>(
+    from: &'a str,
+    to: &str,
+    mut next: impl FnMut(&'a str) -> I,
+) -> bool {
+    let mut stack = vec![from];
+    let mut seen = BTreeSet::new();
+    while let Some(node) = stack.pop() {
+        if node == to {
+            return true;
+        }
+        if seen.insert(node) {
+            stack.extend(next(node));
+        }
+    }
+    false
+}
+
+fn describe_restriction(kind: &Restriction) -> String {
+    match kind {
+        Restriction::Some => "a someValuesFrom restriction".to_owned(),
+        Restriction::Min(n) => format!("a qualified min {n}"),
+        Restriction::Max(n) => format!("a qualified max {n}"),
+        Restriction::Exact(n) => format!("a qualified exactly {n}"),
+        Restriction::All | Restriction::HasValue(_) | Restriction::HasSelf => {
+            "the restriction".to_owned()
+        }
+    }
+}
+
+struct Context<'a> {
+    model: &'a Model,
+    names: &'a BTreeMap<String, String>,
+    members: &'a BTreeMap<String, String>,
+    range_of: &'a BTreeMap<&'a str, &'a str>,
+    named_sups: &'a BTreeMap<&'a str, Vec<&'a str>>,
+    functional: &'a BTreeSet<&'a str>,
+    capped: &'a BTreeMap<&'a str, Vec<&'a str>>,
+    witnesses: WitnessPolicy,
+}
+
+impl Context<'_> {
+    fn subsumed(&self, class: &str, ancestor: &str) -> bool {
+        graph_reaches(class, ancestor, |node| {
+            self.named_sups.get(node).into_iter().flatten().copied()
+        })
+    }
+
+    fn at_most_one(&self, class: &str, property: &str) -> bool {
+        self.functional.contains(property)
+            || self
+                .capped
+                .get(property)
+                .into_iter()
+                .flatten()
+                .any(|capping| self.subsumed(class, capping))
+    }
+
+    fn link(
+        &self,
+        target: Option<&str>,
+        uses_range: bool,
+        to_one: bool,
+        required: bool,
+        degraded: Option<Degradation>,
+    ) -> Ask {
+        match target {
+            Some(target) if self.names.contains_key(target) => Ask::Member {
+                shape: Shape::Link {
+                    target: target.to_owned(),
+                    to_one,
+                    required,
+                    from_one: false,
+                },
+                degraded,
+                uses_range,
+            },
+            Some(target) => Ask::Deferred(deferred(
+                &codes::OWL_EXTERNAL_REFERENCE,
+                NornHome::MappingIr,
+                format!(
+                    "the target {} is not an owned class",
+                    self.model.compact(target)
+                ),
+            )),
+            None => Ask::Deferred(defer_spec(DEFER_NO_LINK_TARGET)),
+        }
+    }
+}
+
+enum Filler<'a> {
+    Unqualified,
+    Named(&'a str),
+    Expression,
+}
+
+fn read_filler(filler: Option<&Expr>) -> Filler<'_> {
+    match filler {
+        None => Filler::Unqualified,
+        Some(Expr::Named(iri)) if iri == OWL_THING || iri == RDFS_LITERAL => Filler::Unqualified,
+        Some(Expr::Named(iri)) => Filler::Named(iri.as_str()),
+        Some(_) => Filler::Expression,
+    }
+}
+
+fn documentation<'a>(model: &'a Model, iri: &str) -> Option<(&'static str, &'a String)> {
+    model
+        .definitions
+        .get(iri)
+        .map(|text| (SKOS_DEFINITION, text))
+        .or_else(|| model.labels.get(iri).map(|text| (RDFS_LABEL, text)))
+}
+
 #[allow(
     clippy::too_many_lines,
-    clippy::result_large_err,
-    reason = "one pass over the axioms; a deferral carries its disposition"
+    reason = "single pass over axioms and typed interface emission"
 )]
 pub(crate) fn lower(
     model: &Model,
@@ -284,14 +455,16 @@ pub(crate) fn lower(
 
     let mut functional = BTreeSet::new();
     let mut inverse_functional = BTreeSet::new();
-    let mut ranges: BTreeMap<&str, Vec<(usize, &Expr)>> = BTreeMap::new();
+    let mut named_ranges: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut named_sups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut edges: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for (index, item) in model.items.iter().enumerate() {
-        if let Item::Axiom(Axiom::Characteristic {
-            property,
-            characteristic,
-        }) = item
-        {
-            match characteristic.as_str() {
+        let Item::Axiom(axiom) = item else { continue };
+        match axiom {
+            Axiom::Characteristic {
+                property,
+                characteristic,
+            } => match characteristic.as_str() {
                 "FunctionalProperty" => {
                     functional.insert(property.as_str());
                 }
@@ -299,47 +472,49 @@ pub(crate) fn lower(
                     inverse_functional.insert(property.as_str());
                 }
                 _ => {}
+            },
+            Axiom::Range {
+                property,
+                range: Expr::Named(iri),
+            } => {
+                named_ranges
+                    .entry(property.as_str())
+                    .or_default()
+                    .insert(iri.as_str());
             }
-        } else if let Item::Axiom(Axiom::Range { property, range }) = item {
-            ranges
-                .entry(property.as_str())
-                .or_default()
-                .push((index, range));
-        }
-    }
-    let mut range_of: BTreeMap<&str, &str> = BTreeMap::new();
-    for (property, list) in &ranges {
-        let named_ranges: BTreeSet<&str> = list
-            .iter()
-            .filter_map(|(_, expr)| {
-                if let Expr::Named(iri) = expr {
-                    Some(iri.as_str())
-                } else {
-                    None
+            Axiom::SubClassOf {
+                sub,
+                sup: Expr::Named(sup),
+            } => {
+                named_sups
+                    .entry(sub.as_str())
+                    .or_default()
+                    .push(sup.as_str());
+                if owned(sub) && owned(sup) && sub != sup {
+                    edges
+                        .entry(sub.clone())
+                        .or_default()
+                        .insert(sup.clone(), index);
                 }
-            })
-            .collect();
-        if let (true, [only]) = (
-            placeable(property),
-            named_ranges.iter().copied().collect::<Vec<_>>().as_slice(),
-        ) {
-            range_of.insert(property, only);
+            }
+            Axiom::SubClassOf { .. }
+            | Axiom::EquivalentClasses { .. }
+            | Axiom::DisjointClasses(_)
+            | Axiom::DisjointUnion { .. }
+            | Axiom::Domain { .. }
+            | Axiom::Range { .. }
+            | Axiom::PropertyRelation { .. }
+            | Axiom::ClassAssertion { .. } => {}
         }
     }
-
-    let mut named_sups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for item in &model.items {
-        if let Item::Axiom(Axiom::SubClassOf {
-            sub,
-            sup: Expr::Named(sup),
-        }) = item
-        {
-            named_sups
-                .entry(sub.as_str())
-                .or_default()
-                .push(sup.as_str());
-        }
-    }
+    let range_of: BTreeMap<&str, &str> = named_ranges
+        .iter()
+        .filter_map(|(&prop, set)| {
+            (placeable(prop) && set.len() == 1)
+                .then(|| set.first().copied().map(|only| (prop, only)))
+                .flatten()
+        })
+        .collect();
     let mut capped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for item in &model.items {
         if let Item::Axiom(Axiom::SubClassOf {
@@ -352,21 +527,19 @@ pub(crate) fn lower(
                 },
         }) = item
             && model.properties.get(property) == Some(&PropertyKind::Datatype)
-        {
-            let range = range_of.get(property.as_str()).copied();
-            let whole = match read_filler(filler.as_deref()) {
+            && match read_filler(filler.as_deref()) {
                 Filler::Unqualified => true,
-                Filler::Named(iri) => range == Some(iri),
+                Filler::Named(iri) => range_of.get(property.as_str()).copied() == Some(iri),
                 Filler::Expression => false,
-            };
-            if whole {
-                capped
-                    .entry(property.as_str())
-                    .or_default()
-                    .push(sub.as_str());
             }
+        {
+            capped
+                .entry(property.as_str())
+                .or_default()
+                .push(sub.as_str());
         }
     }
+
     let context = Context {
         model,
         names: &lowered.names,
@@ -381,75 +554,54 @@ pub(crate) fn lower(
     let mut own: Vec<(String, Own)> = Vec::new();
     for (index, item) in model.items.iter().enumerate() {
         let Item::Axiom(axiom) = item else { continue };
-        let ask = match axiom {
+        let (class, property, ask) = match axiom {
             Axiom::SubClassOf {
                 sub,
-                sup: Expr::Restriction {
-                    property,
-                    kind,
-                    filler,
-                },
-            } if owned(sub) => {
-                restriction_shape(&context, table, sub, property, kind, filler.as_deref())
-                    .map(|ask| (sub.clone(), property.clone(), ask))
-            }
+                sup:
+                    Expr::Restriction {
+                        property,
+                        kind,
+                        filler,
+                    },
+            } if owned(sub) => (
+                sub.clone(),
+                property.clone(),
+                restriction_shape(&context, table, sub, property, kind, filler.as_deref())?,
+            ),
             Axiom::Domain {
                 property,
                 domain: Expr::Named(domain),
             } if owned(domain) && placeable(property) => {
-                match model.properties.get(property) {
+                let ask = match model.properties.get(property) {
                     Some(PropertyKind::Object) => match range_of.get(property.as_str()) {
-                        Some(range) if owned(range) => Ok((
-                            domain.clone(),
-                            property.clone(),
-                            Ask::Member {
-                                shape: Shape::Link {
-                                    target: (*range).to_owned(),
-                                    to_one: false,
-                                    required: false,
-                                    from_one: false,
-                                },
-                                degraded: None,
-                                uses_range: true,
+                        Some(&range) if owned(range) => Ask::Member {
+                            shape: Shape::Link {
+                                target: range.to_owned(),
+                                to_one: false,
+                                required: false,
+                                from_one: false,
                             },
-                        )),
-                        _ => Ok((
-                            domain.clone(),
-                            property.clone(),
-                            Ask::Deferred(deferred(
-                                &codes::OWL_UNPLACED_PROPERTY,
-                                NornHome::EntityIr,
-                                "the property has no single named range in the import set, so a domain member has no link target".into(),
-                            )),
-                        )),
+                            degraded: None,
+                            uses_range: true,
+                        },
+                        _ => Ask::Deferred(defer_spec(DEFER_UNPLACED_NO_RANGE)),
                     },
                     Some(PropertyKind::Datatype) => {
-                        let datatype = range_of.get(property.as_str()).copied().unwrap_or("");
-                        value_type(table, datatype).map(|kind| {
-                            (
-                                domain.clone(),
-                                property.clone(),
-                                Ask::Member {
-                                    shape: Shape::Value {
-                                        kind,
-                                        required: false,
-                                    },
-                                    degraded: None,
-                                    uses_range: !datatype.is_empty(),
-                                },
-                            )
-                        })
+                        let dt = range_of.get(property.as_str()).copied().unwrap_or("");
+                        Ask::Member {
+                            shape: Shape::Value {
+                                kind: Box::new(value_type(table, dt)?),
+                                required: false,
+                            },
+                            degraded: None,
+                            uses_range: !dt.is_empty(),
+                        }
                     }
-                    Some(PropertyKind::Annotation) | None => Ok((
-                        domain.clone(),
-                        property.clone(),
-                        Ask::Deferred(deferred(
-                            &codes::OWL_UNPLACED_PROPERTY,
-                            NornHome::EntityIr,
-                            "an annotation property carries no member".into(),
-                        )),
-                    )),
-                }
+                    Some(PropertyKind::Annotation) | None => {
+                        Ask::Deferred(defer_spec(DEFER_UNPLACED_ANNOTATION))
+                    }
+                };
+                (domain.clone(), property.clone(), ask)
             }
             Axiom::SubClassOf { .. }
             | Axiom::EquivalentClasses { .. }
@@ -461,13 +613,34 @@ pub(crate) fn lower(
             | Axiom::PropertyRelation { .. }
             | Axiom::ClassAssertion { .. } => continue,
         };
-        let (class, property, ask) = ask?;
         match ask {
             Ask::Member {
-                shape,
-                degraded,
+                mut shape,
+                mut degraded,
                 uses_range,
             } => {
+                if let Shape::Link {
+                    to_one, from_one, ..
+                } = &mut shape
+                {
+                    *to_one |= functional.contains(property.as_str());
+                    *from_one |= inverse_functional.contains(property.as_str());
+                } else if let Shape::Value { kind, .. } = &shape
+                    && let Some(detail) = &kind.degraded
+                {
+                    match &mut degraded {
+                        Some(existing) => {
+                            existing.detail.push_str("; ");
+                            existing.detail.push_str(detail);
+                        }
+                        None => {
+                            degraded = Some(Degradation {
+                                code: codes::OWL_DEGRADED.code.to_owned(),
+                                detail: detail.clone(),
+                            });
+                        }
+                    }
+                }
                 own.push((
                     class,
                     Own {
@@ -490,58 +663,24 @@ pub(crate) fn lower(
             }
         }
     }
-    for (_, ask) in &mut own {
-        if let Shape::Link {
-            to_one, from_one, ..
-        } = &mut ask.shape
-        {
-            *to_one |= functional.contains(ask.property.as_str());
-            *from_one |= inverse_functional.contains(ask.property.as_str());
-        }
-        if let Shape::Value { kind, .. } = &ask.shape
-            && let Some(detail) = &kind.degraded
-        {
-            match &mut ask.degraded {
-                Some(existing) => {
-                    existing.detail.push_str("; ");
-                    existing.detail.push_str(detail);
-                }
-                None => {
-                    ask.degraded = Some(Degradation {
-                        code: codes::OWL_DEGRADED.code.to_owned(),
-                        detail: detail.clone(),
-                    });
-                }
-            }
-        }
-    }
 
-    let mut edges: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-    for (index, item) in model.items.iter().enumerate() {
-        if let Item::Axiom(Axiom::SubClassOf {
-            sub,
-            sup: Expr::Named(sup),
-        }) = item
-            && owned(sub)
-            && owned(sup)
-            && sub != sup
-        {
-            edges
-                .entry(sub.clone())
-                .or_default()
-                .insert(sup.clone(), index);
-        }
-    }
     let mut dropped_edges: BTreeMap<usize, Disposition> = BTreeMap::new();
     let pairs: Vec<(String, String, usize)> = edges
         .iter()
         .flat_map(|(sub, sups)| {
             sups.iter()
-                .map(move |(sup, index)| (sub.clone(), sup.clone(), *index))
+                .map(move |(sup, &i)| (sub.clone(), sup.clone(), i))
         })
         .collect();
     for (sub, sup, index) in pairs {
-        if reaches(&edges, &sup, &sub) {
+        let cycle = graph_reaches(sup.as_str(), &sub, |node| {
+            edges
+                .get(node)
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .map(String::as_str)
+        });
+        if cycle {
             if let Some(sups) = edges.get_mut(&sub) {
                 sups.remove(&sup);
             }
@@ -579,11 +718,11 @@ pub(crate) fn lower(
     let mut described: BTreeMap<String, (&'static str, Target)> = BTreeMap::new();
     for (iri, name) in &lowered.names {
         let artifact = artifact_id(name);
-        let parents: Vec<&String> = edges
+        let extends = edges
             .get(iri)
             .into_iter()
             .flat_map(BTreeMap::keys)
-            .filter_map(|parent| lowered.names.get(parent))
+            .filter_map(|parent| lowered.names.get(parent).cloned().map(InterfaceName))
             .collect();
         let mut properties = Vec::new();
         let mut links = Vec::new();
@@ -591,13 +730,13 @@ pub(crate) fn lower(
             let Some(id) = lowered.members.get(property) else {
                 continue;
             };
-            let documentation = documentation(model, property);
-            let description = documentation.map_or_else(
+            let doc = documentation(model, property);
+            let description = doc.map_or_else(
                 || format!("<{property}>"),
                 |(_, text)| format!("{} <{property}>", text.trim()),
             );
-            let emitted = |described: &mut BTreeMap<String, (&'static str, Target)>| {
-                if let Some((predicate, _)) = documentation {
+            let mut record_doc = || {
+                if let Some((predicate, _)) = doc {
                     described
                         .entry(property.clone())
                         .or_insert_with(|| (predicate, Target::member(&artifact, id)));
@@ -613,167 +752,79 @@ pub(crate) fn lower(
                     let Some(target) = lowered.names.get(target) else {
                         continue;
                     };
-                    let mut cardinality = json!({
-                        "to": if *to_one { "one" } else { "many" },
-                        "from": if *from_one { "one" } else { "many" },
+                    links.push(InterfaceLink {
+                        id: LinkId(id.clone()),
+                        description: Some(description),
+                        target: ObjectTypeName(target.clone()),
+                        cardinality: IrLinkCardinality {
+                            to: if *to_one {
+                                Multiplicity::One
+                            } else {
+                                Multiplicity::Many
+                            },
+                            from: if *from_one {
+                                Multiplicity::One
+                            } else {
+                                Multiplicity::Many
+                            },
+                            required: *required,
+                        },
                     });
-                    if *required && let Some(fields) = cardinality.as_object_mut() {
-                        fields.insert("required".into(), json!(true));
-                    }
-                    links.push(json!({
-                        "id": id, "description": description,
-                        "target": target, "cardinality": cardinality,
-                    }));
-                    emitted(&mut described);
+                    record_doc();
                 }
                 Shape::Value { kind, required } => {
-                    let mut property = json!({
-                        "id": id, "description": description, "type": kind.json,
+                    properties.push(InterfaceProperty {
+                        id: PropertyId(id.clone()),
+                        description: Some(description),
+                        property_type: kind.property_type.clone(),
+                        markings: Vec::new(),
+                        constraints: PropertyConstraints {
+                            nullable: !required,
+                            ..PropertyConstraints::default()
+                        },
                     });
-                    if !required && let Some(fields) = property.as_object_mut() {
-                        fields.insert("constraints".into(), json!({ "nullable": true }));
-                    }
-                    properties.push(property);
-                    emitted(&mut described);
+                    record_doc();
                 }
             }
         }
-        let documentation = documentation(model, iri);
-        if let Some((predicate, _)) = documentation {
+        let doc = documentation(model, iri);
+        if let Some((predicate, _)) = doc {
             described.insert(iri.clone(), (predicate, Target::artifact(&artifact)));
         }
-        let text = documentation.map_or_else(String::new, |(_, text)| format!("{} ", text.trim()));
-        let mut interface = serde_json::Map::new();
-        interface.insert("name".into(), json!(name));
-        interface.insert("description".into(), json!(format!("{text}<{iri}>")));
-        if !parents.is_empty() {
-            interface.insert("extends".into(), json!(parents));
-        }
-        if !properties.is_empty() {
-            interface.insert("properties".into(), Value::Array(properties));
-        }
-        if !links.is_empty() {
-            interface.insert("links".into(), Value::Array(links));
-        }
-        lowered
-            .interfaces
-            .insert(iri.clone(), Value::Object(interface));
+        let text = doc.map_or_else(String::new, |(_, text)| format!("{} ", text.trim()));
+        lowered.interfaces.insert(
+            iri.clone(),
+            InterfaceDef {
+                name: InterfaceName(name.clone()),
+                role: None,
+                extends,
+                disjoint_with: Vec::new(),
+                description: Some(format!("{text}<{iri}>")),
+                status: ResourceStatus::Active {},
+                properties,
+                links,
+                markings: Vec::new(),
+                invariants: Vec::new(),
+                lifecycles: Vec::new(),
+                consumption: ConsumptionMode::Unrestricted,
+            },
+        );
     }
 
     dispose(
         model,
         &mut lowered,
-        &Accounted {
-            own: &own,
-            rejected: &rejected,
-            edges: &edges,
-            range_of: &range_of,
-            described: &described,
-        },
+        &own,
+        &rejected,
+        &edges,
+        &range_of,
+        &described,
         dropped_edges,
     );
     Ok(lowered)
 }
 
-/// The annotation an IRI's description carries, and its text: its
-/// `skos:definition` when it has one, else its `rdfs:label`.
-fn documentation<'a>(model: &'a Model, iri: &str) -> Option<(&'static str, &'a String)> {
-    model
-        .definitions
-        .get(iri)
-        .map(|text| (crate::owl_model::SKOS_DEFINITION, text))
-        .or_else(|| {
-            model
-                .labels
-                .get(iri)
-                .map(|text| (crate::owl_model::RDFS_LABEL, text))
-        })
-}
-
-/// What the lowering decided, for the disposition of every item.
-struct Accounted<'a> {
-    own: &'a [(String, Own)],
-    /// Own axioms not lowered: item → detail.
-    rejected: &'a BTreeMap<usize, String>,
-    edges: &'a BTreeMap<String, BTreeMap<String, usize>>,
-    range_of: &'a BTreeMap<&'a str, &'a str>,
-    /// Documented IRI → the annotation its description carries, and where.
-    described: &'a BTreeMap<String, (&'static str, Target)>,
-}
-
-/// What the restriction lowering reads besides the restriction itself.
-struct Context<'a> {
-    model: &'a Model,
-    names: &'a BTreeMap<String, String>,
-    members: &'a BTreeMap<String, String>,
-    range_of: &'a BTreeMap<&'a str, &'a str>,
-    /// Class → its asserted named superclasses.
-    named_sups: &'a BTreeMap<&'a str, Vec<&'a str>>,
-    /// Functional properties: one value at most, everywhere.
-    functional: &'a BTreeSet<&'a str>,
-    /// Datatype property → the classes a whole-property `max 1` or
-    /// `exactly 1` caps it on.
-    capped: &'a BTreeMap<&'a str, Vec<&'a str>>,
-    witnesses: WitnessPolicy,
-}
-
-impl Context<'_> {
-    /// Whether `class` is `ancestor` or reaches it through asserted named
-    /// superclasses.
-    fn subsumed(&self, class: &str, ancestor: &str) -> bool {
-        let mut stack = vec![class];
-        let mut seen = BTreeSet::new();
-        while let Some(node) = stack.pop() {
-            if node == ancestor {
-                return true;
-            }
-            if seen.insert(node) {
-                stack.extend(self.named_sups.get(node).into_iter().flatten().copied());
-            }
-        }
-        false
-    }
-
-    /// Whether every `class` holds at most one `property` value, so a
-    /// single-valued data member imposes no bound OWL does not state.
-    fn at_most_one(&self, class: &str, property: &str) -> bool {
-        self.functional.contains(property)
-            || self
-                .capped
-                .get(property)
-                .into_iter()
-                .flatten()
-                .any(|capping| self.subsumed(class, capping))
-    }
-}
-
-/// A restriction's filler, as the lowering reads it.
-enum Filler<'a> {
-    /// No filler, `owl:Thing` or `rdfs:Literal`: the restriction speaks of
-    /// every value.
-    Unqualified,
-    /// One named class or datatype.
-    Named(&'a str),
-    /// A class expression or data range.
-    Expression,
-}
-
-/// How the lowering reads a restriction's filler.
-fn read_filler(filler: Option<&Expr>) -> Filler<'_> {
-    match filler {
-        None => Filler::Unqualified,
-        Some(Expr::Named(iri)) if iri == OWL_THING || iri == RDFS_LITERAL => Filler::Unqualified,
-        Some(Expr::Named(iri)) => Filler::Named(iri.as_str()),
-        Some(_) => Filler::Expression,
-    }
-}
-
-/// What a restriction asks of its class's member, or why it asks nothing the
-/// member can carry.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one arm per restriction kind and filler"
-)]
+#[allow(clippy::too_many_lines, reason = "one branch per restriction kind")]
 fn restriction_shape(
     context: &Context<'_>,
     table: &mut TypeTable,
@@ -815,28 +866,23 @@ fn restriction_shape(
     let (least, most) = match kind {
         Restriction::All => {
             return if is_object {
-                let target = match filler {
-                    Filler::Unqualified => LinkTarget::Range(range),
-                    Filler::Named(iri) => LinkTarget::Filler(iri),
+                let (target, uses_range) = match filler {
+                    Filler::Unqualified => (range, true),
+                    Filler::Named(iri) => (Some(iri), false),
                     Filler::Expression => {
-                        return defer(
-                            &codes::OWL_CLASS_EXPRESSION,
-                            NornHome::EntityIr,
-                            "the filler is a class expression; a link target is one named type"
-                                .into(),
-                        );
+                        return Ok(Ask::Deferred(defer_spec(DEFER_FILLER_CLASS_EXPR)));
                     }
                 };
-                Ok(link(context, target, LinkCardinality::OptionalMany, None))
+                Ok(context.link(target, uses_range, false, false, None))
             } else {
-                let (datatype, uses_range) = match filler {
+                let (dt, uses_range) = match filler {
                     Filler::Unqualified => (range.unwrap_or(""), range.is_some()),
                     Filler::Named(iri) => (iri, false),
                     Filler::Expression => ("", false),
                 };
                 Ok(Ask::Member {
                     shape: Shape::Value {
-                        kind: value_type(table, datatype)?,
+                        kind: Box::new(value_type(table, dt)?),
                         required: false,
                     },
                     degraded: None,
@@ -846,19 +892,10 @@ fn restriction_shape(
         }
         Restriction::Min(0) => return Ok(Ask::Vacuous),
         Restriction::Max(0) | Restriction::Exact(0) => {
-            return defer(
-                &codes::OWL_CARDINALITY_BOUND,
-                NornHome::RuleIr,
-                "a prohibition (no values) needs a law, not a member".into(),
-            );
+            return Ok(Ask::Deferred(defer_spec(DEFER_PROHIBITION)));
         }
         Restriction::HasValue(_) | Restriction::HasSelf => {
-            return defer(
-                &codes::OWL_VALUE_RESTRICTION,
-                NornHome::RuleIr,
-                "a fixed value needs an invariant over the member; individuals are not imported"
-                    .into(),
-            );
+            return Ok(Ask::Deferred(defer_spec(DEFER_VALUE_RESTRICTION)));
         }
         Restriction::Some => (1, None),
         Restriction::Min(n) => (*n, None),
@@ -868,7 +905,7 @@ fn restriction_shape(
     let closed = context.witnesses == WitnessPolicy::Closed;
     let covered = match (&filler, is_object) {
         (Filler::Unqualified, _) => true,
-        (Filler::Named(iri), true) => range.is_some_and(|range| context.subsumed(range, iri)),
+        (Filler::Named(iri), true) => range.is_some_and(|r| context.subsumed(r, iri)),
         (Filler::Named(iri), false) => range == Some(*iri),
         (Filler::Expression, _) => false,
     };
@@ -883,9 +920,9 @@ fn restriction_shape(
             model.compact(property),
             range.map_or_else(
                 || " (the property has no single named range)".to_owned(),
-                |range| format!(
+                |r| format!(
                     " ({filler_text} does not cover the range {})",
-                    model.compact(range)
+                    model.compact(r)
                 ),
             ),
         );
@@ -897,13 +934,7 @@ fn restriction_shape(
                 ),
             });
             return if is_object {
-                let target = LinkTarget::Range(range);
-                Ok(link(
-                    context,
-                    target,
-                    LinkCardinality::RequiredMany,
-                    degraded,
-                ))
+                Ok(context.link(range, true, false, true, degraded))
             } else if !context.at_most_one(class, property) {
                 defer(
                     &codes::OWL_FILLER_SCOPED,
@@ -916,7 +947,7 @@ fn restriction_shape(
             } else {
                 Ok(Ask::Member {
                     shape: Shape::Value {
-                        kind: value_type(table, range.unwrap_or(""))?,
+                        kind: Box::new(value_type(table, range.unwrap_or(""))?),
                         required: true,
                     },
                     degraded,
@@ -987,17 +1018,11 @@ fn restriction_shape(
             .join("; "),
     });
     if is_object {
-        let cardinality = LinkCardinality::from_upper_bound(most, required);
-        Ok(link(
-            context,
-            LinkTarget::Range(range),
-            cardinality,
-            degraded,
-        ))
+        Ok(context.link(range, true, most == Some(1), required, degraded))
     } else {
         Ok(Ask::Member {
             shape: Shape::Value {
-                kind: value_type(table, range.unwrap_or(""))?,
+                kind: Box::new(value_type(table, range.unwrap_or(""))?),
                 required,
             },
             degraded,
@@ -1006,47 +1031,9 @@ fn restriction_shape(
     }
 }
 
-/// A link member to `target`, or why there is none.
-fn link(
-    context: &Context<'_>,
-    target: LinkTarget<'_>,
-    cardinality: LinkCardinality,
-    degraded: Option<Degradation>,
-) -> Ask {
-    let (target, uses_range) = target.into_parts();
-    let (to_one, required) = cardinality.into_flags();
-    match target {
-        Some(target) if context.names.contains_key(target) => Ask::Member {
-            shape: Shape::Link {
-                target: target.to_owned(),
-                to_one,
-                required,
-                from_one: false,
-            },
-            degraded,
-            uses_range,
-        },
-        Some(target) => Ask::Deferred(deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            format!(
-                "the target {} is not an owned class",
-                context.model.compact(target)
-            ),
-        )),
-        None => Ask::Deferred(deferred(
-            &codes::OWL_UNPLACED_PROPERTY,
-            NornHome::EntityIr,
-            "no named filler and no single named range: the link has no target".into(),
-        )),
-    }
-}
-
 enum Resolution {
     Stable {
-        /// Class → property → the member it declares.
         declared: BTreeMap<String, BTreeMap<String, Shape>>,
-        /// Own axioms not lowered: item → detail.
         rejected: BTreeMap<usize, String>,
     },
     DropEdge {
@@ -1056,7 +1043,6 @@ enum Resolution {
     },
 }
 
-/// The narrower of two shapes, or `None` when neither narrows the other.
 fn meet(a: &Shape, b: &Shape, ancestors: &BTreeMap<String, BTreeSet<String>>) -> Option<Shape> {
     let under = |x: &str, y: &str| x == y || ancestors.get(x).is_some_and(|set| set.contains(y));
     match (a, b) {
@@ -1097,7 +1083,7 @@ fn meet(a: &Shape, b: &Shape, ancestors: &BTreeMap<String, BTreeSet<String>>) ->
                 kind: kb,
                 required: rb,
             },
-        ) if ka.json == kb.json => Some(Shape::Value {
+        ) if ka.property_type == kb.property_type => Some(Shape::Value {
             kind: ka.clone(),
             required: *ra || *rb,
         }),
@@ -1105,10 +1091,10 @@ fn meet(a: &Shape, b: &Shape, ancestors: &BTreeMap<String, BTreeSet<String>>) ->
     }
 }
 
-fn describe(model: &Model, shape: &Shape) -> String {
+fn describe_shape(model: &Model, shape: &Shape) -> String {
     match shape {
         Shape::Link { target, .. } => model.compact(target),
-        Shape::Value { kind, .. } => kind.json.to_string(),
+        Shape::Value { kind, .. } => serde_json::to_string(&kind.property_type).unwrap_or_default(),
     }
 }
 
@@ -1116,29 +1102,30 @@ fn ancestors_of(
     names: &BTreeMap<String, String>,
     edges: &BTreeMap<String, BTreeMap<String, usize>>,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let mut ancestors = BTreeMap::new();
-    for class in names.keys() {
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        let mut stack: Vec<&str> = edges
-            .get(class)
-            .into_iter()
-            .flat_map(BTreeMap::keys)
-            .map(String::as_str)
-            .collect();
-        while let Some(node) = stack.pop() {
-            if seen.insert(node) {
-                stack.extend(
-                    edges
-                        .get(node)
-                        .into_iter()
-                        .flat_map(BTreeMap::keys)
-                        .map(String::as_str),
-                );
+    names
+        .keys()
+        .map(|class| {
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            let mut stack: Vec<&str> = edges
+                .get(class)
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .map(String::as_str)
+                .collect();
+            while let Some(node) = stack.pop() {
+                if seen.insert(node) {
+                    stack.extend(
+                        edges
+                            .get(node)
+                            .into_iter()
+                            .flat_map(BTreeMap::keys)
+                            .map(String::as_str),
+                    );
+                }
             }
-        }
-        ancestors.insert(class.clone(), seen.into_iter().map(str::to_owned).collect());
-    }
-    ancestors
+            (class.clone(), seen.into_iter().map(str::to_owned).collect())
+        })
+        .collect()
 }
 
 fn resolve(
@@ -1183,8 +1170,8 @@ fn resolve(
                                     model.compact(from),
                                     model.compact(parent),
                                     model.compact(property),
-                                    describe(model, current),
-                                    describe(model, shape),
+                                    describe_shape(model, current),
+                                    describe_shape(model, shape),
                                 ),
                             };
                         }
@@ -1210,8 +1197,8 @@ fn resolve(
                         ask.item,
                         format!(
                             "the member is already {} here, which {} does not narrow",
-                            base.map_or_default(|shape| describe(model, shape)),
-                            describe(model, &ask.shape)
+                            base.map_or_default(|s| describe_shape(model, s)),
+                            describe_shape(model, &ask.shape)
                         ),
                     );
                 }
@@ -1228,42 +1215,30 @@ fn resolve(
     Resolution::Stable { declared, rejected }
 }
 
-fn mapped(target: Target) -> Disposition {
-    Disposition::Mapped {
-        target,
-        degraded: None,
-        decision: None,
-    }
-}
-
-/// The disposition of every item.
 #[allow(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "one arm per item kind keeps the accounting in one place"
+    reason = "single table-driven pass resolving every item disposition"
 )]
 fn dispose(
     model: &Model,
     lowered: &mut Lowered,
-    accounted: &Accounted<'_>,
-    dropped_edges: BTreeMap<usize, Disposition>,
+    own: &[(String, Own)],
+    rejected: &BTreeMap<usize, String>,
+    edges: &BTreeMap<String, BTreeMap<String, usize>>,
+    range_of: &BTreeMap<&str, &str>,
+    described: &BTreeMap<String, (&'static str, Target)>,
+    mut dispositions: BTreeMap<usize, Disposition>,
 ) {
-    let Accounted {
-        own,
-        rejected,
-        edges,
-        range_of,
-        described,
-    } = *accounted;
     let target_of = |class: &str, member: Option<&str>| {
         let artifact = artifact_id(lowered.names.get(class).map_or("", String::as_str));
         member.map_or_else(
             || Target::artifact(&artifact),
-            |member| Target::member(&artifact, member),
+            |m| Target::member(&artifact, m),
         )
     };
     let mut placed: BTreeMap<&str, &str> = BTreeMap::new();
     let mut ranged: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut dispositions = dropped_edges;
     for (class, ask) in own {
         if let Some(detail) = rejected.get(&ask.item) {
             dispositions.insert(
@@ -1298,64 +1273,61 @@ fn dispose(
             },
         );
     }
-    let mapped_in = |map: &BTreeMap<&str, &str>, property: &str| {
-        map.get(property).map(|class| {
+    let mapped_in = |map: &BTreeMap<&str, &str>, prop: &str| {
+        map.get(prop).map(|class| {
             mapped(target_of(
                 class,
-                lowered.members.get(property).map(String::as_str),
+                lowered.members.get(prop).map(String::as_str),
             ))
         })
     };
-    let mapped_property = |property: &str| mapped_in(&placed, property);
-    let mapped_range = |property: &str| mapped_in(&ranged, property);
-    let unplaced = || {
-        deferred(
-            &codes::OWL_UNPLACED_PROPERTY,
-            NornHome::EntityIr,
-            "no domain or restriction gives the property an owner type, so no member carries it"
-                .into(),
-        )
-    };
+    let owned = |iri: &str| lowered.names.contains_key(iri);
     for (index, item) in model.items.iter().enumerate() {
         if dispositions.contains_key(&index) || lowered.dispositions.contains_key(&index) {
             continue;
         }
         let disposition = match item {
-            Item::Class(iri) if lowered.names.contains_key(iri) => mapped(target_of(iri, None)),
+            Item::Class(iri) if owned(iri) => mapped(target_of(iri, None)),
             Item::Class(iri) | Item::ExternalClass(iri) => deferred(
                 &codes::OWL_EXTERNAL_REFERENCE,
                 NornHome::MappingIr,
                 format!("{} is outside every owned namespace", model.compact(iri)),
             ),
-            Item::Ontology(_) => deferred(
-                &codes::OWL_ANNOTATION,
-                NornHome::MappingIr,
-                "the ontology header: its release, licence and imports are the pack's pinned source admission".into(),
-            ),
+            Item::Ontology(_) => defer_spec(DEFER_ONTOLOGY_HEADER),
             Item::Property(iri, PropertyKind::Annotation) => deferred(
                 &codes::OWL_ANNOTATION,
                 NornHome::WidgetIr,
-                format!("annotation property {}: documentation, not structure", model.compact(iri)),
+                format!(
+                    "annotation property {}: documentation, not structure",
+                    model.compact(iri)
+                ),
             ),
-            Item::Property(iri, _) => mapped_property(iri).unwrap_or_else(unplaced),
+            Item::Property(iri, _) => {
+                mapped_in(&placed, iri).unwrap_or_else(|| defer_spec(DEFER_UNPLACED_PROPERTY))
+            }
             Item::Datatype(iri) => deferred(
                 &codes::OWL_CLASS_EXPRESSION,
                 NornHome::EntityIr,
-                format!("datatype {} is a data range; members over it are typed by the datatype table", model.compact(iri)),
+                format!(
+                    "datatype {} is a data range; members over it are typed by the datatype table",
+                    model.compact(iri)
+                ),
             ),
             Item::Individual(iri, count) => deferred(
                 &codes::OWL_INDIVIDUAL,
                 NornHome::MappingIr,
-                format!("{} with {count} statements is reference data: rows through a mapping, not a type", model.compact(iri)),
+                format!(
+                    "{} with {count} statements is reference data: rows through a mapping, not a type",
+                    model.compact(iri)
+                ),
             ),
             Item::Annotation { subject, predicate } => {
-                let documented = predicate == crate::owl_model::RDFS_LABEL
-                    || predicate == crate::owl_model::SKOS_DEFINITION;
+                let doc = predicate == RDFS_LABEL || predicate == SKOS_DEFINITION;
                 match described.get(subject) {
-                    Some((selected, target)) if documented && selected == predicate => {
+                    Some((selected, target)) if doc && selected == predicate => {
                         mapped(target.clone())
                     }
-                    Some((selected, _)) if documented => deferred(
+                    Some((selected, _)) if doc => deferred(
                         &codes::OWL_ANNOTATION,
                         NornHome::WidgetIr,
                         format!(
@@ -1364,7 +1336,7 @@ fn dispose(
                             model.compact(selected)
                         ),
                     ),
-                    _ if documented => deferred(
+                    _ if doc => deferred(
                         &codes::OWL_ANNOTATION,
                         NornHome::WidgetIr,
                         format!(
@@ -1375,166 +1347,115 @@ fn dispose(
                     _ => deferred(
                         &codes::OWL_ANNOTATION,
                         NornHome::WidgetIr,
-                        format!("{} is documentation, kept in the source graph", model.compact(predicate)),
+                        format!(
+                            "{} is documentation, kept in the source graph",
+                            model.compact(predicate)
+                        ),
                     ),
                 }
             }
-            Item::AxiomAnnotation(_) => deferred(
-                &codes::OWL_ANNOTATION,
-                NornHome::WidgetIr,
-                "an annotation on an axiom or an all-different assertion over individuals".into(),
-            ),
-            Item::Statement(_) => deferred(
-                &codes::OWL_DEFERRED,
-                NornHome::EntityIr,
-                "a statement outside the OWL 2 constructs this reader lowers".into(),
-            ),
-            Item::Axiom(axiom) => axiom_disposition(model, lowered, axiom, edges, range_of, &Placement {
-                property: &mapped_property,
-                range: &mapped_range,
-                unplaced: &unplaced,
-                target_of: &target_of,
-            }),
+            Item::AxiomAnnotation(_) => defer_spec(DEFER_AXIOM_ANNOTATION),
+            Item::Statement(_) => defer_spec(DEFER_LEFTOVER_STATEMENT),
+            Item::Axiom(axiom) => match axiom {
+                Axiom::SubClassOf {
+                    sub,
+                    sup: Expr::Named(sup),
+                } if owned(sub)
+                    && (sup == OWL_THING
+                        || sub == sup
+                        || edges.get(sub).is_some_and(|s| s.contains_key(sup))) =>
+                {
+                    mapped(target_of(sub, None))
+                }
+                Axiom::SubClassOf {
+                    sub,
+                    sup: Expr::Named(_),
+                } if !owned(sub) => deferred(
+                    &codes::OWL_EXTERNAL_REFERENCE,
+                    NornHome::MappingIr,
+                    format!("the subclass {} is not an owned class", model.compact(sub)),
+                ),
+                Axiom::SubClassOf {
+                    sup: Expr::Named(sup),
+                    ..
+                } => deferred(
+                    &codes::OWL_EXTERNAL_REFERENCE,
+                    NornHome::MappingIr,
+                    format!(
+                        "the superclass {} is not an owned class",
+                        model.compact(sup)
+                    ),
+                ),
+                Axiom::SubClassOf {
+                    sup: Expr::Intersection(_),
+                    ..
+                } => defer_spec(DEFER_INTERSECTION_SUPER),
+                Axiom::SubClassOf {
+                    sup: Expr::Restriction { .. },
+                    ..
+                } => defer_spec(DEFER_EXTERNAL_RESTRICTION),
+                Axiom::SubClassOf {
+                    sup: Expr::Union(_) | Expr::Complement(_) | Expr::OneOf(_) | Expr::Other(_),
+                    ..
+                } => defer_spec(DEFER_CLASS_EXPR_SUPER),
+                Axiom::EquivalentClasses { .. } => defer_spec(DEFER_EQUIVALENCE),
+                Axiom::DisjointClasses(_) | Axiom::DisjointUnion { .. } => {
+                    defer_spec(DEFER_DISJOINTNESS)
+                }
+                Axiom::Domain {
+                    domain: Expr::Named(domain),
+                    ..
+                } if !owned(domain) => deferred(
+                    &codes::OWL_EXTERNAL_REFERENCE,
+                    NornHome::MappingIr,
+                    format!("the domain {} is not an owned class", model.compact(domain)),
+                ),
+                Axiom::Domain {
+                    domain: Expr::Named(_),
+                    property,
+                } => deferred(
+                    &codes::OWL_EXTERNAL_REFERENCE,
+                    NornHome::MappingIr,
+                    format!(
+                        "{} is not an owned object or datatype property",
+                        model.compact(property)
+                    ),
+                ),
+                Axiom::Domain { .. } => defer_spec(DEFER_CLASS_EXPR_DOMAIN),
+                Axiom::Range {
+                    property,
+                    range: Expr::Named(_),
+                } if range_of.contains_key(property.as_str()) => mapped_in(&ranged, property)
+                    .unwrap_or_else(|| {
+                        if mapped_in(&placed, property).is_some() {
+                            defer_spec(DEFER_RANGE_UNUSED)
+                        } else {
+                            defer_spec(DEFER_UNPLACED_PROPERTY)
+                        }
+                    }),
+                Axiom::Range {
+                    range: Expr::Named(_),
+                    ..
+                } => defer_spec(DEFER_MULTIPLE_RANGES),
+                Axiom::Range { .. } => defer_spec(DEFER_CLASS_EXPR_RANGE),
+                Axiom::Characteristic {
+                    property,
+                    characteristic,
+                } if matches!(
+                    characteristic.as_str(),
+                    "FunctionalProperty" | "InverseFunctionalProperty"
+                ) =>
+                {
+                    mapped_in(&placed, property)
+                        .unwrap_or_else(|| defer_spec(DEFER_UNPLACED_PROPERTY))
+                }
+                Axiom::Characteristic { .. } | Axiom::PropertyRelation { .. } => {
+                    defer_spec(DEFER_PROPERTY_AXIOM)
+                }
+                Axiom::ClassAssertion { .. } => defer_spec(DEFER_CLASS_ASSERTION),
+            },
         };
         dispositions.insert(index, disposition);
     }
     lowered.dispositions.extend(dispositions);
-}
-
-/// Where an axiom's property landed, for the axioms that only qualify it.
-struct Placement<'a> {
-    /// The first member the property became.
-    property: &'a dyn Fn(&str) -> Option<Disposition>,
-    /// The first member the property's named range typed.
-    range: &'a dyn Fn(&str) -> Option<Disposition>,
-    unplaced: &'a dyn Fn() -> Disposition,
-    target_of: &'a dyn Fn(&str, Option<&str>) -> Target,
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one arm per axiom kind keeps the accounting in one place"
-)]
-fn axiom_disposition(
-    model: &Model,
-    lowered: &Lowered,
-    axiom: &Axiom,
-    edges: &BTreeMap<String, BTreeMap<String, usize>>,
-    range_of: &BTreeMap<&str, &str>,
-    placement: &Placement<'_>,
-) -> Disposition {
-    let Placement {
-        property: mapped_property,
-        range: mapped_range,
-        unplaced,
-        target_of,
-    } = *placement;
-    let owned = |iri: &str| lowered.names.contains_key(iri);
-    match axiom {
-        Axiom::SubClassOf { sub, sup: Expr::Named(sup) }
-            if owned(sub) && (sup == OWL_THING || sub == sup) =>
-        {
-            mapped(target_of(sub, None))
-        }
-        Axiom::SubClassOf { sub, sup: Expr::Named(sup) }
-            if owned(sub) && edges.get(sub).is_some_and(|sups| sups.contains_key(sup)) =>
-        {
-            mapped(target_of(sub, None))
-        }
-        Axiom::SubClassOf { sub, sup: Expr::Named(_) } if !owned(sub) => deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            format!("the subclass {} is not an owned class", model.compact(sub)),
-        ),
-        Axiom::SubClassOf { sup: Expr::Named(sup), .. } => deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            format!("the superclass {} is not an owned class", model.compact(sup)),
-        ),
-        Axiom::SubClassOf { sup: Expr::Union(_) | Expr::Complement(_) | Expr::OneOf(_) | Expr::Other(_), .. } => deferred(
-            &codes::OWL_CLASS_EXPRESSION,
-            NornHome::EntityIr,
-            "a union, complement or enumeration as a superclass: a type extends named interfaces only".into(),
-        ),
-        Axiom::SubClassOf { sup: Expr::Intersection(_), .. } => deferred(
-            &codes::OWL_CLASS_EXPRESSION,
-            NornHome::EntityIr,
-            "an intersection as a superclass: its named members would each be an edge; not lowered yet".into(),
-        ),
-        Axiom::SubClassOf { sup: Expr::Restriction { .. }, .. } => deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            "a restriction on a class outside every owned namespace".into(),
-        ),
-        Axiom::EquivalentClasses { .. } => deferred(
-            &codes::OWL_EQUIVALENCE,
-            NornHome::EntityIr,
-            "an equivalence is a sufficient condition: Norn types are asserted, never classified, so membership by definition needs defined concepts".into(),
-        ),
-        Axiom::DisjointClasses(_) | Axiom::DisjointUnion { .. } => deferred(
-            &codes::OWL_DISJOINTNESS,
-            NornHome::RuleIr,
-            "disjointness of interfaces (no type implements both) has no construct; it needs a law".into(),
-        ),
-        Axiom::Domain { domain: Expr::Named(domain), .. } if !owned(domain) => deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            format!("the domain {} is not an owned class", model.compact(domain)),
-        ),
-        Axiom::Domain { domain: Expr::Named(_), property } => deferred(
-            &codes::OWL_EXTERNAL_REFERENCE,
-            NornHome::MappingIr,
-            format!("{} is not an owned object or datatype property", model.compact(property)),
-        ),
-        Axiom::Domain { .. } => deferred(
-            &codes::OWL_CLASS_EXPRESSION,
-            NornHome::EntityIr,
-            "a class-expression domain (a union, intersection or restriction): a member lives on one named type".into(),
-        ),
-        Axiom::Range { property, range } => match range {
-            Expr::Named(_) if range_of.contains_key(property.as_str()) => {
-                mapped_range(property).unwrap_or_else(|| {
-                    if mapped_property(property).is_some() {
-                        deferred(
-                            &codes::OWL_UNPLACED_PROPERTY,
-                            NornHome::EntityIr,
-                            "the range types no lowered member: every member of the property takes its target or type from a restriction's filler".into(),
-                        )
-                    } else {
-                        unplaced()
-                    }
-                })
-            }
-            Expr::Named(_) => deferred(
-                &codes::OWL_CLASS_EXPRESSION,
-                NornHome::EntityIr,
-                "one of several named ranges (their intersection): a link has one target".into(),
-            ),
-            Expr::Restriction { .. }
-            | Expr::Union(_)
-            | Expr::Intersection(_)
-            | Expr::Complement(_)
-            | Expr::OneOf(_)
-            | Expr::Other(_) => deferred(
-                &codes::OWL_CLASS_EXPRESSION,
-                NornHome::EntityIr,
-                "a class-expression range: a link target is one named type".into(),
-            ),
-        },
-        Axiom::Characteristic { property, characteristic }
-            if matches!(characteristic.as_str(), "FunctionalProperty" | "InverseFunctionalProperty") =>
-        {
-            mapped_property(property).unwrap_or_else(unplaced)
-        }
-        Axiom::Characteristic { .. } | Axiom::PropertyRelation { .. } => deferred(
-            &codes::OWL_PROPERTY_AXIOM,
-            NornHome::RuleIr,
-            "sub-, inverse, equivalent and chained properties and transitive, symmetric or reflexive characteristics are inference rules; a derived link is a question".into(),
-        ),
-        Axiom::ClassAssertion { .. } => deferred(
-            &codes::OWL_INDIVIDUAL,
-            NornHome::MappingIr,
-            "a class assertion on a declared term (punning) is data about it".into(),
-        ),
-    }
 }

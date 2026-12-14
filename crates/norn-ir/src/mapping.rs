@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entitlement::EntitlementStatus;
-use crate::members::present_non_null;
 use crate::provenance::InstanceProvenance;
 use crate::rule::JsonObject;
 use crate::v2::core::CoreProgram;
@@ -96,54 +95,45 @@ pub struct MemberInterpretation {
     pub target: crate::definition_catalog::MemberRef,
 }
 
-/// An interface-scoped mapping from one source schema: the payload of a
-/// `mapping` artifact. The envelope's `artifactId` and `version` identify
-/// the mapping; its provenance key is `<artifactId>@<version>` (both
-/// checked so the key is unambiguous). See the module docs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MappingIr {
-    /// The format tag.
-    pub format: MappingFormat,
-    /// The one `source_schema` artifact the mapping reads, pinned by
-    /// content hash.
-    pub source: SourceBinding,
-    /// Artifact ids of the `entity` artifacts defining the interfaces the
-    /// mapping covers: every map targets one of them.
-    pub interfaces: Vec<String>,
-    /// The object maps, in evaluation order.
-    pub maps: Vec<ObjectMap>,
-    /// Required path preservation obligations over the named entity artifacts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub path_mappings: Vec<PathMappingBinding>,
-    /// Declarative permission-row maps. These emit ordinary upsert actions
-    /// for `core.Entitlement`; joins are applied only from a caller-declared
-    /// complete snapshot of every `requiredSnapshot` dataset.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub entitlements: Vec<EntitlementMap>,
-    /// Explicit exact bindings from external account ids to canonical
-    /// principals. This is a reviewed mapping configuration table, separate
-    /// from source metadata; an empty table refuses principal resolution.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identity_bindings: Vec<IdentityBinding>,
-    /// The source-ACL mirror declared beside the object maps. Absent means
-    /// the mapping mirrors no source ACL; when present, every mirrored record
-    /// is readable only within `MappedSourceACL ∩ NornOntologyAuthz`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "source_acl::SourceAclMapping")]
-    pub source_acl: Option<Box<source_acl::SourceAclMapping>>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// An interface-scoped mapping from one source schema: the payload of a
+    /// `mapping` artifact. The envelope's `artifactId` and `version` identify
+    /// the mapping; its provenance key is `<artifactId>@<version>` (both
+    /// checked so the key is unambiguous). See the module docs.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct MappingIr {
+        /// The format tag.
+        pub format: MappingFormat,
+        /// The one `source_schema` artifact the mapping reads, pinned by
+        /// content hash.
+        pub source: SourceBinding,
+        /// Artifact ids of the `entity` artifacts defining the interfaces the
+        /// mapping covers: every map targets one of them.
+        pub interfaces: Vec<String>,
+        /// The object maps, in evaluation order.
+        pub maps: Vec<ObjectMap>,
+        /// Required path preservation obligations over the named entity artifacts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub path_mappings: Vec<PathMappingBinding>,
+        /// Declarative permission-row maps. These emit ordinary upsert actions
+        /// for `core.Entitlement`; joins are applied only from a caller-declared
+        /// complete snapshot of every `requiredSnapshot` dataset.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub entitlements: Vec<EntitlementMap>,
+        /// Explicit exact bindings from external account ids to canonical
+        /// principals. This is a reviewed mapping configuration table, separate
+        /// from source metadata; an empty table refuses principal resolution.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub identity_bindings: Vec<IdentityBinding>,
+        /// The source-ACL mirror declared beside the object maps. Absent means
+        /// the mapping mirrors no source ACL; when present, every mirrored record
+        /// is readable only within `MappedSourceACL ∩ NornOntologyAuthz`.
+        #[schemars(with = "source_acl::SourceAclMapping")]
+        opt pub source_acl: Box<source_acl::SourceAclMapping>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// Catalog bindings for a required path mapping. Admission binds evidence to
@@ -214,43 +204,33 @@ pub struct EntitlementMap {
     pub status: EntitlementStatus,
 }
 
-/// One exact equality join to another source dataset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EntitlementJoin {
-    /// Flattened expression alias for an inner join, or a stable id for an
-    /// anti-join.
-    pub alias: String,
-    /// Dataset to join.
-    pub dataset: String,
-    /// `inner` produces one candidate per matching row; `anti` suppresses
-    /// candidates when a matching row exists.
-    pub mode: EntitlementJoinMode,
-    /// Optional cardinality guard. `atMostOne` suppresses the candidate when
-    /// more than one record matches; a matching inner join is therefore
-    /// exactly one. It is useful when the destination condition can encode
-    /// only one source restriction.
-    #[serde(default)]
-    pub cardinality: EntitlementJoinCardinality,
-    /// Equality predicates between previously bound aliases and fields in
-    /// this dataset. All predicates must match.
-    pub on: Vec<EntitlementJoinKey>,
-    /// Record id and version fields, required for an inner join so generated
-    /// entitlement identity and provenance cover every contributing row.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub record_id: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub version: Option<String>,
+crate::members::ir_types! {
+    /// One exact equality join to another source dataset.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EntitlementJoin {
+        /// Flattened expression alias for an inner join, or a stable id for an
+        /// anti-join.
+        pub alias: String,
+        /// Dataset to join.
+        pub dataset: String,
+        /// `inner` produces one candidate per matching row; `anti` suppresses
+        /// candidates when a matching row exists.
+        pub mode: EntitlementJoinMode,
+        /// Optional cardinality guard. `atMostOne` suppresses the candidate when
+        /// more than one record matches; a matching inner join is therefore
+        /// exactly one. It is useful when the destination condition can encode
+        /// only one source restriction.
+        #[serde(default)]
+        pub cardinality: EntitlementJoinCardinality,
+        /// Equality predicates between previously bound aliases and fields in
+        /// this dataset. All predicates must match.
+        pub on: Vec<EntitlementJoinKey>,
+        /// Record id and version fields, required for an inner join so generated
+        /// entitlement identity and provenance cover every contributing row.
+        opt pub record_id: String,
+        opt pub version: String,
+    }
 }
 
 /// Join direction; deliberately limited to matching rows or exclusion.
@@ -451,51 +431,47 @@ pub enum GenericMappingParity {
     Unqualified,
 }
 
-/// How one dataset's records become objects of one object type (an RML
-/// triples map).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ObjectMap {
-    /// Unique id of the map within the mapping, in the member id grammar
-    /// (`sales_order`); the prefix of its transform ids.
-    pub id: String,
-    /// Where the records come from.
-    pub source: LogicalSource,
-    /// What the records become.
-    pub target: MapTarget,
-    /// Whether this map applies to the source record. A false result skips
-    /// the record before evaluating its subject or source identity. Omitted
-    /// when the map applies to every record.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub when: Option<CoreProgram>,
-    /// The object's key: a text Core program over `input` (the subject rule).
-    pub subject: CoreProgram,
-    /// The source record's identity in the source system: a text Core program
-    /// over `input`, recorded as provenance. Several source identities may
-    /// resolve to one object; this is never a key property.
-    pub source_record: CoreProgram,
-    /// Property maps. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub properties: Vec<PropertyMap>,
-    /// Link maps. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<LinkMap>,
-    /// Observed lifecycle snapshots. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lifecycles: Vec<LifecycleMap>,
-    /// Target members deliberately left unmapped, with a reason. Omitted
-    /// when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gaps: Vec<MappingGap>,
-    /// Source fields deliberately not read, with a reason. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ignored_fields: Vec<IgnoredField>,
+crate::members::ir_types! {
+    /// How one dataset's records become objects of one object type (an RML
+    /// triples map).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ObjectMap {
+        /// Unique id of the map within the mapping, in the member id grammar
+        /// (`sales_order`); the prefix of its transform ids.
+        pub id: String,
+        /// Where the records come from.
+        pub source: LogicalSource,
+        /// What the records become.
+        pub target: MapTarget,
+        /// Whether this map applies to the source record. A false result skips
+        /// the record before evaluating its subject or source identity. Omitted
+        /// when the map applies to every record.
+        opt pub when: CoreProgram,
+        /// The object's key: a text Core program over `input` (the subject rule).
+        pub subject: CoreProgram,
+        /// The source record's identity in the source system: a text Core program
+        /// over `input`, recorded as provenance. Several source identities may
+        /// resolve to one object; this is never a key property.
+        pub source_record: CoreProgram,
+        /// Property maps. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub properties: Vec<PropertyMap>,
+        /// Link maps. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub links: Vec<LinkMap>,
+        /// Observed lifecycle snapshots. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub lifecycles: Vec<LifecycleMap>,
+        /// Target members deliberately left unmapped, with a reason. Omitted
+        /// when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub gaps: Vec<MappingGap>,
+        /// Source fields deliberately not read, with a reason. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub ignored_fields: Vec<IgnoredField>,
+    }
 }
 
 impl ObjectMap {
@@ -508,22 +484,18 @@ impl ObjectMap {
     }
 }
 
-/// The records an [`ObjectMap`] reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LogicalSource {
-    /// The `SourceSchemaIR` dataset id whose records are read.
-    pub dataset: String,
-    /// When the records are a child table nested in a parent document (the
-    /// RML iterator): the parent dataset and its field holding the rows.
-    /// Omitted: the dataset's records are read directly.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "NestedSource")]
-    pub nested_in: Option<NestedSource>,
+crate::members::ir_types! {
+    /// The records an [`ObjectMap`] reads.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LogicalSource {
+        /// The `SourceSchemaIR` dataset id whose records are read.
+        pub dataset: String,
+        /// When the records are a child table nested in a parent document (the
+        /// RML iterator): the parent dataset and its field holding the rows.
+        /// Omitted: the dataset's records are read directly.
+        opt pub nested_in: NestedSource,
+    }
 }
 
 /// A parent document field holding a child dataset's rows.
@@ -549,25 +521,21 @@ pub struct MapTarget {
     pub interface: String,
 }
 
-/// One property rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PropertyMap {
-    /// The target property (stored, never computed or a lifecycle property).
-    pub property: PropertyId,
-    /// The value: a Core program over the parent `input`, or over each
-    /// matching child row's `input` when `nested` is present.
-    pub value: CoreProgram,
-    /// The parent collection and child-row predicate for a nested pivot.
-    /// Exactly one matching row supplies `value`; more than one is refused.
-    /// Omitted for a direct property expression.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "NestedPropertySource")]
-    pub nested: Option<NestedPropertySource>,
+crate::members::ir_types! {
+    /// One property rule.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct PropertyMap {
+        /// The target property (stored, never computed or a lifecycle property).
+        pub property: PropertyId,
+        /// The value: a Core program over the parent `input`, or over each
+        /// matching child row's `input` when `nested` is present.
+        pub value: CoreProgram,
+        /// The parent collection and child-row predicate for a nested pivot.
+        /// Exactly one matching row supplies `value`; more than one is refused.
+        /// Omitted for a direct property expression.
+        opt pub nested: NestedPropertySource,
+    }
 }
 
 /// A source-schema-declared child collection whose unique matching row
@@ -584,73 +552,51 @@ pub struct NestedPropertySource {
     pub predicate: CoreProgram,
 }
 
-/// One link rule: the produced object links to the object another map
-/// produces with this key (an RML referencing object map with its join).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LinkMap {
-    /// The target link.
-    pub link: LinkId,
-    /// The id of the map producing the linked objects; its object type must
-    /// be admitted by the link's target.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub target_map: Option<String>,
-    /// Resolve the `key` expression through the MappingIR `identityBindings`
-    /// table instead of treating it as a Norn object key.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub identity_binding: bool,
-    /// The linked object's key: a nullable text Core program over `input`
-    /// (`null`: no link). Reviewed reference evidence may bind several
-    /// disjoint nullable chunks for one link. They resolve once per record;
-    /// multiple non-null chunks refuse rather than emitting duplicate effects.
-    pub key: CoreProgram,
-}
+crate::members::ir_types! {
+    /// One link rule: the produced object links to the object another map
+    /// produces with this key (an RML referencing object map with its join).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LinkMap {
+        /// The target link.
+        pub link: LinkId,
+        /// The id of the map producing the linked objects; its object type must
+        /// be admitted by the link's target.
+        opt pub target_map: String,
+        /// Resolve the `key` expression through the MappingIR `identityBindings`
+        /// table instead of treating it as a Norn object key.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub identity_binding: bool,
+        /// The linked object's key: a nullable text Core program over `input`
+        /// (`null`: no link). Reviewed reference evidence may bind several
+        /// disjoint nullable chunks for one link. They resolve once per record;
+        /// multiple non-null chunks refuse rather than emitting duplicate effects.
+        pub key: CoreProgram,
+    }
 
-/// One lifecycle observation rule of a lifecycle property.
-///
-/// Exactly one of `state` and `transition` is required. `state` names the
-/// observed target state directly. `transition` is the legacy form: the
-/// declared transition id is resolved to its destination state before the
-/// snapshot is handed to the kernel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LifecycleMap {
-    /// The lifecycle property.
-    pub property: PropertyId,
-    /// The observed target state: a nullable Core program over `input` whose
-    /// non-null values are states of the property's lifecycle.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub state: Option<CoreProgram>,
-    /// Legacy form naming the observed declared transition. Its destination
-    /// state becomes the lifecycle snapshot. `null` means no observation.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub transition: Option<CoreProgram>,
-    /// The terminal state a source delete of the record means (`cancelled`),
-    /// reached by observed transitions when the lifecycle declares a unique
-    /// shortest path to it; otherwise the deleted object is tombstoned
-    /// . Omitted when the mapping declares none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub on_delete: Option<String>,
+    /// One lifecycle observation rule of a lifecycle property.
+    ///
+    /// Exactly one of `state` and `transition` is required. `state` names the
+    /// observed target state directly. `transition` is the legacy form: the
+    /// declared transition id is resolved to its destination state before the
+    /// snapshot is handed to the kernel.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LifecycleMap {
+        /// The lifecycle property.
+        pub property: PropertyId,
+        /// The observed target state: a nullable Core program over `input` whose
+        /// non-null values are states of the property's lifecycle.
+        opt pub state: CoreProgram,
+        /// Legacy form naming the observed declared transition. Its destination
+        /// state becomes the lifecycle snapshot. `null` means no observation.
+        opt pub transition: CoreProgram,
+        /// The terminal state a source delete of the record means (`cancelled`),
+        /// reached by observed transitions when the lifecycle declares a unique
+        /// shortest path to it; otherwise the deleted object is tombstoned
+        /// . Omitted when the mapping declares none.
+        opt pub on_delete: String,
+    }
 }
 
 /// One lifecycle state observed in a source record.
@@ -694,22 +640,18 @@ pub enum GapReason {
     DerivedElsewhere,
 }
 
-/// A target member deliberately left unmapped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MappingGap {
-    /// The target property or link id.
-    pub member: String,
-    /// Why.
-    pub reason: GapReason,
-    /// A reviewer's note.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub note: Option<String>,
+crate::members::ir_types! {
+    /// A target member deliberately left unmapped.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct MappingGap {
+        /// The target property or link id.
+        pub member: String,
+        /// Why.
+        pub reason: GapReason,
+        /// A reviewer's note.
+        opt pub note: String,
+    }
 }
 
 /// A source field an [`ObjectMap`] deliberately does not read.

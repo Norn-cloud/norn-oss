@@ -2,7 +2,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::object::MEMBER_ID_PATTERN;
-use crate::members::present_non_null;
 use crate::v2::core::RulePayloadV3;
 
 /// How a declared invariant is applied at a write boundary.
@@ -56,27 +55,23 @@ impl InvariantId {
     }
 }
 
-/// One declared invariant of an object type or interface.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Invariant {
-    /// Unique id among the type's invariants, inherited ones included.
-    pub id: InvariantId,
-    /// Whether violations reject commands (`integrity`) or remain findings
-    /// (`quality`). Both require an explicit classification.
-    pub classification: ConstraintClass,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The typed core rule over the object's or interface's properties.
-    /// The rule id must equal this invariant's id.
-    pub rule: RulePayloadV3,
-    /// What a commit that violates the invariant reports; non-blank.
-    pub message: String,
+crate::members::ir_types! {
+    /// One declared invariant of an object type or interface.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Invariant {
+        /// Unique id among the type's invariants, inherited ones included.
+        pub id: InvariantId,
+        /// Whether violations reject commands (`integrity`) or remain findings
+        /// (`quality`). Both require an explicit classification.
+        pub classification: ConstraintClass,
+        opt pub description: String,
+        /// The typed core rule over the object's or interface's properties.
+        /// The rule id must equal this invariant's id.
+        pub rule: RulePayloadV3,
+        /// What a commit that violates the invariant reports; non-blank.
+        pub message: String,
+    }
 }
 
 impl Invariant {

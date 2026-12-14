@@ -34,7 +34,6 @@ use norn_ir::source_schema::{
     SourceSchemaIr,
 };
 use norn_ir::{ArtifactEnvelope, Diagnostic, DiagnosticSeverity, OntologySource};
-use serde_json::json;
 
 use crate::contract::{
     ArtifactLayer, ComponentPin, Disposition, Facet, ImportProvenance, InputPin, LossLedger,
@@ -353,21 +352,37 @@ fn lower(
             continue;
         };
         let (namespace, local) = name.rsplit_once('.').ok_or("unqualified interface name")?;
-        let artifact: ArtifactEnvelope = serde_json::from_value(json!({
-            "irVersion": "0.1",
-            "artifactId": crate::owl_lower::artifact_id(name),
-            "kind": "entity",
-            "namespace": namespace,
-            "name": local,
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": {},
-            "dependencies": [],
-            "provenance": { "source": "import", "sourcePath": iri },
-            "payload": { "entityVersion": "2.0", "interface": interface },
-        }))
-        .map_err(|error| format!("{name}: {error}"))?;
-        artifacts.push(artifact);
+        let iface_value =
+            serde_json::to_value(interface).map_err(|error| format!("{name}: {error}"))?;
+        let iface_json = norn_ir::json_tree_from_value(iface_value)
+            .map_err(|error| format!("{name}: {error}"))?;
+        let payload = norn_ir::ArtifactPayload::from_kind_object(
+            &norn_ir::ArtifactKind::Entity,
+            std::collections::BTreeMap::from([
+                (
+                    "entityVersion".to_owned(),
+                    norn_ir::JsonValue::String("2.0".to_owned()),
+                ),
+                ("interface".to_owned(), iface_json),
+            ]),
+        );
+        artifacts.push(ArtifactEnvelope {
+            ir_version: norn_ir::SUPPORTED_IR_VERSION.to_owned(),
+            artifact_id: crate::owl_lower::artifact_id(name),
+            namespace: namespace.to_owned(),
+            name: local.to_owned(),
+            version: "0.1.0".to_owned(),
+            lifecycle: norn_ir::ArtifactLifecycle::Draft,
+            scope: norn_ir::ScopeRef::default(),
+            dependencies: Vec::new(),
+            provenance: norn_ir::ArtifactProvenance {
+                source: norn_ir::ProvenanceSource::Import,
+                source_path: Some(iri.clone()),
+                actor_id: None,
+                created_at: None,
+            },
+            payload,
+        });
         datasets.push(SourceDataset {
             id: iri.clone(),
             native_name: model
