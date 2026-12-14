@@ -7,6 +7,7 @@ import {
   currentProcess,
   defaultTempRoot,
   ensureDir,
+  existsSync,
   removePath,
   runChecked,
   runInherit,
@@ -16,6 +17,20 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
+import { buildRustNextestFilter, parseTestTier, scanWorkspaceTests } from "./test-tiers.ts"
+
+export function activePackagesFromScope(
+  allPackages: readonly string[],
+  scopeArgs: readonly string[],
+): readonly string[] {
+  const excluded = new Set<string>()
+  for (let i = 0; i < scopeArgs.length; i += 1) {
+    if (scopeArgs[i] === "--exclude" && i + 1 < scopeArgs.length) {
+      excluded.add(scopeArgs[++i]!)
+    }
+  }
+  return allPackages.filter(pkg => !excluded.has(pkg))
+}
 
 export function runRustNextest(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -51,22 +66,51 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           return 0
         }
 
+        const tier = yield* parseTestTier(baseEnv.NORN_TEST_TIER)
+        const inventory = tier === "all" ? null : yield* scanWorkspaceTests(cwd)
+        const activePackages =
+          inventory === null ? undefined : activePackagesFromScope(inventory.rustPackages, scope)
+        const tierFilter =
+          inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
+
+        if (tierFilter === "none()") {
+          yield* writeLine(`::notice::nextest ${shard} tier=${tier} selects no tests in scope; skipping`)
+          if (shard === "all" || shard === "shard-1") {
+            const junitDir = join(targetDir, "nextest/ci-rest-1")
+            yield* ensureDir(junitDir)
+            yield* writeFileText(join(junitDir, "junit.xml"), "<testsuites/>\n")
+          }
+          return 0
+        }
+
         const selection = [...scope, "--locked", "--ignore-default-filter"]
         const testArgs: string[] = []
         if (baseEnv.NORN_CI_CRATES) {
           yield* writeLine(`::notice::nextest crates (${shard}): ${baseEnv.NORN_CI_CRATES}`)
           testArgs.push("--no-tests=pass")
         }
+        if (tierFilter !== null) {
+          yield* writeLine(
+            `::notice::nextest ${shard} tier=${tier} profile=${baseEnv.NORN_TEST_PROFILE || "default"} packages=${activePackages?.length ?? 0}`,
+          )
+          if (tier === "fast" && !testArgs.includes("--no-tests=pass")) {
+            testArgs.push("--no-tests=pass")
+          }
+          if (tier === "heavy" && !baseEnv.NORN_CI_CRATES && shard === "all") {
+            testArgs.push("--no-tests=fail")
+          }
+          testArgs.push("-E", tierFilter)
+        }
 
         yield* ensureNextest(baseEnv)
 
         let env = compilerReportEnv(shard, baseEnv)
         if (shard === "all") {
-          env = {
-            ...env,
-            NORN_UPSTREAM_FIXTURE_DIR:
-              baseEnv.NORN_UPSTREAM_FIXTURE_DIR || join(defaultTempRoot(baseEnv), "norn-upstream-fixtures"),
-          }
+          const defaultDir = join(defaultTempRoot(baseEnv), "norn-upstream-fixtures")
+          const fixtureDir =
+            baseEnv.NORN_UPSTREAM_FIXTURE_DIR ||
+            (existsSync(defaultDir) ? defaultDir : yield* prepareInterop(upstream, { cwd, env }))
+          env = { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir }
         } else {
           const fixtureDir = yield* prepareInterop(upstream, { cwd, env })
           env = { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir }

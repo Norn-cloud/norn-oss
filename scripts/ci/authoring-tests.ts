@@ -7,14 +7,15 @@ import {
   currentEnv,
   currentProcess,
   readFileText,
-  readdirSync,
   runInherit,
   runInheritChecked,
   runMain,
   withTempDir,
   writeFileText,
+  writeLine,
 } from "./lib/runtime.ts"
 import { defaultCargoTargetDir } from "./task-env.ts"
+import { parseTestTier, scanWorkspaceTests, selectTsTestFiles } from "./test-tiers.ts"
 
 const SKIP_ALLOWED = new Set(["test/engine-alpha.test.ts"])
 
@@ -107,12 +108,13 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
     }
 
     const baseEnv = currentEnv()
+    const tier = yield* parseTestTier(baseEnv.NORN_TEST_TIER)
     const env = {
       ...baseEnv,
       CI: "true",
       CARGO_TARGET_DIR: defaultCargoTargetDir(cwd, baseEnv),
-      NORN_BIN: join(cwd, "target/moon/native/norn"),
-      NORN_DEV_HOST_BIN: join(cwd, "target/moon/native/norn-dev-host"),
+      NORN_BIN: baseEnv.NORN_BIN || join(cwd, "target/moon/native/norn"),
+      NORN_DEV_HOST_BIN: baseEnv.NORN_DEV_HOST_BIN || join(cwd, "target/moon/native/norn-dev-host"),
       NORN_SKIP_RUNNABLE_STATUS: baseEnv.NORN_SKIP_RUNNABLE_STATUS || "1",
     }
 
@@ -120,14 +122,16 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
       Effect.gen(function* () {
         if (mode !== "--dev-host") {
           const toolDir = join(cwd, "tools/norn-ts")
-          const testDir = join(toolDir, "test")
-          const tests = readdirSync(testDir)
-            .filter(name => name.endsWith(".test.ts"))
-            .sort()
-            .map(name => `test/${name}`)
+          const inventory = yield* scanWorkspaceTests(cwd)
+          const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
           if (tests.length === 0) {
-            return yield* Effect.fail(new ScriptError({ message: "no authoring tests discovered", exitCode: 1 }))
+            return yield* Effect.fail(
+              new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
+            )
           }
+          yield* writeLine(
+            `::notice::authoring suite tier=${tier} profile=${baseEnv.NORN_TEST_PROFILE || "default"} files=${tests.length}`,
+          )
           const cpus = Math.max(1, availableParallelism())
           const workers = cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus)
           const timingsPath = join(upstream, "authoring-timings.json")
@@ -153,7 +157,7 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
               env: {
                 ...env,
                 LC_ALL: "C",
-                NORN_CHECKER_WASM_PKG: join(cwd, "target/moon/wasm/checker"),
+                NORN_CHECKER_WASM_PKG: baseEnv.NORN_CHECKER_WASM_PKG || join(cwd, "target/moon/wasm/checker"),
               },
             },
           )

@@ -2,7 +2,13 @@ name: CLI release
 on:
   push:
     branches: [main]
+    tags: ["v*", "release-*"]
   workflow_dispatch:
+    inputs:
+      run_heavy_verification:
+        description: Run full heavy property, simulation, VOPR, and TS suites before publishing
+        type: boolean
+        default: true
 permissions: {}
 concurrency:
   group: cli-release-${{ github.sha }}
@@ -46,9 +52,83 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  heavy-verify:
+    name: Release heavy property, simulation, VOPR, and TS verification
+    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_heavy_verification != false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read # Check out this commit to run full release property, simulation, VOPR, and TS suites.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_TEST_TIER: heavy
+      NORN_TEST_PROFILE: release
+      HEGEL_TEST_CASES: "2000"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI and TS suites
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Install SDK dependencies
+        working-directory: packages/norn-sdk
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
+          fallback: none
+      - name: Run full-workspace heavy Rust property, Hegel, simulation, DST, and DPOR suites
+        run: |
+          set -euo pipefail
+          bun scripts/ci/test-tiers.ts verify-parity
+          bun scripts/ci/rust-nextest.ts all
+      - name: Run 2,000-seed norn-vopr release sweep (PRAGMA synchronous = FULL)
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only \
+            -p norn-cell --test suites \
+            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
+      - name: Build native binaries and checker WASM for heavy TS authoring suites
+        run: |
+          set -euo pipefail
+          cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+          mkdir -p target/moon/native
+          install -m 755 target/debug/norn target/debug/norn-dev-host target/moon/native/
+          bun scripts/ci/wasm-build.ts checker
+      - name: Run high-budget TS authoring and SDK property suites
+        run: |
+          set -euo pipefail
+          bun scripts/ci/authoring-tests.ts --suite
+          bun scripts/ci/sdk-tests.ts
+
   publish:
     name: Publish the cli release
-    needs: build
+    needs: [build, heavy-verify]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.heavy-verify.result == 'success' || needs.heavy-verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

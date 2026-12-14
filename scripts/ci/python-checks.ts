@@ -25,10 +25,21 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
         const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),
-            runInherit(["bun", "test", "scripts/ci/name-gate.test.ts", "scripts/ci/affected.test.ts"], {
-              cwd,
-              env: pyEnv,
-            }),
+            runInherit(
+              [
+                "bun",
+                "test",
+                "--timeout",
+                "30000",
+                "scripts/ci/name-gate.test.ts",
+                "scripts/ci/affected.test.ts",
+                "scripts/ci/test-tiers.test.ts",
+              ],
+              {
+                cwd,
+                env: pyEnv,
+              },
+            ),
             runInherit(["python3", "-B", "sdks/python/regression/test_receipt.py"], {
               cwd,
               env: { ...pyEnv, PYTHONPATH: join(cwd, "sdks/python/regression") },
