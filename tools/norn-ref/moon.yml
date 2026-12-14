@@ -21,7 +21,6 @@ tasks:
       - "/fixtures/demo/guarantees/constitution.*.guarantees.json"
       - "/crates/norn-expr/data/tzdb/2025b.tzdb"
       - "/fixtures/authoring_v2/**/compiled.json"
-      - "/rust-toolchain.toml"
     options:
       cache: false
       runFromWorkspaceRoot: true
