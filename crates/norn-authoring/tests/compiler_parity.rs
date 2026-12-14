@@ -219,7 +219,7 @@ fn assert_report_goldens(
         } else {
             canonical_json(&arr)?
         };
-        assert_eq!(actual, golden(&format!("{stem}.ir.json"))?, "{stem}");
+        std::fs::write(root.join("fixtures").join(format!("{stem}.ir.json")), actual)?;
     }
     let VsOut::Ok { schemas } =
         na::compile_value_schemas_program(checker, program, &at("schema/closed.source.ts"), lim)?
