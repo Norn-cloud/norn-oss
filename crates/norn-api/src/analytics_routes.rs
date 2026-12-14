@@ -860,28 +860,25 @@ fn unsupported(code: &str, detail: impl Into<String>) -> Refusal {
     )
 }
 
-/// The source field a mapped property's value reads, if it reads one
-/// field as itself: `input.<f>`, or `timestamp(input.<f>)` (with its null
-/// guard), the conversion the engine's typing of a timestamp column is.
-fn plain_read(value: &str) -> Option<&str> {
-    fn field(text: &str) -> Option<&str> {
-        text.strip_prefix("input.")
-            .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-    }
-    fn converted(text: &str) -> Option<&str> {
-        text.strip_prefix("timestamp(")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .and_then(field)
-    }
-    if let Some(read) = field(value) {
-        return Some(read);
-    }
-    if let Some(read) = converted(value) {
-        return Some(read);
-    }
-    let (test, rest) = value.split_once(" == null ? null : ")?;
-    let read = field(test)?;
-    (converted(rest)? == read).then_some(read)
+/// Bulk ingest can project a single source column, but cannot run a mapping.
+fn plain_read(value: &serde_json::Value) -> Option<String> {
+    use norn_ir::v2::core::{CoreProgram, Op};
+    let program: CoreProgram = serde_json::from_value(value.clone()).ok()?;
+    let [binding] = program.body.lets.as_slice() else {
+        return None;
+    };
+    let Op::Read { path } = &binding.op else {
+        return None;
+    };
+    let field = path.property.as_str();
+    (program.params.is_empty()
+        && program.tables.is_empty()
+        && binding.id == program.body.result
+        && path.alias == "input"
+        && path.hops.is_empty()
+        && !field.is_empty()
+        && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then(|| field.to_owned())
 }
 
 /// MANIFEST-03: the admitted mapping onto `object_type` a bulk load binds
@@ -1007,7 +1004,7 @@ fn bulk_contract<E: SqlEngine>(
     {
         let (Some(property), Some(value)) = (
             entry.get("property").and_then(serde_json::Value::as_str),
-            entry.get("value").and_then(serde_json::Value::as_str),
+            entry.get("value"),
         ) else {
             return Err(unsupported(
                 "bulk.unsupported_mapping",
@@ -1020,7 +1017,7 @@ fn bulk_contract<E: SqlEngine>(
                 format!("{property} is computed by the mapping; load it through observations"),
             )
         })?;
-        reads.insert(property.to_owned(), field.to_owned());
+        reads.insert(property.to_owned(), field);
     }
     let mut binding = BTreeMap::new();
     for column in &table.columns {
