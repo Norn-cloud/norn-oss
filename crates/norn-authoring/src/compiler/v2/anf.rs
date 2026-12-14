@@ -687,8 +687,9 @@ impl<'a> Core<'a> {
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
-            BinOp::TryMul | BinOp::NearestQuotients => {
-                core_ty::checked_decimal(fun, &lhs_ty, &rhs_ty)
+            BinOp::TryMul => super::super::law_core_ty::try_mul_result_type(&lhs_ty, &rhs_ty),
+            BinOp::NearestQuotients => {
+                super::super::law_core_ty::nearest_quotients_result_type(&lhs_ty, &rhs_ty)
             }
             BinOp::Eq
             | BinOp::Ne
