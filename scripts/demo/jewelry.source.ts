@@ -41,7 +41,7 @@ export const FineMassConservation = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: Norn.expression(MeltMeasurements, self => self.input_fine_g === self.output_fine_g + self.loss_fine_g),
+      expression: Norn.expression(MeltMeasurements, self => self.input_fine_g === Norn.sum([self.output_fine_g, self.loss_fine_g])),
     },
   },
   dependencies: [{ artifactId: "demo.Melt.entity", kind: "entity", version: "0.1.0", required: true }],
