@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactKind, JsonValue};
 
-use super::index::{Bundle, flag, get, has, items, members, string, table_rows};
+use super::index::{Bundle, flag, get, has, items, members, pointer, string, table_rows};
 use super::{Diagnostic, DiagnosticSeverity, HygieneConfig, Span, finding};
 
 pub(super) fn check(
@@ -19,12 +19,11 @@ pub(super) fn check(
             hosts.insert(key, connector.clone());
         }
     }
-    for document in &bundle.documents {
-        if document.kind != ArtifactKind::Connector || !is_certified(&document.payload) {
-            continue;
-        }
-        for host in connector_hosts(&document.payload) {
-            hosts.entry(host).or_insert_with(|| document.id.to_owned());
+    for doc in &bundle.documents {
+        if doc.kind == ArtifactKind::Connector && is_certified(&doc.payload) {
+            for host in connector_hosts(&doc.payload) {
+                hosts.entry(host).or_insert_with(|| doc.id.to_owned());
+            }
         }
     }
     if hosts.is_empty() {
@@ -33,25 +32,25 @@ pub(super) fn check(
     let waivers: BTreeSet<(String, String)> = config
         .egress_waivers
         .iter()
-        .map(|(artifact_id, host)| (artifact_id.clone(), canonical_host(host)))
-        .filter(|(_, host)| !host.is_empty())
+        .map(|(id, h)| (id.clone(), canonical_host(h)))
+        .filter(|(_, h)| !h.is_empty())
         .collect();
-    for document in &bundle.documents {
-        let mut destinations = BTreeSet::new();
-        collect_destinations(&document.kind, &document.payload, &mut destinations);
-        graph_destinations(&document.payload, &mut destinations);
-        for (path, host) in destinations {
+    for doc in &bundle.documents {
+        let mut dests = BTreeSet::new();
+        collect_destinations(&doc.kind, &doc.payload, &mut dests);
+        graph_destinations(&doc.payload, &mut dests);
+        for (path, host) in dests {
             let Some(owner) = hosts.get(&host) else {
                 continue;
             };
-            if (document.kind == ArtifactKind::Connector && document.id == owner.as_str())
-                || has(&waivers, &(document.id.to_owned(), host.clone()))
-                || payload_waiver(&document.payload, &host)
+            if (doc.kind == ArtifactKind::Connector && doc.id == owner.as_str())
+                || has(&waivers, &(doc.id.to_owned(), host.clone()))
+                || payload_waiver(&doc.payload, &host)
             {
                 continue;
             }
             diagnostics.push(finding(
-                document.id,
+                doc.id,
                 "NORN-HYGIENE-SHADOW-CONNECTOR",
                 DiagnosticSeverity::Error,
                 Span::pointer(path),
@@ -64,35 +63,37 @@ pub(super) fn check(
 fn collect_destinations(
     kind: &ArtifactKind,
     payload: &JsonValue,
-    destinations: &mut BTreeSet<(String, String)>,
+    dests: &mut BTreeSet<(String, String)>,
 ) {
-    let executable_root = *kind == ArtifactKind::Connector || executable_kind(payload);
-    let mut pending = vec![("/payload".to_owned(), executable_root, payload)];
-    while let Some((path, executable, value)) = pending.pop() {
+    let mut pending = vec![(
+        "/payload".to_owned(),
+        *kind == ArtifactKind::Connector || executable_kind(payload),
+        payload,
+    )];
+    while let Some((path, exec, value)) = pending.pop() {
         match value {
             JsonValue::Object(_) => {
-                let executable = executable || executable_kind(value);
+                let exec = exec || executable_kind(value);
                 for (key, node) in members(value) {
                     match key {
                         "inputSchema" | "outputSchema" | "schema" | "examples" | "default"
                         | "mappings" | "fixedBody" | "body" | "headers" => {}
                         "webhookUrl" => {
-                            if let Some(host) = node.as_string().and_then(http_host) {
-                                destinations.insert((format!("{path}/{key}"), host));
+                            if let Some(h) = node.as_string().and_then(http_host) {
+                                dests.insert((format!("{path}/{key}"), h));
                             }
                         }
-                        "url" | "endpoint" | "baseUrl" if executable => {
-                            if let Some(host) = node.as_string().and_then(http_host) {
-                                destinations.insert((format!("{path}/{key}"), host));
+                        "url" | "endpoint" | "baseUrl" if exec => {
+                            if let Some(h) = node.as_string().and_then(http_host) {
+                                dests.insert((format!("{path}/{key}"), h));
                             }
                         }
                         _ => {
-                            let key_path = super::index::pointer(&path, key).pointer;
-                            let endpoint = matches!(
+                            let ep = matches!(
                                 key,
                                 "toolPort" | "toolPorts" | "webhook" | "webhooks" | "http"
                             );
-                            pending.push((key_path, executable || endpoint, node));
+                            pending.push((pointer(&path, key).pointer, exec || ep, node));
                         }
                     }
                 }
@@ -101,7 +102,7 @@ fn collect_destinations(
                 entries
                     .iter()
                     .enumerate()
-                    .map(|(i, item)| (format!("{path}/{i}"), executable, item)),
+                    .map(|(i, item)| (format!("{path}/{i}"), exec, item)),
             ),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
         }
@@ -111,60 +112,50 @@ fn collect_destinations(
 fn is_certified(payload: &JsonValue) -> bool {
     flag(payload, "certified")
         || get(payload, "extensions")
-            .and_then(|ext| get(ext, "hygiene/1.0.0"))
-            .is_some_and(|hygiene| flag(hygiene, "certified"))
+            .and_then(|e| get(e, "hygiene/1.0.0"))
+            .is_some_and(|h| flag(h, "certified"))
 }
 
 fn connector_hosts(payload: &JsonValue) -> BTreeSet<String> {
-    let mut destinations = BTreeSet::new();
-    collect_destinations(&ArtifactKind::Connector, payload, &mut destinations);
-    let mut hosts: BTreeSet<String> = destinations.into_iter().map(|(_, host)| host).collect();
-    if let Some(host) = string(payload, "host") {
-        let host = canonical_host(host);
-        if !host.is_empty() {
-            hosts.insert(host);
-        }
-    }
-    for entry in items(payload, "hosts")
-        .iter()
-        .filter_map(JsonValue::as_string)
-    {
-        let host = canonical_host(entry);
-        if !host.is_empty() {
-            hosts.insert(host);
+    let mut dests = BTreeSet::new();
+    collect_destinations(&ArtifactKind::Connector, payload, &mut dests);
+    let mut hosts: BTreeSet<String> = dests.into_iter().map(|(_, h)| h).collect();
+    for raw in string(payload, "host").into_iter().chain(
+        items(payload, "hosts")
+            .iter()
+            .filter_map(JsonValue::as_string),
+    ) {
+        let h = canonical_host(raw);
+        if !h.is_empty() {
+            hosts.insert(h);
         }
     }
     hosts
 }
 
-fn graph_destinations(payload: &JsonValue, destinations: &mut BTreeSet<(String, String)>) {
-    for (node, content, row_index, row) in table_rows(payload) {
-        for column in super::index::items(content, "outputs")
+fn graph_destinations(payload: &JsonValue, dests: &mut BTreeSet<(String, String)>) {
+    for (node, content, ri, row) in table_rows(payload) {
+        for col in items(content, "outputs")
             .iter()
-            .filter(|column| matches!(string(column, "field"), Some("commands" | "effects")))
+            .filter(|c| matches!(string(c, "field"), Some("commands" | "effects")))
         {
-            let Some(id) = string(column, "id") else {
+            let Some(id) = string(col, "id") else {
                 continue;
             };
-            let Some(cell_val) = get(row, id) else {
+            let Some(prog) = get(row, id).and_then(crate::core_expr::decode_core_program) else {
                 continue;
             };
-            let Some(program) = crate::core_expr::decode_core_program(cell_val) else {
-                continue;
-            };
-            for record in norn_expr::object_literals(&program) {
-                let Some(norn_expr::FieldValue::String(kind)) = record.fields.get("kind") else {
-                    continue;
-                };
-                if !is_http(kind) {
+            for rec in norn_expr::object_literals(&prog) {
+                if !matches!(rec.fields.get("kind"), Some(norn_expr::FieldValue::String(k)) if is_http(k))
+                {
                     continue;
                 }
                 for key in ["url", "endpoint", "baseUrl", "webhookUrl"] {
-                    if let Some(norn_expr::FieldValue::String(url)) = record.fields.get(key)
+                    if let Some(norn_expr::FieldValue::String(url)) = rec.fields.get(key)
                         && let Some(host) = http_host(url)
                     {
-                        let path = format!("/payload/graph/nodes/{node}/content/rules/{row_index}");
-                        destinations.insert((super::index::pointer(&path, id).pointer, host));
+                        let base = format!("/payload/graph/nodes/{node}/content/rules/{ri}");
+                        dests.insert((pointer(&base, id).pointer, host));
                     }
                 }
             }
@@ -174,18 +165,18 @@ fn graph_destinations(payload: &JsonValue, destinations: &mut BTreeSet<(String, 
 
 fn payload_waiver(payload: &JsonValue, host: &str) -> bool {
     get(payload, "extensions")
-        .and_then(|ext| get(ext, "hygiene/1.0.0"))
-        .is_some_and(|hygiene| {
-            items(hygiene, "egressWaivers").iter().any(|waiver| {
-                string(waiver, "host").is_some_and(|key| canonical_host(key) == host)
-                    && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
+        .and_then(|e| get(e, "hygiene/1.0.0"))
+        .is_some_and(|h| {
+            items(h, "egressWaivers").iter().any(|w| {
+                string(w, "host").is_some_and(|k| canonical_host(k) == host)
+                    && string(w, "reason").is_some_and(|r| !r.trim().is_empty())
             })
         })
 }
 
-fn executable_kind(value: &JsonValue) -> bool {
-    string(value, "kind")
-        .or_else(|| string(value, "transport"))
+fn executable_kind(v: &JsonValue) -> bool {
+    string(v, "kind")
+        .or_else(|| string(v, "transport"))
         .is_some_and(is_http)
 }
 
@@ -210,22 +201,25 @@ fn canonical_bare(host: &str) -> String {
 }
 
 fn canonical_host(host: &str) -> String {
-    let trimmed = host.trim();
-    http_host(trimmed).unwrap_or_else(|| canonical_bare(trimmed))
+    let t = host.trim();
+    http_host(t).unwrap_or_else(|| canonical_bare(t))
 }
 
 fn http_host(url: &str) -> Option<String> {
-    let (scheme, address) = url.trim().split_once("://")?;
+    let (scheme, addr) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
         return None;
     }
-    let authority = address.split(['/', '?', '#', '\\']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-    let host = if let Some(ipv6) = host_port.strip_prefix('[') {
-        ipv6.split_once(']')?.0
+    let hp = addr
+        .split(['/', '?', '#', '\\'])
+        .next()?
+        .rsplit('@')
+        .next()?;
+    let host = if let Some(v6) = hp.strip_prefix('[') {
+        v6.split_once(']')?.0
     } else {
-        host_port.split(':').next()?
+        hp.split(':').next()?
     };
-    let normalized = canonical_bare(host);
-    (!normalized.is_empty()).then_some(normalized)
+    let norm = canonical_bare(host);
+    (!norm.is_empty()).then_some(norm)
 }

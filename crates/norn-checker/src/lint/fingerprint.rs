@@ -1,90 +1,70 @@
-//! Structural fingerprints of object types, the deterministic
-//! basis of the smells and of nearest-concept retrieval.
-//!
-//! A fingerprint has two views of one object type:
-//!
-//! - its **shape**: the sorted multiset of member features with the member
-//!   ids removed. A property contributes `property:` and the canonical JSON
-//!   of its type and constraints; a link contributes `link:`, its target,
-//!   and the canonical JSON of its cardinality. Names, descriptions,
-//!   defaults, and computed expressions are not part of the shape. The
-//!   [`StructuralFingerprint::digest`] is the hex SHA-256 of the shape, so
-//!   two types with the same members under different ids share a digest.
-//! - its **member names**: every own property and link id, normalized to
-//!   lower-case ASCII letters and digits (`Customer_Name` and `customername`
-//!   are one name), the view the source-mirroring smell compares with source
-//!   fields.
-//!
-//! [`shape_overlap`] is the deterministic similarity of two shapes: the size
-//! of their multiset intersection and of their multiset union, as integers.
+//! Structural fingerprints of object types for smells and retrieval.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
-use norn_ir::ObjectTypeDef;
+use norn_ir::{Link, ObjectTypeDef, Property};
 use sha2::{Digest as _, Sha256};
 
-/// Domain separator of the shape digest (bumped if the feature encoding
-/// changes).
 const SHAPE_DOMAIN: &[u8] = b"norn-lint-shape/v1\n";
 
-/// The structural fingerprint of one object type.
+/// Structural fingerprint of one object type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructuralFingerprint {
-    /// The member features with ids removed, sorted (a multiset).
     pub shape: Vec<String>,
-    /// Hex SHA-256 of the domain separator and the shape, one feature per
-    /// line.
     pub digest: String,
-    /// The normalized own member ids (see [`normalize_name`]).
     pub member_names: BTreeSet<String>,
 }
 
-/// The structural fingerprint of `def`'s own members (inherited members are
-/// the supertype's fingerprint).
+/// Structural fingerprint of `def`'s own members.
 #[must_use]
 pub fn fingerprint(def: &ObjectTypeDef) -> StructuralFingerprint {
-    let properties = def.properties.iter().map(|property| {
-        let mut shape = serde_json::json!({
-            "type": serde_json::to_value(&property.property_type).ok(),
-            "constraints": serde_json::to_value(&property.constraints).ok(),
-        });
-        super::duplicates::strip_descriptions(&mut shape);
-        format!("property:{}", canonical(&shape))
-    });
-    let links = def.links.iter().map(|link| {
-        let cardinality = serde_json::to_value(link.cardinality)
-            .ok()
-            .map_or_else(String::new, |value| canonical(&value));
-        format!("link:{}:{cardinality}", link.target.as_str())
-    });
-    let mut shape: Vec<String> = properties.chain(links).collect();
+    let mut shape: Vec<String> = def
+        .properties
+        .iter()
+        .map(property_feature)
+        .chain(def.links.iter().map(link_feature))
+        .collect();
     shape.sort_unstable();
-
     let mut hasher = Sha256::new();
     hasher.update(SHAPE_DOMAIN);
     for feature in &shape {
         hasher.update(feature.as_bytes());
         hasher.update(b"\n");
     }
-    let digest = format!("{:x}", hasher.finalize());
-
-    let member_names = def
-        .properties
-        .iter()
-        .map(|property| property.id.as_str())
-        .chain(def.links.iter().map(|link| link.id.as_str()))
-        .map(normalize_name)
-        .collect();
     StructuralFingerprint {
         shape,
-        digest,
-        member_names,
+        digest: format!("{:x}", hasher.finalize()),
+        member_names: member_names(def),
     }
 }
 
-/// A name reduced to lower-case ASCII letters and digits, the form member
-/// ids and source field names are compared in (`Customer Name`,
-/// `customer_name`, and `customerName` are all `customername`).
+pub(super) fn member_names(def: &ObjectTypeDef) -> BTreeSet<String> {
+    def.properties
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain(def.links.iter().map(|l| l.id.as_str()))
+        .map(normalize_name)
+        .collect()
+}
+
+fn property_feature(p: &Property) -> String {
+    let mut shape = serde_json::json!({
+        "type": serde_json::to_value(&p.property_type).ok(),
+        "constraints": serde_json::to_value(&p.constraints).ok(),
+    });
+    super::duplicates::strip_descriptions(&mut shape);
+    format!("property:{}", canonical(&shape))
+}
+
+fn link_feature(l: &Link) -> String {
+    let card = serde_json::to_value(l.cardinality)
+        .ok()
+        .map_or_else(String::new, |v| canonical(&v));
+    format!("link:{}:{card}", l.target.as_str())
+}
+
+/// Normalize a name to lower-case ASCII alphanumerics.
 #[must_use]
 pub fn normalize_name(name: &str) -> String {
     name.chars()
@@ -93,41 +73,37 @@ pub fn normalize_name(name: &str) -> String {
         .collect()
 }
 
-/// The overlap of two shapes as `(shared, union)` multiset sizes: equal
-/// shapes give `shared == union`; disjoint shapes give `shared == 0`.
+/// Multiset `(shared, union)` overlap of two sorted shapes in O(L + R) with zero allocations.
 #[must_use]
 pub fn shape_overlap(
     left: &StructuralFingerprint,
     right: &StructuralFingerprint,
 ) -> (usize, usize) {
-    fn counts(shape: &[String]) -> BTreeMap<&str, usize> {
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for feature in shape {
-            let count = counts.entry(feature.as_str()).or_default();
-            *count = count.saturating_add(1);
+    let (mut li, mut ri) = (left.shape.iter().peekable(), right.shape.iter().peekable());
+    let (mut shared, mut union) = (0_usize, 0_usize);
+    while let (Some(&l), Some(&r)) = (li.peek(), ri.peek()) {
+        match l.cmp(r) {
+            Ordering::Equal => {
+                shared = shared.saturating_add(1);
+                li.next();
+                ri.next();
+            }
+            Ordering::Less => {
+                li.next();
+            }
+            Ordering::Greater => {
+                ri.next();
+            }
         }
-        counts
+        union = union.saturating_add(1);
     }
-    let left = counts(&left.shape);
-    let right = counts(&right.shape);
-    let features: BTreeSet<&str> = left.keys().chain(right.keys()).copied().collect();
-    features
-        .into_iter()
-        .fold((0_usize, 0_usize), |(shared, union), feature| {
-            let l = left.get(feature).copied().unwrap_or_default();
-            let r = right.get(feature).copied().unwrap_or_default();
-            (
-                shared.saturating_add(l.min(r)),
-                union.saturating_add(l.max(r)),
-            )
-        })
+    union = union.saturating_add(li.count()).saturating_add(ri.count());
+    (shared, union)
 }
 
-/// Canonical JSON text (sorted keys, nulls pruned) of `value`, or the empty
-/// string if it does not canonicalize.
 fn canonical(value: &serde_json::Value) -> String {
     norn_canonical::legacy_canonicalize_value(value)
         .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default()
 }
