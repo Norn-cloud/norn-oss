@@ -220,17 +220,44 @@ impl Abs {
     /// The fuel one structural walk of a value of this shape costs.
     #[must_use]
     pub fn weight(&self) -> u64 {
+        let (nodes, text) = self.walk_cost();
+        nodes.saturating_add(text)
+    }
+
+    /// Keep structural work separate from the extra unit per 64 text bytes.
+    /// A list shares one canonical byte limit across all of its descendants.
+    /// NFC can shrink the original text. Each normalized UTF-8 byte accounts
+    /// for at most two decomposed scalars (ASCII is stable, other scalars
+    /// occupy at least two bytes and decompose to at most four). Each original
+    /// scalar contributes at least one of those and occupies at most four bytes.
+    fn walk_cost(&self) -> (u64, u64) {
         match self {
-            Self::Text { max_bytes } => {
-                1_u64.saturating_add(u64::from(*max_bytes).checked_div(64).unwrap_or(0))
+            Self::Text { max_bytes } => (1, u64::from(*max_bytes).checked_div(64).unwrap_or(0)),
+            Self::Opt { inner, .. } => {
+                let (nodes, text) = inner.walk_cost();
+                (nodes.saturating_add(1), text)
             }
-            Self::Opt { inner, .. } => inner.weight().saturating_add(1),
-            Self::List { max_len, elem } => u64::from(*max_len)
-                .saturating_mul(elem.weight())
-                .saturating_add(1),
-            Self::Record(members) => members
-                .values()
-                .fold(1, |sum: u64, member| sum.saturating_add(member.weight())),
+            Self::List { max_len, elem } => {
+                let (nodes, text) = elem.walk_cost();
+                let len = u64::from(*max_len);
+                let text_cap = norn_ir::ValueLimits::DEFAULT
+                    .hard_collection_max_canonical_bytes
+                    .saturating_mul(8)
+                    .checked_div(64)
+                    .unwrap_or(u64::MAX);
+                (
+                    len.saturating_mul(nodes).saturating_add(1),
+                    len.saturating_mul(text).min(text_cap),
+                )
+            }
+            Self::Record(members) => {
+                members
+                    .values()
+                    .fold((1_u64, 0_u64), |(nodes, text), member| {
+                        let (n, t) = member.walk_cost();
+                        (nodes.saturating_add(n), text.saturating_add(t))
+                    })
+            }
             Self::Bool
             | Self::Int { .. }
             | Self::Dec { .. }
@@ -239,7 +266,7 @@ impl Abs {
             | Self::Instant
             | Self::Date { .. }
             | Self::Duration
-            | Self::Json => 1,
+            | Self::Json => (1, 0),
         }
     }
 

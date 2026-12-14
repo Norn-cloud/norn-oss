@@ -201,7 +201,7 @@ fn numeric_text(raw: &Json) -> Result<String> {
 
 // Mirror the hard ceilings in norn-ir's limit profile without linking the engine.
 const MAX_LIST_ITEMS: usize = 10_000;
-const MAX_LIST_CANONICAL_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_LIST_CANONICAL_BYTES: u64 = 1 << 20;
 pub(crate) const MAX_TEXT_BYTES: usize = 1 << 20;
 const MAX_JSON_NESTING_DEPTH: usize = 256;
 

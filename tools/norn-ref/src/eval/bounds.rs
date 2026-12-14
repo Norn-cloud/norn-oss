@@ -1,6 +1,6 @@
 use super::Registers;
 use crate::ir::{Op, Param};
-use crate::value::{MAX_TEXT_BYTES, Ty, text_weight};
+use crate::value::{MAX_LIST_CANONICAL_BYTES, MAX_TEXT_BYTES, Ty, text_weight};
 
 // Mirror value::MAX_LIST_ITEMS / norn-ir's hard collection item limit without linking the engine.
 pub(super) const MAX_LIST_ITEMS: usize = 10_000;
@@ -10,18 +10,34 @@ pub(super) const MAX_LIST_ITEMS: usize = 10_000;
 // 1-unit per-binding convention plus new-op extras rather than global cost
 // parity with norn-core.
 pub(super) fn type_weight(ty: &Ty) -> u64 {
+    let (nodes, text) = walk_cost(ty);
+    nodes.saturating_add(text)
+}
+
+// Match the engine's conservative eight-byte pre-normalization allowance
+// per canonical byte. This cap never discounts the list's structural work.
+fn walk_cost(ty: &Ty) -> (u64, u64) {
     match ty {
-        Ty::Text { max_bytes } => text_weight(*max_bytes),
-        Ty::Option { inner } => type_weight(inner).saturating_add(1),
+        Ty::Text { max_bytes } => (1, text_weight(*max_bytes).saturating_sub(1)),
+        Ty::Option { inner } => {
+            let (nodes, text) = walk_cost(inner);
+            (nodes.saturating_add(1), text)
+        }
         Ty::List { elem, max_len } => {
-            let effective = u64::try_from((*max_len).min(MAX_LIST_ITEMS)).unwrap_or(u64::MAX);
-            effective
-                .saturating_mul(type_weight(elem))
-                .saturating_add(1)
+            let len = u64::try_from((*max_len).min(MAX_LIST_ITEMS)).unwrap_or(u64::MAX);
+            let (nodes, text) = walk_cost(elem);
+            let cap = MAX_LIST_CANONICAL_BYTES * 8 / 64;
+            (
+                nodes.saturating_mul(len).saturating_add(1),
+                text.saturating_mul(len).min(cap),
+            )
         }
         Ty::Record { members } => members
             .values()
-            .fold(1_u64, |sum, member| sum.saturating_add(type_weight(member))),
+            .fold((1_u64, 0_u64), |(nodes, text), field| {
+                let (n, t) = walk_cost(field);
+                (nodes.saturating_add(n), text.saturating_add(t))
+            }),
         Ty::Bool
         | Ty::Int { .. }
         | Ty::Decimal(_)
@@ -31,7 +47,7 @@ pub(super) fn type_weight(ty: &Ty) -> u64 {
         | Ty::Instant
         | Ty::Duration
         | Ty::Date
-        | Ty::JsonExt => 1,
+        | Ty::JsonExt => (1, 0),
     }
 }
 
