@@ -439,7 +439,7 @@ impl<'a> Core<'a> {
 
     fn expr(&mut self, name: &str, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let args = call.as_call_expression().arguments().nodes();
-        if let Some(fun) = bin_op(name)
+        if let Some(fun) = core_ty::bin_op(name)
             && let [lhs, rhs] = args
         {
             return self.binary(fun, *lhs, *rhs, call, depth);
@@ -687,7 +687,9 @@ impl<'a> Core<'a> {
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
-            BinOp::TryMul | BinOp::NearestQuotients => None,
+            BinOp::TryMul | BinOp::NearestQuotients => {
+                core_ty::checked_decimal(fun, &lhs_ty, &rhs_ty)
+            }
             BinOp::Eq
             | BinOp::Ne
             | BinOp::Lt
@@ -957,25 +959,6 @@ const NATIVE_BINARY: [(Kind, BinOp); 11] = [
     (Kind::AmpersandAmpersandToken, BinOp::And),
     (Kind::BarBarToken, BinOp::Or),
 ];
-
-fn bin_op(name: &str) -> Option<BinOp> {
-    Some(match name {
-        "add" => BinOp::Add,
-        "sub" => BinOp::Sub,
-        "mul" => BinOp::Mul,
-        "min" => BinOp::Min,
-        "max" => BinOp::Max,
-        "eq" => BinOp::Eq,
-        "ne" => BinOp::Ne,
-        "lt" => BinOp::Lt,
-        "le" => BinOp::Le,
-        "gt" => BinOp::Gt,
-        "ge" => BinOp::Ge,
-        "and" => BinOp::And,
-        "or" => BinOp::Or,
-        _ => return None,
-    })
-}
 
 fn constant(value: Literal) -> Op {
     Op::Const { value }

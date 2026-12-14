@@ -86,6 +86,86 @@ pub(super) fn arith(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreTyp
     if lu == ru { wide(ls.max(rs), lu) } else { None }
 }
 
+/// The scale and unit of an exact decimal or quantity type (excluding integers).
+fn decimal(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
+    match ty {
+        CoreType::Decimal(dec) => Some((dec.scale, None)),
+        CoreType::Quantity(quantity) => Some((quantity.amount.scale, Some(&quantity.unit))),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
+}
+
+/// The result type of a checked decimal [`BinOp`] (`TryMul` or `NearestQuotients`), or `None`.
+pub(super) fn checked_decimal(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    let ((ls, lu), (rs, ru)) = (decimal(lhs)?, decimal(rhs)?);
+    match op {
+        BinOp::TryMul => {
+            let unit = match (lu, ru) {
+                (Some(_), Some(_)) => return None,
+                (unit, None) | (None, unit) => unit,
+            };
+            Some(CoreType::Option {
+                inner: Box::new(wide(ls.checked_add(rs)?, unit)?),
+            })
+        }
+        BinOp::NearestQuotients => {
+            if ls != rs || lu != ru {
+                return None;
+            }
+            Some(CoreType::List {
+                elem: Box::new(CoreType::Decimal(Box::new(widest(ls)?))),
+                max_len: 2,
+            })
+        }
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge
+        | BinOp::And
+        | BinOp::Or => None,
+    }
+}
+
+/// Maps a v2 expression builder name (`E.<name>`) to its core [`BinOp`].
+pub(super) fn bin_op(name: &str) -> Option<BinOp> {
+    Some(match name {
+        "add" => BinOp::Add,
+        "sub" => BinOp::Sub,
+        "mul" => BinOp::Mul,
+        "tryMul" => BinOp::TryMul,
+        "nearestQuotients" => BinOp::NearestQuotients,
+        "min" => BinOp::Min,
+        "max" => BinOp::Max,
+        "eq" => BinOp::Eq,
+        "ne" => BinOp::Ne,
+        "lt" => BinOp::Lt,
+        "le" => BinOp::Le,
+        "gt" => BinOp::Gt,
+        "ge" => BinOp::Ge,
+        "and" => BinOp::And,
+        "or" => BinOp::Or,
+        _ => return None,
+    })
+}
+
 /// The widest numeric type of the same kind and unit as `ty`.
 pub(super) fn widen(ty: &CoreType) -> Option<CoreType> {
     if matches!(ty, CoreType::Int(_)) {

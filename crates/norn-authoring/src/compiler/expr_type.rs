@@ -498,7 +498,7 @@ fn infer_binary(
                 "membership expects a value and an array of the same type",
             ));
         };
-        if merge_schemas(&l, items, "$").is_err() {
+        if !(l.is_numeric() && items.is_numeric()) && merge_schemas(&l, items, "$").is_err() {
             return Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
                 "membership expects a value and an array of the same type",
@@ -544,12 +544,13 @@ fn infer_compare(
             && matches!(r, ValueSchema::Nullable(_) | ValueSchema::JsonValue { .. }))
             || (matches!(r, ValueSchema::Null { .. })
                 && matches!(l, ValueSchema::Nullable(_) | ValueSchema::JsonValue { .. }));
-        let same_scalar = l.is_scalar()
-            && r.is_scalar()
-            && (l.type_label() == r.type_label()
-                || matches!(l, ValueSchema::Null { .. })
-                || matches!(r, ValueSchema::Null { .. })
-                || (l.is_numeric() && r.is_numeric()));
+        let (ln, rn) = (l.non_null(), r.non_null());
+        let same_scalar = ln.is_scalar()
+            && rn.is_scalar()
+            && (ln.type_label() == rn.type_label()
+                || matches!(ln, ValueSchema::Null { .. })
+                || matches!(rn, ValueSchema::Null { .. })
+                || (ln.is_numeric() && rn.is_numeric()));
         if !null_check && !same_scalar {
             return Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -681,6 +682,24 @@ fn infer_call(
                 "floor expects a number",
             ))
         }
+        CallFn::TryMul => {
+            if arg_types.len() == 2 && arg_types.iter().all(ValueSchema::is_numeric) {
+                return Ok(ValueSchema::nullable(ValueSchema::number()));
+            }
+            Err(ExprError::new(
+                "NORN-FLOW-EXPRESSION",
+                "try_mul expects two numbers",
+            ))
+        }
+        CallFn::NearestQuotients => {
+            if arg_types.len() == 2 && arg_types.iter().all(ValueSchema::is_numeric) {
+                return Ok(ValueSchema::array(ValueSchema::number()));
+            }
+            Err(ExprError::new(
+                "NORN-FLOW-EXPRESSION",
+                "nearest_quotients expects two numbers",
+            ))
+        }
         CallFn::Len => {
             if arg_types.len() == 1
                 && matches!(
@@ -798,7 +817,9 @@ fn infer_temporal_call(
         | CallFn::Timestamp
         | CallFn::Sum
         | CallFn::Round
-        | CallFn::Floor => Ok(ValueSchema::null_value()),
+        | CallFn::Floor
+        | CallFn::TryMul
+        | CallFn::NearestQuotients => Ok(ValueSchema::null_value()),
     }
 }
 

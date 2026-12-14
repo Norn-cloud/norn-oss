@@ -146,6 +146,28 @@ impl SyntaxCompiler<'_> {
                     vec![self.data(a0, spec.env, checker, expansion, hooks)?],
                 )))
             }
+            "@norn/authoring#Norn.tryMul" => {
+                let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
+                if lowered.len() != 2 {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "Norn.tryMul takes two numbers",
+                        spec.node,
+                    ));
+                }
+                Ok(Some(Expr::call(CallFn::TryMul, lowered)))
+            }
+            "@norn/authoring#Norn.nearestQuotients" => {
+                let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
+                if lowered.len() != 2 {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "Norn.nearestQuotients takes a numerator and a denominator",
+                        spec.node,
+                    ));
+                }
+                Ok(Some(Expr::call(CallFn::NearestQuotients, lowered)))
+            }
             "@norn/authoring#Norn.sum" => {
                 let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
                 if lowered.len() != 1 {

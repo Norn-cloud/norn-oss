@@ -285,6 +285,10 @@ impl CoreLowerer {
                 self.lower_round(value, scale_expr, mode_expr, scope, depth)
             }
             (CallFn::Floor, [arg]) => self.lower_floor(arg, scope, depth),
+            (CallFn::TryMul, [a, b]) => self.lower_try_mul(a, b, scope, depth),
+            (CallFn::NearestQuotients, [a, b]) => {
+                self.lower_nearest_quotients(a, b, scope, depth)
+            }
             (CallFn::Concat, [a, b]) => self.lower_list_concat(a, b, scope, depth),
             (CallFn::EndsWith | CallFn::Contains | CallFn::Lower | CallFn::Upper, _) => {
                 Err(ExprError::new(
@@ -477,6 +481,68 @@ impl CoreLowerer {
                 },
             )?
             .0)
+    }
+
+    fn lower_try_mul(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        scope: &Scope,
+        depth: usize,
+    ) -> Result<Lowered, ExprError> {
+        let mut lhs = self.lower(left, scope, depth)?;
+        let mut rhs = self.lower(right, scope, depth)?;
+        let root = |name: &str| scope.get(name).map(super::super::expr::Binding::schema);
+        super::super::law_core_ty::cancel_rate_unit(
+            left,
+            right,
+            root,
+            &mut lhs,
+            &mut rhs,
+            |ty, op| self.bind(ty, op),
+        )?;
+        let result_ty =
+            super::super::law_core_ty::try_mul_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
+                ExprError::new(
+                    "NORN-FLOW-TYPE",
+                    "try_mul requires two exact decimal operands (at most one with a unit) whose scales sum to at most 28",
+                )
+            })?;
+        self.bind(
+            result_ty,
+            Op::Bin {
+                fun: BinOp::TryMul,
+                lhs: lhs.0,
+                rhs: rhs.0,
+            },
+        )
+    }
+
+    fn lower_nearest_quotients(
+        &mut self,
+        numerator: &Expr,
+        denominator: &Expr,
+        scope: &Scope,
+        depth: usize,
+    ) -> Result<Lowered, ExprError> {
+        let lhs = self.lower(numerator, scope, depth)?;
+        let rhs = self.lower(denominator, scope, depth)?;
+        let (lhs, rhs) = self.align_operands(lhs, rhs)?;
+        let result_ty = super::super::law_core_ty::nearest_quotients_result_type(&lhs.1, &rhs.1)
+            .ok_or_else(|| {
+                ExprError::new(
+                    "NORN-FLOW-TYPE",
+                    "nearest_quotients requires two exact decimal operands with the same scale and unit",
+                )
+            })?;
+        self.bind(
+            result_ty,
+            Op::Bin {
+                fun: BinOp::NearestQuotients,
+                lhs: lhs.0,
+                rhs: rhs.0,
+            },
+        )
     }
 
     pub(super) fn align_operands(

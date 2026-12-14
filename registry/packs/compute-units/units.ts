@@ -287,7 +287,7 @@ const UsagePriceInput = Schema.Struct({
   billing_currency: Schema.Literal("USD"),
   token_quantity: Norn.decimal(0, { unit: { system: "ucum", code: "{token}" }, additivity: { kind: "additive" } }),
   rate_per_token: Norn.rate(6, { currency: "billing_currency", perUnit: { system: "ucum", code: "{token}" } }),
-  billed_amount: Norn.decimal(6, { currency: "billing_currency", additivity: { kind: "additive" } }),
+  billed_amount: Schema.NullOr(Norn.decimal(6, { currency: "billing_currency", additivity: { kind: "additive" } })),
 })
 
 export const UsageEvent = Norn.type({
@@ -333,7 +333,7 @@ export const usageEventComputeUnit = Norn.law("metered_in_compute_unit", {
 export const usageEventTokenBilledExact = Norn.law("token_usage_billed_exact", {
   on: UsageEvent,
   when: (self) => self.unit === "{token}",
-  must: (self) => self.billed_amount === self.rate_per_token * self.token_quantity,
+  must: (self) => self.billed_amount === Norn.tryMul(self.rate_per_token, self.token_quantity),
   because: "VAL-RATE: `{token}` usage events satisfy billed_amount == rate_per_token * token_quantity exactly.",
 })
 
@@ -441,10 +441,12 @@ export const PriceComputeUsage = Norn.action({
     {
       field: "billed_amount",
       inputRequired: false,
-      expression: Norn.expression(UsagePriceInput, (input) => input.rate_per_token * input.token_quantity),
+      expression: Norn.expression(UsagePriceInput, (input) => Norn.tryMul(input.rate_per_token, input.token_quantity)),
     },
   ],
-  preconditions: [Norn.expression(UsagePriceInput, (input) => input.token_quantity > 0)],
+  preconditions: [
+    Norn.expression(UsagePriceInput, (input) => input.token_quantity > 0 && input.billed_amount !== null),
+  ],
   createLinks: [
     { link: "provider", targetType: ComputeAgent, targetIdField: "provider_id" },
     { link: "receiver", targetType: ComputeAgent, targetIdField: "receiver_id" },

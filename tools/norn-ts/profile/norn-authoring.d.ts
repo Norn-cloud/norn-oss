@@ -1604,6 +1604,10 @@ declare module "@norn/authoring" {
     function floor(value: number): number
     /** Exact rounding at a literal scale (0..18). Half-up ties round away from zero. */
     function round(value: number, scale: number, mode: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"): number
+    /** Exact decimal product at the sum of operand scales (`try_mul`); returns `null` on 96-bit decimal overflow. */
+    function tryMul(left: number, right: number): number | null
+    /** Nearest exact quotients at the operand scale (`nearest_quotients`, ascending, length <= 2 including both half-step ties); returns `[]` on zero divisor or overflow. */
+    function nearestQuotients(numerator: number, denominator: number): ReadonlyArray<number>
     /** Signed calendar days from `start` to `end` (`days_between`); raw date text is parsed. */
     function daysBetween(start: string, end: string): number
     /** The calendar date `days` after `date` (`add_days`); a parsed date, comparable with other parsed dates. */

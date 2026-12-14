@@ -667,6 +667,8 @@ impl LawLowerer<'_> {
                 )
             }
             (CallFn::Concat, [a, b]) => self.lower_binary(BinaryOp::Add, a, b, depth),
+            (CallFn::TryMul, [a, b]) => self.lower_try_mul(a, b, depth),
+            (CallFn::NearestQuotients, [a, b]) => self.lower_nearest_quotients(a, b, depth),
             (
                 CallFn::SecondsBetween
                 | CallFn::EndsWith
@@ -701,7 +703,9 @@ impl LawLowerer<'_> {
                 | CallFn::AddSeconds
                 | CallFn::ResolveLocalTimestamp
                 | CallFn::IntervalsOverlap
-                | CallFn::Concat,
+                | CallFn::Concat
+                | CallFn::TryMul
+                | CallFn::NearestQuotients,
                 _,
             ) => Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",

@@ -105,6 +105,10 @@ pub(crate) enum CallFn {
     Round,
     /// `floor`
     Floor,
+    /// Checked exact decimal product (`try_mul`)
+    TryMul,
+    /// Nearest exact quotients at the operand scale (`nearest_quotients`)
+    NearestQuotients,
     /// `days_between`
     DaysBetween,
     /// `add_days`
@@ -145,6 +149,8 @@ impl CallFn {
             Self::Sum => "sum",
             Self::Round => "round",
             Self::Floor => "floor",
+            Self::TryMul => "try_mul",
+            Self::NearestQuotients => "nearest_quotients",
             Self::DaysBetween => "days_between",
             Self::AddDays => "add_days",
             Self::SecondsBetween => "seconds_between",
@@ -656,6 +662,8 @@ pub(crate) fn temporal_kind(expr: &Expr) -> Option<TemporalKind> {
         | CallFn::Sum
         | CallFn::Round
         | CallFn::Floor
+        | CallFn::TryMul
+        | CallFn::NearestQuotients
         | CallFn::DaysBetween
         | CallFn::SecondsBetween
         | CallFn::IntervalsOverlap

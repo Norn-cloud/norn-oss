@@ -661,6 +661,104 @@ pub(super) fn arith_result_type(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Op
     }
 }
 
+fn decimal_info(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
+    match ty {
+        CoreType::Decimal(dec) => Some((dec.scale, None)),
+        CoreType::Quantity(qty) => Some((qty.amount.scale, Some(&qty.unit))),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
+}
+
+pub(super) fn try_mul_result_type(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    let ((ls, lu), (rs, ru)) = (decimal_info(lhs)?, decimal_info(rhs)?);
+    let unit = match (lu, ru) {
+        (Some(_), Some(_)) => return None,
+        (unit, None) | (None, unit) => unit,
+    };
+    let inner = wide_numeric(ls.checked_add(rs)?, unit)?;
+    Some(CoreType::Option {
+        inner: Box::new(inner),
+    })
+}
+
+pub(super) fn nearest_quotients_result_type(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    let ((ls, lu), (rs, ru)) = (decimal_info(lhs)?, decimal_info(rhs)?);
+    if ls != rs || lu != ru {
+        return None;
+    }
+    Some(CoreType::List {
+        elem: Box::new(CoreType::Decimal(Box::new(widest_decimal(ls)?))),
+        max_len: 2,
+    })
+}
+
+impl super::law_core::LawLowerer<'_> {
+    pub(super) fn lower_try_mul(
+        &mut self,
+        left: &super::expr::Expr,
+        right: &super::expr::Expr,
+        depth: usize,
+    ) -> Result<super::law_core::Lowered, ExprError> {
+        let mut lhs = self.lower(left, depth)?;
+        let mut rhs = self.lower(right, depth)?;
+        let subject = self.subject;
+        let root = |name: &str| (name == "input").then_some(&subject.schema);
+        cancel_rate_unit(left, right, root, &mut lhs, &mut rhs, |ty, op| {
+            self.bind(ty, op)
+        })?;
+        let result_ty = try_mul_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
+            ExprError::new(
+                "NORN-FLOW-TYPE",
+                "try_mul requires two exact decimal operands (at most one with a unit) whose scales sum to at most 28",
+            )
+        })?;
+        self.bind(
+            result_ty,
+            Op::Bin {
+                fun: BinOp::TryMul,
+                lhs: lhs.0,
+                rhs: rhs.0,
+            },
+        )
+    }
+
+    pub(super) fn lower_nearest_quotients(
+        &mut self,
+        numerator: &super::expr::Expr,
+        denominator: &super::expr::Expr,
+        depth: usize,
+    ) -> Result<super::law_core::Lowered, ExprError> {
+        let lhs = self.lower(numerator, depth)?;
+        let rhs = self.lower(denominator, depth)?;
+        let (lhs, rhs) = self.align_operands(lhs, rhs)?;
+        let result_ty = nearest_quotients_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
+            ExprError::new(
+                "NORN-FLOW-TYPE",
+                "nearest_quotients requires two exact decimal operands with the same scale and unit",
+            )
+        })?;
+        self.bind(
+            result_ty,
+            Op::Bin {
+                fun: BinOp::NearestQuotients,
+                lhs: lhs.0,
+                rhs: rhs.0,
+            },
+        )
+    }
+}
+
 fn rate_denominator<'a>(
     expr: &super::expr::Expr,
     root: &impl Fn(&str) -> Option<&'a ValueSchema>,

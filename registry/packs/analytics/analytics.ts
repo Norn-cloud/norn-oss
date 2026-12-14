@@ -193,8 +193,7 @@ export const metricSliceNonAdditiveRatioConsistent = Norn.law("non_additive_rati
   when: (self) => self.additivity === "non_additive",
   must: (self) =>
     self.denominator > 0 &&
-    (self.numerator - self.value * self.denominator) * 2000000 <= self.denominator &&
-    (self.value * self.denominator - self.numerator) * 2000000 <= self.denominator,
+    Norn.nearestQuotients(self.numerator, self.denominator).includes(self.value),
   because:
     "BI-ADD-1: a non-additive ratio slice requires a strictly positive denominator and value within half a scale-6 step of numerator / denominator.",
 })
