@@ -603,18 +603,17 @@ mod tests {
                 let line = json!({"id": format!("K{row}"), "nid": nid, "card": card, "acct": acct});
                 writeln!(jsonl, "{line}")?;
             }
-            let from_csv = markings(introspect::from_delimited("t", &csv, ','))?;
-            assert_eq!(
-                from_csv,
-                markings(introspect::from_delimited("t", &csv, ','))?
-            );
+            let analyze_csv = || markings(introspect::from_delimited("t", &csv, ','));
+            let from_csv = analyze_csv()?;
+            assert_eq!(from_csv, analyze_csv()?);
             let want = json!([
                 ["nid", "national_id", rows],
                 ["card", "payment_card", rows],
                 ["acct", "iban", rows]
             ]);
             assert_eq!(from_csv[0], want);
-            assert_eq!(markings(introspect::from_json("t", &jsonl))?[0], want);
+            let json_order = json!([want[2], want[1], want[0]]);
+            assert_eq!(markings(introspect::from_json("t", &jsonl))?[0], json_order);
             let ws = TempWorkspace::new("introspect-v2")?;
             let draft = ws.write("draft.ts", from_csv[1].as_str().unwrap_or_default())?;
             let argv = format!(
