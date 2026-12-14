@@ -131,7 +131,7 @@ pub fn analyze_red_team_with_context_json(
 ) -> Result<String, AbiError> {
     let pool = effective_pool(artifacts_json, context_json)?;
     let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 /// `context.base` plus `artifacts_json`, with candidates shadowing installed
@@ -184,7 +184,7 @@ pub fn data_path_delta_json(baseline_json: &str, candidate_json: &str) -> Result
     let baseline = parse_lockfile("baseline", baseline_json)?;
     let candidate = parse_lockfile("candidate", candidate_json)?;
     let delta = norn_checker::diff_data_path_lockfiles(&baseline, &candidate).to_json_value();
-    serde_json::to_string(&delta).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(delta))
 }
 
 fn parse_lockfile(
@@ -231,7 +231,7 @@ pub fn analyze_structural_with_context_json(
     let base = envelopes_or_invalid("context.base", &context.base)?;
     let report =
         norn_checker::structural::analyze_structural_with_base(&envelopes, &base).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -269,7 +269,7 @@ pub fn analyze_ontology_lint_json(
         "count": findings.len(),
         "findings": diagnostics,
     });
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 /// Run deterministic Ring-0 capability-gated L1/L2 admission and strict domain
@@ -288,7 +288,7 @@ pub fn analyze_anchoring_json(
     let base_envelopes = parse_context_base(context_json)?;
     let report =
         norn_checker::anchoring::analyze_anchoring(&envelopes, &base_envelopes).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -387,7 +387,7 @@ pub fn analyze_cardinality_json(
             );
         }
     }
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
@@ -428,7 +428,7 @@ pub fn ripple_effects_json(
         })?;
     let report =
         norn_checker::ripple::compute_ripple_effects(&before, &after, &changed_ids).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 /// Look up a registered checker diagnostic code and return its metadata

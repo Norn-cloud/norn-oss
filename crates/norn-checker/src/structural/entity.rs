@@ -269,6 +269,7 @@ fn attach_root_attrs(
                     || val.as_array().is_some_and(Vec::is_empty)
                     || val.as_object().is_some_and(serde_json::Map::is_empty);
                 if !empty {
+                    let val = sorted_label(val);
                     let node = graph.add_node(format!("attr:{key}={val}"));
                     graph.add_edge(owner, node, "has_attr");
                 }
@@ -365,7 +366,14 @@ fn shape(mut value: Value, ignored: &[&str]) -> Value {
     value
 }
 
+fn sorted_label(value: &Value) -> Value {
+    let mut label = value.clone();
+    label.sort_all_objects();
+    label
+}
+
 fn attach(graph: &mut StructuralGraph, owner: usize, kind: &str, data: &Value) -> usize {
+    let data = sorted_label(data);
     let node = graph.add_node(format!("{kind}:{data}"));
     graph.add_edge(owner, node, format!("has_{kind}"));
     node
@@ -577,6 +585,8 @@ fn attach_lifecycle(
 }
 
 fn contract_feature(kind: &str, id: &str, ty: &Value, constraints: &Value) -> String {
+    let ty = sorted_label(ty);
+    let constraints = sorted_label(constraints);
     format!("interface contract {kind} {id}:{ty}:{constraints}")
 }
 
