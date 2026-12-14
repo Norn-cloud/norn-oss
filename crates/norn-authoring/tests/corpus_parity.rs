@@ -152,7 +152,7 @@ fn export_path_probes_resolve_to_recorded_identities_in_any_order() {
         }
         lines.push(String::new());
         vfs.add_file("/probe.ts", lines.join("\n"))?;
-        let program = pinned(vfs, &["/probe.ts"], profile)?;
+        let program = pinned(vfs, &["/probe.ts"], profile.clone())?;
         let actual: Vec<_> = checker
             .resolve_initializers(&program, "/probe.ts")?
             .into_iter()
