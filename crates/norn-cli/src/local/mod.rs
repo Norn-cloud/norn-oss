@@ -196,7 +196,7 @@ fn boot_local_cell_with_seeds(
         &loaded,
         seed_targets,
         referenced_questions,
-        snapshot.as_ref(),
+        SnapshotAccess::new(snapshot.as_ref(), false),
     )
     .map(|cell| (cell, loaded.base))
 }
@@ -259,6 +259,37 @@ fn scenario_snapshot(
     }
 }
 
+#[derive(Clone, Copy)]
+enum SnapshotAccess<'a> {
+    None,
+    ReadOnly(&'a crate::cache::SnapshotEntry),
+    ReadWrite(&'a crate::cache::SnapshotEntry),
+}
+
+impl<'a> SnapshotAccess<'a> {
+    fn new(entry: Option<&'a crate::cache::SnapshotEntry>, save: bool) -> Self {
+        match entry {
+            Some(entry) if save => Self::ReadWrite(entry),
+            Some(entry) => Self::ReadOnly(entry),
+            None => Self::None,
+        }
+    }
+
+    fn reader(self) -> Option<&'a crate::cache::SnapshotEntry> {
+        match self {
+            Self::None => None,
+            Self::ReadOnly(entry) | Self::ReadWrite(entry) => Some(entry),
+        }
+    }
+
+    fn writer(self) -> Option<&'a crate::cache::SnapshotEntry> {
+        match self {
+            Self::ReadWrite(entry) => Some(entry),
+            Self::None | Self::ReadOnly(_) => None,
+        }
+    }
+}
+
 fn open_scenario_cell(
     org: &str,
     env: &str,
@@ -266,10 +297,10 @@ fn open_scenario_cell(
     loaded: &LoadedPacks,
     seed_targets: &[scenario::seed::SeedTargetKey],
     referenced_questions: &BTreeSet<String>,
-    snapshot: Option<&crate::cache::SnapshotEntry>,
+    snapshot: SnapshotAccess<'_>,
 ) -> Result<ScenarioCell, BootFailure> {
     let scope = local_scope(org, env);
-    if let Some(cell) = snapshot.and_then(|entry| {
+    if let Some(cell) = snapshot.reader().and_then(|entry| {
         entry.try_open(|path| {
             ScenarioCell::open_in_memory_from_snapshot(path, scope.clone(), start_ms).ok()
         })
@@ -307,7 +338,7 @@ fn open_scenario_cell(
         cell.install_question(&question.id, &question.payload.to_string())
             .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
     }
-    if let Some(entry) = snapshot {
+    if let Some(entry) = snapshot.writer() {
         entry.save(|tmp| cell.save_snapshot(tmp).is_ok());
     }
     Ok(cell)

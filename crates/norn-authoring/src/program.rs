@@ -80,10 +80,7 @@ pub fn default_compiler_options() -> CompilerOptions {
         target: ScriptTarget::ES2022,
         module: ModuleKind::ES_NEXT,
         module_resolution: ModuleResolutionKind::BUNDLER,
-        lib: Some(vec![
-            "lib.esnext.d.ts".to_owned(),
-            "lib.dom.d.ts".to_owned(),
-        ]),
+        lib: Some(vec!["lib.esnext.d.ts".to_owned()]),
         types: Some(Vec::new()),
         skip_lib_check: Tristate::True,
         no_emit: Tristate::True,
@@ -224,8 +221,9 @@ impl AuthoringProgram {
         }
 
         let mut requested: std::collections::BTreeSet<_> = roots.iter().cloned().collect();
-        for &(_, file, _) in crate::vfs::AUTHORING_MODULES {
-            if vfs.is_pinned_file(file) && requested.insert(file.to_owned()) {
+        for &(module, file, _) in crate::vfs::AUTHORING_MODULES {
+            let referenced = vfs.files.values().any(|source| source.contains(module));
+            if referenced && vfs.is_pinned_file(file) && requested.insert(file.to_owned()) {
                 roots.push(file.to_owned());
             }
         }

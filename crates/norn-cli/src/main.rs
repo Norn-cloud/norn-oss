@@ -579,27 +579,6 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
 }
 
 #[cfg(unix)]
-fn open_tree_entry<P: rustix::path::Arg>(
-    dir: impl std::os::fd::AsFd,
-    name: P,
-    display_path: &Path,
-) -> Result<std::fs::File, String> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    rustix::fs::openat(dir, name, flags, Mode::empty())
-        .map(std::fs::File::from)
-        .map_err(|error| {
-            if error == rustix::io::Errno::LOOP {
-                format!("{}: symlinks are refused", display_path.display())
-            } else if error == rustix::io::Errno::NXIO || error == rustix::io::Errno::OPNOTSUPP {
-                format!("{}: not a regular file", display_path.display())
-            } else {
-                format!("{}: {error}", display_path.display())
-            }
-        })
-}
-
-#[cfg(unix)]
 fn walk_source_tree(
     dir_fd: &std::fs::File,
     dir_display: &Path,
@@ -636,7 +615,7 @@ fn walk_source_tree(
             continue;
         }
         let child_display = dir_display.join(name);
-        let opened = open_tree_entry(dir_fd, entry.as_c_str(), &child_display)?;
+        let opened = authoring::open_entry_no_follow(dir_fd, entry.as_c_str(), &child_display)?;
         let kind = opened
             .metadata()
             .map_err(|error| format!("{}: {error}", child_display.display()))?
@@ -695,7 +674,7 @@ fn walk_source_tree(
 #[cfg(unix)]
 fn source_digest(root: &Path) -> Result<String, String> {
     let target: PathBuf = root.components().collect();
-    let root_fd = open_tree_entry(rustix::fs::CWD, &target, root)?;
+    let root_fd = authoring::open_entry_no_follow(rustix::fs::CWD, &target, root)?;
     if !root_fd
         .metadata()
         .map_err(|error| format!("{}: {error}", root.display()))?

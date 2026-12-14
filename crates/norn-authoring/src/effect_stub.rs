@@ -462,6 +462,29 @@ export * as Schema from "./Schema"
 export { pipe } from "./Function"
 "#;
 
+/// Root-level named exports provided by the embedded offline `effect` stub (`"effect"`).
+pub(crate) const STUBBED_EFFECT_ROOT_EXPORTS: &[&str] = &[
+    "Data", "Duration", "Effect", "Either", "Function", "Option", "Pipeable", "Schedule", "Schema",
+    "pipe",
+];
+
+/// Module specifiers provided by the embedded offline `effect` stub.
+pub(crate) const STUBBED_EFFECT_SPECIFIERS: &[&str] = &[
+    "effect",
+    "effect/Data",
+    "effect/Duration",
+    "effect/Effect",
+    "effect/Either",
+    "effect/Function",
+    "effect/Option",
+    "effect/Pipeable",
+    "effect/Schedule",
+    "effect/Schema",
+    "effect/ai",
+    "effect/ai/Tool",
+    "effect/ai/Toolkit",
+];
+
 const EMBEDDED_EFFECT_DECLARATIONS: &[(&str, &str)] = &[
     ("dist/index.d.ts", INDEX_DTS),
     ("dist/Pipeable.d.ts", PIPEABLE_DTS),

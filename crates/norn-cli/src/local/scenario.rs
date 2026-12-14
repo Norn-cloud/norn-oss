@@ -39,7 +39,7 @@ use super::scenario_assert::{
     check_get_object_result, check_list_objects_result, check_plan_result, check_receipt_result,
     render_json_summary, render_text_summary, step_report_entry,
 };
-use super::scenario_parse::{load_scenario, parse_scenario};
+use super::scenario_parse::parse_scenario;
 use super::scenario_schema::scenario_json_schema;
 use super::{BootFailure, boot_local_cell_with_seeds, collect_referenced_questions};
 
@@ -368,33 +368,37 @@ fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> 
         Ok(files) => files,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    let Some(root) = boundary_root else {
+        return super::scenario_run::run_unconfined_test(args, &files);
+    };
     let mut scenario_budget = CALL_MAX_SCENARIO_BYTES;
     let mut scenarios = Vec::with_capacity(files.len());
     for file in &files {
-        match load_bounded_scenario(file, args, boundary_root, &mut scenario_budget) {
+        match load_bounded_scenario(file, args, root, &mut scenario_budget) {
             Ok(scenario) => scenarios.push(scenario),
             Err(err) => return CommandOutput::usage_or_io_error(&err),
         }
     }
-    if boundary_root.is_some()
-        && let Err(err) = check_call_work(&scenarios)
-    {
+    if let Err(err) = check_call_work(&scenarios) {
         return CommandOutput::usage_or_io_error(&err);
     }
-    let outcomes = if boundary_root.is_none() {
-        super::scenario_run::run_scenarios(&scenarios)
-    } else {
-        scenarios.iter().map(run_scenario).collect()
-    };
-    let outcomes = match outcomes {
+    let outcomes = match scenarios
+        .iter()
+        .map(run_scenario)
+        .collect::<Result<Vec<_>, _>>()
+    {
         Ok(outcomes) => outcomes,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    render_test_outcomes(args.json, &outcomes)
+}
+
+pub(super) fn render_test_outcomes(json: bool, outcomes: &[ScenarioOutcome]) -> CommandOutput {
     let all_passed = outcomes.iter().all(|outcome| outcome.passed);
-    let rendered = if args.json {
-        render_json_summary(&outcomes, all_passed)
+    let rendered = if json {
+        render_json_summary(outcomes, all_passed)
     } else {
-        render_text_summary(&outcomes)
+        render_text_summary(outcomes)
     };
     if all_passed {
         CommandOutput::ok(rendered)
@@ -482,17 +486,14 @@ fn check_call_work(scenarios: &[Scenario]) -> Result<(), String> {
     Ok(())
 }
 
-/// Load one scenario; with a boundary, the file and every path it names must stay inside it,
+/// Load one confined scenario; the file and every path it names must stay inside `root`,
 /// and its packs compile with the same boundary.
 fn load_bounded_scenario(
     file: &Path,
     args: &TestArgs,
-    boundary_root: Option<&Path>,
+    root: &Path,
     budget: &mut u64,
 ) -> Result<Scenario, String> {
-    let Some(root) = boundary_root else {
-        return load_scenario(file, args);
-    };
     let path = confine(file, root)?;
     let text = read_confined_text(&path, *budget, CALL_SCENARIO_BYTES_LABEL)
         .map_err(|err| format!("{err}: {CALL_BUDGET_HINT}"))?;
