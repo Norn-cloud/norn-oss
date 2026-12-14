@@ -186,7 +186,7 @@ impl<E: SqlEngine> Tenant<E> {
     ) -> Result<(), FederationError> {
         let PlacementReview {
             installed,
-            proposed,
+            proposed: topology,
             graph,
             constraints,
             approval,
@@ -197,72 +197,12 @@ impl<E: SqlEngine> Tenant<E> {
         norn_checker::partition_analysis::evaluate_reviewed(
             graph,
             installed,
-            &proposed,
+            &topology,
             &self.scope().as_scope_ref(),
             constraints,
             Some(approval),
         )
         .map_err(|_refusal| FederationError::Placement)?;
-        self.mount_federation(store, owner, proposed, key, directory, source)
-    }
-
-    /// Mount an actor only after the current hosted scope and candidate topology
-    /// pass the checker’s placement review. `installed` must be the authenticated
-    /// currently installed topology, and `approval` must come from the trusted
-    /// review store. A stale or incomplete review fails closed.
-    ///
-    /// This binds admission to the tenant identity and the exact proposed
-    /// topology before the actor is opened. The host still owns authentication
-    /// of the approval record and exclusive-writer fencing.
-    /// # Errors
-    /// Incomplete or stale placement review, invalid directory, wrong store,
-    /// vacant scope, or failed restore verification.
-    pub fn with_reviewed_federation(
-        mut self,
-        store: HostStore<E>,
-        owner: CellOwnership,
-        review: PlacementReview<'_>,
-        key: SigningKey,
-        directory: Directory,
-        source: StoreSource<'_>,
-    ) -> Result<Self, FederationError> {
-        self.mount_reviewed_federation(store, owner, review, key, directory, source)?;
-        Ok(self)
-    }
-
-    /// Mount an already admitted, identity-bound actor store under this tenant.
-    /// The caller loads the topology and directory from trusted host configuration.
-    /// # Errors
-    /// Vacant or oversized scope, wrong store, duplicate key, incomplete or stale directory.
-    pub fn with_federation(
-        mut self,
-        store: HostStore<E>,
-        owner: CellOwnership,
-        topology: PartitionTopology,
-        key: SigningKey,
-        directory: Directory,
-        source: StoreSource<'_>,
-    ) -> Result<Self, FederationError> {
-        self.mount_federation(store, owner, topology, key, directory, source)?;
-        Ok(self)
-    }
-
-    /// Mount after an already admitted placement review. This mutable form
-    /// lets a hosted adapter mount its trusted operator configuration into an
-    /// existing `CellCore` without rebuilding the tenant or caller policy.
-    /// The caller remains responsible for authenticating review inputs and
-    /// exclusive-writer fencing.
-    /// # Errors
-    /// Vacant or oversized scope, wrong store, duplicate key, incomplete or stale directory.
-    pub fn mount_federation(
-        &mut self,
-        store: HostStore<E>,
-        owner: CellOwnership,
-        topology: PartitionTopology,
-        key: SigningKey,
-        directory: Directory,
-        source: StoreSource<'_>,
-    ) -> Result<(), FederationError> {
         let scope = self.scope().clone();
         let encoded_scope = serde_json::to_string(&scope)
             .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
@@ -294,6 +234,30 @@ impl<E: SqlEngine> Tenant<E> {
             directory,
         });
         Ok(())
+    }
+
+    /// Mount an actor only after the current hosted scope and candidate topology
+    /// pass the checker’s placement review. `installed` must be the authenticated
+    /// currently installed topology, and `approval` must come from the trusted
+    /// review store. A stale or incomplete review fails closed.
+    ///
+    /// This binds admission to the tenant identity and the exact proposed
+    /// topology before the actor is opened. The host still owns authentication
+    /// of the approval record and exclusive-writer fencing.
+    /// # Errors
+    /// Incomplete or stale placement review, invalid directory, wrong store,
+    /// vacant scope, or failed restore verification.
+    pub fn with_reviewed_federation(
+        mut self,
+        store: HostStore<E>,
+        owner: CellOwnership,
+        review: PlacementReview<'_>,
+        key: SigningKey,
+        directory: Directory,
+        source: StoreSource<'_>,
+    ) -> Result<Self, FederationError> {
+        self.mount_reviewed_federation(store, owner, review, key, directory, source)?;
+        Ok(self)
     }
 
     /// Trusted operator interface. No client route can submit local commands.
