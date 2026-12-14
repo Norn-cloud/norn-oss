@@ -270,9 +270,6 @@ fn reopen_and_retry(
 ) -> Run<Duration> {
     let count = queues.len();
     assert_eq!(retries.len(), count);
-    for (keys, receipts) in queues.iter().zip(retries) {
-        assert!(keys.iter().eq(receipts.iter().map(|(key, _)| key)));
-    }
     let recovery = Instant::now();
     cluster.mount(count, checkpoints)?;
     for (host, receipts) in cluster.hosts.iter_mut().zip(retries) {
@@ -360,6 +357,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     let restored = reopen_and_retry(cluster, queues, &retries, Some(&checkpoints))?;
     samples.sort_unstable();
     Ok(json!({
+        "spend_receipts_sha256": workload::receipt_digest(queues, &retries)?,
         "spends": SPENDS, "wall_ns": elapsed.as_nanos(),
         "spends_per_second": Duration::from_secs(SPENDS.into()).div_duration_f64(elapsed),
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,

@@ -3,7 +3,7 @@
 
 use norn_cell::cell_identity::CellId;
 use norn_cell::federation::{
-    AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology,
+    ActorReceipt, AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology,
 };
 use norn_kernel::escrow::EscrowBudget;
 
@@ -24,6 +24,21 @@ pub(super) struct Workload {
     pub(super) genesis: EscrowBudget,
     pub(super) share: u64,
     pub(super) queues: Vec<Vec<u64>>,
+}
+
+/// Bind request keys and durable results in cell order, independent of thread scheduling.
+pub(super) fn receipt_digest(
+    queues: &[Vec<u64>],
+    receipts: &[Vec<(u64, ActorReceipt)>],
+) -> super::Run<String> {
+    assert_eq!(queues.len(), receipts.len());
+    for (keys, turns) in queues.iter().zip(receipts) {
+        assert!(keys.iter().eq(turns.iter().map(|(key, _)| key)));
+    }
+    Ok(norn_ir::canonical::domain_hash_hex(
+        b"norn.cell-scaling.spend-receipts/v1\0",
+        receipts,
+    )?)
 }
 
 /// One admitted placement, genesis and logical request order for both drivers.

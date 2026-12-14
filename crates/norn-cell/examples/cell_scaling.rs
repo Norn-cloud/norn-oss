@@ -188,16 +188,16 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
             let command = spend.clone();
             handles.push(scope.spawn(move || {
                 let mut samples = Vec::with_capacity(keys.len());
-                let mut last = None;
+                let mut receipts = Vec::with_capacity(keys.len());
                 for &key in keys {
                     let before = Instant::now();
                     let receipt = cell
                         .submit(key, key, command.clone())
                         .map_err(|e| e.to_string())?;
                     samples.push(before.elapsed());
-                    last = Some((key, receipt));
+                    receipts.push((key, receipt));
                 }
-                Ok::<_, String>((samples, last))
+                Ok::<_, String>((samples, receipts))
             }));
         }
         handles
@@ -208,31 +208,40 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     let elapsed = start.elapsed();
     let mut samples = Vec::new();
     let mut retries = Vec::new();
-    for (times, last) in workers {
+    for (times, receipts) in workers {
         samples.extend(times);
-        retries.push(last.ok_or("idle actor")?);
+        retries.push(receipts);
     }
     assert_eq!(samples.len(), usize::try_from(SPENDS)?);
     cluster.audit(0, SPENDS.into())?;
 
-    let recovery = Instant::now();
-    cluster.reopen()?;
-    for (cell, &(key, ref receipt)) in cluster.cells.iter_mut().zip(&retries) {
+    let replay_budget = cluster.budget.clone();
+    let replay = |cell: &mut NornCell, (key, receipt): &(u64, ActorReceipt)| -> Run<()> {
         assert_eq!(
             cell.submit(
-                key,
-                key,
+                *key,
+                *key,
                 Cmd::Spend {
-                    budget: &cluster.budget,
+                    budget: &replay_budget,
                     amount: 1
                 }
             )?,
             *receipt
         );
+        Ok(())
+    };
+    let recovery = Instant::now();
+    cluster.reopen()?;
+    for (cell, receipts) in cluster.cells.iter_mut().zip(&retries) {
+        replay(cell, receipts.last().ok_or("idle actor")?)?;
     }
     let recovered = recovery.elapsed();
-    for (index, (_, receipt)) in retries.iter().enumerate() {
-        cluster.check_head(index, receipt)?;
+    for (index, receipts) in retries.iter().enumerate() {
+        let (last, earlier) = receipts.split_last().ok_or("idle actor")?;
+        for entry in earlier.iter().rev() {
+            replay(cluster.actor(index)?, entry)?;
+        }
+        cluster.check_head(index, &last.1)?;
     }
     cluster.audit(0, SPENDS.into())?;
     for (cell, keys) in cluster.cells.iter().zip(queues) {
@@ -242,10 +251,11 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     }
     samples.sort_unstable();
     Ok(json!({
+        "spend_receipts_sha256": workload::receipt_digest(queues, &retries)?,
         "spends": SPENDS, "wall_ns": elapsed.as_nanos(),
         "spends_per_second": Duration::from_secs(SPENDS.into()).div_duration_f64(elapsed),
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,
-        "reopen_and_retry_ns": recovered.as_nanos(),
+        "reopen_and_retry_ns": recovered.as_nanos(), "receipts_checked_per_recovery": samples.len(),
         "rights_conserved": true, "spend_retries_preserved": true, "outboxes_empty": true
     }))
 }
