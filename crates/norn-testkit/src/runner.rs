@@ -1,30 +1,31 @@
 //! Deterministic hegel runner, state-machine driver, and failure reports.
 
-use std::cell::RefCell;
-use std::fmt;
-use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::{
+    cell::RefCell,
+    fmt,
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
 
-use hegel::generators::Generator;
-use hegel::stateful::{Invariant, Rule, StateMachine};
-use hegel::{Database, HealthCheck, Hegel, Phase, TestCase, Verbosity};
+use hegel::{
+    Database, HealthCheck, Hegel, Phase, TestCase, Verbosity,
+    generators::Generator,
+    stateful::{Invariant, Rule, StateMachine},
+};
 
-use crate::coverage::{self, Coverage};
-use crate::machine::DeciderMachine;
-use crate::model::{DeciderModel, TurnOf};
+use crate::{
+    coverage::{self, Coverage},
+    machine::DeciderMachine,
+    model::{DeciderModel, TurnOf},
+};
 
-/// Execution profile controlling property, Hegel, and simulation case budgets (`NORN_TEST_PROFILE`).
+/// Execution profile (`NORN_TEST_PROFILE`: `pr`, `default`, `staging`, `nightly`, `release`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestProfile {
-    /// Bounded PR budget for release-evidence and transitional PR properties.
     Pr,
-    /// Authored local/default budget.
     Default,
-    /// Medium-deep staging pre-promotion budget.
     Staging,
-    /// Scheduled nightly heavy sweep budget.
     Nightly,
-    /// Release-gate heavy sweep budget.
     Release,
 }
 
@@ -68,26 +69,26 @@ impl TestProfile {
     }
 }
 
+fn env_u64(var: &str) -> Option<u64> {
+    std::env::var(var).ok()?.trim().parse().ok()
+}
+
+fn cases_override() -> Option<u64> {
+    ["HEGEL_TEST_CASES", "PROPTEST_CASES"]
+        .into_iter()
+        .find_map(|v| env_u64(v).filter(|&n| n > 0))
+}
+
 /// Computes the effective case count, honoring `HEGEL_TEST_CASES`/`PROPTEST_CASES` before `NORN_TEST_PROFILE`.
 #[must_use]
 pub fn effective_cases(base: u64) -> u64 {
-    for var in ["HEGEL_TEST_CASES", "PROPTEST_CASES"] {
-        if let Some(n) = std::env::var(var)
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .filter(|&count| count > 0)
-        {
-            return n;
-        }
-    }
-    TestProfile::from_env().scale_cases(base)
+    cases_override().unwrap_or_else(|| TestProfile::from_env().scale_cases(base))
 }
 
 /// Standard Hegel settings for `base_cases` with tiered profile scaling and seed handling.
 #[must_use]
 pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
-    let profile = TestProfile::from_env();
-    let mut settings = hegel::Settings::new()
+    let settings = hegel::Settings::new()
         .test_cases(effective_cases(base_cases))
         .database(Database::Disabled)
         .suppress_health_check([
@@ -95,15 +96,10 @@ pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
             HealthCheck::TestCasesTooLarge,
             HealthCheck::LargeInitialTestCase,
         ]);
-    if let Some(seed) = std::env::var("HEGEL_SEED")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-    {
-        settings = settings.seed(Some(seed));
-    } else {
-        settings = settings.derandomize(!profile.randomize_unseeded());
+    match env_u64("HEGEL_SEED") {
+        Some(seed) => settings.seed(Some(seed)),
+        None => settings.derandomize(!TestProfile::from_env().randomize_unseeded()),
     }
-    settings
 }
 
 /// Cases per run unless `HEGEL_TEST_CASES` or `NORN_TEST_PROFILE` overrides it.
@@ -175,11 +171,14 @@ impl Settings {
         i64::try_from(longest).unwrap_or(i64::MAX)
     }
 
-    /// The hegel settings this run uses.
+    /// The hegel settings this run uses (preserves authored floor for coverage-checked machines).
     #[must_use]
     pub fn hegel(&self) -> hegel::Settings {
+        let authored = u64::from(self.cases.max(1));
+        let cases = cases_override()
+            .unwrap_or_else(|| TestProfile::from_env().scale_cases(authored).max(authored));
         let mut settings = hegel::Settings::new()
-            .test_cases(effective_cases(u64::from(self.cases.max(1))))
+            .test_cases(cases)
             .database(Database::Disabled)
             .suppress_health_check(HealthCheck::all());
         if std::env::var_os("HEGEL_SEED").is_none() {
