@@ -7269,14 +7269,14 @@
                 }
               },
               {
-                "id": 59,
+                "id": 60,
                 "op": {
                   "cond": 47,
                   "kind": "if",
                   "otherwise": {
                     "lets": [
                       {
-                        "id": 58,
+                        "id": 59,
                         "op": {
                           "kind": "const",
                           "value": {
@@ -7289,7 +7289,7 @@
                         }
                       }
                     ],
-                    "result": 58
+                    "result": 59
                   },
                   "then": {
                     "lets": [
@@ -7335,7 +7335,7 @@
                         }
                       },
                       {
-                        "id": 57,
+                        "id": 58,
                         "op": {
                           "cond": 50,
                           "kind": "if",
@@ -7370,15 +7370,28 @@
                                   }
                                 },
                                 "ty": {
-                                  "kind": "date"
+                                  "inner": {
+                                    "kind": "date"
+                                  },
+                                  "kind": "option"
                                 }
                               },
                               {
                                 "id": 54,
                                 "op": {
+                                  "kind": "unwrap",
+                                  "value": 53
+                                },
+                                "ty": {
+                                  "kind": "date"
+                                }
+                              },
+                              {
+                                "id": 55,
+                                "op": {
                                   "from": 52,
                                   "kind": "days-between",
-                                  "to": 53
+                                  "to": 54
                                 },
                                 "ty": {
                                   "hi": 3652058,
@@ -7387,7 +7400,7 @@
                                 }
                               },
                               {
-                                "id": 55,
+                                "id": 56,
                                 "op": {
                                   "kind": "const",
                                   "value": {
@@ -7402,19 +7415,19 @@
                                 }
                               },
                               {
-                                "id": 56,
+                                "id": 57,
                                 "op": {
                                   "fun": "ge",
                                   "kind": "bin",
-                                  "lhs": 54,
-                                  "rhs": 55
+                                  "lhs": 55,
+                                  "rhs": 56
                                 },
                                 "ty": {
                                   "kind": "bool"
                                 }
                               }
                             ],
-                            "result": 56
+                            "result": 57
                           },
                           "then": {
                             "lets": [
@@ -7440,7 +7453,7 @@
                         }
                       }
                     ],
-                    "result": 57
+                    "result": 58
                   }
                 },
                 "ty": {
@@ -7448,14 +7461,14 @@
                 }
               },
               {
-                "id": 79,
+                "id": 80,
                 "op": {
-                  "cond": 59,
+                  "cond": 60,
                   "kind": "if",
                   "otherwise": {
                     "lets": [
                       {
-                        "id": 78,
+                        "id": 79,
                         "op": {
                           "kind": "const",
                           "value": {
@@ -7468,12 +7481,12 @@
                         }
                       }
                     ],
-                    "result": 78
+                    "result": 79
                   },
                   "then": {
                     "lets": [
                       {
-                        "id": 60,
+                        "id": 61,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7490,7 +7503,7 @@
                         }
                       },
                       {
-                        "id": 61,
+                        "id": 62,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7504,26 +7517,26 @@
                         }
                       },
                       {
-                        "id": 62,
+                        "id": 63,
                         "op": {
                           "fun": "eq",
                           "kind": "bin",
-                          "lhs": 60,
-                          "rhs": 61
+                          "lhs": 61,
+                          "rhs": 62
                         },
                         "ty": {
                           "kind": "bool"
                         }
                       },
                       {
-                        "id": 67,
+                        "id": 68,
                         "op": {
-                          "cond": 62,
+                          "cond": 63,
                           "kind": "if",
                           "otherwise": {
                             "lets": [
                               {
-                                "id": 66,
+                                "id": 67,
                                 "op": {
                                   "kind": "const",
                                   "value": {
@@ -7536,12 +7549,12 @@
                                 }
                               }
                             ],
-                            "result": 66
+                            "result": 67
                           },
                           "then": {
                             "lets": [
                               {
-                                "id": 63,
+                                "id": 64,
                                 "op": {
                                   "kind": "read",
                                   "path": {
@@ -7558,7 +7571,7 @@
                                 }
                               },
                               {
-                                "id": 64,
+                                "id": 65,
                                 "op": {
                                   "kind": "read",
                                   "path": {
@@ -7572,19 +7585,19 @@
                                 }
                               },
                               {
-                                "id": 65,
+                                "id": 66,
                                 "op": {
                                   "fun": "eq",
                                   "kind": "bin",
-                                  "lhs": 63,
-                                  "rhs": 64
+                                  "lhs": 64,
+                                  "rhs": 65
                                 },
                                 "ty": {
                                   "kind": "bool"
                                 }
                               }
                             ],
-                            "result": 65
+                            "result": 66
                           }
                         },
                         "ty": {
@@ -7592,14 +7605,14 @@
                         }
                       },
                       {
-                        "id": 77,
+                        "id": 78,
                         "op": {
-                          "cond": 67,
+                          "cond": 68,
                           "kind": "if",
                           "otherwise": {
                             "lets": [
                               {
-                                "id": 69,
+                                "id": 70,
                                 "op": {
                                   "kind": "read",
                                   "path": {
@@ -7616,7 +7629,7 @@
                                 }
                               },
                               {
-                                "id": 70,
+                                "id": 71,
                                 "op": {
                                   "kind": "read",
                                   "path": {
@@ -7630,26 +7643,26 @@
                                 }
                               },
                               {
-                                "id": 71,
+                                "id": 72,
                                 "op": {
                                   "fun": "eq",
                                   "kind": "bin",
-                                  "lhs": 69,
-                                  "rhs": 70
+                                  "lhs": 70,
+                                  "rhs": 71
                                 },
                                 "ty": {
                                   "kind": "bool"
                                 }
                               },
                               {
-                                "id": 76,
+                                "id": 77,
                                 "op": {
-                                  "cond": 71,
+                                  "cond": 72,
                                   "kind": "if",
                                   "otherwise": {
                                     "lets": [
                                       {
-                                        "id": 75,
+                                        "id": 76,
                                         "op": {
                                           "kind": "const",
                                           "value": {
@@ -7662,12 +7675,12 @@
                                         }
                                       }
                                     ],
-                                    "result": 75
+                                    "result": 76
                                   },
                                   "then": {
                                     "lets": [
                                       {
-                                        "id": 72,
+                                        "id": 73,
                                         "op": {
                                           "kind": "read",
                                           "path": {
@@ -7684,7 +7697,7 @@
                                         }
                                       },
                                       {
-                                        "id": 73,
+                                        "id": 74,
                                         "op": {
                                           "kind": "read",
                                           "path": {
@@ -7698,19 +7711,19 @@
                                         }
                                       },
                                       {
-                                        "id": 74,
+                                        "id": 75,
                                         "op": {
                                           "fun": "eq",
                                           "kind": "bin",
-                                          "lhs": 72,
-                                          "rhs": 73
+                                          "lhs": 73,
+                                          "rhs": 74
                                         },
                                         "ty": {
                                           "kind": "bool"
                                         }
                                       }
                                     ],
-                                    "result": 74
+                                    "result": 75
                                   }
                                 },
                                 "ty": {
@@ -7718,12 +7731,12 @@
                                 }
                               }
                             ],
-                            "result": 76
+                            "result": 77
                           },
                           "then": {
                             "lets": [
                               {
-                                "id": 68,
+                                "id": 69,
                                 "op": {
                                   "kind": "const",
                                   "value": {
@@ -7736,7 +7749,7 @@
                                 }
                               }
                             ],
-                            "result": 68
+                            "result": 69
                           }
                         },
                         "ty": {
@@ -7744,7 +7757,7 @@
                         }
                       }
                     ],
-                    "result": 77
+                    "result": 78
                   }
                 },
                 "ty": {
@@ -7752,14 +7765,14 @@
                 }
               },
               {
-                "id": 88,
+                "id": 89,
                 "op": {
-                  "cond": 79,
+                  "cond": 80,
                   "kind": "if",
                   "otherwise": {
                     "lets": [
                       {
-                        "id": 87,
+                        "id": 88,
                         "op": {
                           "kind": "const",
                           "value": {
@@ -7772,12 +7785,12 @@
                         }
                       }
                     ],
-                    "result": 87
+                    "result": 88
                   },
                   "then": {
                     "lets": [
                       {
-                        "id": 80,
+                        "id": 81,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7791,7 +7804,7 @@
                         }
                       },
                       {
-                        "id": 81,
+                        "id": 82,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7811,9 +7824,9 @@
                         }
                       },
                       {
-                        "id": 82,
+                        "id": 83,
                         "op": {
-                          "arg": 81,
+                          "arg": 82,
                           "fun": "is-some",
                           "kind": "un"
                         },
@@ -7822,14 +7835,14 @@
                         }
                       },
                       {
-                        "id": 85,
+                        "id": 86,
                         "op": {
-                          "cond": 82,
+                          "cond": 83,
                           "kind": "if",
                           "otherwise": {
                             "lets": [
                               {
-                                "id": 84,
+                                "id": 85,
                                 "op": {
                                   "kind": "const",
                                   "value": {
@@ -7843,15 +7856,15 @@
                                 }
                               }
                             ],
-                            "result": 84
+                            "result": 85
                           },
                           "then": {
                             "lets": [
                               {
-                                "id": 83,
+                                "id": 84,
                                 "op": {
                                   "kind": "unwrap",
-                                  "value": 81
+                                  "value": 82
                                 },
                                 "ty": {
                                   "kind": "text",
@@ -7859,7 +7872,7 @@
                                 }
                               }
                             ],
-                            "result": 83
+                            "result": 84
                           }
                         },
                         "ty": {
@@ -7868,19 +7881,19 @@
                         }
                       },
                       {
-                        "id": 86,
+                        "id": 87,
                         "op": {
                           "fun": "eq",
                           "kind": "bin",
-                          "lhs": 80,
-                          "rhs": 85
+                          "lhs": 81,
+                          "rhs": 86
                         },
                         "ty": {
                           "kind": "bool"
                         }
                       }
                     ],
-                    "result": 86
+                    "result": 87
                   }
                 },
                 "ty": {
@@ -7888,14 +7901,14 @@
                 }
               },
               {
-                "id": 93,
+                "id": 94,
                 "op": {
-                  "cond": 88,
+                  "cond": 89,
                   "kind": "if",
                   "otherwise": {
                     "lets": [
                       {
-                        "id": 92,
+                        "id": 93,
                         "op": {
                           "kind": "const",
                           "value": {
@@ -7908,12 +7921,12 @@
                         }
                       }
                     ],
-                    "result": 92
+                    "result": 93
                   },
                   "then": {
                     "lets": [
                       {
-                        "id": 89,
+                        "id": 90,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7927,7 +7940,7 @@
                         }
                       },
                       {
-                        "id": 90,
+                        "id": 91,
                         "op": {
                           "kind": "read",
                           "path": {
@@ -7944,19 +7957,19 @@
                         }
                       },
                       {
-                        "id": 91,
+                        "id": 92,
                         "op": {
                           "fun": "eq",
                           "kind": "bin",
-                          "lhs": 89,
-                          "rhs": 90
+                          "lhs": 90,
+                          "rhs": 91
                         },
                         "ty": {
                           "kind": "bool"
                         }
                       }
                     ],
-                    "result": 91
+                    "result": 92
                   }
                 },
                 "ty": {
@@ -7964,7 +7977,7 @@
                 }
               }
             ],
-            "result": 93
+            "result": 94
           },
           "params": []
         }
