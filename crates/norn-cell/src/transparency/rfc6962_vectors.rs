@@ -216,8 +216,9 @@ fn receipt_log_roots_match_every_vector_tree_size() {
         let log = log_of(&leaves[..size]);
         let root = log.root();
         assert_eq!(root.num_leaves(), u64::try_from(size).expect("small tree"));
+        let actual: &[u8] = root.as_bytes();
         assert_eq!(
-            root.as_bytes(),
+            actual,
             roots[size].as_slice(),
             "RFC 6962 root of the first {size} vector leaves"
         );
