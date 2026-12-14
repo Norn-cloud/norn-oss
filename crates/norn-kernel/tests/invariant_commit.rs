@@ -697,28 +697,36 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     }
     let mut tr = json!({"kind": "transition", "objectType": ITEM, "property": "status"});
     tr["transitionId"] = json!("approve");
-    let s = "core.laws.unsupported_semantics";
-    let u = "core.laws.unresolved_scope";
+    let unsupported = "core.laws.unsupported_semantics";
+    let unresolved = "core.laws.unresolved_scope";
     for (rel, val, code) in [
-        ("response/objectType", json!("invariant.Other"), u),
-        ("response/invariantId", json!("missing"), u),
-        ("modality", json!({"kind": "never"}), s),
-        ("condition", Value::Null, s),
-        ("response", j(r#"{"kind":"action","artifactId":"a"}"#), s),
-        ("response", tr, s),
+        ("response/objectType", json!("invariant.Other"), unresolved),
+        ("response/invariantId", json!("missing"), unresolved),
+        ("modality", json!({"kind": "never"}), unsupported),
+        ("condition", Value::Null, unsupported),
+        (
+            "response",
+            j(r#"{"kind":"action","artifactId":"a"}"#),
+            unsupported,
+        ),
+        ("response", tr, unsupported),
     ] {
-        let mut l = serde_json::to_value(inv_law())?;
+        let mut law = serde_json::to_value(inv_law())?;
         if matches!(rel, "response" | "condition") {
-            l["payload"]["condition"] = json!(flag(false));
+            law["payload"]["condition"] = json!(flag(false));
         }
         if rel != "condition" {
-            *l.pointer_mut(&format!("/payload/{rel}")).unwrap() = val;
+            *law.pointer_mut(&format!("/payload/{rel}")).unwrap() = val;
         }
-        let ls = [jv::<ArtifactEnvelope>(l)];
+        let ls = [jv::<ArtifactEnvelope>(law)];
         let (k, v) = (fk(ITEM, "v"), j(r#"{"item_id":"v","amount":1}"#));
-        let e = ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v).unwrap_err();
-        let c = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
-        assert_eq!((e.code(), c.unwrap_err().code()), (code, code));
+        let evaluation =
+            ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v).unwrap_err();
+        let commit = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
+        assert_eq!(
+            (evaluation.code(), commit.unwrap_err().code()),
+            (code, code)
+        );
     }
     let (mut ts, mut ifs) = defs();
     ts[0].invariants.clear();

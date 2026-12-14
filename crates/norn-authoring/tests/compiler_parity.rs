@@ -182,7 +182,7 @@ fn check_reports(
         digest(&canonical_json(&Value::Array(vert.artifacts))?),
         fixture("vertical/route-message.ir.sha256")?
     );
-    let mut compiled = Value::Object(Map::new());
+    let mut compiled = Map::new();
     for stem in defs.split_whitespace() {
         let mut opts = def_opts(&format!("tools/norn-ts/fixtures/{stem}.source.ts"));
         t.clone_into(&mut opts.tool_root);
@@ -218,13 +218,12 @@ fn check_reports(
                 assert_eq!(actual.trim_matches('"'), value.trim().trim_matches('"'));
             }
         }
-        compiled[stem] = arr;
+        compiled.insert(stem.to_owned(), arr);
     }
-    let crm = compiled["definitions/crm"].as_array().ok_or("crm")?;
-    let pack = compiled
-        .pointer("/definitions~1pack/0/payload")
-        .ok_or("pack")?;
-    let refs = pack["artifacts"].as_array().ok_or("refs")?;
+    let compiled = Value::Object(compiled);
+    let list = |path| compiled.pointer(path).and_then(Value::as_array);
+    let crm = list("/definitions~1crm").ok_or("crm")?;
+    let refs = list("/definitions~1pack/0/payload/artifacts").ok_or("refs")?;
     let eq = |x: &Value, y: &Value| {
         y["artifactId"] == x["artifactId"] && y["kind"] == x["kind"] && y["version"] == x["version"]
     };
@@ -254,7 +253,7 @@ fn check_reports(
     let tiles = dash["tiles"].as_array().ok_or("tiles")?;
     assert!(tiles.len() == 3 && tiles.iter().all(|x| rq.iter().any(|q| q == &x["question"])));
     let mut renamed = tiles.last().ok_or("missing tile")?["question"].clone();
-    renamed["name"] = scrap_q["name"].clone();
+    *renamed.get_mut("name").ok_or("tile name")? = scrap_q.get("name").ok_or("scrap name")?.clone();
     assert_eq!(renamed, *scrap_q);
     Ok(())
 }
