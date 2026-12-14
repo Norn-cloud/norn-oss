@@ -6,6 +6,7 @@ use std::path::Path;
 use norn_cell::cell_identity::{
     CellId, CellOwnership, FORMAT as CELL_ID_FORMAT, OwnershipGeneration,
 };
+use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::export::Exporter;
 use norn_cell::federation::{
     ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd,
@@ -27,16 +28,16 @@ use norn_kernel::escrow::{
 use serde_json::{Value, json};
 
 const SCOPE: &str = "org/network";
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-fn owner(digit: char, generation: u64) -> TestResult<CellOwnership> {
+pub(crate) fn owner(digit: char, generation: u64) -> TestResult<CellOwnership> {
     Ok(CellOwnership {
         cell: CellId::try_from(digit.to_string().repeat(32))?,
         generation: OwnershipGeneration(generation),
     })
 }
 
-fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopology)> {
+pub(crate) fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopology)> {
     let bound = |kind, scope: String| AuthorityBoundary { kind, scope };
     let store = bound(AuthorityKind::Store, "retail/east".to_owned());
     let warehouse = bound(AuthorityKind::Warehouse, "stock/north".to_owned());
@@ -53,10 +54,18 @@ fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopo
     Ok((store, warehouse, split))
 }
 
-fn open(path: &Path, owner: CellOwnership, topo: &PartitionTopology) -> Result<NornCell, Fe> {
+pub(crate) fn open_with<E: SqlEngine>(
+    engine: E,
+    owner: CellOwnership,
+    topo: &PartitionTopology,
+) -> Result<NornCell<E>, Fe> {
     let model = Model::from_definitions(&[], &[])?;
-    let store = HostStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
+    let store = HostStore::from_engine_bound(engine, model, &owner.cell)?;
     NornCell::open(store, SCOPE.to_owned(), owner, topo.clone())
+}
+fn open(path: &Path, owner: CellOwnership, topo: &PartitionTopology) -> Result<NornCell, Fe> {
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    open_with(engine, owner, topo)
 }
 
 fn transfer(

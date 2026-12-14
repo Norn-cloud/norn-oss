@@ -237,6 +237,9 @@ pub use sqlite_introspect::{
     SqliteColumn, SqliteForeignKey, SqliteSample, SqliteTable, inspect_sqlite, sample_sqlite,
 };
 
+#[cfg(all(test, feature = "native", feature = "fault-injection"))]
+#[path = "../tests/dst_protocols.rs"]
+mod dst_protocols;
 #[cfg(all(test, feature = "native"))]
 #[path = "../tests/multi_cell_commitment.rs"]
 mod multi_cell_commitment;
