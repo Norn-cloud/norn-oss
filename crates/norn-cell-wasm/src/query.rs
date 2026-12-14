@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
+use norn_kernel::FactKey;
 use serde::{Deserialize, Serialize};
 
+use crate::decide::Principal;
 use crate::defs::Definitions;
-use crate::snapshot::{Row, Snapshot};
+use crate::snapshot::{Row, SnapshotHost};
 use crate::values::wire_typed;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,37 +61,59 @@ pub struct Patch {
 }
 
 #[must_use]
-pub(crate) fn answer(defs: &Definitions, snapshot: &Snapshot, query: &Query) -> Answer {
-    let clearance: BTreeSet<String> = snapshot
-        .principal
-        .clearance
-        .iter()
-        .map(|marking| marking.0.clone())
-        .collect();
-    let wanted = |key: &String| query.keys.as_ref().is_none_or(|keys| keys.contains(key));
-    let mut rows: Vec<QueryRow> = snapshot
-        .rows
-        .iter()
-        .filter(|row| row.object_type == query.object_type)
-        .filter(|row| wanted(&row.key))
-        .filter_map(|row| visible(defs, row, &clearance))
-        .filter(|row| matches(row, &query.filter))
-        .map(|row| narrowed(row, query.select.as_ref()))
-        .collect();
-    rows.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
-    rows.truncate(query.limit.unwrap_or(usize::MAX));
+pub(crate) fn answer(
+    defs: &Definitions,
+    host: &SnapshotHost,
+    principal: &Principal,
+    scope_key: &str,
+    version: u64,
+    query: &Query,
+) -> Answer {
+    let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
+    let limit = query.limit.unwrap_or(usize::MAX);
+    let mut rows = Vec::new();
+    let mut push = |row: &Row| {
+        if rows.len() >= limit {
+            return false;
+        }
+        if let Some(mut shown) = visible(defs, row, &clearance)
+            && matches(&shown, &query.filter)
+        {
+            if let Some(select) = &query.select {
+                shown.values.retain(|name, _| select.contains(name));
+            }
+            rows.push(shown);
+        }
+        rows.len() < limit
+    };
+    if let Some(keys) = &query.keys {
+        for key in keys {
+            let lookup = FactKey {
+                object_type: query.object_type.clone(),
+                key: key.clone(),
+            };
+            if let Some(row) = host.rows().get(&lookup)
+                && !push(row)
+            {
+                break;
+            }
+        }
+    } else {
+        let start = FactKey {
+            object_type: query.object_type.clone(),
+            key: String::new(),
+        };
+        for (key, row) in host.rows().range(start..) {
+            if key.object_type != query.object_type || !push(row) {
+                break;
+            }
+        }
+    }
     Answer {
-        scope_key: snapshot.scope_key.clone(),
-        version: snapshot.version,
+        scope_key: scope_key.to_owned(),
+        version,
         rows,
     }
-}
-
-fn narrowed(mut row: QueryRow, select: Option<&BTreeSet<String>>) -> QueryRow {
-    if let Some(select) = select {
-        row.values.retain(|name, _| select.contains(name));
-    }
-    row
 }
 
 fn matches(row: &QueryRow, filter: &RuntimeObject) -> bool {
@@ -98,12 +122,9 @@ fn matches(row: &QueryRow, filter: &RuntimeObject) -> bool {
         .all(|(name, want)| row.values.get(name).unwrap_or(&RuntimeValue::Null) == want)
 }
 
-fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<String>) -> Option<QueryRow> {
-    let runtime_cleared = |property: &str| {
-        row.markings
-            .get(property)
-            .is_some_and(|marked| marked.is_subset(clearance))
-    };
+fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<&str>) -> Option<QueryRow> {
+    let cleared = |marked: &BTreeSet<String>| marked.iter().all(|m| clearance.contains(m.as_str()));
+    let runtime_cleared = |property: &str| row.markings.get(property).is_some_and(cleared);
     let static_cleared = |property: &str| {
         defs.properties
             .get(&(row.object_type.clone(), property.to_owned()))
@@ -129,48 +150,38 @@ fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<String>) -> Optio
     })
 }
 
-#[must_use]
-pub(crate) fn overlaid(defs: &Definitions, snapshot: &Snapshot, overlay: Overlay) -> Snapshot {
-    let mut fork = snapshot.clone();
-    let clearance: BTreeSet<String> = snapshot
-        .principal
-        .clearance
-        .iter()
-        .map(|marking| marking.0.clone())
-        .collect();
-    let mut at: BTreeMap<(ObjectTypeName, String), usize> = fork
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| ((row.object_type.clone(), row.key.clone()), index))
-        .collect();
-    for patch in overlay.rows {
-        let id = (patch.object_type.clone(), patch.key.clone());
-        let existing = at.get(&id).copied();
-        let index = if let Some(index) = existing {
-            let row_visible = fork
-                .rows
-                .get(index)
-                .and_then(|row| row.markings.get(""))
-                .is_some_and(|marked| marked.is_subset(&clearance));
-            if !row_visible {
-                continue;
+pub(crate) fn apply_overlay(
+    defs: &Definitions,
+    principal: &Principal,
+    host: &mut SnapshotHost,
+    patches: Vec<Patch>,
+) {
+    let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
+    let rows = host.rows_mut();
+    for patch in patches {
+        let fact_key = FactKey {
+            object_type: patch.object_type.clone(),
+            key: patch.key.clone(),
+        };
+        let row = match rows.entry(fact_key) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let row = entry.into_mut();
+                let row_visible = row
+                    .markings
+                    .get("")
+                    .is_some_and(|marked| marked.iter().all(|m| clearance.contains(m.as_str())));
+                if !row_visible {
+                    continue;
+                }
+                row
             }
-            index
-        } else {
-            fork.rows.push(Row {
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Row {
                 object_type: patch.object_type.clone(),
-                key: patch.key.clone(),
+                key: patch.key,
                 version: 1,
                 values: None,
                 markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
-            });
-            let idx = fork.rows.len().saturating_sub(1);
-            at.insert(id, idx);
-            idx
-        };
-        let Some(row) = fork.rows.get_mut(index) else {
-            continue;
+            }),
         };
         for (name, value) in patch.values {
             if name.is_empty() {
@@ -192,6 +203,4 @@ pub(crate) fn overlaid(defs: &Definitions, snapshot: &Snapshot, overlay: Overlay
                 .insert(name, value);
         }
     }
-    fork.merge(Vec::new(), overlay.consumed, overlay.now_ms);
-    fork
 }

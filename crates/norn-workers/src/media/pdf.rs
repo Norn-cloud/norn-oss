@@ -1,7 +1,8 @@
 use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 
 use crate::{
-    Artifact, EvidenceProvenance, LossKind, Result, WorkerError, invalid, limit_input, loss,
+    Artifact, EvidenceProvenance, LossKind, Result, ResultExt as _, WorkerError, canonical_json,
+    invalid, loss,
 };
 
 /// Copy the specified one-based pages into a new PDF in the requested order.
@@ -33,12 +34,10 @@ pub fn merge(sources: &[&[u8]]) -> Result<Artifact> {
         .iter()
         .map(|source| EvidenceProvenance::of(source))
         .collect();
-    let fingerprint = norn_canonical::canonical_json_exact_of(&entries)
-        .map_err(|error| invalid("PDF merge provenance", error))?;
+    let fingerprint = canonical_json("PDF merge provenance", &entries)?;
     let documents = sources
         .iter()
         .map(|bytes| {
-            limit_input(bytes)?;
             let document = crate::parsers::pdf::load(bytes)?;
             let pages = document.get_pages().into_values().collect();
             Ok((document, pages))
@@ -60,19 +59,17 @@ fn assemble(documents: Vec<(Document, Vec<ObjectId>)>) -> Result<Vec<u8>> {
     let parent = output.new_object_id();
     let mut kids = Vec::new();
     for (mut document, ids) in documents {
-        let catalog = document
+        if document
             .catalog()
-            .map_err(|error| invalid("PDF catalog", error))?;
-        if catalog.has(b"OCProperties") {
+            .or_invalid("PDF catalog")?
+            .has(b"OCProperties")
+        {
             return Err(invalid("PDF", "optional-content layers are unsupported"));
         }
         let requested: Vec<_> = ids
             .iter()
             .map(|&id| {
-                let mut page = document
-                    .get_dictionary(id)
-                    .map_err(|error| invalid("PDF page", error))?
-                    .clone();
+                let mut page = document.get_dictionary(id).or_invalid("PDF page")?.clone();
                 for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
                     if let Some(value) = inherited(&document, id, key.as_bytes())? {
                         page.set(key, value);
@@ -98,19 +95,15 @@ fn assemble(documents: Vec<(Document, Vec<ObjectId>)>) -> Result<Vec<u8>> {
         }
         document.prune_objects();
         document.renumber_objects_with(output.max_id.saturating_add(1));
-        let requested = document
-            .trailer
-            .get(b"WorkerPages")
-            .and_then(Object::as_array)
-            .map_err(|error| invalid("PDF pages", error))?;
-        for page in requested.clone() {
-            let id = page
-                .as_reference()
-                .map_err(|error| invalid("PDF page", error))?;
-            let page = document
+        let Some(Object::Array(requested)) = document.trailer.remove(b"WorkerPages") else {
+            return Err(invalid("PDF pages", "missing WorkerPages"));
+        };
+        for page in requested {
+            let id = page.as_reference().or_invalid("PDF page")?;
+            document
                 .get_dictionary_mut(id)
-                .map_err(|error| invalid("PDF page", error))?;
-            page.set("Parent", parent);
+                .or_invalid("PDF page")?
+                .set("Parent", parent);
             kids.push(Object::Reference(id));
         }
         output.max_id = document.max_id;
@@ -121,9 +114,7 @@ fn assemble(documents: Vec<(Document, Vec<ObjectId>)>) -> Result<Vec<u8>> {
 
 fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>> {
     for _ in 0..64 {
-        let dictionary = document
-            .get_dictionary(id)
-            .map_err(|error| invalid("PDF parent", error))?;
+        let dictionary = document.get_dictionary(id).or_invalid("PDF parent")?;
         if let Ok(value) = dictionary.get(key) {
             return Ok(Some(value.clone()));
         }
@@ -141,7 +132,7 @@ pub(crate) fn finish(
     parent: ObjectId,
     kids: Vec<Object>,
 ) -> Result<Vec<u8>> {
-    let count = i64::try_from(kids.len()).map_err(|error| invalid("PDF pages", error))?;
+    let count = i64::try_from(kids.len()).or_invalid("PDF pages")?;
     let pages = dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count };
     document.objects.insert(parent, Object::Dictionary(pages));
     let root = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent });
@@ -149,9 +140,7 @@ pub(crate) fn finish(
     document.trailer.set("Root", root);
     document.prune_objects();
     let mut output = Vec::new();
-    document
-        .save_to(&mut output)
-        .map_err(|error| invalid("PDF writer", error))?;
+    document.save_to(&mut output).or_invalid("PDF writer")?;
     Ok(output)
 }
 

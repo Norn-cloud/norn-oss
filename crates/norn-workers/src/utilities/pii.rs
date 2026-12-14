@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use aes::Aes256;
@@ -6,8 +7,8 @@ use hmac::{Hmac, Mac};
 use regex::Regex;
 use sha2::Sha256;
 
-use crate::parsers::text::normalize_digits;
-use crate::{EvidenceProvenance, Result, invalid, limit_input};
+use crate::parsers::text::normalize_digits_cow;
+use crate::{EvidenceProvenance, Result, ResultExt as _, invalid, limit_input};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -44,42 +45,43 @@ pub struct Scrubbed {
     pub source: EvidenceProvenance,
 }
 
-fn compile_detector(kind: Kind, pattern: &str, group: usize) -> Result<Detector> {
-    Regex::new(pattern)
-        .map(|regex| (kind, regex, group))
-        .map_err(|error| invalid("PII detector", error))
-}
-
 type Detector = (Kind, Regex, usize);
 static DETECTORS: LazyLock<Result<Vec<Detector>>> = LazyLock::new(|| {
-    Ok(vec![
-        compile_detector(
+    [
+        (
             Kind::Iban,
             r"(?i)\b[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b",
             0,
-        )?,
-        compile_detector(
+        ),
+        (
             Kind::Email,
             r"(?i)[a-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[a-z0-9](?:[a-z0-9\-]{0,62})(?:\.[a-z0-9](?:[a-z0-9\-]{0,62}))+\b",
             0,
-        )?,
-        compile_detector(
+        ),
+        (
             Kind::NationalId,
             r"(?i)(?:national[ -]?id|ssn|iqama|رقم الهوية|الرقم القومي)\s*[:#]?\s*(\b[0-9](?:[ -]?[0-9]){7,15}\b)",
             1,
-        )?,
-        compile_detector(Kind::Pan, r"\b[0-9](?:[ -]?[0-9]){12,18}\b", 0)?,
-        compile_detector(
+        ),
+        (Kind::Pan, r"\b[0-9](?:[ -]?[0-9]){12,18}\b", 0),
+        (
             Kind::Phone,
             r"(?:\+[0-9][0-9 .()\-]{6,94}[0-9]\b|\b[0-9]{3}[.\-][0-9]{3}[.\-][0-9]{4}\b|\([0-9]{3}\)[ ]?[0-9]{3}[.\-][0-9]{4}\b)",
             0,
-        )?,
-        compile_detector(
+        ),
+        (
             Kind::Phone,
             r"(?i)(?:phone|mobile|tel|هاتف|جوال)\s*[:#]?\s*(\+?[0-9][0-9 .()\-]{5,94}[0-9]\b)",
             1,
-        )?,
-    ])
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, pattern, group)| {
+        Regex::new(pattern)
+            .map(|regex| (kind, regex, group))
+            .or_invalid("PII detector")
+    })
+    .collect()
 });
 
 /// Scrub deterministic PII patterns before exposing text to an LLM. PAN and
@@ -91,9 +93,7 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
         return Err(crate::WorkerError::Limit("PII input bytes"));
     }
     let (normalized, offsets) = detection_text(input);
-    let detectors = DETECTORS
-        .as_ref()
-        .map_err(|error| invalid("PII detector", error))?;
+    let detectors = DETECTORS.as_ref().or_invalid("PII detector")?;
     let mut candidates = Vec::new();
     for (kind, pattern, group) in detectors {
         let mut offset = 0;
@@ -111,10 +111,10 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
                 offset = found.start().saturating_add(length);
                 candidates.push((
                     *kind,
-                    *offsets
+                    offsets
                         .get(found.start())
                         .ok_or_else(|| invalid("PII", "invalid match start"))?,
-                    *offsets
+                    offsets
                         .get(offset)
                         .ok_or_else(|| invalid("PII", "invalid match end"))?,
                     canonical,
@@ -126,7 +126,7 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
     }
     candidates
         .sort_unstable_by_key(|(kind, start, end, _)| (*start, *kind, std::cmp::Reverse(*end)));
-    let mut text = String::new();
+    let mut text = String::with_capacity(input.len());
     let mut findings = Vec::new();
     let mut cursor = 0;
     let mut candidates = candidates.into_iter().peekable();
@@ -176,59 +176,78 @@ fn is_phone_len(len: usize) -> bool {
     (7..=15).contains(&len)
 }
 
-fn has_space(text: &str) -> bool {
-    text.contains(' ')
+fn digit_count(text: &str) -> usize {
+    text.bytes().filter(u8::is_ascii_digit).count()
 }
 
 fn phone_candidates(
     mut raw: &str,
     mut start: usize,
-    offsets: &[usize],
+    offsets: &OffsetMap,
     candidates: &mut Vec<(Kind, usize, usize, String)>,
 ) {
     while !raw.is_empty() {
-        let digits = canonical(Kind::Phone, raw);
+        let total_digits = digit_count(raw);
         let split = |(end, _)| {
             let (left, right) = raw.split_at(end);
-            let left_digits = canonical(Kind::Phone, left);
+            let left_len = digit_count(left);
+            let right_len = total_digits.saturating_sub(left_len);
             let right = right.trim_start();
-            let right_digits = canonical(Kind::Phone, right);
             let right_token = right.split_ascii_whitespace().next().unwrap_or_default();
-            let separate =
-                is_phone_len(canonical(Kind::Phone, right_token).len()) || right.starts_with('(');
-            let valid_left = is_phone_len(left_digits.len());
-            let overlong_token = left_digits.len() > 15 && !has_space(left);
-            (right_digits.len() >= 7
-                && (valid_left || overlong_token)
-                && (separate || digits.len() > 15))
-                .then_some((separate, end, left_digits))
+            let separate = is_phone_len(digit_count(right_token)) || right.starts_with('(');
+            let valid_left = is_phone_len(left_len);
+            let overlong_token = left_len > 15 && !left.contains(' ');
+            (right_len >= 7 && (valid_left || overlong_token) && (separate || total_digits > 15))
+                .then_some((separate, end, left_len))
         };
         let boundary = raw
             .match_indices(' ')
             .filter_map(split)
             .max_by_key(|(separate, end, _)| (*separate, std::cmp::Reverse(*end)));
-        let (_, end, digits) = boundary.unwrap_or((false, raw.len(), digits));
-        if is_phone_len(digits.len())
-            && let (Some(&original_start), Some(&original_end)) =
+        let (_, end, digits_len) = boundary.unwrap_or((false, raw.len(), total_digits));
+        let (selected, remaining) = raw.split_at(end);
+        if is_phone_len(digits_len)
+            && let (Some(original_start), Some(original_end)) =
                 (offsets.get(start), offsets.get(start.saturating_add(end)))
         {
-            candidates.push((Kind::Phone, original_start, original_end, digits));
+            candidates.push((
+                Kind::Phone,
+                original_start,
+                original_end,
+                canonical(Kind::Phone, selected),
+            ));
         }
-        let (_, remaining) = raw.split_at(end);
         let trimmed = remaining.trim_start();
         start = start.saturating_add(raw.len().saturating_sub(trimmed.len()));
         raw = trimmed;
     }
 }
 
-fn detection_text(input: &str) -> (String, Vec<usize>) {
-    let normalized = normalize_digits(input);
+enum OffsetMap {
+    Identity(usize),
+    Mapped(Vec<usize>),
+}
+
+impl OffsetMap {
+    fn get(&self, index: usize) -> Option<usize> {
+        match self {
+            Self::Identity(len) => (index <= *len).then_some(index),
+            Self::Mapped(offsets) => offsets.get(index).copied(),
+        }
+    }
+}
+
+fn detection_text(input: &str) -> (Cow<'_, str>, OffsetMap) {
+    let normalized = normalize_digits_cow(input);
+    if matches!(normalized, Cow::Borrowed(_)) {
+        return (normalized, OffsetMap::Identity(input.len()));
+    }
     let mut offsets = Vec::with_capacity(normalized.len().saturating_add(1));
     for ((offset, _), ch) in input.char_indices().zip(normalized.chars()) {
         offsets.extend(std::iter::repeat_n(offset, ch.len_utf8()));
     }
     offsets.push(input.len());
-    (normalized, offsets)
+    (normalized, OffsetMap::Mapped(offsets))
 }
 
 fn canonical(kind: Kind, value: &str) -> String {
@@ -305,7 +324,7 @@ fn tokenize(
         Kind::Pan => b"norn-pii-v1/pan",
         Kind::Phone => b"norn-pii-v1/phone",
     };
-    let mut mac = HmacSha256::new_from_slice(key).map_err(|error| invalid("PII key", error))?;
+    let mut mac = HmacSha256::new_from_slice(key).or_invalid("PII key")?;
     mac.update(tweak);
     mac.update(b"\0");
     mac.update(value.as_bytes());
@@ -344,7 +363,7 @@ fn tokenize(
         }
     };
     let mut alphanumeric = token.chars();
-    let normalized = normalize_digits(original);
+    let normalized = normalize_digits_cow(original);
     let rendered = normalized
         .chars()
         .map(|ch| {

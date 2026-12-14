@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use parquet::{
@@ -18,7 +19,10 @@ use crate::parsers::{
     table::{self, Delimiter, MAX_TABLE_CELLS, Table},
     text::TextEncoding,
 };
-use crate::{Artifact, Loss, LossKind, Parsed, Result, WorkerError, invalid, limit_input, loss};
+use crate::{
+    Artifact, Loss, LossKind, Parsed, Result, ResultExt as _, WorkerError, invalid, limit_input,
+    loss,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableFormat {
@@ -31,14 +35,11 @@ pub enum TableFormat {
 /// Convert CSV, JSON Lines, Excel or Parquet through a common typed table.
 pub fn convert(bytes: &[u8], source: TableFormat, target: TableFormat) -> Result<Artifact> {
     let source = read(bytes, source)?;
-    let target = write(&source.value, target)?;
+    validate_tables(&source.value)?;
+    let (output, target_losses) = encode(&source.value, target)?;
     let mut losses = source.losses;
-    losses.extend(target.losses);
-    Ok(Artifact::from_provenance(
-        source.source,
-        target.bytes,
-        losses,
-    ))
+    losses.extend(target_losses);
+    Ok(Artifact::from_provenance(source.source, output, losses))
 }
 
 /// Parse tabular data, retaining each sheet when reading Excel.
@@ -62,6 +63,14 @@ pub fn read(bytes: &[u8], format: TableFormat) -> Result<Parsed<Vec<Table>>> {
 /// Encode tables. Excel accepts multiple sheets. Single-table formats require
 /// a caller to explicitly choose a sheet before encoding that sheet.
 pub fn write(tables: &[Table], format: TableFormat) -> Result<Artifact> {
+    validate_tables(tables)?;
+    let canonical = norn_canonical::canonical_json_of(tables).or_invalid("table")?;
+    limit_input(&canonical)?;
+    let (output, losses) = encode(tables, format)?;
+    Ok(Artifact::new(&canonical, output, losses))
+}
+
+fn validate_tables(tables: &[Table]) -> Result<()> {
     if tables.is_empty() || tables.len() > 256 {
         return Err(WorkerError::Limit("table count"));
     }
@@ -73,9 +82,10 @@ pub fn write(tables: &[Table], format: TableFormat) -> Result<Artifact> {
         }
         Ok(count)
     })?;
-    let canonical =
-        norn_canonical::canonical_json_of(tables).map_err(|error| invalid("table", error))?;
-    limit_input(&canonical)?;
+    Ok(())
+}
+
+fn encode(tables: &[Table], format: TableFormat) -> Result<(Vec<u8>, Vec<Loss>)> {
     let mut losses = Vec::new();
     let output = if format == TableFormat::Xlsx {
         write_xlsx(tables, &mut losses)?
@@ -85,26 +95,30 @@ pub fn write(tables: &[Table], format: TableFormat) -> Result<Artifact> {
         };
         match format {
             TableFormat::Csv(delimiter) => write_csv(table, delimiter, &mut losses)?,
-            TableFormat::JsonLines => write_jsonl(table),
+            TableFormat::JsonLines => write_jsonl(table)?,
             TableFormat::Parquet => write_parquet(table, &mut losses)?,
             TableFormat::Xlsx => return Err(invalid("table export", "unexpected Excel export")),
         }
     };
-    Ok(Artifact::new(&canonical, output, losses))
+    Ok((output, losses))
 }
 
 fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
-    let input = std::str::from_utf8(bytes).map_err(|error| invalid("JSONL", error))?;
+    let input = std::str::from_utf8(bytes).or_invalid("JSONL")?;
     let mut rows = Vec::new();
     let mut cells = 0_usize;
     let mut names = BTreeSet::new();
     let mut losses = Vec::new();
     for line in input.lines().filter(|line| !line.trim().is_empty()) {
-        let row: Value = serde_json::from_str(line).map_err(|error| invalid("JSONL", error))?;
+        let row: Value = serde_json::from_str(line).or_invalid("JSONL")?;
         let width = match &row {
             Value::Array(values) => values.len(),
             Value::Object(object) => {
-                names.extend(object.keys().cloned());
+                for key in object.keys() {
+                    if !names.contains(key.as_str()) {
+                        names.insert(key.clone());
+                    }
+                }
                 object.len()
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
@@ -167,19 +181,37 @@ fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     ))
 }
 
-fn write_jsonl(table: &Table) -> Vec<u8> {
+fn write_jsonl(table: &Table) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for row in &table.rows {
-        let json = json_text(Value::Array(row.clone()));
-        bytes.extend(json.into_bytes());
+        if row.iter().any(has_object) {
+            let mut value = Value::Array(row.clone());
+            value.sort_all_objects();
+            serde_json::to_writer(&mut bytes, &value).or_invalid("JSONL")?;
+        } else {
+            serde_json::to_writer(&mut bytes, row).or_invalid("JSONL")?;
+        }
         bytes.push(b'\n');
     }
-    bytes
+    Ok(bytes)
 }
 
-fn json_text(mut value: Value) -> String {
-    value.sort_all_objects();
-    value.to_string()
+fn has_object(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => true,
+        Value::Array(items) => items.iter().any(has_object),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+fn json_bytes(value: &Value) -> Result<Vec<u8>> {
+    if has_object(value) {
+        let mut owned = value.clone();
+        owned.sort_all_objects();
+        serde_json::to_vec(&owned).or_invalid("Parquet JSON value")
+    } else {
+        serde_json::to_vec(value).or_invalid("Parquet JSON value")
+    }
 }
 
 fn write_csv(table: &Table, delimiter: Delimiter, losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
@@ -190,16 +222,14 @@ fn write_csv(table: &Table, delimiter: Delimiter, losses: &mut Vec<Loss>) -> Res
     let mut typed = false;
     for row in &table.rows {
         let values = row.iter().map(|cell| match cell {
-            Value::Null => String::new(),
-            Value::String(value) => value.clone(),
+            Value::Null => Cow::Borrowed(b"".as_slice()),
+            Value::String(value) => Cow::Borrowed(value.as_bytes()),
             Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
                 typed = true;
-                cell.to_string()
+                Cow::Owned(cell.to_string().into_bytes())
             }
         });
-        writer
-            .write_record(values)
-            .map_err(|error| invalid("CSV", error))?;
+        writer.write_record(values).or_invalid("CSV")?;
     }
     if typed {
         losses.push(loss(
@@ -208,25 +238,21 @@ fn write_csv(table: &Table, delimiter: Delimiter, losses: &mut Vec<Loss>) -> Res
             "non-string values are encoded as CSV text",
         ));
     }
-    writer.into_inner().map_err(|error| invalid("CSV", error))
+    writer.into_inner().or_invalid("CSV")
 }
 
 fn write_xlsx(tables: &[Table], losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
     let mut book = Workbook::new();
-    let fixed =
-        ExcelDateTime::from_ymd(1980, 1, 1).map_err(|error| invalid("Excel timestamp", error))?;
+    let fixed = ExcelDateTime::from_ymd(1980, 1, 1).or_invalid("Excel timestamp")?;
     book.set_properties(&DocProperties::new().set_creation_datetime(&fixed));
     for table in tables {
         let sheet = book.add_worksheet();
-        sheet
-            .set_name(&table.name)
-            .map_err(|error| invalid("Excel sheet", error))?;
+        sheet.set_name(&table.name).or_invalid("Excel sheet")?;
         let mut encoded_as_text = false;
         for (row_index, row) in table.rows.iter().enumerate() {
-            let row_index =
-                u32::try_from(row_index).map_err(|error| invalid("Excel row", error))?;
+            let row_index = u32::try_from(row_index).or_invalid("Excel row")?;
             for (column, field) in row.iter().enumerate() {
-                let col = u16::try_from(column).map_err(|error| invalid("Excel column", error))?;
+                let col = u16::try_from(column).or_invalid("Excel column")?;
                 match field {
                     Value::Null => continue,
                     Value::Bool(value) => sheet.write_boolean(row_index, col, *value),
@@ -242,7 +268,7 @@ fn write_xlsx(tables: &[Table], losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
                         sheet.write_string(row_index, col, field.to_string())
                     }
                 }
-                .map_err(|error| invalid("Excel cell", error))?;
+                .or_invalid("Excel cell")?;
             }
         }
         if encoded_as_text {
@@ -264,8 +290,7 @@ fn write_xlsx(tables: &[Table], losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
             ));
         }
     }
-    book.save_to_buffer()
-        .map_err(|error| invalid("Excel", error))
+    book.save_to_buffer().or_invalid("Excel")
 }
 
 fn outside_excel_precision(value: &serde_json::Number) -> bool {
@@ -288,32 +313,30 @@ fn write_parquet(table: &Table, losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
                 .with_logical_type(Some(LogicalType::Json))
                 .build()
                 .map(std::sync::Arc::new)
-                .map_err(|error| invalid("Parquet schema", error))
+                .or_invalid("Parquet schema")
         })
         .collect::<Result<_>>()?;
     let schema = Type::group_type_builder("norn_table")
         .with_fields(fields)
         .build()
-        .map_err(|error| invalid("Parquet schema", error))?;
+        .or_invalid("Parquet schema")?;
     let properties = WriterProperties::builder()
         .set_created_by("norn-workers".to_owned())
         .build();
     let mut output = Vec::new();
     let mut writer = SerializedFileWriter::new(&mut output, schema.into(), properties.into())
-        .map_err(|error| invalid("Parquet", error))?;
-    let mut row_group = writer
-        .next_row_group()
-        .map_err(|error| invalid("Parquet", error))?;
+        .or_invalid("Parquet")?;
+    let mut row_group = writer.next_row_group().or_invalid("Parquet")?;
     for column in 0..width {
         let mut writer = row_group
             .next_column()
-            .map_err(|error| invalid("Parquet", error))?
+            .or_invalid("Parquet")?
             .ok_or_else(|| invalid("Parquet", "missing column"))?;
         let mut values = Vec::new();
         let mut levels = Vec::with_capacity(table.rows.len());
         for row in &table.rows {
             if let Some(value) = row.get(column).filter(|value| !value.is_null()) {
-                values.push(ByteArray::from(json_text(value.clone()).into_bytes()));
+                values.push(ByteArray::from(json_bytes(value)?));
                 levels.push(1);
             } else {
                 levels.push(0);
@@ -322,15 +345,11 @@ fn write_parquet(table: &Table, losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
         writer
             .typed::<ByteArrayType>()
             .write_batch(&values, Some(&levels), None)
-            .map_err(|error| invalid("Parquet column", error))?;
-        writer
-            .close()
-            .map_err(|error| invalid("Parquet column", error))?;
+            .or_invalid("Parquet column")?;
+        writer.close().or_invalid("Parquet column")?;
     }
-    row_group
-        .close()
-        .map_err(|error| invalid("Parquet", error))?;
-    writer.close().map_err(|error| invalid("Parquet", error))?;
+    row_group.close().or_invalid("Parquet")?;
+    writer.close().or_invalid("Parquet")?;
     if table.rows.iter().any(|row| row.len() != width) {
         losses.push(loss(
             LossKind::RaggedRow,
@@ -342,12 +361,11 @@ fn write_parquet(table: &Table, losses: &mut Vec<Loss>) -> Result<Vec<u8>> {
 }
 
 fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
-    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(bytes))
-        .map_err(|error| invalid("Parquet", error))?;
+    let reader =
+        SerializedFileReader::new(bytes::Bytes::copy_from_slice(bytes)).or_invalid("Parquet")?;
     let metadata = reader.metadata().file_metadata();
     let columns = metadata.schema_descr().columns();
-    let row_count = usize::try_from(metadata.num_rows())
-        .map_err(|error| invalid("Parquet row count", error))?;
+    let row_count = usize::try_from(metadata.num_rows()).or_invalid("Parquet row count")?;
     if columns.len() > 1024 || row_count.saturating_mul(columns.len().max(1)) > MAX_TABLE_CELLS {
         return Err(WorkerError::Limit("Parquet cells"));
     }
@@ -355,15 +373,12 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     for group_index in 0..reader.num_row_groups() {
         let group = reader
             .get_row_group(group_index)
-            .map_err(|error| invalid("Parquet row group", error))?;
+            .or_invalid("Parquet row group")?;
         for index in 0..columns.len() {
             let mut pages = group
                 .get_column_page_reader(index)
-                .map_err(|error| invalid("Parquet column", error))?;
-            while let Some(page) = pages
-                .peek_next_page()
-                .map_err(|error| invalid("Parquet page", error))?
-            {
+                .or_invalid("Parquet column")?;
+            while let Some(page) = pages.peek_next_page().or_invalid("Parquet page")? {
                 if !page.is_dict {
                     let levels = page
                         .num_levels
@@ -373,9 +388,7 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
                         return Err(WorkerError::Limit("Parquet values"));
                     }
                 }
-                pages
-                    .skip_next_page()
-                    .map_err(|error| invalid("Parquet page", error))?;
+                pages.skip_next_page().or_invalid("Parquet page")?;
             }
         }
     }
@@ -396,10 +409,7 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
             "column names are placed in the header row",
         ));
     }
-    let fields = reader
-        .get_row_iter(None)
-        .map_err(|error| invalid("Parquet", error))?;
-    for row in fields {
+    for row in reader.get_row_iter(None).or_invalid("Parquet")? {
         if rows
             .len()
             .saturating_add(1)
@@ -408,13 +418,12 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
         {
             return Err(WorkerError::Limit("Parquet cells"));
         }
-        let row = row.map_err(|error| invalid("Parquet row", error))?;
+        let row = row.or_invalid("Parquet row")?;
         let values = row
             .get_column_iter()
             .map(|(_, field)| {
                 if generated && let Field::Str(value) = field {
-                    return serde_json::from_str(value)
-                        .map_err(|error| invalid("Parquet JSON value", error));
+                    return serde_json::from_str(value).or_invalid("Parquet JSON value");
                 }
                 Ok(field.to_json_value())
             })

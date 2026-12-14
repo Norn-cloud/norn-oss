@@ -1,11 +1,15 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use lopdf::{Document, Object, Stream, dictionary};
 use serde::Serialize;
 
-use crate::media::{image::rasterize_svg, pdf::finish};
+use crate::media::{
+    image::{rasterize_svg_with, svg_options},
+    pdf::finish,
+};
 use crate::{
-    Artifact, EvidenceProvenance, LossKind, Result, WorkerError, invalid, limit_input, loss,
+    Artifact, EvidenceProvenance, LossKind, Result, ResultExt as _, WorkerError, canonical_json,
+    invalid, limit_input, loss,
 };
 
 const ROWS_PER_PAGE: usize = 24;
@@ -49,8 +53,7 @@ pub fn report(report: &Report, format: Format<'_>) -> Result<Artifact> {
     if report.rows.len() > MAX_ROWS {
         return Err(WorkerError::Limit("report rows"));
     }
-    let source = norn_canonical::canonical_json_exact_of(report)
-        .map_err(|error| invalid("report", error))?;
+    let source = canonical_json("report", report)?;
     limit_input(&source)?;
     match format {
         Format::Html => Ok(Artifact::new(
@@ -65,12 +68,14 @@ pub fn report(report: &Report, format: Format<'_>) -> Result<Artifact> {
                     "Latin and Arabic font bytes are required",
                 ));
             }
-            let source = norn_canonical::canonical_json_exact_of(&(
-                EvidenceProvenance::of(&source),
-                EvidenceProvenance::of(fonts.latin),
-                EvidenceProvenance::of(fonts.arabic),
-            ))
-            .map_err(|error| invalid("report provenance", error))?;
+            let source = canonical_json(
+                "report provenance",
+                &(
+                    EvidenceProvenance::of(&source),
+                    EvidenceProvenance::of(fonts.latin),
+                    EvidenceProvenance::of(fonts.arabic),
+                ),
+            )?;
             let bytes = pdf(report, fonts)?;
             Ok(Artifact::new(
                 &source,
@@ -88,7 +93,7 @@ pub fn report(report: &Report, format: Format<'_>) -> Result<Artifact> {
 fn html(report: &Report) -> String {
     let mut output =
         String::from("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>");
-    output.push_str(&escape(&report.title.en));
+    let _written = write!(output, "{}", XmlEscaped(&report.title.en));
     output.push_str("</title><style>body{font:16px system-ui;margin:2rem;color:#172131}table{border-collapse:collapse;width:100%}td,th{padding:.75rem;border-bottom:1px solid #ddd;text-align:start}bdi{display:block}[dir=rtl]{text-align:right}</style><main><h1>");
     html_pair(&mut output, &report.title);
     output.push_str("</h1><table><tbody>");
@@ -107,17 +112,24 @@ fn html_pair(output: &mut String, pair: &Bilingual) {
     let _written = write!(
         output,
         "<bdi lang=\"en\" dir=\"ltr\">{}</bdi><bdi lang=\"ar\" dir=\"rtl\">{}</bdi>",
-        escape(&pair.en),
-        escape(&pair.ar)
+        XmlEscaped(&pair.en),
+        XmlEscaped(&pair.ar)
     );
 }
 
 fn pdf(report: &Report, fonts: Fonts<'_>) -> Result<Vec<u8>> {
+    let mut options = svg_options(&[fonts.latin])?;
+    let latin_count = options.fontdb.len();
+    let latin = family_at(&options.fontdb, 0)?;
+    limit_input(fonts.arabic)?;
+    options.fontdb_mut().load_font_data(fonts.arabic.to_vec());
+    if options.fontdb.len() <= latin_count {
+        return Err(invalid("PDF font", "no font family in supplied bytes"));
+    }
+    let arabic = family_at(&options.fontdb, latin_count)?;
     let mut document = Document::with_version("1.7");
     let parent = document.new_object_id();
     let mut kids = Vec::new();
-    let latin = primary_family(fonts.latin)?;
-    let arabic = primary_family(fonts.arabic)?;
     for page in 0..report.rows.len().max(1).div_ceil(ROWS_PER_PAGE) {
         let start = page.saturating_mul(ROWS_PER_PAGE);
         let end = start.saturating_add(ROWS_PER_PAGE).min(report.rows.len());
@@ -126,14 +138,12 @@ fn pdf(report: &Report, fonts: Fonts<'_>) -> Result<Vec<u8>> {
             .get(start..end)
             .ok_or_else(|| invalid("PDF report", "invalid row extent"))?;
         let svg = page_svg(&report.title, rows, (&latin, &arabic))?;
-        let pixels = rasterize_svg(svg.as_bytes(), &[fonts.latin, fonts.arabic])?;
-        let rgb: Vec<_> = pixels
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|&[red, green, blue, _]| [red, green, blue])
-            .collect();
+        let pixels = rasterize_svg_with(svg.as_bytes(), &options)?;
+        let chunks = pixels.data().as_chunks::<4>().0;
+        let mut rgb = Vec::with_capacity(chunks.len().saturating_mul(3));
+        for &[red, green, blue, _] in chunks {
+            rgb.extend_from_slice(&[red, green, blue]);
+        }
         let mut image = Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Image",
@@ -142,9 +152,7 @@ fn pdf(report: &Report, fonts: Fonts<'_>) -> Result<Vec<u8>> {
             },
             rgb,
         );
-        image
-            .compress()
-            .map_err(|error| invalid("PDF image", error))?;
+        image.compress().or_invalid("PDF image")?;
         let image = document.add_object(image);
         let content = document.add_object(Stream::new(
             dictionary! {},
@@ -160,13 +168,9 @@ fn pdf(report: &Report, fonts: Fonts<'_>) -> Result<Vec<u8>> {
     finish(document, parent, kids)
 }
 
-fn primary_family(bytes: &[u8]) -> Result<String> {
-    limit_input(bytes)?;
-    let mut options = resvg::usvg::Options::default();
-    let db = options.fontdb_mut();
-    db.load_font_data(bytes.to_vec());
+fn family_at(db: &resvg::usvg::fontdb::Database, index: usize) -> Result<String> {
     db.faces()
-        .next()
+        .nth(index)
         .and_then(|face| face.families.first())
         .map(|pair| pair.0.clone())
         .ok_or_else(|| invalid("PDF font", "no font family in supplied bytes"))
@@ -187,10 +191,6 @@ fn page_svg(title: &Bilingual, rows: &[ReportRow], families: (&str, &str)) -> Re
     Ok(svg)
 }
 
-fn has_line_break(text: &str) -> bool {
-    text.contains(['\n', '\r'])
-}
-
 fn svg_pair(
     svg: &mut String,
     pair: &Bilingual,
@@ -202,7 +202,7 @@ fn svg_pair(
         (pair.en.as_str(), families.0, 32, "start"),
         (pair.ar.as_str(), families.1, 563, "end"),
     ] {
-        if text.chars().count() > if size > 10 { 22 } else { 42 } || has_line_break(text) {
+        if text.chars().count() > if size > 10 { 22 } else { 42 } || text.contains(['\n', '\r']) {
             return Err(WorkerError::Limit(
                 "PDF column text; use shorter report lines",
             ));
@@ -210,28 +210,36 @@ fn svg_pair(
         let _written = write!(
             svg,
             "<text x=\"{x}\" y=\"{y}\" font-family=\"{}\" font-size=\"{size}\" text-anchor=\"{anchor}\" fill=\"#172131\">{}</text>",
-            escape(family),
-            escape(text)
+            XmlEscaped(family),
+            XmlEscaped(text)
         );
     }
     Ok(())
 }
 
-pub(crate) fn escape(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    for ch in input.chars() {
-        let entity = match ch {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            '\'' => "&#39;",
-            _ => {
-                output.push(ch);
-                continue;
+pub(crate) struct XmlEscaped<'a>(pub(crate) &'a str);
+
+impl fmt::Display for XmlEscaped<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut last = 0;
+        for (index, byte) in self.0.bytes().enumerate() {
+            let entity = match byte {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                b'\'' => "&#39;",
+                _ => continue,
+            };
+            if let Some(chunk) = self.0.get(last..index) {
+                formatter.write_str(chunk)?;
             }
-        };
-        output.push_str(entity);
+            formatter.write_str(entity)?;
+            last = index.saturating_add(1);
+        }
+        if let Some(rest) = self.0.get(last..) {
+            formatter.write_str(rest)?;
+        }
+        Ok(())
     }
-    output
 }

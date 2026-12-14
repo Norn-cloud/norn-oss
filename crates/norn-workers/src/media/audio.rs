@@ -8,7 +8,9 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-use crate::{Artifact, LossKind, Parsed, Result, WorkerError, invalid, limit_input, loss};
+use crate::{
+    Artifact, LossKind, Parsed, Result, ResultExt as _, WorkerError, invalid, limit_input, loss,
+};
 
 const MAX_SAMPLES: usize = 16_000_000;
 
@@ -75,11 +77,14 @@ pub fn normalize(bytes: &[u8], rate: SampleRate, format: AudioOutput) -> Result<
         ));
         resample(&samples, info, target)?
     };
+    let payload_bytes = samples.len().saturating_mul(2);
     let mut output = match format {
-        AudioOutput::PcmS16Le => Vec::new(),
-        AudioOutput::WavS16Le => wav_header(info.channels, target, samples.len())?,
+        AudioOutput::PcmS16Le => Vec::with_capacity(payload_bytes),
+        AudioOutput::WavS16Le => wav_header(info.channels, target, samples.len(), payload_bytes)?,
     };
-    output.extend(samples.into_iter().flat_map(i16::to_le_bytes));
+    for sample in samples {
+        output.extend_from_slice(&sample.to_le_bytes());
+    }
     Ok(Artifact::new(bytes, output, losses))
 }
 
@@ -102,7 +107,7 @@ fn decode(bytes: &[u8], mode: DecodeMode) -> Result<(AudioInfo, Vec<i16>)> {
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|error| invalid("audio container", error))?;
+        .or_invalid("audio container")?;
     let track = format
         .default_track(TrackType::Audio)
         .ok_or_else(|| invalid("audio", "no audio track"))?;
@@ -114,24 +119,18 @@ fn decode(bytes: &[u8], mode: DecodeMode) -> Result<(AudioInfo, Vec<i16>)> {
         .ok_or_else(|| invalid("audio", "missing audio codec parameters"))?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|error| invalid("audio codec", error))?;
+        .or_invalid("audio codec")?;
     let mut shape = None;
     let mut count = 0_usize;
     let mut frames = 0_usize;
     let mut samples = Vec::new();
-    while let Some(packet) = format
-        .next_packet()
-        .map_err(|error| invalid("audio packet", error))?
-    {
+    while let Some(packet) = format.next_packet().or_invalid("audio packet")? {
         if packet.track_id != id {
             continue;
         }
-        let audio = decoder
-            .decode(&packet)
-            .map_err(|error| invalid("audio samples", error))?;
+        let audio = decoder.decode(&packet).or_invalid("audio samples")?;
         let spec = audio.spec();
-        let channels = u16::try_from(spec.channels().count())
-            .map_err(|error| invalid("audio channels", error))?;
+        let channels = u16::try_from(spec.channels().count()).or_invalid("audio channels")?;
         let rate = spec.rate();
         if channels == 0 || channels > 32 || rate == 0 || rate > 384_000 {
             return Err(invalid("audio", "unsupported channel count or sample rate"));
@@ -179,7 +178,7 @@ fn resample(samples: &[i16], info: AudioInfo, target: u32) -> Result<Vec<i16>> {
     let target = u64::from(target);
     let source = u64::from(info.sample_rate_hz);
     let channels = usize::from(info.channels);
-    let frames = u64::try_from(info.frames).map_err(|error| invalid("audio frames", error))?;
+    let frames = u64::try_from(info.frames).or_invalid("audio frames")?;
     let output_frames = frames
         .checked_mul(target)
         .ok_or(WorkerError::Limit("resampled audio frames"))?
@@ -195,7 +194,7 @@ fn resample(samples: &[i16], info: AudioInfo, target: u32) -> Result<Vec<i16>> {
             .checked_mul(source)
             .ok_or(WorkerError::Limit("audio source position"))?;
         let index = usize::try_from(position.checked_div(target).unwrap_or_default())
-            .map_err(|error| invalid("audio frame index", error))?;
+            .or_invalid("audio frame index")?;
         let weight =
             i64::try_from(position.checked_rem(target).unwrap_or_default()).unwrap_or_default();
         let left = index.saturating_mul(channels);
@@ -216,27 +215,32 @@ fn resample(samples: &[i16], info: AudioInfo, target: u32) -> Result<Vec<i16>> {
             let scaled = value
                 .checked_div(denominator)
                 .ok_or_else(|| invalid("audio", "zero target sample rate"))?;
-            output.push(i16::try_from(scaled).map_err(|error| invalid("audio sample", error))?);
+            output.push(i16::try_from(scaled).or_invalid("audio sample")?);
         }
     }
     Ok(output)
 }
 
-fn wav_header(channels: u16, rate: u32, sample_count: usize) -> Result<Vec<u8>> {
-    let data_size =
-        u32::try_from(sample_count.saturating_mul(2)).map_err(|error| invalid("WAV", error))?;
+fn wav_header(
+    channels: u16,
+    rate: u32,
+    sample_count: usize,
+    payload_bytes: usize,
+) -> Result<Vec<u8>> {
+    let data_size = u32::try_from(sample_count.saturating_mul(2)).or_invalid("WAV")?;
     let block = channels.saturating_mul(2);
-    let mut bytes = b"RIFF".to_vec();
-    bytes.extend(data_size.saturating_add(36).to_le_bytes());
+    let mut bytes = Vec::with_capacity(payload_bytes.saturating_add(44));
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&data_size.saturating_add(36).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend(16_u32.to_le_bytes());
-    bytes.extend(1_u16.to_le_bytes());
-    bytes.extend(channels.to_le_bytes());
-    bytes.extend(rate.to_le_bytes());
-    bytes.extend(rate.saturating_mul(u32::from(block)).to_le_bytes());
-    bytes.extend(block.to_le_bytes());
-    bytes.extend(16_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&rate.saturating_mul(u32::from(block)).to_le_bytes());
+    bytes.extend_from_slice(&block.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
-    bytes.extend(data_size.to_le_bytes());
+    bytes.extend_from_slice(&data_size.to_le_bytes());
     Ok(bytes)
 }

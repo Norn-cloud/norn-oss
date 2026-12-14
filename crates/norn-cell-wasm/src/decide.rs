@@ -11,8 +11,9 @@ use norn_kernel::action_commit::v2_claims::{
 use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding, FactKey,
-    FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal, RefusalCategory,
+    ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
+    ClaimBinding, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal,
+    RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 
@@ -127,12 +128,6 @@ impl From<Box<RefusalV2>> for Stopped {
     }
 }
 
-impl From<RefusalV2> for Stopped {
-    fn from(refusal: RefusalV2) -> Self {
-        Box::new(refusal).into()
-    }
-}
-
 pub struct Ctx<'a, H: ?Sized> {
     pub defs: &'a Definitions,
     pub host: &'a H,
@@ -154,23 +149,29 @@ type Evaluated = Result<Value, Box<RefusalV2>>;
 #[must_use]
 pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decided {
     let Some(action) = ctx.defs.actions.get(&msg.action_id) else {
-        let refusal = refuse(Refusal::new(
-            "action.unknown",
-            RefusalCategory::Invalid,
-            format!("{} is not a declared action", msg.action_id),
-        ));
-        return refused(refusal, Vec::new(), None);
+        return refused(
+            *fail(
+                "action.unknown",
+                RefusalCategory::Invalid,
+                format!("{} is not a declared action", msg.action_id),
+            ),
+            Vec::new(),
+            None,
+        );
     };
     if let Some(clause) = action.def.unsupported_wasm_clause() {
-        let refusal = refuse(Refusal::new(
-            "v2.wasm.unsupported_clause",
-            RefusalCategory::Invalid,
-            format!(
-                "{} uses server-only clause `{clause}`, which the local cell does not execute",
-                msg.action_id
+        return refused(
+            *fail(
+                "v2.wasm.unsupported_clause",
+                RefusalCategory::Invalid,
+                format!(
+                    "{} uses server-only clause `{clause}`, which the local cell does not execute",
+                    msg.action_id
+                ),
             ),
-        ));
-        return refused(refusal, Vec::new(), None);
+            Vec::new(),
+            None,
+        );
     }
     let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
     match run(ctx, action, msg, &masked) {
@@ -288,7 +289,27 @@ fn run<H: CellHost + ?Sized>(
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
     let preview = mask_preview(action, preview, masked);
-    let mut stored = record;
+    let writes = build_writes(
+        ctx.host,
+        record,
+        &preview,
+        (record_key, recorded_state.version),
+        &delta,
+        after,
+        &rows,
+    )?;
+    Ok((preview, Commit { admitted, writes }))
+}
+
+fn build_writes<H: CellHost + ?Sized>(
+    host: &H,
+    mut stored: ActionCallRecord,
+    preview: &Preview,
+    (record_key, record_version): (FactKey, FactVersion),
+    delta: &ClaimDelta,
+    after: BTreeMap<&str, RuntimeObject>,
+    rows: &BTreeMap<&str, &Bound>,
+) -> Result<Vec<FactWrite>, Box<RefusalV2>> {
     stored.derived_values = preview
         .output
         .iter()
@@ -300,35 +321,38 @@ fn run<H: CellHost + ?Sized>(
         })
         .collect();
     let values = stored.to_values();
-    let mut markers = Vec::with_capacity(delta.consume.len());
+    let mut writes = Vec::with_capacity(
+        1_usize
+            .saturating_add(delta.consume.len())
+            .saturating_add(after.len()),
+    );
+    writes.push(FactWrite {
+        key: record_key,
+        expected: record_version,
+        mutation: FactMutation::Put {
+            values: values.clone(),
+        },
+    });
     for claim in &delta.consume {
         let key = claim_key(claim);
-        let expected = ctx.host.load(&key).map_err(|_error| internal())?.version;
-        markers.push(Some(FactWrite {
+        let expected = host.load(&key).map_err(|_error| internal())?.version;
+        writes.push(FactWrite {
             key,
             expected,
             mutation: FactMutation::Put {
                 values: values.clone(),
             },
-        }));
+        });
     }
-    let record_write = FactWrite {
-        key: record_key,
-        expected: recorded_state.version,
-        mutation: FactMutation::Put { values },
-    };
-    let writes = std::iter::once(Some(record_write))
-        .chain(markers)
-        .chain(after.into_iter().map(|(name, values)| {
-            rows.get(name).map(|row| FactWrite {
-                key: row.key.clone(),
-                expected: row.state.version,
-                mutation: FactMutation::Put { values },
-            })
-        }))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(internal)?;
-    Ok((preview, Commit { admitted, writes }))
+    for (name, row_values) in after {
+        let row = rows.get(name).ok_or_else(internal)?;
+        writes.push(FactWrite {
+            key: row.key.clone(),
+            expected: row.state.version,
+            mutation: FactMutation::Put { values: row_values },
+        });
+    }
+    Ok(writes)
 }
 
 fn project<'r>(
@@ -417,10 +441,10 @@ fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, B
         let value = to_core(ty, raw)
             .filter(|value| Abs::of(ty).is_ok_and(|abs| Abs::contains(&abs, value)));
         let value = value.ok_or_else(|| {
-            Box::new(invalid(
+            invalid(
                 "input.invalid",
                 &format!("/input/{name} does not fit its declared type"),
-            ))
+            )
         })?;
         out.insert(name.clone(), value);
     }
@@ -429,10 +453,10 @@ fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, B
         .keys()
         .find(|name| !action.def.input_schema.contains_key(*name))
     {
-        return Err(Box::new(invalid(
+        return Err(invalid(
             "input.invalid",
             &format!("/input/{extra} is not an input of {}", msg.action_id),
-        )));
+        ));
     }
     Ok(out)
 }
@@ -442,19 +466,19 @@ fn bind<H: CellHost + ?Sized>(
     action: &Action,
     msg: &ActionMsg,
 ) -> Result<Vec<Bound>, Box<RefusalV2>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(action.def.contract.bindings.len());
     for binding in &action.def.contract.bindings {
         let id = msg.ids.get(&binding.name).ok_or_else(|| {
-            Box::new(invalid(
+            invalid(
                 "input.invalid",
                 &format!("/ids/{} is missing", binding.name),
-            ))
+            )
         })?;
         let key = FactKey {
             object_type: binding.object_type.clone(),
             key: id.clone(),
         };
-        let state = host.load(&key).map_err(|_error| Box::new(internal()))?;
+        let state = host.load(&key).map_err(|_error| internal())?;
         out.push(Bound {
             name: binding.name.clone(),
             mode: binding.mode,
@@ -499,8 +523,10 @@ fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> Result<Claims, Box<
     Ok((delta, reads))
 }
 
-fn unauthorized(code: String) -> RefusalV2 {
-    token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal()))
+fn unauthorized(code: String) -> Box<RefusalV2> {
+    Box::new(
+        token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal())),
+    )
 }
 
 fn record<H: CellHost + ?Sized>(
@@ -533,21 +559,25 @@ fn record<H: CellHost + ?Sized>(
             }
         })
         .unwrap_or_else(|| from.clone());
-    let call = serde_json::json!({
-        "actionId": msg.action_id,
-        "object": {"objectType": trigger.key.object_type.as_str(), "key": trigger.key.key},
-        "input": msg.input,
-        "actor": ctx.principal.subject,
-        "turn": msg.idempotency_key,
-        "transition": msg.action_id,
-        "from": from,
-        "to": to,
-    });
-    let mut record: ActionCallRecord =
-        serde_json::from_value(call).map_err(|_error| Box::new(internal()))?;
-    record.claim_binding =
-        ClaimBinding::Delta(claim_delta_digest(delta).map_err(|_error| Box::new(internal()))?);
-    Ok(record)
+    Ok(ActionCallRecord {
+        action_id: msg.action_id.clone(),
+        attribution: ActionCallAttribution::default(),
+        object: trigger.key.clone(),
+        input: msg.input.clone(),
+        effective_input: None,
+        derived_values: Vec::new(),
+        precondition_outcomes: Vec::new(),
+        parameter_pins: Vec::new(),
+        actor: ctx.principal.subject.clone(),
+        turn: msg.idempotency_key.clone(),
+        transition: msg.action_id.clone(),
+        from,
+        to,
+        row_operations: Vec::new(),
+        trace: None,
+        principal_inputs: None,
+        claim_binding: ClaimBinding::Delta(claim_delta_digest(delta).map_err(|_error| internal())?),
+    })
 }
 
 fn read_rows(
@@ -580,10 +610,10 @@ fn evaluate(
     let mut reads = BTreeMap::new();
     for (path, ty) in admitted.read_types() {
         if !path.hops.is_empty() {
-            return Err(Box::new(invalid(
+            return Err(invalid(
                 "core.read",
                 "link hops are not read by the local cell",
-            )));
+            ));
         }
         let present = if let CoreType::Option { inner } = ty {
             inner
@@ -611,21 +641,21 @@ fn evaluate(
         EvalExit::Value(value) if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) => {
             Ok(value)
         }
-        EvalExit::Value(_) => Err(Box::new(refuse(Refusal::new(
+        EvalExit::Value(_) => Err(fail(
             "core.out_of_range",
             RefusalCategory::Precondition,
             format!("{} leaves its declared range", rule.id),
-        )))),
-        EvalExit::Trap(site) => Err(Box::new(refuse(Refusal::new(
+        )),
+        EvalExit::Trap(site) => Err(fail(
             "core.trap",
             RefusalCategory::Precondition,
             format!("{} traps: {site:?}", rule.id),
-        )))),
-        EvalExit::OutOfFuel => Err(Box::new(refuse(Refusal::new(
+        )),
+        EvalExit::OutOfFuel => Err(fail(
             "core.fuel",
             RefusalCategory::Limit,
             format!("{} ran out of fuel", rule.id),
-        )))),
+        )),
     }
 }
 
@@ -710,15 +740,14 @@ fn domain_refusal(
         values,
         pin: None,
     };
-    RefusalV2 {
-        format: REFUSAL_FORMAT.to_owned(),
-        retryable: false,
-        explanation: guard_fix(rule),
-        reason: Some(reason),
-        code: code.to_owned(),
+    refusal_v2(
+        code,
         category,
-        message: format!("{code} refused the action"),
-    }
+        format!("{code} refused the action"),
+        guard_fix(rule),
+        false,
+        Some(reason),
+    )
 }
 
 fn guard_fix(rule: &Rule) -> String {
@@ -768,22 +797,40 @@ fn literal_text(literal: &Literal) -> String {
         Literal::Bool(flag) => flag.to_string(),
         Literal::Int(number) => number.to_string(),
         Literal::Text(text) | Literal::Enum(text) | Literal::Date(text) => text.clone(),
-        Literal::Decimal(number) => serde_json::to_string(number).unwrap_or_default(),
+        Literal::Decimal(number) => format!("\"{}\"", number.as_str()),
         Literal::None => "absent".to_owned(),
+    }
+}
+
+pub(crate) fn refusal_v2(
+    code: impl Into<String>,
+    category: RefusalCategory,
+    message: impl Into<String>,
+    explanation: impl Into<String>,
+    retryable: bool,
+    reason: Option<RefusalReason>,
+) -> RefusalV2 {
+    RefusalV2 {
+        format: REFUSAL_FORMAT.to_owned(),
+        retryable,
+        reason,
+        code: code.into(),
+        category,
+        message: message.into(),
+        explanation: explanation.into(),
     }
 }
 
 pub(crate) fn refuse(refusal: Refusal) -> RefusalV2 {
     let explanation = fix_for(&refusal);
-    RefusalV2 {
-        format: REFUSAL_FORMAT.to_owned(),
-        retryable: refusal.retryable,
-        reason: refusal.reason,
-        code: refusal.code,
-        category: refusal.category,
-        message: refusal.message,
+    refusal_v2(
+        refusal.code,
+        refusal.category,
+        refusal.message,
         explanation,
-    }
+        refusal.retryable,
+        refusal.reason,
+    )
 }
 
 fn fix_for(refusal: &Refusal) -> String {
@@ -809,10 +856,14 @@ fn fix_for(refusal: &Refusal) -> String {
     text.to_owned()
 }
 
-fn invalid(code: &str, message: &str) -> RefusalV2 {
-    refuse(Refusal::new(code, RefusalCategory::Invalid, message))
+fn fail(code: &str, category: RefusalCategory, message: impl std::fmt::Display) -> Box<RefusalV2> {
+    Box::new(refuse(Refusal::new(code, category, message)))
 }
 
-fn internal() -> RefusalV2 {
-    refuse(Refusal::new("host.error", RefusalCategory::Internal, ""))
+fn invalid(code: &str, message: &str) -> Box<RefusalV2> {
+    fail(code, RefusalCategory::Invalid, message)
+}
+
+fn internal() -> Box<RefusalV2> {
+    fail("host.error", RefusalCategory::Internal, "")
 }

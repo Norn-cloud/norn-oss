@@ -13,8 +13,11 @@ mod values;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
+
+use norn_ir::v2::claims::ClaimRef;
 
 pub use authz::{
     Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, ObjectRef,
@@ -33,16 +36,23 @@ pub use query::{Answer, Overlay, Patch, Query, QueryRow};
 use serde::{Deserialize, Serialize};
 pub use snapshot::{Delta, DeltaRefused, ReadOnly, Row, Snapshot, SnapshotHost};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CellError(pub String);
+macro_rules! string_error {
+    ($name:ident) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $name(pub String);
 
-impl fmt::Display for CellError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(&self.0)
+            }
+        }
+
+        impl std::error::Error for $name {}
+    };
 }
+pub(crate) use string_error;
 
-impl std::error::Error for CellError {}
+string_error!(CellError);
 
 fn input_error(what: &str, error: impl fmt::Display) -> CellError {
     CellError(format!("{what}: {error}"))
@@ -50,62 +60,95 @@ fn input_error(what: &str, error: impl fmt::Display) -> CellError {
 
 pub struct LocalCell {
     defs: Rc<Definitions>,
-    snapshot: Snapshot,
+    principal: Principal,
+    consumed: BTreeSet<ClaimRef>,
+    now_ms: u64,
+    scope_key: String,
+    version: u64,
     host: SnapshotHost,
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, CellError> {
+    serde_json::from_str(text).map_err(|e| input_error(what, e))
+}
+
+fn encode_json<T: Serialize>(what: &str, value: &T) -> Result<String, CellError> {
+    serde_json::to_string(value).map_err(|e| input_error(what, e))
 }
 
 impl LocalCell {
     pub fn load(definitions: &str, snapshot: &str) -> Result<Self, CellError> {
         let defs =
             Definitions::from_json(definitions).map_err(|e| input_error("definitions", e))?;
-        let snapshot: Snapshot =
-            serde_json::from_str(snapshot).map_err(|e| input_error("snapshot", e))?;
-        let host = snapshot.host();
+        let snapshot: Snapshot = parse_json("snapshot", snapshot)?;
         Ok(Self {
             defs: Rc::new(defs),
-            snapshot,
-            host,
+            principal: snapshot.principal,
+            consumed: snapshot.consumed,
+            now_ms: snapshot.now_ms,
+            scope_key: snapshot.scope_key,
+            version: snapshot.version,
+            host: SnapshotHost::from_rows(snapshot.rows),
         })
     }
 
     pub fn apply_delta(&mut self, delta: Delta) -> Result<(), DeltaRefused> {
-        self.snapshot.apply(delta)?;
-        self.host = self.snapshot.host();
+        snapshot::validate_delta(&self.scope_key, self.version, &delta)?;
+        self.version = delta.version;
+        for row in delta.rows {
+            self.host.upsert(row);
+        }
+        self.consumed.extend(delta.consumed);
+        if let Some(ts) = delta.now_ms {
+            self.now_ms = self.now_ms.max(ts);
+        }
         Ok(())
     }
 
     pub fn apply(&mut self, delta: &str) -> Result<(), CellError> {
-        let delta: Delta = serde_json::from_str(delta).map_err(|e| input_error("delta", e))?;
+        let delta: Delta = parse_json("delta", delta)?;
         self.apply_delta(delta)
             .map_err(|refused| CellError(refused.to_string()))
     }
 
     #[must_use]
     pub fn query(&self, query: &Query) -> Answer {
-        query::answer(&self.defs, &self.snapshot, query)
+        query::answer(
+            &self.defs,
+            &self.host,
+            &self.principal,
+            &self.scope_key,
+            self.version,
+            query,
+        )
     }
 
     pub fn query_json(&self, query: &str) -> Result<String, CellError> {
-        let query: Query = serde_json::from_str(query).map_err(|e| input_error("query", e))?;
-        serde_json::to_string(&self.query(&query)).map_err(|e| input_error("answer", e))
+        let query: Query = parse_json("query", query)?;
+        encode_json("answer", &self.query(&query))
     }
 
     #[must_use]
     pub fn fork(&self, overlay: Overlay) -> Self {
-        let snapshot = query::overlaid(&self.defs, &self.snapshot, overlay);
-        let host = snapshot.host();
+        let mut host = self.host.clone();
+        query::apply_overlay(&self.defs, &self.principal, &mut host, overlay.rows);
+        let mut consumed = self.consumed.clone();
+        consumed.extend(overlay.consumed);
         Self {
             defs: Rc::clone(&self.defs),
-            snapshot,
+            principal: self.principal.clone(),
+            consumed,
+            now_ms: overlay.now_ms.unwrap_or(self.now_ms),
+            scope_key: self.scope_key.clone(),
+            version: self.version,
             host,
         }
     }
 
     pub fn fork_json(&self, overlay: Option<&str>) -> Result<Self, CellError> {
         let overlay: Overlay = overlay
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|e| input_error("overlay", e))?
+            .map(|text| parse_json("overlay", text))
+            .transpose()?
             .unwrap_or_default();
         Ok(self.fork(overlay))
     }
@@ -117,13 +160,13 @@ impl LocalCell {
         token: Option<&CapabilityToken>,
         now_ms: u64,
     ) -> Preflight {
-        let now_ms = now_ms.max(self.snapshot.now_ms);
+        let now_ms = now_ms.max(self.now_ms);
         let gate = TokenGate { token, now_ms };
         let ctx = Ctx {
             defs: &self.defs,
             host: &self.host,
-            principal: &self.snapshot.principal,
-            consumed: &self.snapshot.consumed,
+            principal: &self.principal,
+            consumed: &self.consumed,
             now_ms,
             authz: &gate,
         };
@@ -136,14 +179,11 @@ impl LocalCell {
         token: Option<&str>,
         now_ms: u64,
     ) -> Result<String, CellError> {
-        let msg: ActionMsg =
-            serde_json::from_str(action_msg).map_err(|e| input_error("action message", e))?;
+        let msg: ActionMsg = parse_json("action message", action_msg)?;
         let token: Option<CapabilityToken> = token
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|e| input_error("capability token", e))?;
-        serde_json::to_string(&self.preflight(&msg, token.as_ref(), now_ms))
-            .map_err(|e| input_error("preflight", e))
+            .map(|text| parse_json("capability token", text))
+            .transpose()?;
+        encode_json("preflight", &self.preflight(&msg, token.as_ref(), now_ms))
     }
 }
 
@@ -160,8 +200,7 @@ pub struct Explanation {
 }
 
 pub fn explain_json(refusal: &str) -> Result<String, CellError> {
-    let refusal: RefusalV2 =
-        serde_json::from_str(refusal).map_err(|e| input_error("refusal", e))?;
+    let refusal: RefusalV2 = parse_json("refusal", refusal)?;
     if refusal.format != REFUSAL_FORMAT {
         return Err(CellError(format!(
             "refusal: expected {REFUSAL_FORMAT}, got {}",
@@ -177,5 +216,5 @@ pub fn explain_json(refusal: &str) -> Result<String, CellError> {
         subject: refusal.reason.map(|reason| reason.subject),
         retryable: refusal.retryable,
     };
-    serde_json::to_string(&explanation).map_err(|e| input_error("explanation", e))
+    encode_json("explanation", &explanation)
 }
