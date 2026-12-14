@@ -80,10 +80,11 @@ fn escrow_op(p: Picker<'_>) -> EscrowOp {
         0 | 1 => EscrowOp::Spend(n, c),
         2 | 3 => EscrowOp::Reserve(n, c),
         4 | 5 => EscrowOp::Deliver(i),
-        6 => {
-            let s = [State::Accepted, State::Expired, State::Released];
-            EscrowOp::Resolve(i, s[usize::try_from(p(3)).unwrap_or(0)])
-        }
+        6 => match p(3) {
+            0 => EscrowOp::Resolve(i, State::Accepted),
+            1 => EscrowOp::Resolve(i, State::Expired),
+            _ => EscrowOp::Resolve(i, State::Released),
+        },
         7 => EscrowOp::Ack(n),
         8 => EscrowOp::Partition(p(2) == 1),
         9 => EscrowOp::Restart(n),
@@ -98,8 +99,7 @@ struct Escrow {
     net: Vec<Env>,
     tracked: Vec<CommitmentId>,
     settled: BTreeSet<CommitmentId>,
-    prev_used: [u64; 2],
-    prev_st: [BTreeMap<CommitmentId, State>; 2],
+    previous: [(u64, BTreeMap<CommitmentId, State>); 2],
     split: bool,
     now: u64,
     key: u64,
@@ -114,15 +114,14 @@ impl Escrow {
             net: Vec::new(),
             tracked: Vec::new(),
             settled: BTreeSet::new(),
-            prev_used: [0, 0],
-            prev_st: [BTreeMap::new(), BTreeMap::new()],
+            previous: Default::default(),
             split: false,
             now: 1,
             key: 2,
         };
         for n in 0..2 {
             c.reopen(n)?;
-            c.actor(n).submit(1, 1, Cmd::Install(&budget))?;
+            c.actor(n)?.submit(1, 1, Cmd::Install(&budget))?;
         }
         for &op in ops {
             match op {
@@ -131,12 +130,12 @@ impl Escrow {
                 EscrowOp::Deliver(i) => c.deliver(i)?,
                 EscrowOp::Resolve(i, s) => c.resolve(i, s)?,
                 EscrowOp::Ack(n) => {
-                    if let Some(m) = c.cell(n).outbox(0, 8)?.value.first() {
+                    if let Some(m) = c.actor(n)?.outbox(0, 8)?.value.first() {
                         let (k, now) = (bump(&mut c.key), c.now);
                         let cmd = Cmd::Acknowledge {
                             commit_seq: m.sender_commit_seq,
                         };
-                        c.actor(n).submit(k, now, cmd)?;
+                        c.actor(n)?.submit(k, now, cmd)?;
                     }
                 }
                 EscrowOp::Partition(s) => c.split = s,
@@ -147,27 +146,29 @@ impl Escrow {
         }
         Ok(())
     }
-    fn cell(&self, n: usize) -> &FaultCell {
-        self.cells[n].as_ref().expect("actor")
-    }
-    fn actor(&mut self, n: usize) -> &mut FaultCell {
-        self.cells[n].as_mut().expect("actor")
+    fn actor(&mut self, n: usize) -> TestResult<&mut FaultCell> {
+        let slot = self.cells.get_mut(n).ok_or("actor")?;
+        slot.as_mut().ok_or_else(|| "missing actor".into())
     }
     fn reopen(&mut self, n: usize) -> TestResult {
-        drop(self.cells[n].take());
-        let p = self.fx.0.path().join(["e.db", "n.db"][n]);
-        let eng = NativeEngine::open_unsynced(&p, StoreOptions::default())?;
-        let f = FaultEngine::new(eng, self.switches[n].clone());
-        self.cells[n] = Some(open_with(f, self.fx.2[n].clone(), &self.fx.1)?);
+        let slot = self.cells.get_mut(n).ok_or("actor")?;
+        drop(slot.take());
+        let path = self.fx.0.path().join(if n == 0 { "e.db" } else { "n.db" });
+        let eng = NativeEngine::open_unsynced(&path, StoreOptions::default())?;
+        let switch = self.switches.get(n).ok_or("switch")?.clone();
+        let owner = self.fx.2.get(n).ok_or("owner")?.clone();
+        *slot = Some(open_with(FaultEngine::new(eng, switch), owner, &self.fx.1)?);
         Ok(())
     }
     fn write(&mut self, n: usize, reserve: bool, crash: Option<u32>) -> TestResult {
         let q = self.fx.3.clone();
-        let before = self.cell(n).allocation(&q)?.value;
+        let before = self.actor(n)?.allocation(&q)?.value;
         let (k, now) = (bump(&mut self.key), self.now);
-        let peer = self.fx.2[usize::from(n == 0)].cell.clone();
+        let [east, north] = &self.fx.2;
+        let peer = if n == 0 { north } else { east }.cell.clone();
+        let switch = self.switches.get(n).ok_or("switch")?.clone();
         if let Some(at_statement) = crash {
-            self.switches[n].arm(EngineFault {
+            switch.arm(EngineFault {
                 kind: EngineFaultKind::Crash,
                 transaction: 1,
                 at_statement,
@@ -187,11 +188,11 @@ impl Escrow {
                 amount: 1,
             }
         };
-        let res = self.actor(n).submit(k, now, cmd);
-        if self.switches[n].disarm() {
+        let res = self.actor(n)?.submit(k, now, cmd);
+        if switch.disarm() {
             assert!(res.is_err());
             self.reopen(n)?;
-            assert_eq!(self.cell(n).allocation(&q)?.value, before);
+            assert_eq!(self.actor(n)?.allocation(&q)?.value, before);
             return Ok(());
         }
         if before.local_slack() == 0 {
@@ -210,15 +211,17 @@ impl Escrow {
         Ok(())
     }
     fn deliver(&mut self, idx: usize) -> TestResult {
-        if self.split || self.net.is_empty() {
+        let Some(pos) = idx.checked_rem(self.net.len()).filter(|_| !self.split) else {
             return Ok(());
-        }
-        let msg = self.net[idx.checked_rem(self.net.len()).unwrap_or(0)].clone();
-        let sender = self.fx.2[usize::from(msg.sender() == self.fx.dst_id())].clone();
+        };
+        let msg = self.net.get(pos).ok_or("message")?.clone();
+        let owners = &self.fx.2;
+        let origin = owners.iter().find(|o| &o.cell == msg.sender());
+        let sender = origin.ok_or("sender")?.clone();
         let (dst, now) = (usize::from(msg.recipient() == self.fx.dst_id()), self.now);
-        let first = self.actor(dst).receive(now, &sender, &msg)?;
+        let first = self.actor(dst)?.receive(now, &sender, &msg)?;
         self.reopen(dst)?;
-        assert_eq!(self.actor(dst).receive(now, &sender, &msg)?, first);
+        assert_eq!(self.actor(dst)?.receive(now, &sender, &msg)?, first);
         if msg.state.is_terminal() && msg.state != State::Accepted {
             self.settled.insert(msg.commitment.id);
         }
@@ -228,11 +231,11 @@ impl Escrow {
         let Some(pos) = idx.checked_rem(self.tracked.len()) else {
             return Ok(());
         };
-        let id = self.tracked[pos].clone();
+        let id = self.tracked.get(pos).ok_or("commitment")?.clone();
         let dst = usize::from(&id.origin != self.fx.dst_id());
         let (k, now) = (bump(&mut self.key), self.now);
         let cmd = Cmd::Resolve { id: &id, state };
-        match self.actor(dst).submit(k, now, cmd) {
+        match self.actor(dst)?.submit(k, now, cmd) {
             Ok(rec) => {
                 let msg = rec.outgoing.ok_or("missing terminal")?;
                 if state == State::Accepted {
@@ -247,31 +250,33 @@ impl Escrow {
     }
     fn check(&mut self) -> TestResult {
         let q = &self.fx.3;
-        let (r0, r1) = (self.cell(0).allocation(q)?, self.cell(1).allocation(q)?);
-        let m = r0
-            .frontier
-            .merge(&r1.frontier)
-            .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(m.sequences().len(), 2);
+        let [Some(east), Some(north)] = &self.cells else {
+            return Err("missing actor".into());
+        };
+        let (r0, r1) = (east.allocation(q)?, north.allocation(q)?);
+        let merged = r0.frontier.merge(&r1.frontier);
+        assert_eq!(merged.map_err(|e| format!("{e:?}"))?.sequences().len(), 2);
         let (a0, a1) = (r0.value, r1.value);
         let inf = u64::try_from(self.tracked.len().saturating_sub(self.settled.len())).unwrap_or(0);
-        let u = a0.used().checked_add(a1.used());
+        let spent = a0.used().checked_add(a1.used());
         let a = a0
             .allocated()
             .checked_add(a1.allocated())
             .and_then(|s| s.checked_add(inf));
-        assert!(u.is_some_and(|s| s <= 4) && a == Some(4));
-        for (n, a) in [(0, a0), (1, a1)] {
-            assert!(a.used() <= a.allocated() && a.used() >= self.prev_used[n]);
-            self.prev_used[n] = a.used();
-            let actor = self.cells[n].as_ref().expect("actor");
+        assert!(spent.is_some_and(|s| s <= 4) && a == Some(4));
+        for ((actor, allocation), (used, states)) in [(east, a0), (north, a1)]
+            .into_iter()
+            .zip(&mut self.previous)
+        {
+            assert!(allocation.used() <= allocation.allocated() && allocation.used() >= *used);
+            *used = allocation.used();
             for id in &self.tracked {
                 let cur = actor.commitment(id)?.value;
-                if let Some(old) = self.prev_st[n].get(id).copied() {
+                if let Some(old) = states.get(id).copied() {
                     assert!(cur.is_some() && (!old.is_terminal() || cur == Some(old)));
                 }
                 if let Some(s) = cur {
-                    self.prev_st[n].insert(id.clone(), s);
+                    states.insert(id.clone(), s);
                 }
             }
         }
@@ -366,11 +371,9 @@ impl Split {
             assert!(matches!(r, Err(e) if ok(e)));
         }
     }
-    fn record(&mut self, slot: usize, key: u64, rec: ActorReceipt) {
-        if let Some(prev) = self.recs[slot].get(&key) {
-            assert_eq!(&rec, prev);
-        } else {
-            self.recs[slot].insert(key, rec);
+    fn record(receipts: &mut BTreeMap<u64, ActorReceipt>, key: u64, rec: ActorReceipt) {
+        if let Some(prev) = receipts.insert(key, rec.clone()) {
+            assert_eq!(rec, prev);
         }
     }
     fn spend(&mut self, on_dest: bool, stale: bool, key: u64) -> TestResult {
@@ -386,13 +389,13 @@ impl Split {
         if on_dest {
             if matches!(self.phase, Handoff::HandedOff(_)) {
                 let rec = self.dst.submit(key, self.now, cmd)?;
-                self.record(1, key, rec);
+                Self::record(&mut self.recs[1], key, rec);
             }
             return Ok(());
         }
         let r = self.src.submit(key, self.now, cmd);
         if self.phase == Handoff::Active {
-            self.record(0, key, r?);
+            Self::record(&mut self.recs[0], key, r?);
         } else {
             self.check_err(&r, |e| matches!(e, Fe::Fenced));
         }
