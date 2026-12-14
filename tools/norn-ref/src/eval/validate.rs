@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value as Json;
 
 use super::{Context, tally};
+use crate::decimal::MAX_DEC_SCALE;
 use crate::ir::{
     Block, Literal, MAX_SCALED_SCALE, MAX_TAKE_SCALARS, MAX_TOKENS_CAP, Op, Program, ScaledOp,
 };
@@ -164,6 +165,59 @@ fn validate_list_concat_ops(
     validate_list_concat_types(&left.ty, &right.ty, ty)
 }
 
+pub(super) fn validate_try_mul_types(left: &Ty, right: &Ty, ty: &Ty) -> Result<()> {
+    let (Some(a), Some(b)) = (left.decimal_scale(), right.decimal_scale()) else {
+        return Err(Fault::Code("type"));
+    };
+    if a.checked_add(b).is_none_or(|sum| sum > MAX_DEC_SCALE) {
+        return Err(Fault::Code("type"));
+    }
+    let unit = match (left.unit(), right.unit()) {
+        (Some(_), Some(_)) => return Err(Fault::Code("type")),
+        (unit, None) | (None, unit) => unit,
+    };
+    match ty {
+        Ty::Option { inner } if inner.accepts_decimal_with_unit(unit) => Ok(()),
+        _ => Err(Fault::Code("type")),
+    }
+}
+
+fn validate_try_mul_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    lhs: u32,
+    rhs: u32,
+) -> Result<()> {
+    let left = env.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right = env.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_try_mul_types(&left.ty, &right.ty, ty)
+}
+
+pub(super) fn validate_nearest_quotients_types(left: &Ty, right: &Ty, ty: &Ty) -> Result<u8> {
+    let (Some(a), Some(b)) = (left.decimal_scale(), right.decimal_scale()) else {
+        return Err(Fault::Code("type"));
+    };
+    if a > MAX_DEC_SCALE || a != b || left.unit() != right.unit() {
+        return Err(Fault::Code("type"));
+    }
+    if !ty.accepts_decimal_list() {
+        return Err(Fault::Code("type"));
+    }
+    Ok(a)
+}
+
+fn validate_nearest_quotients_ops(
+    env: &BTreeMap<u32, BindingInfo>,
+    ty: &Ty,
+    lhs: u32,
+    rhs: u32,
+) -> Result<()> {
+    let left = env.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right = env.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_nearest_quotients_types(&left.ty, &right.ty, ty)?;
+    Ok(())
+}
+
 pub(super) fn validate_scaled_binary_types(
     fun: ScaledOp,
     left: &Ty,
@@ -250,6 +304,13 @@ impl Validator<'_> {
                     max_count,
                     max_bytes,
                 } => validate_tokens_ops(&env, &binding.ty, *text, [*max_count, *max_bytes])?,
+                Op::Bin { fun, lhs, rhs } => match fun.as_str() {
+                    "try-mul" => validate_try_mul_ops(&env, &binding.ty, *lhs, *rhs)?,
+                    "nearest-quotients" => {
+                        validate_nearest_quotients_ops(&env, &binding.ty, *lhs, *rhs)?;
+                    }
+                    _ => {}
+                },
                 Op::ListConcat { lhs, rhs } => {
                     validate_list_concat_ops(&env, &binding.ty, *lhs, *rhs)?;
                 }

@@ -50,6 +50,20 @@ pub(crate) fn unary(fun: &str, a: &Value) -> Result<Value> {
 }
 
 pub(crate) fn binary(fun: &str, a: &Value, b: &Value) -> Result<Value> {
+    if fun == "try-mul" {
+        let (Value::Dec(left), Value::Dec(right)) = (a, b) else {
+            return Err(Fault::Code("type"));
+        };
+        let out = left.try_mul(*right)?.map(|dec| Box::new(Value::Dec(dec)));
+        return Ok(Value::Option(out));
+    }
+    if fun == "nearest-quotients" {
+        let (Value::Dec(left), Value::Dec(right)) = (a, b) else {
+            return Err(Fault::Code("type"));
+        };
+        let items = left.nearest_quotients(*right)?;
+        return Ok(Value::List(items.into_iter().map(Value::Dec).collect()));
+    }
     if matches!(fun, "add" | "sub" | "mul") {
         let d = a.number()?.arithmetic(b.number()?, fun)?;
         return if matches!((a, b), (Value::Int(_), Value::Int(_))) {

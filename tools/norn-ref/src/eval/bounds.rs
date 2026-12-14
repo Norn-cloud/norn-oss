@@ -227,6 +227,15 @@ pub(super) fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers, param_defs: 
         Op::Param { param } => param_defs
             .get(*param)
             .map_or_else(|| clamp_ty(ty), |def| narrow_ty(&def.ty, ty)),
+        Op::Bin { fun, .. } if fun == "nearest-quotients" => {
+            if let Ty::List { elem, max_len } = ty {
+                return Ty::List {
+                    elem: Box::new(clamp_ty(elem)),
+                    max_len: (*max_len).min(2),
+                };
+            }
+            clamp_ty(ty)
+        }
         Op::Un { fun, arg } if fun == "trim" => regs
             .get(arg)
             .map_or_else(|| clamp_ty(ty), |slot| narrow_ty(&slot.ty, ty)),

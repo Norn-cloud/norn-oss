@@ -9,8 +9,8 @@ use serde_json::Value as Json;
 use self::bounds::{effective_slot_ty, type_weight};
 use self::validate::{
     is_dst_policy_text_const, tokens_caps, valid_dst_policy_enum, validate_list_concat_types,
-    validate_persisted_enums, validate_program, validate_scaled_binary_types,
-    validate_scaled_output,
+    validate_nearest_quotients_types, validate_persisted_enums, validate_program,
+    validate_scaled_binary_types, validate_scaled_output, validate_try_mul_types,
 };
 use crate::decimal::Rounding;
 use crate::ir::{
@@ -238,6 +238,28 @@ fn eval_list_concat(
     ty.concat_lists(left, right)
 }
 
+fn eval_try_mul(ty: &Ty, operands: (u32, u32), regs: &Registers) -> Result<Value> {
+    let (lhs, rhs) = operands;
+    let left_slot = regs.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right_slot = regs.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    validate_try_mul_types(&left_slot.ty, &right_slot.ty, ty)?;
+    ops::binary("try-mul", &left_slot.value, &right_slot.value)
+}
+
+fn eval_nearest_quotients(
+    ty: &Ty,
+    operands: (u32, u32),
+    regs: &Registers,
+    fuel: &mut u64,
+) -> Result<Value> {
+    let (lhs, rhs) = operands;
+    let left_slot = regs.get(&lhs).ok_or(Fault::Code("unbound"))?;
+    let right_slot = regs.get(&rhs).ok_or(Fault::Code("unbound"))?;
+    let scale = validate_nearest_quotients_types(&left_slot.ty, &right_slot.ty, ty)?;
+    charge_units(fuel, u64::from(scale))?;
+    ops::binary("nearest-quotients", &left_slot.value, &right_slot.value)
+}
+
 fn eval_scaled_binary(
     ty: &Ty,
     fun: ScaledOp,
@@ -348,7 +370,11 @@ impl Machine<'_> {
                 }
                 ops::unary(fun, &slot.value)
             }
-            Op::Bin { fun, lhs, rhs } => ops::binary(fun, get(lhs)?, get(rhs)?),
+            Op::Bin { fun, lhs, rhs } => match fun.as_str() {
+                "try-mul" => eval_try_mul(ty, (*lhs, *rhs), regs),
+                "nearest-quotients" => eval_nearest_quotients(ty, (*lhs, *rhs), regs, fuel),
+                _ => ops::binary(fun, get(lhs)?, get(rhs)?),
+            },
             Op::Div {
                 num,
                 den,

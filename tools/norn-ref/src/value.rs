@@ -359,6 +359,13 @@ impl Ty {
         )
     }
 
+    pub(crate) fn decimal_scale(&self) -> Option<u8> {
+        match self {
+            Self::Decimal(t) | Self::Quantity { amount: t, .. } => Some(t.scale),
+            _ => None,
+        }
+    }
+
     pub(crate) fn numeric_scale(&self) -> Option<u8> {
         match self {
             Self::Int { .. } => Some(0),
@@ -404,6 +411,16 @@ impl Ty {
             ) => target_unit == expected,
             _ => false,
         }
+    }
+
+    /// Whether `self` can receive a list of unitless decimals, matching
+    /// `norn-core`'s `abs::fit` for `Abs::List { elem: Abs::Dec { unit: None, .. }, .. }`.
+    pub(crate) fn accepts_decimal_list(&self) -> bool {
+        let mut target = self;
+        while let Self::Option { inner } = target {
+            target = inner.as_ref();
+        }
+        matches!(target, Self::List { elem, .. } if elem.accepts_decimal_with_unit(None))
     }
 
     /// Whether two types share a joinable shape in `norn-core`'s `Abs::join`,

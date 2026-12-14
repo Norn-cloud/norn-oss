@@ -12,7 +12,7 @@ use crate::{Fault, Result};
 pub(crate) const MAX_SCALED_MANTISSA: i128 = (1_i128 << 96) - 1;
 
 /// Maximum decimal scale accepted by Core's 96-bit decimal representation.
-const MAX_DEC_SCALE: u8 = 28;
+pub(crate) const MAX_DEC_SCALE: u8 = 28;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -333,6 +333,79 @@ impl Dec {
         }
     }
 
+    /// Exact decimal product over 96-bit operands, returning `None` when the
+    /// product mantissa exceeds 96 bits.
+    ///
+    /// # Errors
+    /// Returns `overflow` when an operand exceeds Core's 96-bit/`0..=28` bound
+    /// or `type` when the summed scale exceeds `28`.
+    pub(crate) fn try_mul(self, rhs: Self) -> Result<Option<Self>> {
+        self.validate_scaled()?;
+        rhs.validate_scaled()?;
+        let scale = self.scale.checked_add(rhs.scale);
+        let Some(scale) = scale.filter(|&s| s <= MAX_DEC_SCALE) else {
+            return Err(Fault::Code("type"));
+        };
+        let Some(mantissa) = self.mantissa.checked_mul(rhs.mantissa) else {
+            return Ok(None);
+        };
+        if !(-MAX_SCALED_MANTISSA..=MAX_SCALED_MANTISSA).contains(&mantissa) {
+            return Ok(None);
+        }
+        Ok(Some(Self { mantissa, scale }))
+    }
+
+    /// All representable nearest quotients at the common operand scale, in
+    /// ascending order. Zero divisors and out-of-range quotients return `[]`.
+    ///
+    /// # Errors
+    /// Returns `overflow` when an operand exceeds Core's 96-bit/`0..=28` bound
+    /// or `type` when operand scales differ.
+    pub(crate) fn nearest_quotients(self, rhs: Self) -> Result<Vec<Self>> {
+        self.validate_scaled()?;
+        rhs.validate_scaled()?;
+        if self.scale != rhs.scale {
+            return Err(Fault::Code("type"));
+        }
+        let den = rhs.mantissa.unsigned_abs();
+        if den == 0 {
+            return Ok(Vec::new());
+        }
+        let max = MAX_SCALED_MANTISSA.unsigned_abs();
+        let num = self.mantissa.unsigned_abs();
+        let (mut q, mut rem) = (num / den, num % den);
+        for _ in 0..self.scale {
+            let (d, next) = digit(rem, den);
+            let Some(shifted) = q.checked_mul(10).and_then(|v| v.checked_add(d)) else {
+                return Ok(Vec::new());
+            };
+            if shifted > max {
+                return Ok(Vec::new());
+            }
+            q = shifted;
+            rem = next;
+        }
+        let negative = (self.mantissa < 0) != (rhs.mantissa < 0);
+        let make = |mag: u128| -> Result<Self> {
+            Ok(Self {
+                mantissa: signed(mag, negative)?,
+                scale: self.scale,
+            })
+        };
+        let mut out = Vec::with_capacity(2);
+        let cmp_half = rem.cmp(&(den - rem));
+        if !cmp_half.is_gt() {
+            out.push(make(q)?);
+        }
+        if !cmp_half.is_lt() && q < max {
+            out.push(make(q + 1)?);
+        }
+        if negative {
+            out.reverse();
+        }
+        Ok(out)
+    }
+
     /// Verify that this decimal fits Core's 96-bit mantissa and `0..=28` scale
     /// bound at its declared scale, before stripping trailing fractional zeros.
     pub(crate) fn validate_scaled(self) -> Result<()> {
@@ -401,6 +474,8 @@ mod tests {
         assert!(cases.peek().is_some(), "empty oracle domain");
         cases.try_for_each(law)
     }
+    use std::cmp::Ordering;
+
     use super::{Dec, Rounding};
 
     #[test]
@@ -456,6 +531,43 @@ mod tests {
                 let expected = whole + i64::from(round_up);
                 let paid = Dec::from(numerator).div(Dec::from(60), 0, Rounding::HalfEven)?;
                 assert_eq!(paid, Dec::from(expected));
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn nearest_quotients_and_try_mul_match_rational_oracles() -> crate::Result<()> {
+        check_oracle(0_u8..=2, |scale| -> crate::Result<()> {
+            let ten = 10_i128.pow(u32::from(scale));
+            for a in -12_i128..=12 {
+                for b in -12_i128..=12 {
+                    let left = Dec { mantissa: a, scale };
+                    let right = Dec { mantissa: b, scale };
+                    let got: Vec<(i128, u8)> = left
+                        .nearest_quotients(right)?
+                        .into_iter()
+                        .map(|d| (d.mantissa, d.scale))
+                        .collect();
+                    if b == 0 {
+                        assert!(got.is_empty());
+                    } else {
+                        let num = a * ten;
+                        let den = b.abs();
+                        let signed_num = if b < 0 { -num } else { num };
+                        let floor = signed_num.div_euclid(den);
+                        let rem = signed_num.rem_euclid(den);
+                        let want: Vec<(i128, u8)> = match (rem * 2).cmp(&den) {
+                            Ordering::Less => vec![(floor, scale)],
+                            Ordering::Equal => vec![(floor, scale), (floor + 1, scale)],
+                            Ordering::Greater => vec![(floor + 1, scale)],
+                        };
+                        assert_eq!(got, want);
+                    }
+                    let prod = left.try_mul(right)?.map(|d| (d.mantissa, d.scale));
+                    assert_eq!(prod, Some((a * b, scale * 2)));
+                }
             }
             Ok(())
         })?;

@@ -213,13 +213,13 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
 }
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
-    let n = crate::check_property(["checkedArith"], assert_conformance);
-    assert_eq!(n, 1);
+    let n = crate::check_property(["checkedArith", "tryMul"], assert_conformance);
+    assert_eq!(n, 2);
 }
 #[test]
 fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    let n = crate::check_property(["division"], assert_conformance);
-    assert_eq!(n, 1);
+    let n = crate::check_property(["division", "nearestQuotients"], assert_conformance);
+    assert_eq!(n, 2);
 }
 #[test]
 fn branch_conditions_narrow_divisors() {
