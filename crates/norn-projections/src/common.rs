@@ -153,12 +153,16 @@ pub(crate) struct PropertyCatalog<'a> {
     pub(crate) duplicates: BTreeSet<&'a str>,
 }
 
+fn is_duplicate(duplicates: &BTreeSet<&str>, key: &str) -> bool {
+    duplicates.contains(key)
+}
+
 impl<'a> PropertyCatalog<'a> {
     pub(crate) fn unique_only(defs: &'a [PropertyTypeDef]) -> Self {
         let (mut by_name, mut duplicates) = (BTreeMap::new(), BTreeSet::new());
         for def in defs {
             let name = def.name.as_str();
-            if by_name.contains_key(name) || duplicates.contains(name) {
+            if by_name.contains_key(name) || is_duplicate(&duplicates, name) {
                 by_name.remove(name);
                 duplicates.insert(name);
             } else {
@@ -189,7 +193,7 @@ impl<'a> PropertyCatalog<'a> {
             if !visited.insert(key) {
                 return Err(RefFault::Cycle(key));
             }
-            if self.duplicates.contains(key) {
+            if is_duplicate(&self.duplicates, key) {
                 return Err(RefFault::Duplicate(key));
             }
             let def = self.by_name.get(key).ok_or(RefFault::Missing(key))?;
