@@ -459,9 +459,7 @@ impl<'p> Analyzer<'p> {
                     return Err(err(at, ErrorCode::ReadConflict, format!("{path:?}")));
                 }
                 self.reads.insert(path.clone(), binding.ty.clone());
-                let abs = if binding.ty == CoreType::Date
-                    && let Some(narrowed @ Abs::Date { .. }) = env.reads.get(path)
-                {
+                let abs = if let Some(narrowed) = env.reads.get(path) {
                     narrowed.clone()
                 } else {
                     Abs::of(&binding.ty).map_err(typed)?

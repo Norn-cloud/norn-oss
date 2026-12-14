@@ -420,7 +420,7 @@ export const MaterializeInterval = Norn.action({
           window_calendar: Schema.Array(Schema.Struct({ id: Schema.String })),
         }),
       }),
-      (ctx) => ctx.slice.window_calendar.map((cal) => cal.id).includes(ctx.slice.calendar.id),
+      (ctx) => ctx.slice.window_calendar.some((cal) => cal.id === ctx.slice.calendar.id),
       { root: "context" },
     ),
     Norn.expression(
