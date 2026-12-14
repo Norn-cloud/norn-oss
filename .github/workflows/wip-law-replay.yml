@@ -1,0 +1,40 @@
+name: law-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-law-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Replay approved law transitions
+        run: |
+          echo '[{"path": "fixtures/packs/batches/artifacts/lab.batch.mass_conserved.law.json", "pointer": "/payload", "old": "sha256:bf3dda8d1d5c0b9f7f0b3fc1f59a09dc7af509f2a4eb2e8b3d76d4af08424f5e", "new": "sha256:508cd5b048878b24991eb95ba3a64aef3f8217347aa9f207a41dc90e00fc21b4"}, {"path": "registry/packs/compute-units/artifacts/compute.UsageEvent.metered_in_compute_unit.law.json", "pointer": "/payload", "old": "sha256:92d8ae268cb24d6f15a920aaa3a13b82553beef11cd7af74dfdc5110ff8b0082", "new": "sha256:d4d9e864522688a1283b9ce6e648915b33b486957613a04a6ec3286cd0b92cff"}]' > "$RUNNER_TEMP/transitions.json"
+          NORN_LAW_PIN_TRANSITIONS="$RUNNER_TEMP/transitions.json" cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+          cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+          git diff --binary HEAD -- crates/norn-ir/tests/golden/law-pins.json > "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: law-replay
+          path: $\{\{ runner.temp \}\}/generated.patch
