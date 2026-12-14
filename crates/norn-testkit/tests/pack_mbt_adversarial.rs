@@ -7,6 +7,9 @@ use norn_cell::{
     CellError, DomainCoverageRecorder, ImmutableRefusalKey, Model, ObservedSqliteCell, SqliteCell,
     StoreOptions, TransitionKey,
 };
+use norn_ir::entity_v2::property::DecimalLiteral;
+use norn_ir::v2::core::{BinOp, CoreProgram, Literal};
+use norn_ir::v2::ty::{CoreType as Ty, DecimalTy};
 use norn_ir::{
     ArtifactEnvelope, Decimal, DecisionOutput, FactChange, InstanceProvenance, ObjectTypeName,
     PropertyId, RuntimeObject, RuntimeValue, TransitionId,
@@ -21,6 +24,7 @@ use norn_kernel::{
     LinkState, LogicalTime, ObservationEvent, Observed, Performed, TypeCatalog, World,
     commit_decision, load_slice,
 };
+use norn_testkit::core_program::Program;
 use norn_testkit::pack_mbt::driver::run_pack_mbt;
 use norn_testkit::pack_mbt::dst::{PackDstConfig, run_pack_dst};
 use norn_testkit::pack_mbt::static_gaps::{GapSeverity, StructuralGap as G, analyze_static_gaps};
@@ -34,8 +38,64 @@ type FactCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type ObsCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
 type ObsFact = ObservedSqliteCell<FactEvent, JsonObject, JsonObject>;
 
-const TICKET: &str = r#"obs_test|[{"k":"e","ns":"obs","n":"Ticket","o":{"name":"obs.Ticket","identity":[{"name":"primary","properties":["ticket_id"]}],"properties":[{"id":"ticket_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"touch","from":["open"],"to":"open"},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"l","ns":"obs","a":"obs.Ticket.positive_amount.law","id":"obs.Ticket.positive_amount","s":"obs.Ticket","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.amount > 0"}}]"#;
+const TICKET: &str = r#"obs_test|[{"k":"e","ns":"obs","n":"Ticket","o":{"name":"obs.Ticket","identity":[{"name":"primary","properties":["ticket_id"]}],"properties":[{"id":"ticket_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"touch","from":["open"],"to":"open"},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"l","ns":"obs","a":"obs.Ticket.positive_amount.law","id":"obs.Ticket.positive_amount","s":"obs.Ticket","status":"open"}]"#;
 
+fn predicate(id: &str) -> Result<CoreProgram, String> {
+    let text = |hops: &[&str], field: &str, fun, literal: &str| {
+        Program::build(|p| {
+            let v = p.read(Ty::Text { max_bytes: 65536 }, "self", hops, field);
+            let rhs = p.text(literal);
+            p.binary(Ty::Bool, fun, v, rhs)
+        })
+    };
+    let account = &["account"];
+    Ok(match id.rsplit('.').next().unwrap_or_default() {
+        "positive_amount" => Program::build(|p| {
+            let ty = Ty::Decimal(Box::new(DecimalTy {
+                scale: 2,
+                rounding: None,
+                lo: DecimalLiteral("-792281625142643375935439503.35".into()),
+                hi: DecimalLiteral("792281625142643375935439503.35".into()),
+            }));
+            let v = p.read(ty, "self", &[], "amount");
+            let zero = p.integer(norn_testkit::core_program::Operand::Number(0));
+            p.binary(Ty::Bool, BinOp::Gt, v, zero)
+        }),
+        "mid_ready" => Program::build(|p| p.read(Ty::Bool, "self", &[], "ready")),
+        "active_account" | "subtype_active" => {
+            Program::build(|p| p.read(Ty::Bool, "self", account, "active"))
+        }
+        "audit_note" => text(&[], "audit_note", BinOp::Ne, ""),
+        "has_account_id" => text(account, "account_id", BinOp::Ne, ""),
+        "enterprise_done" => text(account, "tier", BinOp::Eq, "enterprise"),
+        _ => return Err(format!("unknown predicate {id}")),
+    })
+}
+
+fn status_guard(ns: &str, value: &str) -> CoreProgram {
+    let labels: &[&str] = match ns {
+        "fb" => &["draft", "mid", "staged", "done"],
+        "obs" => &["open", "closed"],
+        _ => &["open", "done"],
+    };
+    let ty = Ty::Enum {
+        values: labels.iter().copied().map(String::from).collect(),
+    };
+    Program::build(|p| {
+        let status = p.read(ty.clone(), "self", &[], "status");
+        let target = p.constant(ty, Literal::Enum(value.into()));
+        p.binary(Ty::Bool, BinOp::Eq, status, target)
+    })
+}
+
+fn main_turn(id: &str) -> DecisionTurn {
+    DecisionTurn {
+        id: id.into(),
+        now: LogicalTime::EPOCH,
+        world: World::Main,
+        consumes: None,
+    }
+}
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -72,26 +132,20 @@ fn cnt(r: &DomainCoverageRecorder, id: &str) -> (u64, u64) {
     )
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the fixture declares the required values"
-)]
-fn fixture_text<'a>(row: &'a Value, key: &str) -> &'a str {
-    row.get(key).and_then(Value::as_str).expect(key)
+fn fixture_text<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing {key}"))
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the fixture declares the required values"
-)]
 fn pack_spec(spec: &str) -> Result<AdmittedPack, String> {
-    let (name, body) = spec.split_once('|').expect("name|json");
+    let (name, body) = spec.split_once('|').ok_or("name|json")?;
     let mut envelopes = vec![];
     for row in serde_json::from_str::<Vec<Value>>(body).map_err(err)? {
-        let ns = fixture_text(&row, "ns");
-        let (id, kind, name, payload) = match fixture_text(&row, "k") {
+        let ns = fixture_text(&row, "ns")?;
+        let (id, kind, name, payload) = match fixture_text(&row, "k")? {
             "e" => {
-                let name = fixture_text(&row, "n");
+                let name = fixture_text(&row, "n")?;
                 (
                     format!("{ns}.{name}.entity"),
                     "entity",
@@ -100,20 +154,22 @@ fn pack_spec(spec: &str) -> Result<AdmittedPack, String> {
                 )
             }
             "l" => {
-                let (id, subject) = (fixture_text(&row, "id"), fixture_text(&row, "s"));
+                let (id, subject) = (fixture_text(&row, "id")?, fixture_text(&row, "s")?);
                 let mut payload = json!({"lawVersion":"0.1","id":id,"owner":ns,"severity":"error","rationale":id,"provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":subject},"objectTypes":[subject]},"subject":subject,"modality":{"kind":"always"},"response":row.get("r")});
-                if let Some(condition) = row.get("c") {
-                    payload
-                        .as_object_mut()
-                        .ok_or("law fixture payload")?
-                        .insert("condition".into(), condition.clone());
+                if row.get("r").is_none() {
+                    payload["response"] = json!({"kind":"predicate","expression":predicate(id)?});
                 }
-                (fixture_text(&row, "a").to_owned(), "law", id, payload)
+                if let Some(status) = row.get("status").and_then(Value::as_str) {
+                    payload["condition"] = json!(status_guard(ns, status));
+                } else if row.get("requiresAccount") == Some(&Value::Bool(true)) {
+                    payload["condition"] = json!(Program::build(|p| p.exists("account")));
+                }
+                (fixture_text(&row, "a")?.to_owned(), "law", id, payload)
             }
             kind => (
-                fixture_text(&row, "a").to_owned(),
+                fixture_text(&row, "a")?.to_owned(),
                 kind,
-                fixture_text(&row, "n"),
+                fixture_text(&row, "n")?,
                 row.get("p").cloned().ok_or("fixture payload")?,
             ),
         };
@@ -139,14 +195,13 @@ fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
     let v: Value = serde_json::from_str(spec).map_err(err)?;
     let (mut writes, mut links) = (vec![], vec![]);
     for e in v.get("w").and_then(Value::as_array).into_iter().flatten() {
-        let d: Vec<_> = e
-            .get("d")
-            .and_then(Value::as_array)
+        let decimals = e.get("d").and_then(Value::as_array);
+        let d: Vec<_> = decimals
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let key = fk(fixture_text(e, "t"), fixture_text(e, "k"));
+        let key = fk(fixture_text(e, "t")?, fixture_text(e, "k")?);
         let values = rv(&e.get("v").ok_or("fixture values")?.to_string(), &d);
         writes.push(FactWrite {
             key,
@@ -155,9 +210,9 @@ fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
         });
     }
     for e in v.get("l").and_then(Value::as_array).into_iter().flatten() {
-        let f = fk(fixture_text(e, "ft"), fixture_text(e, "fk"));
-        let t = fk(fixture_text(e, "tt"), fixture_text(e, "tk"));
-        let key = LinkKey::new(f, fixture_text(e, "r"), t);
+        let f = fk(fixture_text(e, "ft")?, fixture_text(e, "fk")?);
+        let t = fk(fixture_text(e, "tt")?, fixture_text(e, "tk")?);
+        let key = LinkKey::new(f, fixture_text(e, "r")?, t);
         links.push(LinkWrite {
             key,
             expected: FactVersion::ABSENT,
@@ -178,12 +233,6 @@ fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
     clippy::expect_used,
     reason = "the fixture declares the required values"
 )]
-fn fixture_slice<H: CellHost>(
-    cell: &H,
-    keys: &[FactKey],
-) -> norn_kernel::decision_commit::FactSlice {
-    load_slice(cell, keys.iter().cloned()).expect("fixture facts")
-}
 fn dec_run<H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject>>(
     h: &mut H,
     cat: &TypeCatalog<'_>,
@@ -191,13 +240,8 @@ fn dec_run<H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObje
     facts: Vec<FactChange>,
     timers: Vec<RuntimeObject>,
 ) -> Result<CommitReceipt, norn_kernel::decision_commit::DecisionRefusal<H::Error>> {
-    let sl = fixture_slice(h, ks);
-    let turn = DecisionTurn {
-        id: "t".into(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
+    let sl = load_slice(h, ks.iter().cloned()).expect("fixture facts");
+    let turn = main_turn("t");
     let out = DecisionOutput {
         facts,
         links: vec![],
@@ -218,6 +262,13 @@ struct BareHost {
 }
 
 impl BareHost {
+    fn connect(path: &std::path::Path, model: Model) -> Result<FactCell, String> {
+        FactCell::open(path, model, StoreOptions::default(), "org/dev", |x| {
+            x.payload.clone()
+        })
+        .map_err(err)
+    }
+
     fn open(p: &AdmittedPack, with_laws: bool, drop_set: bool) -> Result<Self, String> {
         let l: &[ArtifactEnvelope] = if with_laws { &p.law_envelopes } else { &[] };
         Self::open_with(p, l, drop_set, Arc::new(DomainCoverageRecorder::new()))
@@ -239,14 +290,7 @@ impl BareHost {
         } else {
             b.with_governing_laws(laws).map_err(err)?
         };
-        let c = FactCell::open(
-            &db_path,
-            model.clone(),
-            StoreOptions::default(),
-            "org/dev",
-            |x| x.payload.clone(),
-        )
-        .map_err(err)?;
+        let c = Self::connect(&db_path, model.clone())?;
         Ok(Self {
             _dir: dir,
             db_path,
@@ -320,15 +364,13 @@ impl CellHost for BareHost {
 
 impl PackHost for BareHost {
     fn ledger_len(&self) -> usize {
-        self.cell
-            .as_ref()
+        self.cref()
+            .ok()
             .and_then(|c| c.inner().owner().read().receipts().ok())
             .map_or(0, |r| r.len())
     }
     fn logical_now(&self) -> LogicalTime {
-        self.cell
-            .as_ref()
-            .map_or(LogicalTime::EPOCH, |c| c.inner().now())
+        self.cref().map_or(LogicalTime::EPOCH, |c| c.inner().now())
     }
     fn advance_clock(&mut self, d: u64) {
         if let Some(c) = self.cell.as_mut() {
@@ -337,40 +379,21 @@ impl PackHost for BareHost {
         }
     }
     fn verify_ledger(&self) -> Result<(), String> {
-        self.cref()
-            .map_err(err)?
-            .inner()
-            .owner()
-            .read()
-            .verify_ledger()
-            .map(|_| ())
-            .map_err(err)
+        let cell = self.cref().map_err(err)?.inner();
+        cell.owner().read().verify_ledger().map(|_| ()).map_err(err)
     }
     fn reopen(&mut self) -> Result<(), String> {
         let prev = self.logical_now();
         self.cell = None;
-        let mut re = FactCell::open(
-            &self.db_path,
-            self.model.clone(),
-            StoreOptions::default(),
-            "org/dev",
-            |c| c.payload.clone(),
-        )
-        .map_err(err)?;
+        let mut re = Self::connect(&self.db_path, self.model.clone())?;
         re.advance_to(prev);
         re.owner().read().verify_ledger().map_err(err)?;
         self.cell = Some(re.into_observed(Arc::clone(&self.recorder)));
         Ok(())
     }
     fn governing_law_pin(&self, ty: &str, aid: &str) -> Option<String> {
-        let laws = self
-            .cell
-            .as_ref()?
-            .inner()
-            .owner()
-            .model()
-            .governing_laws(ty)
-            .ok()?;
+        let model = self.cref().ok()?.inner().owner().model();
+        let laws = model.governing_laws(ty).ok()?;
         let env = laws.iter().find(|e| e.artifact_id == aid)?;
         let law: LawIR =
             serde_json::from_slice(&serde_json::to_vec(&env.payload.to_json_value()).ok()?).ok()?;
@@ -391,11 +414,7 @@ fn observed_cell_self_loop_immutable_quarantine_and_invariants() {
         let ticket = format!("t-{}", tc.draw(gs::integers::<u16>().min_value(3)));
         let positive = || gs::integers::<i64>().min_value(1).max_value(99_999);
         let signed = || gs::integers::<i64>().min_value(-500).max_value(500);
-        let (open, other, raise) = (
-            tc.draw(positive()),
-            tc.draw(positive()),
-            tc.draw(positive()),
-        );
+        let [open, other, raise] = std::array::from_fn(|_| tc.draw(positive()));
         let observed = tc.draw(signed());
         let totals = tc.draw(gs::vecs(signed()).min_size(1).max_size(3));
         let amounts = [open, other, other.saturating_add(raise), observed];
@@ -422,20 +441,11 @@ fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), Stri
         lifecycle: PropertyId("status".into()),
         transition: TransitionId(t.into()),
     };
-    let f1 = vec![
-        cr(
-            "obs.Ticket",
-            ticket,
-            &format!(r#"{{"ticket_id":"{ticket}","amount":"{open}","status":"open"}}"#),
-            &["amount"],
-        ),
-        cr(
-            "obs.Ticket",
-            "t-2",
-            &format!(r#"{{"ticket_id":"t-2","amount":"{other}","status":"open"}}"#),
-            &["amount"],
-        ),
-    ];
+    let create = |id: &str, amount: &str| {
+        let data = json!({"ticket_id":id,"amount":amount,"status":"open"});
+        cr("obs.Ticket", id, &data.to_string(), &["amount"])
+    };
+    let f1 = vec![create(ticket, &open), create("t-2", &other)];
     dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
     assert!(rec.snapshot().transitions.is_empty());
     assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
@@ -486,12 +496,7 @@ fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), Stri
     let prov: InstanceProvenance = serde_json::from_str(
     r#"{"source":{"system":"Jira","record":"TICKET-1"},"mappingVersion":"jira.ticket@1","recordedAt":"2026-01-15T12:00:00Z"}"#,
 ).map_err(err)?;
-    let turn = DecisionTurn {
-        id: "o".into(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
+    let turn = main_turn("o");
     let sin = ObservedSnapshot {
         key: &kb,
         values: &vals,
@@ -534,7 +539,7 @@ fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), Stri
 #[test]
 fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String> {
     norn_testkit::finite::check_oracle(0x11..=0x13, |seed| -> Result<(), String> {
-        let stale = pack_spec(&TICKET.replace("self.status == 'open'", "self.status == 'closed'"))?;
+        let stale = pack_spec(&TICKET.replace(r#""status":"open""#, r#""status":"closed""#))?;
         for (name, jv, exp, use_stale, needle) in [
             (
                 "viol",
@@ -637,7 +642,7 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
         }
 
         let fb = pack_spec(
-            r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","c":"self.status == 'mid'","r":{"kind":"predicate","expression":"self.ready"}}]"#,
+            r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","status":"mid"}]"#,
         )?;
         let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, false))?;
         assert_eq!(fbr.uncovered_guard_refusals, Vec::<String>::new());
@@ -666,7 +671,7 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
 fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(), String> {
     norn_testkit::finite::check_oracle(0x33..=0x35, |seed| -> Result<(), String> {
         let mix = pack_spec(
-            r#"linked_and_inv|[{"k":"e","ns":"mix","n":"Account","o":{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"mix","n":"Charge","o":{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"mix","a":"mix.Charge.active_account.law","id":"mix.Charge.active_account","s":"mix.Charge","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"mix","a":"mix.Charge.positive_total.law","id":"mix.Charge.positive_total_law","s":"mix.Charge","r":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}]"#,
+            r#"linked_and_inv|[{"k":"e","ns":"mix","n":"Account","o":{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"mix","n":"Charge","o":{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"mix","a":"mix.Charge.active_account.law","id":"mix.Charge.active_account","s":"mix.Charge"},{"k":"l","ns":"mix","a":"mix.Charge.positive_total.law","id":"mix.Charge.positive_total_law","s":"mix.Charge","r":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}]"#,
         )?;
         let (mut cell, rec) = open_obs(&mix)?;
         cm_spec(
@@ -677,7 +682,7 @@ fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(),
         assert_eq!(cnt(&rec, "mix.Charge.active_account").0, 1);
 
         let lo = pack_spec(
-            r#"link_only_recheck|[{"k":"e","ns":"lo","n":"Account","o":{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"lo","n":"Charge","o":{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"lo","a":"lo.Charge.active_account.law","id":"lo.Charge.active_account","s":"lo.Charge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"lo","a":"lo.Charge.positive_total.law","id":"lo.Charge.positive_total_law","s":"lo.Charge","r":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}},{"k":"e","ns":"lo","n":"PremiumCharge","o":{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}},{"k":"l","ns":"lo","a":"lo.PremiumCharge.subtype_active.law","id":"lo.PremiumCharge.subtype_active","s":"lo.PremiumCharge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}}]"#,
+            r#"link_only_recheck|[{"k":"e","ns":"lo","n":"Account","o":{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"lo","n":"Charge","o":{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"lo","a":"lo.Charge.active_account.law","id":"lo.Charge.active_account","s":"lo.Charge","requiresAccount":true},{"k":"l","ns":"lo","a":"lo.Charge.positive_total.law","id":"lo.Charge.positive_total_law","s":"lo.Charge","r":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}},{"k":"e","ns":"lo","n":"PremiumCharge","o":{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}},{"k":"l","ns":"lo","a":"lo.PremiumCharge.subtype_active.law","id":"lo.PremiumCharge.subtype_active","s":"lo.PremiumCharge","requiresAccount":true}]"#,
         )?;
         let (mut c1, r1) = open_obs(&lo)?;
         let (la, lp, ls) = (
@@ -715,22 +720,17 @@ fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(),
         assert_eq!((cnt(&r2, ls).0, cnt(&r2, la).0), (1, 1));
 
         let inh = pack_spec(
-            r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder","r":{"kind":"predicate","expression":"self.audit_note != ''"}},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
+            r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder"},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
         )?;
-        assert!(
-            run_pack_mbt(&inh, |_| BareHost::open(&inh, true, false))?.valid_transitions_run >= 2
-        );
-        assert_eq!(
-            run_pack_dst(&inh, dst_cfg(seed, 12, 10), |_| BareHost::open(
-                &inh, true, false
-            ))?
-            .cases_run,
-            12
-        );
+        let open = || BareHost::open(&inh, true, false);
+        let walk = run_pack_mbt(&inh, |_| open())?;
+        let dst = run_pack_dst(&inh, dst_cfg(seed, 12, 10), |_| open())?;
+        assert!(walk.valid_transitions_run >= 2);
+        assert_eq!(dst.cases_run, 12);
         assert!(analyze_static_gaps(&inh).defects().iter().any(|g| matches!(g, G::OrphanField { object_type, property, .. } if object_type == "inh.SpecialOrder" && property == "audit_note")));
 
         let shd = pack_spec(
-            r#"shadow_link_dst|[{"k":"e","ns":"shd","n":"Account","o":{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}},{"k":"e","ns":"shd","n":"Order","o":{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"shd","n":"Locked","o":{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}},{"k":"l","ns":"shd","a":"shd.Order.has_account_id.law","id":"shd.Order.has_account_id","s":"shd.Order","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.account.account_id != ''"}},{"k":"l","ns":"shd","a":"shd.Order.enterprise_done.law","id":"shd.Order.enterprise_done","s":"shd.Order","c":"self.status == 'done'","r":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}]"#,
+            r#"shadow_link_dst|[{"k":"e","ns":"shd","n":"Account","o":{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}},{"k":"e","ns":"shd","n":"Order","o":{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"shd","n":"Locked","o":{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}},{"k":"l","ns":"shd","a":"shd.Order.has_account_id.law","id":"shd.Order.has_account_id","s":"shd.Order","status":"open"},{"k":"l","ns":"shd","a":"shd.Order.enterprise_done.law","id":"shd.Order.enterprise_done","s":"shd.Order","status":"done"}]"#,
         )?;
         let srec = Arc::new(DomainCoverageRecorder::new());
         let sdst = run_pack_dst(&shd, dst_cfg(0x44, 24, 18), |_| {
