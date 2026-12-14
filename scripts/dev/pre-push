@@ -1,4 +1,0 @@
-#!/usr/bin/env bun
-import { runDevPrePushCli } from "./pre-push.ts"
-
-await runDevPrePushCli()
