@@ -1,0 +1,63 @@
+name: native-prefix
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-native-prefix]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - name: Compare native and Spock histories and replay adverse handoff prefixes
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+          out="$RUNNER_TEMP/native-protocols"
+          mkdir "$out"
+          cargo run --locked -p norn-cell --example commitment_trace > "$out/transfer.json"
+          cargo run --locked -p norn-cell --example commitment_trace | cmp "$out/transfer.json" -
+          for seed in 1 2; do
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
+          done
+          for mode in capture replay; do
+            node formal/spock/native.mjs "$mode" "$out" "$GITHUB_SHA" "$dir/spock"
+          done
+          for op in '.Handoff[0].seq += 1' '.Handoff[4].restart += 1' '.Handoff[-1].error = "wrong"' '.Handoff |= .[:-1]' '.Handoff += [{}]'; do
+            adverse=$(mktemp -d)
+            jq -c "$op" "$out/transfer.json" > "$adverse/transfer.json"
+            for mode in capture replay; do
+              if node formal/spock/native.mjs "$mode" "$adverse" "$GITHUB_SHA" "$dir/spock" > "$adverse/log" 2>&1; then exit 1; fi
+              cat "$adverse/log" | tail -20
+              grep -F 'native handoff divergence at line' "$adverse/log"
+              jq -e '.attribution.prefixReplay.reproduced == true and (.attribution.prefixReplay.spock.projected|length > 1)' "$adverse/handoff.divergence.json"
+            done
+          done
+          cargo build --locked -p norn-checker-wasm --example pack_admission
+          for mode in capture replay; do
+            node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$dir/spock" "$PWD/target/debug/examples/pack_admission"
+          done
