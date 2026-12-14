@@ -65,7 +65,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "52b979175be123ca8ddb208444d85bafcb009abb972ea88df006f3c9397a02ea",
+        "digest": "c9f02b7e707b9f88bc9eae3d8d8060e3f596d758a10298d980b5fa1f03e692f6",
         "laws": [
           "time.Calendar.tzdb_version_pinned",
           "time.MaterializedWindow.resolved_matches_bounds",
@@ -114,7 +114,7 @@
           },
           {
             "artifactId": "time.window.materialize_interval.action",
-            "digest": "b462bedf86f164fe1a9f7693eb80f0af95a978c2e18d21ab2e3abd4789b3719a",
+            "digest": "52b3c21de8acedef23d65285a3608424034dc168678e2f6b6152705f64d08598",
             "version": "0.2.0"
           }
         ]
