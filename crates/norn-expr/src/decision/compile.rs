@@ -231,15 +231,18 @@ pub(crate) fn graph_content(
             rule_id: rule_id.to_owned(),
         });
     }
-    let mut node_ids = BTreeSet::new();
+    let mut node_ids = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
-        if !node_ids.insert(node.id()) {
+        if node_ids.insert(node.id(), (index, node)).is_some() {
             return Err(invalid_schema(
                 rule_id,
                 &format!("graph.nodes[{index}].id"),
                 "duplicate node id",
             ));
         }
+    }
+    if is_root {
+        check_direct_table(rule_id, graph, &node_ids)?;
     }
     let scope = graph_scope(rule, graph, sub_decisions, is_root);
     let nodes = graph
@@ -252,6 +255,44 @@ pub(crate) fn graph_content(
         nodes,
         graph.edges.iter().map(decision_edge).collect(),
     ))
+}
+
+/// A table wired directly between the decide input and output receives a
+/// record. Looping over it or forwarding slice/event violates the contract.
+fn check_direct_table(
+    rule_id: &str,
+    graph: &JdmGraph,
+    nodes: &BTreeMap<&str, (usize, &JdmNode)>,
+) -> Result<(), AdmissionError> {
+    let mut direct = BTreeMap::new();
+    for edge in &graph.edges {
+        if matches!(
+            nodes.get(edge.source_id.as_str()),
+            Some((_, JdmNode::InputNode { .. }))
+        ) && let Some((index, JdmNode::DecisionTableNode { content, .. })) =
+            nodes.get(edge.target_id.as_str())
+        {
+            direct.insert(edge.target_id.as_str(), (index, content));
+        }
+    }
+    for edge in &graph.edges {
+        if let Some((index, content)) = direct.get(edge.source_id.as_str())
+            && matches!(
+                nodes.get(edge.target_id.as_str()),
+                Some((_, JdmNode::OutputNode { .. }))
+            )
+            && (content.pass_through == Some(true)
+                || content.input_field.is_none()
+                    && content.execution_mode == Some(JdmExecutionMode::Loop))
+        {
+            return Err(invalid_schema(
+                rule_id,
+                &format!("graph.nodes[{index}].content"),
+                "a direct decide table cannot forward input fields or loop over the input record",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn decision_edge(edge: &JdmEdge) -> Edge {

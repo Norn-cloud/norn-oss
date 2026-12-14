@@ -206,10 +206,18 @@ fn finish_metered_eval(
             from_core_value(&core_value).map(|value| Evaluation::new(value, units_used))
         }
         EvalExit::Trap(site) => Err(ExprError::Evaluation {
-            message: format!(
-                "core evaluation trapped with {:?} at {:?}",
-                site.kind, site.at
-            ),
+            message: if site.kind == norn_ir::v2::core::TrapKind::NonexistentLocalTime {
+                format!(
+                    "{} at {:?}",
+                    crate::temporal::TemporalError::NonexistentLocalTime,
+                    site.at
+                )
+            } else {
+                format!(
+                    "core evaluation trapped with {:?} at {:?}",
+                    site.kind, site.at
+                )
+            },
         }),
         EvalExit::OutOfFuel => Err(ExprError::BudgetExhausted {
             limit: limit.min(core.budget()),
