@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Value as CoreValue;
 use norn_expr::TurnFuel;
-use norn_ir::{ActionRoot, AggregateFunction, ObjectTypeName, SliceDeclaration};
+use norn_ir::{ActionRoot, AggregateFunction, ObjectTypeName, RuntimeValue, SliceDeclaration};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
 use crate::decision_commit::TypeCatalog;
@@ -14,7 +14,7 @@ use super::types::{
 };
 use super::work::{
     CoreEvalError, CoreRoots, CoreScope, build_action_self_root, core_program_identity,
-    core_root_reads, evaluate_core_program,
+    core_root_reads, core_value_to_runtime, evaluate_core_program,
 };
 
 const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
@@ -97,7 +97,11 @@ fn collect_entry_markings<H: CellHost + ?Sized>(
     let prop_slice = property.map(|name| [name]);
     let prop_arg = prop_slice.as_ref().map(<[&str; 1]>::as_slice);
     if let Some(Some(key)) = ctx.slice.entry_keys.get(&entry.name) {
-        collect_dynamic_fact_markings(ctx.host, ctx.slice, key, prop_arg, markings)?;
+        let computed = property
+            .and_then(|name| ctx.catalog.effective_type(&key.object_type)?.property(name))
+            .is_some_and(norn_checker::EffectiveProperty::is_computed);
+        let inspected = if computed { None } else { prop_arg };
+        collect_dynamic_fact_markings(ctx.host, ctx.slice, key, inspected, markings)?;
     }
     if let Some(keys) = ctx.slice.entry_list_keys.get(&entry.name) {
         for key in keys {
@@ -266,6 +270,85 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
     Ok(())
 }
 
+/// Resolve requested computed fields in the private evaluation copy only.
+/// The observed row, versions and whole-record lineage stay unchanged.
+fn resolve_computed_reads<H: CellHost + ?Sized>(
+    ctx: &PreconditionContext<'_, H>,
+    program: &norn_ir::v2::core::CoreProgram,
+    values: &mut JsonObject,
+    fuel: &mut TurnFuel,
+) -> Result<(), CoreEvalError> {
+    let reads = core_root_reads(program, "slice")
+        .map_err(|()| CoreEvalError::Failed("invalid slice reads".to_owned()))?;
+    for path in reads.paths {
+        let [entry, field] = path.as_slice() else {
+            continue;
+        };
+        let Some(Some(key)) = ctx.slice.entry_keys.get(entry) else {
+            continue;
+        };
+        let Some(RuntimeValue::Object(row)) = values.get_mut(entry) else {
+            continue;
+        };
+        if row.contains_key(field) {
+            continue;
+        }
+        let Some(computed) = ctx
+            .catalog
+            .ancestry(&key.object_type)
+            .into_iter()
+            .flat_map(|ty| &ty.properties)
+            .find(|property| property.id.as_str() == field.as_str())
+            .and_then(|property| property.computed.as_ref())
+        else {
+            continue;
+        };
+        if !computed.is_snapshot_program() {
+            return Err(CoreEvalError::Failed(
+                "computed property requires a snapshot program".to_owned(),
+            ));
+        }
+        let roots = CoreRoots {
+            self_root: row,
+            aliases: BTreeMap::new(),
+        };
+        let result = evaluate_core_program(
+            Some(ctx.catalog),
+            computed,
+            CoreScope::OwnedRow,
+            &roots,
+            false,
+            fuel,
+        )?;
+        row.insert(
+            field.clone(),
+            core_value_to_runtime(&result).map_err(CoreEvalError::Failed)?,
+        );
+    }
+    Ok(())
+}
+
+fn eval_precondition<H: CellHost + ?Sized>(
+    ctx: &PreconditionContext<'_, H>,
+    program: &norn_ir::v2::core::CoreProgram,
+    self_root: &mut JsonObject,
+    scope: CoreScope,
+    fuel: &mut TurnFuel,
+) -> Result<CoreValue, CoreEvalError> {
+    let mut aliases = BTreeMap::from([("input", ctx.input)]);
+    if let Some(RuntimeValue::Object(values)) = self_root.get_mut("slice") {
+        resolve_computed_reads(ctx, program, values, fuel)?;
+    }
+    if let Some(RuntimeValue::Object(values)) = self_root.get("slice") {
+        aliases.insert("slice", values);
+    }
+    if !ctx.action.aggregates.is_empty() {
+        aliases.insert("aggregates", &ctx.slice.aggregates);
+    }
+    let roots = CoreRoots { self_root, aliases };
+    evaluate_core_program(Some(ctx.catalog), program, scope, &roots, true, fuel)
+}
+
 /// Evaluates every declared action precondition over the derived input and the
 /// authorized slice, enforcing reveal clearance first and carrying forward the
 /// derivations' remaining fuel.
@@ -285,24 +368,13 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
     let slice = ctx.slice;
     let has_slice = !action.slice.is_empty();
     let has_aggregates = !action.aggregates.is_empty();
-    let self_root = build_action_self_root(
+    let mut self_root = build_action_self_root(
         input,
         has_slice.then_some(&slice.values),
         has_aggregates.then_some(&slice.aggregates),
         None,
         None,
     );
-    let mut aliases = BTreeMap::from([("input", input)]);
-    if has_slice {
-        aliases.insert("slice", &slice.values);
-    }
-    if has_aggregates {
-        aliases.insert("aggregates", &slice.aggregates);
-    }
-    let roots = CoreRoots {
-        self_root: &self_root,
-        aliases,
-    };
     let scope = CoreScope::Precondition {
         has_slice,
         has_aggregates,
@@ -314,20 +386,13 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
             precondition: id.clone(),
             reason,
         };
-        let evaluated = evaluate_core_program(
-            Some(catalog),
-            precondition,
-            scope,
-            &roots,
-            true,
-            remaining_fuel,
-        )
-        .map_err(|error| match error {
-            CoreEvalError::BudgetExceeded => ActionRefusal::ExpressionBudgetExceeded {
-                limit: remaining_fuel.limit(),
-            },
-            CoreEvalError::Failed(reason) => eval_error(reason),
-        })?;
+        let evaluated = eval_precondition(ctx, precondition, &mut self_root, scope, remaining_fuel)
+            .map_err(|error| match error {
+                CoreEvalError::BudgetExceeded => ActionRefusal::ExpressionBudgetExceeded {
+                    limit: remaining_fuel.limit(),
+                },
+                CoreEvalError::Failed(reason) => eval_error(reason),
+            })?;
         if let (Some(observer), CoreValue::Bool(satisfied)) = (catalog.observer, &evaluated) {
             observer.precondition(index, *satisfied);
         }
