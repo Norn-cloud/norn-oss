@@ -60,6 +60,9 @@ impl Args {
             {
                 self.mode = LocalMode::Fast;
             }
+            "--check" if bare && local => {
+                self.cargo.insert("check");
+            }
             "--clippy" if bare && local => {
                 self.cargo.insert("clippy");
             }
@@ -339,7 +342,9 @@ fn cargo_stage(
         for name in names {
             cargo.arg("-p").arg(name);
         }
-        if command == "clippy" {
+        if command == "check" {
+            cargo.arg("--all-targets");
+        } else if command == "clippy" {
             cargo.args(["--all-targets", "--", "-D", "warnings"]);
         }
         ok &= run_tool(root, &mut cargo, json)?;
@@ -390,6 +395,11 @@ pub(super) fn run(
 ) -> Result<bool, String> {
     if !args.partners.is_empty() && args.mode != LocalMode::Merge {
         return Err("--with requires local --merge".into());
+    }
+    if args.mode == LocalMode::Fast && !args.cargo.is_empty() {
+        return Err(
+            "--fast/--no-cargo cannot be combined with --check, --clippy, or --test".into(),
+        );
     }
     if matches!(args.mode, LocalMode::Ci | LocalMode::Merge) {
         return affected_ci(root, args, base);
@@ -472,7 +482,7 @@ pub(super) fn run(
         {
             writeln!(out, "{finding}")?;
         }
-        for stage in ["guards", "lint", "fmt", "config", "clippy", "test"] {
+        for stage in ["guards", "lint", "fmt", "config", "check", "clippy", "test"] {
             if let Some(time) = report.timings.get(stage) {
                 write!(out, "{stage}: {time}ms | ")?;
             }

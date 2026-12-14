@@ -43,7 +43,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   prove: retained Lean claims and hosted liveness require separate evidence
   local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
   local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
-  local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
+  local: --base REF --fast (alias --no-cargo) --check --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
   quality: --crate NAME
   report: --clones --complexity --shape --tests --lcov PATH --strict
   runnable-status: --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)

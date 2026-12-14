@@ -190,6 +190,8 @@
     "scripts/ci/install-public-api.ts",
     "scripts/ci/install-python-tools.ts",
     "scripts/ci/lib/runtime.ts",
+    "scripts/ci/local-fast-loop.test.ts",
+    "scripts/ci/local-fast-loop.ts",
     "scripts/ci/moon-crates.ts",
     "scripts/ci/moon-group.ts",
     "scripts/ci/name-gate.test.ts",

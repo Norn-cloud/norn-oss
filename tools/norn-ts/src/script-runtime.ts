@@ -1,6 +1,6 @@
 import { Console, Context, Effect, Option, Schema } from "effect"
 
-export { Clock, Console, Data, Effect, Option, Result, Schema } from "effect"
+export { Clock, Console, Context, Data, Effect, Layer, Option, Result, Schema } from "effect"
 export { environment } from "./environment.ts"
 
 const json = Schema.fromJsonString(Schema.Unknown)
