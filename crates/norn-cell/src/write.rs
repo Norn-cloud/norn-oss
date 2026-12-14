@@ -1,6 +1,7 @@
 //! The writes of one commit, inside its transaction.
 
 mod lineage;
+use lineage::WriteMaterialization;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -202,19 +203,6 @@ fn encode_row<'c>(
             .push(SqlValue::Text(canonical_json(&Value::Object(overflow))?));
     }
     Ok(())
-}
-
-/// Whether caller already materialized `batch.writes` via `effective_object_values`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WriteMaterialization {
-    Pending,
-    Materialized,
-}
-
-impl WriteMaterialization {
-    const fn is_materialized(self) -> bool {
-        matches!(self, Self::Materialized)
-    }
 }
 
 pub(crate) struct Writer<'a, E: SqlEngine> {

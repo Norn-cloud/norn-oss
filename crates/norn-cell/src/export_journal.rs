@@ -293,12 +293,18 @@ pub(crate) struct ExportRecordRef<'a> {
     pub(crate) pending_observations: &'a [crate::PendingObservation],
 }
 
-/// Cached immutable cell metadata and prior export hash for steady-state
-/// commits verified against the engine's `data_version`.
+/// Cached immutable cell metadata and prior export hash verified together
+/// against the engine's `data_version`.
+pub(crate) struct CachedExportState<'a> {
+    pub(crate) previous_hash: &'a str,
+    pub(crate) store_format: &'a str,
+    pub(crate) bindings: &'a BTreeMap<String, String>,
+}
+
+/// Cached immutable cell metadata and pre-canonicalized commit payload for
+/// steady-state commits.
 pub(crate) struct ExportCommitHints<'a> {
-    pub(crate) previous_hash: Option<&'a str>,
-    pub(crate) store_format: Option<&'a str>,
-    pub(crate) bindings: Option<&'a BTreeMap<String, String>>,
+    pub(crate) state: Option<CachedExportState<'a>>,
     pub(crate) pre: Option<&'a canonical_ddl::PreCanonicalExport<'a>>,
     pub(crate) scope_checked: bool,
 }
@@ -356,7 +362,8 @@ pub(crate) fn record<E: SqlEngine>(
     hints: Option<&ExportCommitHints<'_>>,
 ) -> Result<(String, String, BTreeMap<String, String>), CellError> {
     let commit_seq = receipt.body.commit_seq;
-    let previous = resolve_previous_hash(engine, commit_seq, hints.and_then(|h| h.previous_hash))?;
+    let state = hints.and_then(|h| h.state.as_ref());
+    let previous = resolve_previous_hash(engine, commit_seq, state.map(|s| s.previous_hash))?;
 
     if u64::try_from(entries.len()).map_err(|_overflow| CellError::OutOfRange("event count"))?
         != receipt.body.event_count
@@ -382,12 +389,12 @@ pub(crate) fn record<E: SqlEngine>(
         batch.consumes.as_ref(),
         &batch.events,
     )?;
-    let bindings = match hints.and_then(|h| h.bindings) {
-        Some(cached) => cached.clone(),
+    let bindings = match state {
+        Some(cached) => cached.bindings.clone(),
         None => bindings(engine)?,
     };
-    let store_format: String = match hints.and_then(|h| h.store_format) {
-        Some(cached) => cached.to_owned(),
+    let store_format: String = match state {
+        Some(cached) => cached.store_format.to_owned(),
         None => engine.query_row(
             &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\"='format'"),
             &[],

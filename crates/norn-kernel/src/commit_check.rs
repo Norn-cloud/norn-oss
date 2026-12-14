@@ -921,6 +921,12 @@ impl InvariantAdmissionError {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ValueMaterialization {
+    Raw,
+    Materialized,
+}
+
 /// LAW-LINK-1: the observed-write invariant failures admission recomputes,
 /// for a finding refresh that must match it exactly.
 pub(crate) fn observed_invariant_failures(
@@ -929,24 +935,34 @@ pub(crate) fn observed_invariant_failures(
     values: &crate::cell_host::JsonObject,
     remaining: &mut TurnFuel,
 ) -> Option<Vec<InvariantFailure>> {
-    evaluate_commit_invariants(catalog, key, values, false, remaining, true).ok()
+    evaluate_commit_invariants(
+        catalog,
+        key,
+        values,
+        ValueMaterialization::Raw,
+        remaining,
+        true,
+    )
+    .ok()
 }
 
 fn evaluate_commit_invariants(
     catalog: &TypeCatalog<'_>,
     key: &FactKey,
     values: &crate::cell_host::JsonObject,
-    materialized: bool,
+    materialization: ValueMaterialization,
     remaining: &mut TurnFuel,
     include_quality: bool,
 ) -> Result<Vec<InvariantFailure>, InvariantAdmissionError> {
-    let result = if materialized {
-        let class = (!include_quality).then_some(ConstraintClass::Integrity);
-        evaluate_invariants_materialized(catalog, key, values, remaining, class, None)
-    } else if include_quality {
-        evaluate_invariants(catalog, key, values, remaining)
-    } else {
-        evaluate_integrity_invariants(catalog, key, values, remaining)
+    let result = match materialization {
+        ValueMaterialization::Materialized => {
+            let class = (!include_quality).then_some(ConstraintClass::Integrity);
+            evaluate_invariants_materialized(catalog, key, values, remaining, class, None)
+        }
+        ValueMaterialization::Raw if include_quality => {
+            evaluate_invariants(catalog, key, values, remaining)
+        }
+        ValueMaterialization::Raw => evaluate_integrity_invariants(catalog, key, values, remaining),
     };
     result.map_err(|error| match error {
         InvariantEvaluationError::InvalidEffectiveValues(error) => {
@@ -985,11 +1001,16 @@ pub(crate) fn check_invariants<E, C, T, V: CommitView + ?Sized>(
             .as_ref()
             .is_some_and(|index| index.authorizes(write));
         let pre_materialized = post.put_values(&write.key);
+        let materialization = if pre_materialized.is_some() {
+            ValueMaterialization::Materialized
+        } else {
+            ValueMaterialization::Raw
+        };
         let failures = evaluate_commit_invariants(
             catalog,
             &write.key,
             pre_materialized.unwrap_or(values),
-            pre_materialized.is_some(),
+            materialization,
             &mut remaining,
             has_observation_authority,
         )?;
@@ -1081,7 +1102,7 @@ fn check_read_findings<V: CommitView + ?Sized>(
                 catalog,
                 &authorized.key,
                 &authorized.values,
-                false,
+                ValueMaterialization::Raw,
                 remaining,
                 true,
             )?;

@@ -467,13 +467,56 @@ pub(crate) fn append_canonical_ledger_entry(
 /// Prepared row tuple for batched `_norn_ledger` insertion.
 pub(crate) type LedgerInsertRow = (i64, String, SqlValue, SqlValue, Option<i64>);
 
-/// Batch-insert prepared `_norn_ledger` rows in chunks of 16 (`2 + 16 * 5 = 82`
-/// parameters, within [`crate::engine::MAX_PARAMETERS`]), sharing `commit_seq`
-/// and `world` once per chunk.
 #[expect(
     clippy::let_underscore_must_use,
     reason = "fmt::Write for String is infallible; its trait signature still returns Result"
 )]
+fn execute_ledger_chunk<E: SqlEngine>(
+    conn: &E,
+    ledger: &str,
+    single_sql: &str,
+    commit_seq: i64,
+    world: &str,
+    chunk: &[LedgerInsertRow],
+) -> Result<(), CellError> {
+    let mut bindings = Vec::with_capacity(2_usize.saturating_add(chunk.len().saturating_mul(5)));
+    bindings.push(SqlValue::Integer(commit_seq));
+    bindings.push(SqlValue::Text(world.to_owned()));
+    for (row_seq, encoded, prev_hash, hash, event_kind) in chunk {
+        bindings.push(SqlValue::Integer(*row_seq));
+        bindings.push(SqlValue::Text(encoded.clone()));
+        bindings.push(prev_hash.clone());
+        bindings.push(hash.clone());
+        bindings.push(SqlValue::from(*event_kind));
+    }
+    if chunk.len() == 1 {
+        conn.execute(single_sql, &bindings)?;
+        return Ok(());
+    }
+    let mut sql = format!(
+        "INSERT INTO \"{ledger}\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\", \"event_kind\") VALUES "
+    );
+    for idx in 0..chunk.len() {
+        if idx > 0 {
+            sql.push(',');
+        }
+        let base = 3_usize.saturating_add(idx.saturating_mul(5));
+        let _ = write!(
+            sql,
+            "(?{base},?1,?2,?{},?{},?{},?{})",
+            base.saturating_add(1),
+            base.saturating_add(2),
+            base.saturating_add(3),
+            base.saturating_add(4),
+        );
+    }
+    conn.execute(&sql, &bindings)?;
+    Ok(())
+}
+
+/// Batch-insert prepared `_norn_ledger` rows in chunks of 16 (`2 + 16 * 5 = 82`
+/// parameters, within [`crate::engine::MAX_PARAMETERS`]), sharing `commit_seq`
+/// and `world` once per chunk.
 pub(crate) fn insert_ledger_rows<E: SqlEngine>(
     conn: &E,
     commit_seq: i64,
@@ -486,39 +529,7 @@ pub(crate) fn insert_ledger_rows<E: SqlEngine>(
         "INSERT INTO \"{ledger}\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\", \"event_kind\") VALUES (?3, ?1, ?2, ?4, ?5, ?6, ?7)"
     );
     for chunk in rows.chunks(CHUNK) {
-        let mut bindings =
-            Vec::with_capacity(2_usize.saturating_add(chunk.len().saturating_mul(5)));
-        bindings.push(SqlValue::Integer(commit_seq));
-        bindings.push(SqlValue::Text(world.to_owned()));
-        for (row_seq, encoded, prev_hash, hash, event_kind) in chunk {
-            bindings.push(SqlValue::Integer(*row_seq));
-            bindings.push(SqlValue::Text(encoded.clone()));
-            bindings.push(prev_hash.clone());
-            bindings.push(hash.clone());
-            bindings.push(SqlValue::from(*event_kind));
-        }
-        if chunk.len() == 1 {
-            conn.execute(&single_sql, &bindings)?;
-        } else {
-            let mut sql = format!(
-                "INSERT INTO \"{ledger}\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\", \"event_kind\") VALUES "
-            );
-            for idx in 0..chunk.len() {
-                if idx > 0 {
-                    sql.push(',');
-                }
-                let base = 3_usize.saturating_add(idx.saturating_mul(5));
-                let _ = write!(
-                    sql,
-                    "(?{base},?1,?2,?{},?{},?{},?{})",
-                    base.saturating_add(1),
-                    base.saturating_add(2),
-                    base.saturating_add(3),
-                    base.saturating_add(4),
-                );
-            }
-            conn.execute(&sql, &bindings)?;
-        }
+        execute_ledger_chunk(conn, ledger, &single_sql, commit_seq, world, chunk)?;
     }
     Ok(())
 }

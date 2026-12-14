@@ -3381,9 +3381,11 @@ impl<E: SqlEngine> HostStore<E> {
                 receipt_body: &receipt_canonical,
             };
             let hints = export_journal::ExportCommitHints {
-                previous_hash: cached.map(|state| state.export_prev_hash.as_str()),
-                store_format: cached.map(|state| state.store_format.as_str()),
-                bindings: cached.map(|state| &state.bindings),
+                state: cached.map(|state| export_journal::CachedExportState {
+                    previous_hash: state.export_prev_hash.as_str(),
+                    store_format: state.store_format.as_str(),
+                    bindings: &state.bindings,
+                }),
                 pre: Some(&pre_export),
                 scope_checked: cached.is_some_and(|state| state.scope_checked(&effective_batch.scope)),
             };

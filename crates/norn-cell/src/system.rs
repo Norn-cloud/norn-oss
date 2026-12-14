@@ -69,14 +69,17 @@ pub(crate) const RECEIPT_KIND_ZERO_WRITE_OBS: i64 = 8;
 /// ordinary events so partial indexes skip JSON parsing completely.
 pub(crate) fn classify_event_kind(event: &norn_ir::RuntimeValue) -> Option<i64> {
     let mut mask = 0_i64;
-    match event.get("op").and_then(norn_ir::RuntimeValue::as_str) {
-        Some("data_quality_finding") => mask |= EVENT_KIND_DATA_QUALITY_FINDING,
-        Some("dispute_resolved") => mask |= EVENT_KIND_DISPUTE_RESOLVED,
-        Some("observed_deleted") => mask |= EVENT_KIND_OBSERVED_DELETED,
-        _ => {}
+    if let Some(op) = event.get("op").and_then(norn_ir::RuntimeValue::as_str) {
+        if op == "data_quality_finding" {
+            mask |= EVENT_KIND_DATA_QUALITY_FINDING;
+        } else if op == "dispute_resolved" {
+            mask |= EVENT_KIND_DISPUTE_RESOLVED;
+        } else if op == "observed_deleted" {
+            mask |= EVENT_KIND_OBSERVED_DELETED;
+        }
     }
-    match event.get("type").and_then(norn_ir::RuntimeValue::as_str) {
-        Some("quantity.transition") => {
+    if let Some(event_type) = event.get("type").and_then(norn_ir::RuntimeValue::as_str) {
+        if event_type == "quantity.transition" {
             mask |= EVENT_KIND_QUANTITY_TRANSITION;
             if event
                 .get("request")
@@ -87,9 +90,9 @@ pub(crate) fn classify_event_kind(event: &norn_ir::RuntimeValue) -> Option<i64> 
             {
                 mask |= EVENT_KIND_QUANTITY_REVERSAL;
             }
+        } else if event_type == "dataset.manifest" {
+            mask |= EVENT_KIND_DATASET_MANIFEST;
         }
-        Some("dataset.manifest") => mask |= EVENT_KIND_DATASET_MANIFEST,
-        _ => {}
     }
     (mask != 0).then_some(mask)
 }
