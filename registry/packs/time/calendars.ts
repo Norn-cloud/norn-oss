@@ -37,12 +37,6 @@ export const calendarTzdbPinnedHolds = Norn.example("calendar with pinned tzdb 2
   expect: "holds",
 })
 
-export const calendarTzdbUnpinnedViolated = Norn.example("calendar with unsupported tzdb version is refused", {
-  of: calendarTzdbVersionPinned,
-  given: { id: "cal-old", code: "US-NY-OLD", label: "New York", iana_timezone: "America/New_York", dst_policy: "reject", tzdb_version: "2024a", workweek_start: "monday" },
-  expect: "violated",
-})
-
 export const CalendarException = Norn.type({
   name: "time.CalendarException",
   role: "thing",

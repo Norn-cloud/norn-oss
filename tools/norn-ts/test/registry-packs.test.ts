@@ -81,22 +81,10 @@ describe("compile registry and fixture packs", () => {
     const examples = packs.flatMap(pack => pack.examples)
     const core = join(REPO, "registry/core/artifacts")
     const base = [
-      "core.Change.interface.json",
-      "core.Evidence.interface.json",
-      "core.Observation.interface.json",
-      "core.Occurrence.interface.json",
-      "core.TaxonomyTerm.entity.json",
-      "core.TimeInterval.interface.json",
-      "identity.BusinessUnit.entity.json",
-      "identity.Directory.interface.json",
-      "party.Brand.entity.json",
-      "party.Organization.entity.json",
-      "norn.SourceEvidence.interface.json",
-      "norn.SourceDocument.interface.json",
-      "norn.ObservedLinkClaim.entity.json",
-      "core.value_types.entity.json",
-      "std.value_types.entity.json",
-      "core.units.json",
+      "core.Change.interface.json", "core.Evidence.interface.json", "core.Observation.interface.json", "core.Occurrence.interface.json",
+      "core.TaxonomyTerm.entity.json", "core.TimeInterval.interface.json", "identity.BusinessUnit.entity.json", "identity.Directory.interface.json",
+      "party.Brand.entity.json", "party.Organization.entity.json", "norn.SourceEvidence.interface.json", "norn.SourceDocument.interface.json",
+      "norn.ObservedLinkClaim.entity.json", "core.value_types.entity.json", "std.value_types.entity.json", "core.units.json",
       "core.time.json",
     ].map(name => JSON.parse(readFileSync(join(core, name), "utf8")))
     return { artifacts, examples, checked: checker!.checkArtifactSet(artifacts, { base }) }
@@ -106,7 +94,18 @@ describe("compile registry and fixture packs", () => {
     const laws = new Set(artifacts.filter(a => a.kind === "law").map(a => a.artifactId as string))
     assert(laws.size > 0)
     assert.deepEqual(checked.diagnostics.diagnostics.filter(d => laws.has(d.artifactId ?? "")), [])
-    if (examples.length > 0) assert.deepEqual(runExamples(checker!, artifacts, examples), [])
+    assert.deepEqual(runExamples(checker!, artifacts, examples), [])
+    for (const [id, field, labels] of [
+      ["org.OrgUnit.kind_is_organization.law", "kind", ["person", "system"]],
+      ["time.Calendar.tzdb_version_pinned.law", "tzdb_version", ["2024a"]],
+    ] as const) {
+      const law = artifacts.find(a => a.artifactId === id)
+      assert(law && "payload" in law && checker?.evaluateLaw)
+      for (const label of labels) {
+        const result: import("../src/checker-abi.ts").LawVerdict = checker.evaluateLaw(law.payload, { [field]: label })
+        assert(!result.ok && result.code === "law.example.unsupported" && result.error.includes("outside the law's Core type"))
+      }
+    }
     }),
   )), 30_000)
 })

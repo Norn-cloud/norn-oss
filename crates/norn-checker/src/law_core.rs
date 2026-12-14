@@ -588,6 +588,19 @@ pub(crate) fn evaluate_admitted_law_runtime(
     row: &RuntimeObject,
     work: &mut u64,
 ) -> Result<bool, String> {
+    evaluate_snapshot(core, work, |path| {
+        if path.alias != "self" || !path.hops.is_empty() {
+            return Err("law program read is not a direct self path".to_owned());
+        }
+        Ok(row.get(path.property.as_str()))
+    })
+}
+
+pub(crate) fn evaluate_snapshot<'a>(
+    core: &AdmittedCore,
+    work: &mut u64,
+    lookup: impl Fn(&ReadPath) -> Result<Option<&'a norn_ir::RuntimeValue>, String>,
+) -> Result<bool, String> {
     if !core.program().params.is_empty() {
         return Err("law program cannot have parameters".to_owned());
     }
@@ -599,10 +612,7 @@ pub(crate) fn evaluate_admitted_law_runtime(
     }
     let mut reads = BTreeMap::new();
     for (path, ty) in core.read_types() {
-        if path.alias != "self" || !path.hops.is_empty() {
-            return Err("law program read is not a direct self path".to_owned());
-        }
-        if let Some(raw) = row.get(path.property.as_str()) {
+        if let Some(raw) = lookup(path)? {
             let value = norn_core::persisted::core(ty, raw).ok_or_else(|| {
                 format!(
                     "state property `{}` is outside the law's Core type",
@@ -618,10 +628,7 @@ pub(crate) fn evaluate_admitted_law_runtime(
         if core.read_types().contains_key(&path) {
             continue;
         }
-        if path.alias != "self" || !path.hops.is_empty() {
-            return Err("law program Exists is not a direct self path".to_owned());
-        }
-        if let Some(raw) = row.get(path.property.as_str())
+        if let Some(raw) = lookup(&path)?
             && !matches!(raw, norn_ir::RuntimeValue::Null)
         {
             reads.insert(path, Value::Bool(true));

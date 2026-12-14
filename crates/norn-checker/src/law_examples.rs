@@ -7,6 +7,7 @@
 //! [`codes::MISMATCH`]. Examples are evidence about one valuation only; they prove nothing about
 //! others and grant nothing.
 
+use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::{LawIR, LawModality, LawResponse, RuntimeObject, RuntimeValue};
 
 /// Stable `law.example.*` codes.
@@ -49,9 +50,35 @@ impl Verdict {
     }
 }
 
-fn boolean(program: &norn_ir::v2::core::CoreProgram, row: &RuntimeObject) -> Result<bool, String> {
+fn lookup<'a>(row: &'a RuntimeObject, path: &ReadPath) -> Result<Option<&'a RuntimeValue>, String> {
+    if path.alias != "self" {
+        return Err("example reads must start at self".into());
+    }
+    let target = match path.hops.as_slice() {
+        [] => row,
+        [link] => match row.get(link.as_str()) {
+            Some(RuntimeValue::Object(target)) => target,
+            None | Some(RuntimeValue::Null) => return Ok(None),
+            Some(_) => {
+                return Err(format!(
+                    "expected a single linked object at {}",
+                    link.as_str()
+                ));
+            }
+        },
+        _ => return Err("example reads support at most one to-one link".into()),
+    };
+    Ok(target.get(path.property.as_str()))
+}
+
+fn boolean(program: &CoreProgram, row: &RuntimeObject) -> Result<bool, String> {
     let mut work = crate::law_core::LAW_CORE_BUDGET;
-    crate::law_core::evaluate_runtime_predicate(program, row, &mut work)
+    let env = norn_core::CoreEnv {
+        aliases: [("self".to_owned(), ReadSource::Snapshot)].into(),
+        budget: work,
+    };
+    let core = norn_core::admit_core(program.clone(), &env).map_err(|error| error.to_string())?;
+    crate::law_core::evaluate_snapshot(&core, &mut work, |path| lookup(row, path))
 }
 
 /// The checker's verdict of `law` on the subject value `subject` (bound as `self`).
