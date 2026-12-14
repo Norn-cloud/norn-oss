@@ -172,32 +172,92 @@
             {
               "id": 5,
               "op": {
-                "fun": "mul",
+                "fun": "try-mul",
                 "kind": "bin",
                 "lhs": 1,
                 "rhs": 4
               },
               "ty": {
-                "hi": "79228162514264337593543.950335",
-                "kind": "decimal",
-                "lo": "-79228162514264337593543.950335",
-                "scale": 6
+                "inner": {
+                  "hi": "79228162514264337593543.950335",
+                  "kind": "decimal",
+                  "lo": "-79228162514264337593543.950335",
+                  "scale": 6
+                },
+                "kind": "option"
               }
             },
             {
               "id": 6,
               "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 5
+                "arg": 5,
+                "fun": "is-some",
+                "kind": "un"
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 10,
+              "op": {
+                "cond": 6,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 9
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "unwrap",
+                        "value": 5
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 7,
+                        "rhs": 0
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                }
               },
               "ty": {
                 "kind": "bool"
               }
             }
           ],
-          "result": 6
+          "result": 10
         },
         "params": []
       },

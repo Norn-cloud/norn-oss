@@ -127,14 +127,14 @@
               }
             },
             {
-              "id": 13,
+              "id": 14,
               "op": {
                 "cond": 2,
                 "kind": "if",
                 "otherwise": {
                   "lets": [
                     {
-                      "id": 12,
+                      "id": 13,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -147,7 +147,7 @@
                       }
                     }
                   ],
-                  "result": 12
+                  "result": 13
                 },
                 "then": {
                   "lets": [
@@ -157,7 +157,7 @@
                         "kind": "read",
                         "path": {
                           "alias": "self",
-                          "property": "numerator"
+                          "property": "value"
                         }
                       },
                       "ty": {
@@ -173,7 +173,7 @@
                         "kind": "read",
                         "path": {
                           "alias": "self",
-                          "property": "value"
+                          "property": "numerator"
                         }
                       },
                       "ty": {
@@ -202,108 +202,24 @@
                     {
                       "id": 6,
                       "op": {
-                        "fun": "mul",
+                        "fun": "nearest-quotients",
                         "kind": "bin",
                         "lhs": 4,
                         "rhs": 5
                       },
                       "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
+                        "elem": {
+                          "hi": "79228162514264337593543.950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593543.950335",
+                          "scale": 6
+                        },
+                        "kind": "list",
+                        "maxLen": 2
                       }
                     },
                     {
                       "id": 7,
-                      "op": {
-                        "fun": "sub",
-                        "kind": "bin",
-                        "lhs": 3,
-                        "rhs": 6
-                      },
-                      "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
-                      }
-                    },
-                    {
-                      "id": 8,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "int",
-                          "value": 2000000
-                        }
-                      },
-                      "ty": {
-                        "hi": 2000000,
-                        "kind": "int",
-                        "lo": 2000000
-                      }
-                    },
-                    {
-                      "id": 9,
-                      "op": {
-                        "fun": "mul",
-                        "kind": "bin",
-                        "lhs": 7,
-                        "rhs": 8
-                      },
-                      "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
-                      }
-                    },
-                    {
-                      "id": 10,
-                      "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "self",
-                          "property": "denominator"
-                        }
-                      },
-                      "ty": {
-                        "hi": "79228162514264337593543.950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337593543.950335",
-                        "scale": 6
-                      }
-                    },
-                    {
-                      "id": 11,
-                      "op": {
-                        "fun": "le",
-                        "kind": "bin",
-                        "lhs": 9,
-                        "rhs": 10
-                      },
-                      "ty": {
-                        "kind": "bool"
-                      }
-                    }
-                  ],
-                  "result": 11
-                }
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            },
-            {
-              "id": 24,
-              "op": {
-                "cond": 13,
-                "kind": "if",
-                "otherwise": {
-                  "lets": [
-                    {
-                      "id": 23,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -314,150 +230,51 @@
                       "ty": {
                         "kind": "bool"
                       }
-                    }
-                  ],
-                  "result": 23
-                },
-                "then": {
-                  "lets": [
+                    },
                     {
-                      "id": 14,
+                      "id": 12,
                       "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "self",
-                          "property": "value"
+                        "acc": 8,
+                        "elem": 9,
+                        "init": 7,
+                        "kind": "fold",
+                        "list": 6,
+                        "step": {
+                          "lets": [
+                            {
+                              "id": 10,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 9,
+                                "rhs": 3
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 11,
+                              "op": {
+                                "fun": "or",
+                                "kind": "bin",
+                                "lhs": 8,
+                                "rhs": 10
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 11
                         }
-                      },
-                      "ty": {
-                        "hi": "79228162514264337593543.950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337593543.950335",
-                        "scale": 6
-                      }
-                    },
-                    {
-                      "id": 15,
-                      "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "self",
-                          "property": "denominator"
-                        }
-                      },
-                      "ty": {
-                        "hi": "79228162514264337593543.950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337593543.950335",
-                        "scale": 6
-                      }
-                    },
-                    {
-                      "id": 16,
-                      "op": {
-                        "fun": "mul",
-                        "kind": "bin",
-                        "lhs": 14,
-                        "rhs": 15
-                      },
-                      "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
-                      }
-                    },
-                    {
-                      "id": 17,
-                      "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "self",
-                          "property": "numerator"
-                        }
-                      },
-                      "ty": {
-                        "hi": "79228162514264337593543.950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337593543.950335",
-                        "scale": 6
-                      }
-                    },
-                    {
-                      "id": 18,
-                      "op": {
-                        "fun": "sub",
-                        "kind": "bin",
-                        "lhs": 16,
-                        "rhs": 17
-                      },
-                      "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
-                      }
-                    },
-                    {
-                      "id": 19,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "int",
-                          "value": 2000000
-                        }
-                      },
-                      "ty": {
-                        "hi": 2000000,
-                        "kind": "int",
-                        "lo": 2000000
-                      }
-                    },
-                    {
-                      "id": 20,
-                      "op": {
-                        "fun": "mul",
-                        "kind": "bin",
-                        "lhs": 18,
-                        "rhs": 19
-                      },
-                      "ty": {
-                        "hi": "79228162514264337.593543950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337.593543950335",
-                        "scale": 12
-                      }
-                    },
-                    {
-                      "id": 21,
-                      "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "self",
-                          "property": "denominator"
-                        }
-                      },
-                      "ty": {
-                        "hi": "79228162514264337593543.950335",
-                        "kind": "decimal",
-                        "lo": "-79228162514264337593543.950335",
-                        "scale": 6
-                      }
-                    },
-                    {
-                      "id": 22,
-                      "op": {
-                        "fun": "le",
-                        "kind": "bin",
-                        "lhs": 20,
-                        "rhs": 21
                       },
                       "ty": {
                         "kind": "bool"
                       }
                     }
                   ],
-                  "result": 22
+                  "result": 12
                 }
               },
               "ty": {
@@ -465,7 +282,7 @@
               }
             }
           ],
-          "result": 24
+          "result": 14
         },
         "params": []
       },

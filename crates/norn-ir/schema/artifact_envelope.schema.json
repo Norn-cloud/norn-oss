@@ -1409,22 +1409,36 @@
     },
     "BinOp": {
       "description": "A binary operator; arithmetic is checked and traps instead of wrapping.\n`Add` also concatenates two text operands, with the result checked against\nits declared UTF-8 byte limit and charged in proportion to its bound.",
-      "enum": [
-        "add",
-        "sub",
-        "mul",
-        "min",
-        "max",
-        "eq",
-        "ne",
-        "lt",
-        "le",
-        "gt",
-        "ge",
-        "and",
-        "or"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "add",
+            "sub",
+            "mul",
+            "min",
+            "max",
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "and",
+            "or"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "try-mul",
+          "description": "Exact decimal product, returning None on mantissa overflow.",
+          "type": "string"
+        },
+        {
+          "const": "nearest-quotients",
+          "description": "All representable nearest quotients at the common decimal scale,\nin ascending order. Zero divisor and out-of-range results give [].",
+          "type": "string"
+        }
+      ]
     },
     "Block": {
       "additionalProperties": false,

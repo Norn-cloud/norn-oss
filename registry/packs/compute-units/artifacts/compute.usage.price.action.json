@@ -140,16 +140,19 @@
               {
                 "id": 4,
                 "op": {
-                  "fun": "mul",
+                  "fun": "try-mul",
                   "kind": "bin",
                   "lhs": 0,
                   "rhs": 3
                 },
                 "ty": {
-                  "hi": "79228162514264337593543.950335",
-                  "kind": "decimal",
-                  "lo": "-79228162514264337593543.950335",
-                  "scale": 6
+                  "inner": {
+                    "hi": "79228162514264337593543.950335",
+                    "kind": "decimal",
+                    "lo": "-79228162514264337593543.950335",
+                    "scale": 6
+                  },
+                  "kind": "option"
                 }
               }
             ],
@@ -193,7 +196,10 @@
             "kind": "decimal",
             "scale": 6
           },
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "billing_currency": {
           "enum": [
@@ -351,9 +357,72 @@
               "ty": {
                 "kind": "bool"
               }
+            },
+            {
+              "id": 6,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "billed_amount"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "hi": "79228162514264337593543.950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593543.950335",
+                          "scale": 6
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "arg": 3,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 4
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
             }
           ],
-          "result": 2
+          "result": 6
         },
         "params": []
       }
