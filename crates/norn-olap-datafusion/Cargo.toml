@@ -25,7 +25,7 @@ norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
-norn-projections = { path = "../norn-projections" }
+norn-projections = { path = "../norn-projections", features = ["data-science"] }
 transparency-sha2 = { package = "sha2", version = "0.11" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
