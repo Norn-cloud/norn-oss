@@ -531,10 +531,9 @@ mod tests {
     }
     #[hegel::test(crate::hegel_cases(6))]
     fn a_workspace_record_page_replaces_the_builtin(tc: hegel::TestCase) {
-        let reversed = tc.draw(gs::booleans());
         let page = crate::builtin_pages::PAGES[0].1;
         let mut inputs = [SOURCE, page.trim()];
-        if reversed {
+        if tc.draw(gs::booleans()) {
             inputs.reverse();
         }
         let host = host_with(&inputs).with_authorizer(Fixture);
@@ -633,15 +632,18 @@ mod tests {
         let fake = tc.draw(gs::from_regex("[a-f0-9]{64}"));
         let host = host();
         let mut set = installed(&host);
-        let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
-            "../tests/fixtures/retained-receipt-mutations.json"
-        ))
-        .unwrap();
         for &i in &rewrites {
             let txt = set.admission_receipt.as_deref().unwrap();
-            let mut r = RuntimeValue::from_json_text(txt).unwrap();
-            let v = RuntimeValue::from_json_text(cases[i].1.to_string()).unwrap();
-            r.as_object_mut().unwrap().insert(cases[i].0.into(), v);
+            let mut receipt: serde_json::Value = serde_json::from_str(txt).unwrap();
+            match i {
+                0 => receipt["admitted"] = false.into(),
+                1 => receipt["artifactSet"]["artifacts"] = serde_json::json!([]),
+                2 => receipt["typeEnv"]["sha256"] = "0".repeat(64).into(),
+                3 => receipt["artifactSet"]["base"] = serde_json::json!([{}]),
+                4 => receipt["limitProfile"]["id"] = "future.limits".into(),
+                _ => receipt["checker"]["version"] = "999.0.0".into(),
+            }
+            let r = RuntimeValue::from_json(receipt).unwrap();
             let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
             set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
             set.admission_receipt = Some(out);
@@ -656,7 +658,8 @@ mod tests {
         let got = verify_retained(&set, host.scope());
         match (rewrites.as_slice(), swap || wipe) {
             ([], false) => assert!(got.is_ok()),
-            ([i], false) => assert_eq!(got.unwrap_err().code, cases[*i].2),
+            ([0..=2], false) => assert_eq!(got.unwrap_err().code, "host.error"),
+            ([_], false) => assert_eq!(got.unwrap_err().code, "defs.receipt_context_unavailable"),
             _ => assert!(got.is_err()),
         }
     }
