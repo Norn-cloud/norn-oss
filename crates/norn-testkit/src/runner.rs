@@ -100,8 +100,8 @@ pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
         .and_then(|raw| raw.trim().parse::<u64>().ok())
     {
         settings = settings.seed(Some(seed));
-    } else if !profile.randomize_unseeded() {
-        settings = settings.derandomize(true);
+    } else {
+        settings = settings.derandomize(!profile.randomize_unseeded());
     }
     settings
 }
