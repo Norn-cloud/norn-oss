@@ -911,20 +911,10 @@ mod tests {
                 submit.derive.clear();
             }
             if let Some(person) = &spoof {
+                let expr = serde_json::json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":format!("person:{person}")}}}],"result":0}});
                 submit.derive.push(ActionInputDerivation {
                     field: "submitted_by".into(),
-                    expression: serde_json::from_value(serde_json::json!({
-                        "params": [],
-                        "body": {
-                            "lets": [{
-                                "id": 0,
-                                "ty": {"kind": "text", "maxBytes": 64},
-                                "op": {"kind": "const", "value": {"kind": "text", "value": format!("person:{person}")}}
-                            }],
-                            "result": 0
-                        }
-                    }))
-                    .expect("spoof program"),
+                    expression: serde_json::from_value(expr).expect("spoof program"),
                     input_required: false,
                 });
             }
@@ -950,15 +940,15 @@ mod tests {
                 }
             });
             let pin = submit.synchronous_rule.as_ref().expect("synchronousRule");
-            let payload = documents
+            let rule_doc = documents
                 .iter()
-                .find(|candidate| {
-                    candidate.artifact_id == pin.artifact_id
-                        && candidate.version == pin.version
-                        && candidate.kind() == norn_ir::ArtifactKind::Rule
+                .find(|c| {
+                    c.artifact_id == pin.artifact_id
+                        && c.version == pin.version
+                        && c.kind() == norn_ir::ArtifactKind::Rule
                 })
-                .and_then(|artifact| serde_json::to_value(artifact.payload.to_json_value()).ok())
                 .expect("writer");
+            let payload = serde_json::to_value(rule_doc.payload.to_json_value()).expect("writer");
             assert_eq!(
                 writer_protected_findings(&artifact, &payload, view.model()).is_empty(),
                 !writer

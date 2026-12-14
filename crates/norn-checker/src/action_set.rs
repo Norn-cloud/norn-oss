@@ -2849,44 +2849,32 @@ mod synchronous_rule_tests {
         (action, root, rule)
     }
 
-    fn synchronous_rule_findings(
-        artifact: &ArtifactEnvelope,
-        root: &ActionRoot,
-        artifacts: &[ArtifactEnvelope],
-        base: &[ArtifactEnvelope],
-    ) -> Vec<Diagnostic> {
-        let mut index: BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>> = BTreeMap::new();
-        for candidate in artifacts.iter().chain(base) {
-            if candidate.kind() == ArtifactKind::Rule {
-                index
-                    .entry((candidate.artifact_id.as_str(), candidate.version.as_str()))
-                    .or_default()
-                    .push(candidate);
-            }
-        }
-        check_synchronous_rule(artifact, root, &index).0
-    }
-
     #[test]
     fn exact_rule_versions_resolve_and_mismatches_refuse() {
         crate::hegel(256, |tc| {
             let version = format!("1.0.{}", tc.draw(crate::ints(0_u16, 999)));
             let (action, root, mut rule) = fixture(&version);
             let pin = |wire| serde_json::from_value::<norn_ir::ActionRuleRef>(wire);
-            let sequence = serde_json::json!(["demo.rule", version.as_str()]);
-            let object = serde_json::json!({"artifactId":"demo.rule", "version":version.as_str()});
-            assert!(pin(sequence).is_err(), "sequence pins refuse");
-            assert!(pin(object).is_ok(), "object pins decode");
-            let single = std::slice::from_ref(&rule);
-            assert_eq!(
-                synchronous_rule_findings(&action, &root, single, &[]).len(),
-                0
+            assert!(
+                pin(serde_json::json!(["demo.rule", version.as_str()])).is_err(),
+                "sequence pins refuse"
             );
+            assert!(
+                pin(serde_json::json!({"artifactId":"demo.rule", "version":version.as_str()}))
+                    .is_ok(),
+                "object pins decode"
+            );
+            let check = |r: &ArtifactEnvelope| {
+                check_synchronous_rule(
+                    &action,
+                    &root,
+                    &BTreeMap::from([((r.artifact_id.as_str(), r.version.as_str()), vec![r])]),
+                )
+                .0
+            };
+            assert!(check(&rule).is_empty());
             rule.version.push_str("-changed");
-            assert_ne!(
-                synchronous_rule_findings(&action, &root, &[rule], &[]).len(),
-                0
-            );
+            assert!(!check(&rule).is_empty());
         });
     }
 }
