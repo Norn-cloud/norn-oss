@@ -431,6 +431,13 @@ impl<'a> CreatorAccumulator<'a> {
 /// Computes immutable trustworthy v2 creator stamps and actor-tracked types.
 pub(super) fn analyze_v2_creators(set: &ExtractedSet) -> V2CreatorAnalysis {
     let mut acc = CreatorAccumulator::new(set);
+    if let Some(targets) = &set.observed_types {
+        for target in targets {
+            acc.poison_related_type(target);
+        }
+    } else {
+        acc.poison_all_types();
+    }
     for action in &set.actions {
         if let Some(v2_action) = is_pure_v2_action(action) {
             acc.inspect_v2_action(action, v2_action);

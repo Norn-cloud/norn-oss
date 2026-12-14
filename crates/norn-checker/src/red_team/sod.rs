@@ -512,10 +512,27 @@ fn sod_reachability_program() -> Program {
     }
 }
 
+/// The Datalog facts and producer stamps are keyed by action ID. Reject
+/// ambiguous IDs before either can grant credit to a different declaration.
 pub(super) fn run_sod_reachability(
     set: &ExtractedSet,
     eval_errors: &mut Vec<String>,
 ) -> Vec<SelfRatifiableFinding> {
+    let mut ids = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for action in &set.actions {
+        if !ids.insert(action.action_id.as_str()) {
+            duplicates.insert(action.action_id.as_str());
+        }
+    }
+    if !duplicates.is_empty() {
+        eval_errors.extend(
+            duplicates
+                .into_iter()
+                .map(|id| format!("sod_reachability: ambiguous action ID `{id}`")),
+        );
+        return Vec::new();
+    }
     let program = sod_reachability_program();
     let facts = collect_sod_facts(set);
     let eval = match evaluate(&program, &facts, Budget::default(), ExecBudget::default()) {
