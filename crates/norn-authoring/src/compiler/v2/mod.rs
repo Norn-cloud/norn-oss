@@ -43,6 +43,7 @@ mod graph;
 mod guard;
 mod invariant;
 mod lambda;
+mod lifecycle;
 mod model;
 mod pattern;
 mod syntax;
@@ -404,6 +405,7 @@ struct Session {
     registry: dx::Registry,
     access: Vec<(String, P<Node>)>,
     laws: Vec<(String, String, P<Node>)>,
+    lifecycles: Vec<(String, P<Node>)>,
 }
 
 impl Session {
@@ -480,6 +482,13 @@ impl Session {
             }
             if let Payload::ActionDecl(action) = &declared.payload {
                 self.access.push((action.access.clone(), call));
+            } else if let Payload::Object(object) = &declared.payload
+                && object
+                    .lifecycle
+                    .as_ref()
+                    .is_some_and(|lifecycle| !lifecycle.endings.is_empty())
+            {
+                self.lifecycles.push((object.name.0.clone(), call));
             } else if let Payload::Rule(rule) = &declared.payload
                 && declared.kind == DefinitionKind::Law
                 && let Some(row) = rule.slice.first()
@@ -541,6 +550,27 @@ impl Session {
                     )
                     .into_diagnostic(),
                 );
+            }
+        }
+        if !self.lifecycles.is_empty() {
+            let mut object_map: BTreeMap<&str, &ObjectDecl> = BTreeMap::new();
+            let mut action_list: Vec<&ActionDecl> = Vec::new();
+            for definition in &self.output.definitions {
+                if let Payload::Object(object) = &definition.payload {
+                    object_map.insert(object.name.0.as_str(), object);
+                } else if let Payload::ActionDecl(action) = &definition.payload {
+                    action_list.push(action);
+                }
+            }
+            for (object_name, call) in &self.lifecycles {
+                let Some(object) = object_map.get(object_name.as_str()).copied() else {
+                    continue;
+                };
+                if let Err(message) = lifecycle::validate_object(object, &action_list) {
+                    diagnostics.push(
+                        CompileError::new("NORN-V2-LIFECYCLE", message, *call).into_diagnostic(),
+                    );
+                }
             }
         }
     }

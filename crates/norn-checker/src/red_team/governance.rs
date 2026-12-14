@@ -434,10 +434,7 @@ fn push_blast_entity_and_action_facts(set: &ExtractedSet, facts: &mut Facts) {
                     );
                 }
             }
-            if set.entity_v2_extensions.contains_key(type_name)
-                && lc.immutable.is_empty()
-                && lc.endings.is_empty()
-            {
+            if set.entity_v2_extensions.contains_key(type_name) {
                 for state in &lc.terminal {
                     push_fact(facts, "irreversible_state", vec![s(type_name), s(state)]);
                 }

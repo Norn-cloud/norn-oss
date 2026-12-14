@@ -260,7 +260,19 @@ fn parse_v2_extension_object(
     let lifecycle = v2.get("lifecycle").and_then(|lc| {
         let initial = lc.get("initial")?.as_str()?.to_owned();
         let states = string_list(lc.get("states"));
-        (!states.is_empty()).then_some(LifecycleDecl { states, initial })
+        if states.is_empty() {
+            return None;
+        }
+        let allowed: BTreeSet<&str> = states.iter().map(String::as_str).collect();
+        if !BTreeSet::contains(&allowed, initial.as_str()) {
+            return None;
+        }
+        let endings = super::lifecycle::parse_json_endings(lc.get("endings"), Some(&allowed))?;
+        Some(LifecycleDecl {
+            states,
+            initial,
+            endings,
+        })
     });
     let unique = v2
         .get("unique")
@@ -528,9 +540,14 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
             }
         }
     }
+    let endings = super::lifecycle::parse_json_endings(lc.get("endings"), None)?;
+    for entry in &endings {
+        states.insert(entry.state.clone());
+    }
     Some(LifecycleDecl {
         states: states.into_iter().collect(),
         initial,
+        endings,
     })
 }
 
@@ -604,8 +621,12 @@ fn resolve_one(
             schema.markings.push(mark);
         }
     }
-    if schema.lifecycle.is_none() {
-        schema.lifecycle = parent.lifecycle;
+    match (&mut schema.lifecycle, parent.lifecycle) {
+        (None, Some(parent_lc)) => schema.lifecycle = Some(parent_lc),
+        (Some(child_lc), Some(parent_lc)) => {
+            super::lifecycle::merge_inherited_endings(child_lc, &parent_lc);
+        }
+        (_, None) => {}
     }
     if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
         schema.consumption = parent.consumption;

@@ -52,6 +52,8 @@ pub(super) fn inherit(
     let Some(parent) = parent else {
         return Ok(Vec::new());
     };
+    let redeclared_status = decl.properties.contains_key(super::lifecycle::STATUS)
+        || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
         match decl.properties.get(&id) {
             Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {}
@@ -109,6 +111,12 @@ pub(super) fn inherit(
             ));
         }
         (None, Some(inherited)) => {
+            if redeclared_status {
+                return Err(extends_error(
+                    at,
+                    "the supertype's lifecycle owns the status property; a subtype cannot redeclare it",
+                ));
+            }
             decl.lifecycle = Some(inherited);
             decl.inherited
                 .singletons
