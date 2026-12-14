@@ -296,6 +296,27 @@ impl Protection {
     }
 }
 
+/// Fast O(N) gate: whether `base` or `candidates` can produce any protected
+/// profile pin or legacy `core.` protection. When `false`, every protection
+/// predicate is guaranteed false and no pin defeat can be emitted.
+pub(crate) fn has_protection_candidates(
+    base: &[ArtifactEnvelope],
+    candidates: &[ArtifactEnvelope],
+) -> bool {
+    base.iter()
+        .any(|artifact| artifact.artifact_id.starts_with(LEGACY_CORE_PREFIX))
+        || base.iter().chain(candidates).any(|artifact| {
+            matches!(
+                &artifact.payload,
+                ArtifactPayload::BusinessPack(pack)
+                    if pack
+                        .extensions
+                        .as_ref()
+                        .is_some_and(|extensions| extensions.contains_key(PROFILE_SLOT))
+            )
+        })
+}
+
 /// Receipt-versioned admission: an installed base that predates profile pins
 /// (it holds a `core.` artifact that no base pin lists) keeps the rule it was
 /// admitted under, where every `core.` name and law is protected. Candidates

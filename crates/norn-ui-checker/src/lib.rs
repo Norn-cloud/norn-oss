@@ -24,9 +24,10 @@ pub mod ui_sdk;
 pub mod ui_view;
 pub mod widget_ux;
 
+use std::collections::{BTreeMap, VecDeque};
+
 use norn_checker::{
-    CheckReceipt, CheckedArtifactSet, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticsDigest, EntityArtifactSetContext, IDENTIFIER_ADMISSION_PROFILE,
+    CheckedArtifactSet, Diagnostic, DiagnosticCode, DiagnosticSeverity, EntityArtifactSetContext,
     ReceiptError, ReceiptSources,
 };
 use norn_ir::explain::{ExplainKind, ExplainReport};
@@ -47,36 +48,45 @@ const fn severity_rank(severity: &DiagnosticSeverity) -> u8 {
     }
 }
 
-fn merge_widget_entries<T>(
+fn merge_widget_entries<T, K: Ord>(
     ring0: Vec<T>,
     extra: Vec<T>,
     is_marker: impl Fn(&T) -> bool,
-    same_key: impl Fn(&T, &T) -> bool,
+    key_of: impl Fn(&T) -> K,
     severity: impl Fn(&T) -> &DiagnosticSeverity,
 ) -> impl Iterator<Item = T> {
-    let mut out: Vec<(T, bool)> = Vec::with_capacity(ring0.len().saturating_add(extra.len()));
-    let push_extra = |out: &mut Vec<(T, bool)>, extras: Vec<T>| {
+    let mut out: Vec<Option<(T, bool)>> =
+        Vec::with_capacity(ring0.len().saturating_add(extra.len()));
+    let mut positions: BTreeMap<K, VecDeque<usize>> = BTreeMap::new();
+    let push_extra = |out: &mut Vec<Option<(T, bool)>>,
+                      positions: &mut BTreeMap<K, VecDeque<usize>>,
+                      extras: Vec<T>| {
         for finding in extras {
-            if let Some(index) = out
-                .iter()
-                .position(|(existing, _)| same_key(existing, &finding))
+            let key = key_of(&finding);
+            if let Some(indices) = positions.get_mut(&key)
+                && let Some(&index) = indices.front()
+                && let Some(Some((existing, from_ring0))) = out.get(index)
             {
-                let Some((existing, from_ring0)) = out.get(index) else {
-                    continue;
-                };
                 let from_ring0 = *from_ring0;
                 let new_rank = severity_rank(severity(&finding));
                 let old_rank = severity_rank(severity(existing));
                 if new_rank > old_rank {
                     if let Some(slot) = out.get_mut(index) {
-                        *slot = (finding, false);
+                        *slot = Some((finding, false));
                     }
                 } else if from_ring0 && new_rank == old_rank {
-                    out.remove(index);
-                    out.push((finding, false));
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = None;
+                    }
+                    let _ = indices.pop_front();
+                    let new_index = out.len();
+                    indices.push_back(new_index);
+                    out.push(Some((finding, false)));
                 }
             } else {
-                out.push((finding, false));
+                let index = out.len();
+                positions.entry(key).or_default().push_back(index);
+                out.push(Some((finding, false)));
             }
         }
     };
@@ -84,16 +94,21 @@ fn merge_widget_entries<T>(
     for finding in ring0 {
         if is_marker(&finding) {
             if let Some(extras) = pending.take() {
-                push_extra(&mut out, extras);
+                push_extra(&mut out, &mut positions, extras);
             }
         } else {
-            out.push((finding, true));
+            let index = out.len();
+            positions
+                .entry(key_of(&finding))
+                .or_default()
+                .push_back(index);
+            out.push(Some((finding, true)));
         }
     }
     if let Some(extras) = pending {
-        push_extra(&mut out, extras);
+        push_extra(&mut out, &mut positions, extras);
     }
-    out.into_iter().map(|(diagnostic, _)| diagnostic)
+    out.into_iter().flatten().map(|(diagnostic, _)| diagnostic)
 }
 
 fn merge_legacy_widget_diagnostics(
@@ -104,10 +119,12 @@ fn merge_legacy_widget_diagnostics(
         ring0,
         extra,
         |finding| finding.code == norn_checker::codes::WIDGET_RING1_REQUIRED,
-        |existing, finding| {
-            existing.code == finding.code
-                && existing.artifact_id == finding.artifact_id
-                && existing.path == finding.path
+        |finding| {
+            (
+                finding.code.clone(),
+                finding.artifact_id.clone(),
+                finding.path.clone(),
+            )
         },
         |finding| &finding.severity,
     )
@@ -119,17 +136,15 @@ fn merge_widget_diagnostics(ring0: Vec<Diagnostic>, extra: Vec<Diagnostic>) -> V
         ring0,
         extra,
         |finding| finding.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED,
-        |existing, finding| {
-            existing.code == finding.code
-                && existing.artifact_id == finding.artifact_id
-                && existing
+        |finding| {
+            (
+                finding.code.as_str().to_owned(),
+                finding.artifact_id.clone(),
+                finding
                     .span
                     .as_ref()
-                    .map_or("", |span| span.pointer.as_str())
-                    == finding
-                        .span
-                        .as_ref()
-                        .map_or("", |span| span.pointer.as_str())
+                    .map_or_else(String::new, |span| span.pointer.clone()),
+            )
         },
         |finding| &finding.severity,
     ))
@@ -309,89 +324,49 @@ pub fn check_artifact_set_report(
     }
 }
 
+/// Check `artifacts` with an optional flow source map (Ring-0 + Ring-1 UI
+/// checks) under `limits`, returning the receipt alongside the already-built
+/// `norn-checker/diagnostics@1` document so ABI callers avoid serializing
+/// diagnostics twice.
+///
+/// # Errors
+///
+/// As [`norn_checker::check_artifact_set_with_flow_source_map`].
+pub fn check_artifact_set_with_flow_source_map_and_json(
+    sources: &ReceiptSources,
+    context: &EntityArtifactSetContext<'_>,
+    limits: &ResourceLimitProfile,
+    flow_source_map: Option<&FlowSourceMap>,
+) -> Result<(CheckedArtifactSet, serde_json::Value), ReceiptError> {
+    let context = sources.validated_context(context)?;
+    let artifacts = sources.artifacts();
+    let (phases, (ux_findings, env)) = check_phases(artifacts, &context, Some(limits));
+    let diagnostics = merge_phases(phases, ux_findings);
+    norn_checker::receipt::issue_receipt_with_diagnostics(
+        sources,
+        &context,
+        limits,
+        flow_source_map,
+        diagnostics,
+        env,
+    )
+}
+
 fn check_artifact_set_with_receipt_inner(
     sources: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
     flow_source_map: Option<&FlowSourceMap>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    let context = sources.validated_context(context)?;
-    let artifacts = sources.artifacts();
-    let limit_profile = limits.reference()?;
-    let (phases, (ux_findings, env)) = check_phases(artifacts, &context, Some(limits));
-    let mut diagnostics = merge_phases(phases, ux_findings);
-    for artifact in artifacts {
-        if matches!(
-            &artifact.payload,
-            ArtifactPayload::Setting(s)
-                if s.setting_version.as_value()
-                    != Some(&norn_ir::JsonValue::String(
-                        norn_checker::receipt::CURRENT_SETTING_VERSION.into()
-                    ))
-        ) {
-            diagnostics.push(Diagnostic {
-                witness: None,
-                code: DiagnosticCode::new("setting.validation.invalid_payload"),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "new setting admissions require settingVersion {}; retained value profiles require their verified receipt",
-                    norn_checker::receipt::CURRENT_SETTING_VERSION
-                ),
-                span: None,
-                artifact_id: Some(artifact.artifact_id.clone()),
-                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-            });
-        }
-    }
-    if let Some(flow_source_map) = flow_source_map {
-        diagnostics.extend(norn_checker::validate_flow_source_map(
+    Ok(
+        check_artifact_set_with_flow_source_map_and_json(
+            sources,
+            context,
+            limits,
             flow_source_map,
-            artifacts,
-            context.base,
-        ));
-    }
-    let mut type_env = None;
-    if !diagnostics.iter().any(Diagnostic::is_error) {
-        match env.unwrap_or_else(|| {
-            norn_checker::entity_scopes::receipt_type_env(artifacts, context.base, limits)
-        }) {
-            Ok(env_ref) => type_env = Some(env_ref),
-            Err(Ok(errors)) => diagnostics.extend(errors.iter().map(|error| Diagnostic {
-                witness: None,
-                code: DiagnosticCode::new(norn_checker::receipt::codes::ENVIRONMENT_UNDERIVABLE),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "the ZEN Expression type environment of the artifact set cannot be derived: {error}"
-                ),
-                span: None,
-                artifact_id: None,
-                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-            })),
-            Err(Err(error)) => return Err(error.into()),
-        }
-    }
-    let has_errors = diagnostics.iter().any(Diagnostic::is_error);
-    let receipt = CheckReceipt {
-        checker: norn_checker::receipt::CHECKER_NAME.to_owned(),
-        checker_version: norn_checker::receipt::CHECKER_VERSION.to_owned(),
-        artifact_set: sources.identity().clone(),
-        limit_profile,
-        expr_profile: norn_checker::receipt::EXPR_PROFILE.to_owned(),
-        identifier_profile: IDENTIFIER_ADMISSION_PROFILE.to_owned(),
-        type_env,
-        diagnostics: DiagnosticsDigest::of(&diagnostics)?,
-        admitted: !has_errors,
-        flow_source_map: flow_source_map.cloned(),
-        law_enrollment: if has_errors {
-            Vec::new()
-        } else {
-            norn_checker::law_enrollment::inherited_laws(context.base)?
-        },
-    };
-    Ok(CheckedArtifactSet {
-        diagnostics,
-        receipt,
-    })
+        )?
+        .0,
+    )
 }
 
 /// Re-check a retained set under its verified receipt (Ring-0 + Ring-1 UI checks), as a cell

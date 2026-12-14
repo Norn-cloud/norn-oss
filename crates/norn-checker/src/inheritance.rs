@@ -1,32 +1,20 @@
-//! Bounded `norn-datalog` evaluation over one complete registered catalog snapshot.
+//! Bounded O(N) inheritance cycle classification over one complete registered
+//! catalog snapshot.
 //!
 //! The caller supplies the chosen local/base registration map in name order.
 //! These inputs are complete for this query, unlike declared/incomplete IR
-//! projections. Catalog-local integer IDs and all relation storage are owned by
+//! projections. Catalog-local integer IDs and all traversal state are owned by
 //! this call; no scope, layer, snapshot or authorization result is cached.
 
 use std::collections::BTreeSet;
 
-use norn_datalog::{ExecBudget, Facts, Program, Value, overlap};
-use norn_ir::{ObjectTypeName, ScopeRef};
+use norn_ir::ObjectTypeName;
 
 mod rule {
     include!(concat!(env!("OUT_DIR"), "/inheritance_rule.rs"));
 }
 
 pub(crate) use rule::CYCLE_RULE_ID;
-
-const ADMISSION: norn_datalog::Budget = norn_datalog::Budget {
-    max_predicates: 5,
-    max_rules: 2,
-    max_atoms: 6,
-    max_terms: 16,
-    max_arity: 3,
-    max_rule_variables: 3,
-    max_body_atoms: 2,
-    max_text_bytes: 1_024,
-    max_work: 20_000,
-};
 
 /// Registered refusal: no partial classification may reach ancestry walkers.
 pub(crate) const BUDGET_EXHAUSTED: &str = "object_type.validation.inheritance_budget_exhausted";
@@ -120,57 +108,6 @@ impl Meter {
     }
 }
 
-struct Step {
-    program: Program,
-    scope: Value,
-}
-
-impl Step {
-    fn new() -> Self {
-        Self {
-            program: overlap::registered_inheritance_step_v1(),
-            scope: Value::Scope(ScopeRef::default()),
-        }
-    }
-
-    fn run(
-        &self,
-        root: usize,
-        node: usize,
-        parent: usize,
-    ) -> Result<(bool, Option<usize>), Refusal> {
-        let text = |index: usize| Value::Text(index.to_string());
-        let facts = Facts::from([
-            (
-                "query_root".to_owned(),
-                vec![vec![self.scope.clone(), text(root)]],
-            ),
-            (
-                "frontier".to_owned(),
-                vec![vec![self.scope.clone(), text(node)]],
-            ),
-            (
-                "extends".to_owned(),
-                vec![vec![self.scope.clone(), text(node), text(parent)]],
-            ),
-        ]);
-        let result =
-            norn_datalog::evaluate(&self.program, &facts, ADMISSION, ExecBudget::default())
-                .map_err(|_refused| Refusal {
-                    dimension: "datalog evaluation",
-                    limit: 0,
-                })?;
-        let next = result
-            .tuples("next")
-            .first()
-            .and_then(|tuple| match tuple.as_slice() {
-                [_, Value::Text(index)] => index.parse().ok(),
-                _ => None,
-            });
-        Ok((!result.tuples("inheritance_cycle").is_empty(), next))
-    }
-}
-
 pub(crate) struct Classification<'a> {
     pub(crate) cyclic: BTreeSet<&'a ObjectTypeName>,
     #[cfg(test)]
@@ -190,6 +127,13 @@ pub(crate) fn classify<'a>(
             limit: budget.types,
         });
     }
+    if size == 0 {
+        return Ok(Classification {
+            cyclic: BTreeSet::new(),
+            #[cfg(test)]
+            usage: Usage::default(),
+        });
+    }
     let mut meter = Meter {
         budget,
         usage: Usage::default(),
@@ -198,10 +142,12 @@ pub(crate) fn classify<'a>(
     meter.facts(size.saturating_mul(2))?;
     let mut catalog = Vec::with_capacity(size);
     let mut longest = 0;
+    let mut has_extends = false;
     for (name, parent) in entries {
         meter.input(name.as_str())?;
         longest = longest.max(name.as_str().len());
         if let Some(parent) = parent {
+            has_extends = true;
             meter.input(parent.as_str())?;
             longest = longest.max(parent.as_str().len());
         }
@@ -223,9 +169,31 @@ pub(crate) fn classify<'a>(
             });
         }
     }
+    let mut cyclic = BTreeSet::new();
+    if !has_extends {
+        return Ok(Classification {
+            cyclic,
+            #[cfg(test)]
+            usage: meter.usage,
+        });
+    }
+    if size == 1 {
+        if let Some(&(name, Some(parent))) = catalog.first()
+            && parent == name
+        {
+            meter.step(height)?;
+            meter.work(lookup_work.saturating_mul(16))?;
+            cyclic.insert(name);
+        }
+        return Ok(Classification {
+            cyclic,
+            #[cfg(test)]
+            usage: meter.usage,
+        });
+    }
     meter.work(size)?;
     let mut parents = Vec::with_capacity(size);
-    for (_, parent) in &catalog {
+    for &(_, parent) in &catalog {
         meter.work(lookup_work)?;
         parents.push(parent.and_then(|parent| {
             catalog
@@ -233,34 +201,79 @@ pub(crate) fn classify<'a>(
                 .ok()
         }));
     }
-    let step = Step::new();
-    let mut cyclic = BTreeSet::new();
-    for (root, (name, _)) in catalog.iter().enumerate() {
-        meter.work(height.saturating_mul(16))?;
-        let mut seen = BTreeSet::new();
-        let mut current = root;
-        while let Some(parent) = parents.get(current).copied().flatten() {
-            meter.step(height)?;
-            let (cycle, next) = step.run(root, current, parent)?;
-            if cycle {
-                meter.work(lookup_work.saturating_mul(16))?;
-                cyclic.insert(*name);
-                break;
-            }
-            let Some(next) = next else {
-                break;
-            };
-            if !seen.insert(next) {
-                break;
-            }
-            current = next;
-        }
-    }
+    collect_cycles(
+        &catalog,
+        &parents,
+        height,
+        lookup_work,
+        &mut meter,
+        &mut cyclic,
+    )?;
     Ok(Classification {
         cyclic,
         #[cfg(test)]
         usage: meter.usage,
     })
+}
+
+const UNVISITED: u8 = 0;
+const VISITING: u8 = 1;
+const DONE: u8 = 2;
+
+fn collect_cycles<'a>(
+    catalog: &[(&'a ObjectTypeName, Option<&'a ObjectTypeName>)],
+    parents: &[Option<usize>],
+    height: usize,
+    lookup_work: usize,
+    meter: &mut Meter,
+    cyclic: &mut BTreeSet<&'a ObjectTypeName>,
+) -> Result<(), Refusal> {
+    let size = catalog.len();
+    let mut state = vec![UNVISITED; size];
+    let mut path = Vec::new();
+    for start in 0..size {
+        if state.get(start).copied().unwrap_or(DONE) != UNVISITED {
+            continue;
+        }
+        meter.work(height.saturating_mul(16))?;
+        path.clear();
+        let mut current = Some(start);
+        while let Some(node) = current {
+            match state.get(node).copied().unwrap_or(DONE) {
+                UNVISITED => {
+                    if let Some(slot) = state.get_mut(node) {
+                        *slot = VISITING;
+                    }
+                    path.push(node);
+                    let next = parents.get(node).copied().flatten();
+                    if next.is_some() {
+                        meter.step(height)?;
+                    }
+                    current = next;
+                }
+                VISITING => {
+                    if let Some(pos) = path.iter().position(|&visited| visited == node)
+                        && let Some(cycle_nodes) = path.get(pos..)
+                    {
+                        for &cycle_node in cycle_nodes {
+                            if let Some(&(name, _)) = catalog.get(cycle_node) {
+                                meter.work(lookup_work.saturating_mul(16))?;
+                                cyclic.insert(name);
+                            }
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        for &visited in &path {
+            if let Some(slot) = state.get_mut(visited) {
+                *slot = DONE;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

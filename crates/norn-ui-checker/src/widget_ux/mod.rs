@@ -35,10 +35,7 @@ use norn_ir::{
 use norn_checker::entity_instance::{EffectiveCatalog, EffectiveProperty};
 use norn_checker::entity_lowering::entity_object_type;
 use norn_checker::entity_scopes::{ScopedViews, scope_visible};
-use norn_checker::{
-    Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity,
-    EntityArtifactSetContext, Span,
-};
+use norn_checker::{Diagnostic, EntityArtifactSetContext};
 
 pub(crate) use context::texts;
 pub use effects::{GeneratedTransitionEnabledWhenError, generated_transition_enabled_when};
@@ -621,22 +618,14 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
     }
 
     fn coded(&self, code: &'static str, path: &str, message: impl Into<String>) {
-        let mut diagnostic = finding(self.owner, path, message);
-        diagnostic.code = DiagnosticCode::new(code);
-        self.diagnostics.borrow_mut().push(diagnostic);
+        self.diagnostics
+            .borrow_mut()
+            .push(Diagnostic::artifact_error(code, message, self.owner, path));
     }
 }
 
 fn finding(owner: &ArtifactEnvelope, path: &str, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(CODE),
-        severity: DiagnosticSeverity::Error,
-        message: message.into(),
-        span: Some(Span::pointer(path)),
-        artifact_id: Some(owner.artifact_id.clone()),
-        remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(CODE, message, owner, path)
 }
 
 /// The typed UX of `widget` as `owner` may compose it: an exact required
