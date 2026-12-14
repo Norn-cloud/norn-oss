@@ -359,6 +359,7 @@ pub(super) fn check_action_result(
             }
             if let Some(want_replayed) = expect.receipt.replayed {
                 let is_replayed = receipt.outcome == ActionCallOutcome::Replayed;
+                eprintln!("RECEIPT={}",serde_json::json!([is_replayed,receipt.object_type,receipt.object_id,receipt.version,receipt.receipt]));
                 if is_replayed != want_replayed {
                     return Err(format!(
                         "expected replayed={want_replayed}, got {is_replayed}"
