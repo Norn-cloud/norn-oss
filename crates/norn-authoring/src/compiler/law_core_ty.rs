@@ -661,6 +661,81 @@ pub(super) fn arith_result_type(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Op
     }
 }
 
+fn rate_denominator<'a>(
+    expr: &super::expr::Expr,
+    root: &impl Fn(&str) -> Option<&'a ValueSchema>,
+) -> Option<&'a super::value_types::UnitRef> {
+    let super::expr::Expr::Input { name, path } = expr else {
+        return None;
+    };
+    let mut schema = root(name)?;
+    for key in path {
+        let ValueSchema::Object(obj) = schema else {
+            return None;
+        };
+        schema = obj.properties.get(key)?;
+    }
+    let ValueSchema::Number {
+        norn_type: Some(dec),
+        ..
+    } = schema
+    else {
+        return None;
+    };
+    dec.denomination.per_unit.as_ref()
+}
+
+/// A rate stores its numeric value per one denominator unit. Divide a matching
+/// quantity by that unit at its original scale, so the division is exact.
+pub(super) fn cancel_rate_unit<'a>(
+    left: &super::expr::Expr,
+    right: &super::expr::Expr,
+    root: impl Fn(&str) -> Option<&'a ValueSchema>,
+    lhs: &mut super::law_core::Lowered,
+    rhs: &mut super::law_core::Lowered,
+    mut bind: impl FnMut(CoreType, Op) -> Result<super::law_core::Lowered, ExprError>,
+) -> Result<(), ExprError> {
+    let (unit, quantity) = if let Some(unit) = rate_denominator(left, &root) {
+        (unit, rhs)
+    } else if let Some(unit) = rate_denominator(right, &root) {
+        (unit, lhs)
+    } else {
+        return Ok(());
+    };
+    let CoreType::Quantity(q) = &quantity.1 else {
+        return Ok(());
+    };
+    let system = match q.unit.system {
+        UnitSystem::Ucum => "ucum",
+        UnitSystem::Qudt => "qudt",
+    };
+    if system != unit.system || q.unit.code != unit.code {
+        return Err(ExprError::new(
+            "NORN-FLOW-TYPE",
+            "quantity unit must match the rate denominator",
+        ));
+    }
+    let (den, _) = bind(
+        CoreType::Quantity(Box::new(QuantityTy {
+            unit: q.unit.clone(),
+            amount: norn_ir::v2::ty::widest_decimal(0),
+        })),
+        Op::Const {
+            value: Literal::Int(1),
+        },
+    )?;
+    *quantity = bind(
+        CoreType::Decimal(Box::new(q.amount.clone())),
+        Op::Div {
+            num: quantity.0,
+            den,
+            scale: q.amount.scale,
+            rounding: Rounding::TowardZero,
+        },
+    )?;
+    Ok(())
+}
+
 pub(super) fn sum_accumulator_shape(ty: &CoreType) -> Option<(CoreType, Literal, CoreType)> {
     match ty {
         CoreType::Int(_) => Some((

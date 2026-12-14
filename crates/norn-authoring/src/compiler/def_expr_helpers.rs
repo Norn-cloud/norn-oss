@@ -465,6 +465,9 @@ impl DefinitionCompiler<'_> {
             }
             let base = match resolved {
                 PropertyType::Integer { .. } => ValueSchema::integer(),
+                PropertyType::Decimal(dec) if dec.denomination.per_unit.is_some() => {
+                    ValueSchema::exact_decimal(*dec)
+                }
                 PropertyType::Decimal(_) | PropertyType::DecimalBinding { .. } => {
                     ValueSchema::number()
                 }

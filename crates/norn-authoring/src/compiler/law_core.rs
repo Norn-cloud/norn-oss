@@ -932,8 +932,22 @@ impl LawLowerer<'_> {
                 "remainder (%) is not supported in typed CoreProgram laws",
             )),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
-                let (lhs_id, lhs_ty) = self.lower(left, depth)?;
-                let (rhs_id, rhs_ty) = self.lower(right, depth)?;
+                let mut lhs = self.lower(left, depth)?;
+                let mut rhs = self.lower(right, depth)?;
+                if op == BinaryOp::Mul {
+                    let subject = self.subject;
+                    let root = |name: &str| (name == "input").then_some(&subject.schema);
+                    super::law_core_ty::cancel_rate_unit(
+                        left,
+                        right,
+                        root,
+                        &mut lhs,
+                        &mut rhs,
+                        |ty, op| self.bind(ty, op),
+                    )?;
+                }
+                let (lhs_id, lhs_ty) = lhs;
+                let (rhs_id, rhs_ty) = rhs;
                 let fun = match op {
                     BinaryOp::Add => {
                         if let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) =

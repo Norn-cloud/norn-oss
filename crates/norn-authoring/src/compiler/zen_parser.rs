@@ -313,8 +313,21 @@ impl CoreLowerer {
                 "remainder (%) is not supported in typed CoreProgram",
             )),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
-                let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
-                let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
+                let mut lhs = self.lower(left, scope, depth)?;
+                let mut rhs = self.lower(right, scope, depth)?;
+                if op == BinaryOp::Mul {
+                    let root = |name: &str| scope.get(name).map(super::expr::Binding::schema);
+                    super::law_core_ty::cancel_rate_unit(
+                        left,
+                        right,
+                        root,
+                        &mut lhs,
+                        &mut rhs,
+                        |ty, op| self.bind(ty, op),
+                    )?;
+                }
+                let (lhs_id, lhs_ty) = lhs;
+                let (rhs_id, rhs_ty) = rhs;
                 let preserve_int_scale = op == BinaryOp::Mul
                     && matches!(
                         (&lhs_ty, &rhs_ty),
