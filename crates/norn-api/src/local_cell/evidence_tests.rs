@@ -160,6 +160,7 @@ fn check_oracle(
         exercises: vec![native],
     };
     let report = compare_clients(&input)?;
+    println!("CAPTURED_BATCH={}", serde_json::to_string(&(&input, &report))?);
     let actual = report.clients.iter().map(|c| (c.surface, c.verdict));
     let expected = [Cli, Hosted, Web, Native]
         .into_iter()
