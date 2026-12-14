@@ -99,10 +99,19 @@ export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
   readonly cascade?: boolean
 }
 
+/** How a lifecycle run ends in a declared state (`LIFE-SOUND-1`). */
+export type LifecycleOutcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
+
+/** Declared ending outcomes keyed by lifecycle state. */
+export type LifecycleEndings<State extends string = string> = {
+  readonly [S in State]?: LifecycleOutcome
+}
+
 /** A lifecycle the object's `status` moves through. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
+  readonly endings?: LifecycleEndings<NoInfer<State>>
 }
 
 type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V

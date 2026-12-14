@@ -9,8 +9,8 @@ use norn_ir::v2::claims::ActionContractV2;
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ConsumptionMode, InterfaceName, LinkCardinality, MarkingId, ObjectTypeName, PropertyId,
-    SliceDeclaration,
+    ConsumptionMode, InterfaceName, LifecycleEnding, LinkCardinality, MarkingId, ObjectTypeName,
+    PropertyId, SliceDeclaration,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +86,9 @@ pub struct LifecycleDecl {
     pub states: Vec<String>,
     /// The state a new object starts in.
     pub initial: String,
+    /// Declared ending outcomes (`LIFE-SOUND-1`), in declaration order; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endings: Vec<LifecycleEnding>,
 }
 
 /// Auditable `STRUCT-FP-1` waiver declaring a type or action intentionally

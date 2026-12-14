@@ -17,9 +17,10 @@ use tsrs_core::P;
 
 use super::anf::{Core, Env, SettingConst, flatten};
 use super::lambda::lambda;
+use super::lifecycle::{self, STATUS};
 use super::model::{
-    CollaborativeDecl, DomainDecl, InheritedMembers, LifecycleDecl, LinkDecl, ObjectDecl,
-    PropertyDecl, RefusalDecl, cardinality,
+    CollaborativeDecl, DomainDecl, InheritedMembers, LinkDecl, ObjectDecl, PropertyDecl,
+    RefusalDecl, cardinality,
 };
 use super::syntax::{
     Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
@@ -56,7 +57,6 @@ const CATEGORIES: [&str; 7] = [
     "limit",
     "internal",
 ];
-const STATUS: &str = "status";
 /// The kernel scope dimensions a domain may require, in scope-key order.
 const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment", "business_unit"];
 
@@ -416,7 +416,7 @@ fn members(
         }
     }
     if let Some(node) = record.get("lifecycle") {
-        let lifecycle = lifecycle(scope, node)?;
+        let lifecycle = lifecycle::parse_decl(scope, node)?;
         let ty = CoreType::Enum {
             values: lifecycle.states.iter().cloned().collect(),
         };
@@ -732,24 +732,6 @@ fn consumption(scope: &Scope, node: P<Node>) -> Result<ConsumptionMode, CompileE
             node,
         )),
     }
-}
-
-fn lifecycle(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError> {
-    let record = scope.record(node, &["states", "initial"], &["states", "initial"])?;
-    let states = names(scope, record.require("states")?)?;
-    let initial_node = record.require("initial")?;
-    let initial = scope.string(initial_node)?;
-    if !states.iter().any(|state| state == initial) {
-        return Err(CompileError::new(
-            "NORN-V2-NAME",
-            format!("initial state {initial:?} is not one of the states"),
-            initial_node,
-        ));
-    }
-    Ok(LifecycleDecl {
-        states,
-        initial: initial.to_owned(),
-    })
 }
 
 pub(super) fn marking_id(scope: &Scope, node: P<Node>) -> Result<MarkingId, CompileError> {

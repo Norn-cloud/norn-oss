@@ -1,5 +1,7 @@
 //! Unauthenticated external settlement Datalog check for `RED-TEAM-1`.
 
+mod cancellation;
+
 use std::collections::BTreeSet;
 
 use norn_datalog::{
@@ -112,6 +114,7 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
 
 fn is_v2_settlement_transition(
     set: &ExtractedSet,
+    action: &norn_ir::ActionRoot,
     object_type: &str,
     lc_prop: &str,
     tr_id: &str,
@@ -133,6 +136,14 @@ fn is_v2_settlement_transition(
         .is_some_and(|(lc, tr)| {
             if matches!(tr.trigger, Some(TransitionTrigger::Timer { .. })) {
                 return false;
+            }
+            if !has_v2_commands
+                && !lc.endings.is_empty()
+                && set.entity_v2_extensions.contains_key(object_type)
+                && lc.terminal.contains(&tr.to)
+                && !cancellation::local_exit(set, action, object_type, lc, tr)
+            {
+                return true;
             }
             is_external_fact_transition(tr)
                 || (!has_v2_commands
@@ -160,7 +171,8 @@ fn collect_v2_settlement_facts(
         push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
     }
     for (object_type, lc_prop, tr_id) in transitions {
-        if is_v2_settlement_transition(set, &object_type, &lc_prop, &tr_id, has_v2_commands) {
+        if is_v2_settlement_transition(set, action, &object_type, &lc_prop, &tr_id, has_v2_commands)
+        {
             push_fact(
                 facts,
                 "fact_transition",

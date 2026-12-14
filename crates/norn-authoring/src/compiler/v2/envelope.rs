@@ -17,15 +17,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op, RulePayloadV3};
+use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
 use super::invariant::classify_invariant;
+use super::lifecycle;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, LifecycleDecl,
-    NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, NoOverlapDecl,
+    ObjectDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -33,7 +34,6 @@ use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
 /// The extension slot every v2 envelope carries its full declaration in.
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
-const STATUS: &str = "status";
 const DEFAULT_VERSION: &str = "0.1.0";
 
 /// Every declaration of one module, grouped for lowering.
@@ -106,7 +106,7 @@ pub fn envelopes_with_base(
             "entity",
             object.name.0.clone(),
             &object.version,
-            module.entity(object),
+            module.entity(object)?,
         )?;
     }
     for action in &module.actions {
@@ -258,7 +258,7 @@ impl<'a> Module<'a> {
         out
     }
 
-    fn object_type_json(&self, object: &ObjectDecl) -> Map<String, Value> {
+    fn object_type_json(&self, object: &ObjectDecl) -> Result<Map<String, Value>, String> {
         let ledgered: BTreeMap<&str, &str> = self
             .ledgers
             .iter()
@@ -319,13 +319,15 @@ impl<'a> Module<'a> {
         if !owned.is_empty() {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
         }
-        if let Some(lifecycle) = &object.lifecycle
-            && !BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::Lifecycle)
-        {
-            object_type.insert(
-                "lifecycles".to_owned(),
-                json!([self.lifecycle(object, lifecycle)]),
-            );
+        if let Some(lc) = &object.lifecycle {
+            if BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::Lifecycle) {
+                lifecycle::validate_object(object, &self.actions)?;
+            } else {
+                object_type.insert(
+                    "lifecycles".to_owned(),
+                    json!([lifecycle::lower_json(object, lc, &self.actions)?]),
+                );
+            }
         }
         let own_markings: Vec<_> = object
             .markings
@@ -348,11 +350,11 @@ impl<'a> Module<'a> {
         if !identity.is_empty() {
             object_type.insert("identity".to_owned(), Value::Array(identity));
         }
-        object_type
+        Ok(object_type)
     }
 
-    fn entity(&self, object: &ObjectDecl) -> Value {
-        let object_type = self.object_type_json(object);
+    fn entity(&self, object: &ObjectDecl) -> Result<Value, String> {
+        let object_type = self.object_type_json(object)?;
         let laws: Vec<&RulePayloadV3> = self
             .laws
             .iter()
@@ -395,76 +397,11 @@ impl<'a> Module<'a> {
         if !views.is_empty() {
             set(&mut extension, "views", json!(views));
         }
-        json!({
+        Ok(json!({
             "entityVersion": "2.0",
             "objectType": object_type,
             "extensions": { EXTENSION_KEY: extension },
-        })
-    }
-
-    /// The lifecycle of `object`'s `status`: one transition per action that
-    /// writes a constant state to an existing row, from the state its refusal
-    /// guard requires (or every other state). A produced row is born, never
-    /// moved, so its write adds no transition. States nothing leaves are
-    /// terminal.
-    fn lifecycle(&self, object: &ObjectDecl, lifecycle: &LifecycleDecl) -> Value {
-        let mut transitions: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
-        for action in &self.actions {
-            let produced: BTreeSet<&str> = action
-                .contract
-                .bindings
-                .iter()
-                .filter(|binding| binding.mode == BindingMode::Produce)
-                .map(|binding| binding.name.as_str())
-                .collect();
-            for write in &action.writes {
-                let born = BTreeSet::contains(&produced, write.binding.as_str());
-                let Some(to) =
-                    (!born && write.object_type == object.name && write.property.0 == STATUS)
-                        .then(|| constant_enum(&write.rule.program))
-                        .flatten()
-                else {
-                    continue;
-                };
-                let from = action
-                    .preconditions
-                    .iter()
-                    .find_map(|guard| required_state(&guard.rule.program, &write.binding))
-                    .map_or_else(
-                        || {
-                            lifecycle
-                                .states
-                                .iter()
-                                .filter(|state| **state != to)
-                                .cloned()
-                                .collect()
-                        },
-                        |state| vec![state],
-                    );
-                let id = local_name(&action.contract.action_id).to_owned();
-                transitions.entry(id).or_insert((from, to));
-            }
-        }
-        let sources: BTreeSet<&String> = transitions.values().flat_map(|(from, _)| from).collect();
-        let terminal: Vec<String> = lifecycle
-            .states
-            .iter()
-            .collect::<BTreeSet<_>>()
-            .difference(&sources)
-            .map(|state| (*state).clone())
-            .collect();
-        let transitions: Vec<Value> = transitions
-            .into_iter()
-            .map(|(id, (from, to))| json!({ "id": id, "from": from, "to": to }))
-            .collect();
-        let mut out = json!({ "property": STATUS, "initial": [lifecycle.initial] });
-        if !terminal.is_empty() {
-            set(&mut out, "terminal", json!(terminal));
-        }
-        if !transitions.is_empty() {
-            set(&mut out, "transitions", Value::Array(transitions));
-        }
-        out
+        }))
     }
 
     fn action(&self, action: &ActionDecl) -> Value {
@@ -820,49 +757,6 @@ fn primary_type(action: &ActionDecl) -> Option<&str> {
                 .find(|binding| binding.mode == mode)
         })
         .map(|binding| binding.object_type.0.as_str())
-}
-
-/// The enum constant a program returns, if it returns one.
-fn constant_enum(core: &CoreProgram) -> Option<String> {
-    let result = core.body.lets.iter().find(|op| op.id == core.body.result)?;
-    enum_constant(Some(&result.op))
-}
-
-fn enum_constant(op: Option<&Op>) -> Option<String> {
-    if let Some(Op::Const {
-        value: Literal::Enum(state),
-    }) = op
-    {
-        Some(state.clone())
-    } else {
-        None
-    }
-}
-
-/// `s` when `core` is `<binding>.status !== s` (in either operand order): the
-/// action refuses unless the bound object is in state `s`.
-fn required_state(core: &CoreProgram, binding: &str) -> Option<String> {
-    let lets = &core.body.lets;
-    let find = |id| lets.iter().find(|op| op.id == id).map(|op| &op.op);
-    let Some(Op::Bin {
-        fun: BinOp::Ne,
-        lhs,
-        rhs,
-    }) = find(core.body.result)
-    else {
-        return None;
-    };
-    let is_status = |op: Option<&Op>| {
-        matches!(op, Some(Op::Read { path })
-            if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
-    };
-    if is_status(find(*lhs)) {
-        enum_constant(find(*rhs))
-    } else if is_status(find(*rhs)) {
-        enum_constant(find(*lhs))
-    } else {
-        None
-    }
 }
 
 /// The `EntityIR` v2 property of a v2 core type, with its range as constraints.
