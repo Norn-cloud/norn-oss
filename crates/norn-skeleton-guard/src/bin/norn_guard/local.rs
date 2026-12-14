@@ -503,8 +503,8 @@ fn affected_ci(root: &Path, args: &Args, base: Option<&str>) -> Result<bool, Str
     }
     let base = base.ok_or("preflight needs a fetched base ref")?;
     if args.mode == LocalMode::Merge {
-        let mut hook = Command::new("bash");
-        hook.args(["scripts/githooks/pre-push", "--merge", base])
+        let mut hook = Command::new("bun");
+        hook.args(["scripts/githooks/pre-push.ts", "--merge", base])
             .args(&args.partners)
             .env(
                 "NORN_GATE_BIN",
@@ -538,7 +538,7 @@ fn affected_ci(root: &Path, args: &Args, base: Option<&str>) -> Result<bool, Str
     let hooks = super::git(root, &["config", "--get", "core.hooksPath"]);
     if hooks.as_deref() != Some("scripts/githooks") {
         writeln!(io::stderr().lock(),
-            "repository pre-push hook path is inactive. Run bash scripts/ci/install-githooks.sh to install it"
+            "repository pre-push hook path is inactive. Run bun scripts/ci/install-githooks.ts to install it"
         ).map_err(|err| err.to_string())?;
     }
     writeln!(io::stderr().lock(),
@@ -547,9 +547,9 @@ fn affected_ci(root: &Path, args: &Args, base: Option<&str>) -> Result<bool, Str
     ).map_err(|err| err.to_string())?;
     let mut passed = true;
     for group in ["core", "checks", "native-1", "native-2"] {
-        let mut command = Command::new("bash");
+        let mut command = Command::new("bun");
         command
-            .args(["scripts/ci/moon-group.sh", group, "--summary", "detailed"])
+            .args(["scripts/ci/moon-group.ts", group, "--summary", "detailed"])
             .env("NORN_CI_SCOPE", "affected")
             .env("NORN_CI_BASE", &pin)
             .env("NORN_GUARD_CACHE_HIT", "false")

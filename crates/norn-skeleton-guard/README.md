@@ -9,7 +9,7 @@ From the repository root, run
 cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate
 norn-gate check --no-cargo
 cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml
-bash scripts/ci/guard-suite.sh --replay
+bun scripts/ci/guard-suite.ts --replay
 ```
 
 The fast path checks declared edges. Run `norn-gate check` with Cargo to

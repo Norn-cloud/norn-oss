@@ -7,8 +7,8 @@ use super::{Loaded, Ontology, name};
 
 const CHECKER: &str = "crates/norn-skeleton-guard/src/json_kinds/ontology.rs";
 const SEMANTIC_CHECKERS: [&str; 2] = [
-    "verification/ontology/scripts/semantic_check.py",
-    "verification/ontology/scripts/validate_semantics.py",
+    "verification/ontology/scripts/semantic-check.ts",
+    "verification/ontology/scripts/validate-semantics.ts",
 ];
 const FIXTURE: &str = "verification/ontology/fixtures/registry-conformance-v0.json";
 const TOOL_LOCK: &str = "verification/ontology/tools/requirements.lock";

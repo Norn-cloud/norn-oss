@@ -45,7 +45,7 @@ const AUTHORED_DATA: [&str; 6] = [
 ];
 const BAN_RULES: &str = r#""typescript/no-explicit-any":"error","typescript/ban-ts-comment":["error",{"ts-ignore":true,"ts-nocheck":true,"ts-expect-error":true}]"#;
 const WORKFLOWS: [&str; 2] = [".github/workflows/ci.yml", ".github/workflows/nightly.yml"];
-const WARM_IMAGE: &str = "scripts/ci/bake-warm-image.sh";
+const WARM_IMAGE: &str = "scripts/ci/bake-warm-image.ts";
 
 fn typescript_file(path: &str) -> bool {
     Path::new(path)

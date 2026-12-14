@@ -42,7 +42,7 @@ pub(crate) struct Generator {
 
 const CONSTITUTION_TEST: &str = "crates/norn-cell/tests/constitution.rs";
 const CONSTITUTION: &str = "registry/core/src/constitution.rs";
-const CLIENTS: &str = "scripts/ci/clients.sh";
+const CLIENTS: &str = "scripts/ci/clients.ts";
 
 #[rustfmt::skip]
 pub(crate) const GENERATORS: &[Generator] = &[
@@ -85,9 +85,9 @@ pub(crate) const GENERATORS: &[Generator] = &[
         run: "norn openapi > sdks/openapi/norn-api.openapi.json",
         owns: &[Exact("sdks/openapi/norn-api.openapi.json")],
         oracle: CLIENTS,
-        anchor: Anchor::Text("openapi > \"$upstream/norn-api.openapi.json\""),
+        anchor: Anchor::Text("const openApiRes = yield* runChecked([nornBin, \"openapi\"]"),
         cited_in: CLIENTS,
-        cites: Cites::Text("diff -u sdks/openapi/norn-api.openapi.json"),
+        cites: Cites::Text("\"sdks/openapi/norn-api.openapi.json\""),
         exactness: Exactness::Bytes,
     },
     Generator {
@@ -95,7 +95,7 @@ pub(crate) const GENERATORS: &[Generator] = &[
         run: "cp crates/norn-ir/schema/artifact_envelope.schema.json sdks/openapi/norn-ir.schemas.json",
         owns: &[Exact("sdks/openapi/norn-ir.schemas.json")],
         oracle: CLIENTS,
-        anchor: Anchor::Text("cmp crates/norn-ir/schema/artifact_envelope.schema.json"),
+        anchor: Anchor::Text("crates/norn-ir/schema/artifact_envelope.schema.json"),
         cited_in: CLIENTS,
         cites: Cites::Text("sdks/openapi/norn-ir.schemas.json"),
         exactness: Exactness::Bytes,
@@ -206,21 +206,21 @@ pub(crate) const GENERATORS: &[Generator] = &[
     },
     Generator {
         name: "company-commerce-pack",
-        run: "python3 verification/ontology/scripts/build_company_commerce_pack.py",
+        run: "bun verification/ontology/scripts/build-company-commerce-pack.ts",
         owns: &[Exact("verification/ontology/packs/company-commerce-v0/pack.json")],
         oracle: super::ontology::REGISTRY,
         anchor: Anchor::Pinned,
-        cited_in: "verification/ontology/scripts/build_company_commerce_pack.py",
+        cited_in: "verification/ontology/scripts/build-company-commerce-pack.ts",
         cites: Cites::Text("\"pack.json\""),
         exactness: Exactness::Bytes,
     },
     Generator {
         name: "company-commerce-semantic-report",
-        run: "python3 verification/ontology/scripts/semantic_check.py",
+        run: "bun verification/ontology/scripts/semantic-check.ts",
         owns: &[Exact("verification/ontology/packs/company-commerce-v0/semantic-check-report.json")],
         oracle: super::ontology::REGISTRY,
         anchor: Anchor::Pinned,
-        cited_in: "verification/ontology/scripts/semantic_check.py",
+        cited_in: "verification/ontology/scripts/semantic-check.ts",
         cites: Cites::Text("\"semantic-check-report.json\""),
         exactness: Exactness::Bytes,
     },

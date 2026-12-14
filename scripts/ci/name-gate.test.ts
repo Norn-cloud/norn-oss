@@ -229,7 +229,7 @@ describe("name-gate", () => {
             writeFileSync(join(repo, "feature"), "uncommitted", "utf8")
             const before = git("worktree", "list", "--porcelain")
             const result = Effect.runSync(
-              runCapture(["bash", join(SOURCE_ROOT, "scripts/githooks/pre-push"), "--merge", "base", "partner"], {
+              runCapture([join(SOURCE_ROOT, "scripts/githooks/pre-push"), "--merge", "base", "partner"], {
                 cwd: repo,
                 env,
               }),
