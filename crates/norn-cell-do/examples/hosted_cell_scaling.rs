@@ -11,11 +11,15 @@ use norn_cell::federation::{
     ActorReceipt, CellCommand as Cmd, FederationError, PartitionTopology, RecoveryCheckpoint,
 };
 use norn_cell::{HostStore, Model, StoreOptions, engine::NativeEngine};
-use norn_cell_do::federation::{Directory, HostedActor, StoreSource};
+use norn_cell_do::federation::{Directory, HostedActor, PlacementReview, StoreSource};
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::NoPrincipals;
 use norn_cell_do::server::{Request, Response};
 use norn_cell_do::tenant::{Served, Tenant};
+use norn_checker::partition_analysis::{
+    PartitionConstraints, PartitionGraph, TopologyApproval, TopologyApprovalError,
+    evaluate_reviewed,
+};
 use norn_kernel::cell_commitment::CommitmentState;
 use norn_kernel::escrow::{EscrowBudget, EscrowId};
 #[path = "../../norn-cell/examples/cell_scaling/workload.rs"]
@@ -26,7 +30,73 @@ use workload::{FIRST_SPEND, SPENDS, TRACES, Workload};
 type Run<T> = Result<T, Box<dyn Error>>;
 type Host = Tenant<NativeEngine>;
 
+/// Fixed synthetic approval for this escrow-only workload. No application
+/// definitions are installed. Never mint a fresh approval on recovery.
+struct Review {
+    scope: CellScope,
+    graph: PartitionGraph,
+    constraints: PartitionConstraints,
+    approval: TopologyApproval,
+}
+
+impl Review {
+    fn new(topology: &PartitionTopology, alternate: &PartitionTopology) -> Run<Self> {
+        let scope = CellScope {
+            org_id: "scaling".into(),
+            environment_id: "hosted-dev".into(),
+        };
+        let graph = PartitionGraph::from_artifacts([], &[])?;
+        let constraints = PartitionConstraints::default();
+        let digest = topology.digest()?;
+        let approval = TopologyApproval {
+            scope: scope.as_scope_ref(),
+            graph_digest: graph.digest()?,
+            constraints_digest: constraints.digest()?,
+            from_topology_digest: digest.clone(),
+            proposed_topology_digest: digest,
+            approval_id: "scaling-fixed-placement".into(),
+        };
+        let check = |from: &PartitionTopology,
+                     to: &PartitionTopology,
+                     record: Option<&TopologyApproval>| {
+            evaluate_reviewed(
+                &graph,
+                from,
+                to,
+                &scope.as_scope_ref(),
+                &constraints,
+                record,
+            )
+        };
+        assert_eq!(
+            check(topology, topology, None),
+            Err(TopologyApprovalError::Missing)
+        );
+        assert_eq!(
+            check(alternate, topology, Some(&approval)),
+            Err(TopologyApprovalError::StaleSourceTopology)
+        );
+        assert_eq!(
+            check(topology, alternate, Some(&approval)),
+            Err(TopologyApprovalError::StaleProposal)
+        );
+        let mut foreign = approval.clone();
+        foreign.scope.environment_id = Some("other".into());
+        assert_eq!(
+            check(topology, topology, Some(&foreign)),
+            Err(TopologyApprovalError::ScopeMismatch)
+        );
+        Ok(Self {
+            scope,
+            graph,
+            constraints,
+            approval,
+        })
+    }
+}
+
 struct Cluster {
+    review: Review,
     dir: tempfile::TempDir,
     topology: PartitionTopology,
     genesis: EscrowBudget,
@@ -60,22 +130,20 @@ impl Cluster {
             };
             let host_store =
                 HostStore::from_engine(NativeEngine::open_in_memory()?, model.clone())?;
-            let tenant = Tenant::seeded(
-                CellScope {
-                    org_id: "scaling".into(),
-                    environment_id: "hosted-dev".into(),
-                },
-                &DEMO_GRANTS,
-                host_store,
-                None,
-            )?;
+            let tenant = Tenant::seeded(self.review.scope.clone(), &DEMO_GRANTS, host_store, None)?;
             let path = self.dir.path().join(format!("{}.sqlite", cell.as_str()));
             let store =
                 HostStore::open_bound(&path, model.clone(), StoreOptions::default(), &cell)?;
-            self.hosts.push(tenant.with_federation(
+            self.hosts.push(tenant.with_reviewed_federation(
                 store,
                 owner,
-                self.topology.clone(),
+                PlacementReview {
+                    installed: &self.topology,
+                    proposed: self.topology.clone(),
+                    graph: &self.review.graph,
+                    constraints: &self.review.constraints,
+                    approval: &self.review.approval,
+                },
                 key.clone(),
                 directory.clone(),
                 match checkpoints {
@@ -389,7 +457,9 @@ fn run(count: usize, name: &str, pattern: &[usize; 8]) -> Run<Value> {
             Ok(SigningKey::from_bytes(&[seed; 32]))
         })
         .collect::<Run<Vec<_>>>()?;
+    let alternate = workload::prepare(if count == 1 { 2 } else { 1 }, pattern)?;
     let mut cluster = Cluster {
+        review: Review::new(&topology, &alternate.topology)?,
         dir: tempfile::tempdir()?,
         topology,
         budget: genesis.id()?,
