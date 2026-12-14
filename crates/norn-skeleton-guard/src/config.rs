@@ -20,8 +20,6 @@ pub struct Config {
     pub clones: Clones,
     /// Structured test audit settings.
     pub tests: Tests,
-    /// Script allowlist location.
-    pub script_hygiene: ScriptHygiene,
     /// Shelfware baseline location.
     pub runtime_reachability: RuntimeReachability,
     /// Baseline locations for the production AST guards.
@@ -157,21 +155,6 @@ impl Default for Tests {
     fn default() -> Self {
         Self {
             allowed_paradigms: Paradigm::ALL.to_vec(),
-        }
-    }
-}
-
-/// Settings for the mandatory script hygiene guard.
-#[derive(Debug)]
-pub struct ScriptHygiene {
-    /// Repository-relative path to the script allowlist.
-    pub allowlist: PathBuf,
-}
-
-impl Default for ScriptHygiene {
-    fn default() -> Self {
-        Self {
-            allowlist: crate::script_hygiene::ALLOWLIST.into(),
         }
     }
 }

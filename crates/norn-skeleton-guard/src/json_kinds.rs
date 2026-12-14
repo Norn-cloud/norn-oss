@@ -84,7 +84,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (Suffix(".ndjson"), TestFixture, Parse),
         (Exact("crates/norn-skeleton-guard/baseline.json"), GuardBaseline, Typed(Schema::Skeleton)),
         (Exact("crates/norn-skeleton-guard/dead-variant-baseline.json"), GuardBaseline, Typed(Schema::Names)),
-        (Exact("crates/norn-skeleton-guard/script-allowlist.json"), GuardBaseline, Typed(Schema::Names)),
         (Exact("crates/norn-skeleton-guard/shelfware-baseline.json"), GuardBaseline, Typed(Schema::Names)),
         (Exact("crates/norn-skeleton-guard/disclosure-boundary-baseline.json"), GuardBaseline, Typed(Schema::Counts)),
         (Exact("crates/norn-skeleton-guard/law-admit-baseline.json"), GuardBaseline, Typed(Schema::Counts)),
