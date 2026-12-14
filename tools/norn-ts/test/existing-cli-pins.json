@@ -3,19 +3,19 @@
     "command": "check",
     "input": "tools/norn-ts/fixtures/quickstart",
     "status": 0,
-    "sha256": "90cc5f6eae7a0f59af7feb47c2372d102ebdde648c8996337f90e32b76302451"
+    "sha256": "69a6893d4c530c64995474ac39da4fe5ddc71201c2260b9934db8a795d8312be"
   },
   {
     "command": "check",
     "input": "tools/norn-ts/fixtures/core",
     "status": 1,
-    "sha256": "36e6ca2506b0aadd07e4d89b5cd08062c4aab93ceb26a1c7f06c4246e5bdd1d6"
+    "sha256": "604b635bc80d6c12f88c47881771c06ce0bbd171e2f54e1292876173d763e66c"
   },
   {
     "command": "check",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 1,
-    "sha256": "038169ecdaecf105753bd6bec33055faf77f6b7b4f11522fb50b7fe89a7ed7b6"
+    "sha256": "613bb0783b197375035e451700cf25e83fc2e799f2314f88e74487776f418b5d"
   },
   {
     "command": "compile",
@@ -27,13 +27,13 @@
     "command": "compile",
     "input": "tools/norn-ts/fixtures/core",
     "status": 0,
-    "sha256": "1dfadf0e60d35236a7f06d6c1043630659d013ffdde5592a5ae1c31e8366d1cb"
+    "sha256": "9b34e69216ae95a9c91a7a14b8e81ed1b352076fbb056c533effd9d28ec76501"
   },
   {
     "command": "compile",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 0,
-    "sha256": "c9b353cabc138f70c34035dcc8669c9b2903a387068b4acff4606aae7202e3b5"
+    "sha256": "097bf19c407c6847c9473a740e1a5e1f0a72c7a7628298f40f44db122d138b70"
   },
   {
     "command": "profile",
@@ -51,6 +51,6 @@
     "command": "profile",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 0,
-    "sha256": "0b1cfe7960153208864b1cc069441bdd670cd8d42a74adcc85bc7f1ca998b92a"
+    "sha256": "c036147ebdf29393f5b5cddf647f21e3f778f4d55c8633d3913611f29a6954c6"
   }
 ]
