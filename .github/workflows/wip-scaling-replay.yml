@@ -1,0 +1,73 @@
+name: scaling-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-scaling-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: Compare signed hosted and native spend histories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Run both release drivers and compare every placement
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/scaling"
+          mkdir "$out"
+          { git rev-parse HEAD; rustc -Vv; lscpu; df -T "$RUNNER_TEMP"; } > "$out/environment.txt"
+          cargo build --locked --release -p norn-cell -p norn-cell-do --example cell_scaling --example hosted_cell_scaling
+          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
+          for run in 1 2; do
+            for driver in cell_scaling hosted_cell_scaling; do
+              "$target/release/examples/$driver" | tee "$out/$driver-$run.jsonl"
+            done
+          done
+          python3 - "$out" <<'PY'
+          import json,sys,pathlib
+          files=list(pathlib.Path(sys.argv[1]).glob('*.jsonl'))
+          assert len(files)==4
+          rows={}
+          for path in files:
+              seen=set()
+              for line in path.read_text().splitlines():
+                  r=json.loads(line)
+                  n=r['cells']
+                  key=r['trace'],n
+                  assert key not in seen
+                  seen.add(key)
+                  m=r['metrics']
+                  assert m['rights_conserved'] and m['outboxes_empty'] and m['spend_retries_preserved']
+                  assert m['receipts_checked_per_recovery']==m['spends']==1024
+                  assert 0<m['p95_ns']<=m['p99_ns'] and m['spends_per_second']>0
+                  counts=[sum(1 for i in range(1024) if (i%4 if key[0]=='balanced' else [0,1,0,2,0,3,0,0][i%8])%n==c) for c in range(n)]
+                  assert counts==r['per_cell_spends']
+                  assert [(t['donor'],t['rights']) for t in r['transfers']]==[(i,1024//n-c) for i,c in enumerate(counts) if c<1024//n]
+                  fingerprint=(r['placement_digest'],r['budget'],m['spend_receipts_sha256'])
+                  assert rows.setdefault(key,fingerprint)==fingerprint,(key,path,rows[key],fingerprint)
+              assert seen=={(t,n) for t in ('balanced','hot') for n in (1,2,4)}
+          print('All receipt histories match across runtimes and repetitions')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scaling-evidence
+          path: ${{ runner.temp }}/scaling
