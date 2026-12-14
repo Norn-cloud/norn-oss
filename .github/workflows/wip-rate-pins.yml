@@ -1,0 +1,44 @@
+name: rate-pins
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-rate-pins]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Bind reviewed rate change
+        run: |
+          echo '[{"path": "registry/packs/compute-units/artifacts/compute.UsageEvent.token_usage_billed_exact.law.json", "pointer": "/payload", "old": "sha256:30defd651f131b19017928725902efc5e2a50d823451fe20336a3f0d552cb6bd", "new": "sha256:b68d1ea1b47ce6facf8c7e216482d5d479ebef21f361138647e04070b799b632"}]' > "$RUNNER_TEMP/transitions.json"
+          NORN_LAW_PIN_TRANSITIONS="$RUNNER_TEMP/transitions.json" cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+      - name: Collect candidates
+        if: always()
+        run: git diff --binary HEAD > "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rate-pins
+          path: ${{ runner.temp }}/generated.patch
+      - name: Check regenerated calendar profile
+        run: cargo test --locked -p norn-cell --test suites -- --exact constitution::committed_core_profile_pins_every_core_artifact
