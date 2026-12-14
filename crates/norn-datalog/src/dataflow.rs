@@ -107,10 +107,7 @@ fn load_graph<'a>(
             .push(to_id);
     }
     for adj in &mut outgoing {
-        if adj.len() > 1 {
-            adj.sort_unstable();
-            adj.dedup();
-        }
+        sort_dedup_u32(adj);
     }
     Ok(FlowGraph {
         node_names,
@@ -119,6 +116,13 @@ fn load_graph<'a>(
         outgoing,
         work,
     })
+}
+
+fn sort_dedup_u32(adj: &mut Vec<u32>) {
+    if adj.len() > 1 {
+        adj.sort_unstable();
+        adj.dedup();
+    }
 }
 
 /// Compute each reachable node's labels. Input, derived facts and join work share

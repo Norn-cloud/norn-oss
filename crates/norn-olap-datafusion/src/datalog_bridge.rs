@@ -326,10 +326,8 @@ impl<'a> DenseGraph<'a> {
         for u in 0..n {
             let start = idx_u32(offsets.get(u).copied().unwrap_or(0));
             let end = idx_u32(offsets.get(u.saturating_add(1)).copied().unwrap_or(0));
-            if let Some(slice) = targets.get_mut(start..end)
-                && slice.len() > 1
-            {
-                slice.sort_unstable();
+            if let Some(slice) = targets.get_mut(start..end) {
+                sort_u32_slice(slice);
             }
             if let Some(off) = offsets.get_mut(u) {
                 *off = to_u32_edge(write)?;
@@ -452,11 +450,7 @@ impl<'a> DenseGraph<'a> {
             }
             derived = derived.saturating_add(reached.len());
             if derived <= budget.max_output_rows {
-                if reached.len() > 1 {
-                    reached.sort_unstable_by_key(|&v| {
-                        rank.get(idx_u32(v)).copied().unwrap_or(u32::MAX)
-                    });
-                }
+                sort_by_rank(&mut reached, &rank);
                 pairs.extend(reached.iter().map(|&v| (u, v)));
             }
         }
@@ -467,6 +461,18 @@ impl<'a> DenseGraph<'a> {
             });
         }
         materialize_raw_pairs(output, &self.nodes, &pairs, label)
+    }
+}
+
+fn sort_u32_slice(slice: &mut [u32]) {
+    if slice.len() > 1 {
+        slice.sort_unstable();
+    }
+}
+
+fn sort_by_rank(reached: &mut [u32], rank: &[u32]) {
+    if reached.len() > 1 {
+        reached.sort_unstable_by_key(|&v| rank.get(idx_u32(v)).copied().unwrap_or(u32::MAX));
     }
 }
 
@@ -679,7 +685,7 @@ fn check_bindings(
     }
     for name in needed {
         let batches = by_predicate.get(name.as_str());
-        match (cached.defined.contains(name.as_str()), batches) {
+        match (is_defined(cached, name), batches) {
             (true, Some(_)) => {
                 return Err(BridgeError::Program(format!(
                     "program defines governed input predicate `{name}`"
@@ -705,6 +711,10 @@ fn check_bindings(
         }
     }
     Ok(())
+}
+
+fn is_defined(cached: &CachedProgram, name: &str) -> bool {
+    cached.defined.contains(name)
 }
 
 fn relation_error(relation: &DatalogRelation<'_>, column: &str) -> (String, String) {
