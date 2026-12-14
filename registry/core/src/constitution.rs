@@ -561,6 +561,65 @@ pub(super) const PLACE_PROFILE_FILE: &str = "place.profile.json";
 /// The file the Time foundation profile pin is generated into.
 pub(super) const TIME_PROFILE_FILE: &str = "time.profile.json";
 
+/// Foundation profiles that retain the typed pack source and taxonomy.
+pub(super) const FOUNDATIONS: [(
+    &str,
+    &str,
+    norn_checker::core_preservation::profile::PinSpec<'static>,
+); 3] = [
+    (
+        "agreements",
+        "agreements.profile.json",
+        norn_checker::core_preservation::profile::PinSpec {
+            artifact_id: "agreements.profile",
+            namespace: "agree",
+            name: "Agreements L1 foundation profile pin",
+            profile_id: "norn.profile.agreements",
+            version: "0.1.0",
+            anchor: "agree.Agreement.entity",
+            source_path: "registry/packs/agreements/agreements.ts",
+        },
+    ),
+    (
+        "goals",
+        "goals.profile.json",
+        norn_checker::core_preservation::profile::PinSpec {
+            artifact_id: "goals.profile",
+            namespace: "goals",
+            name: "Goals L1 foundation profile pin",
+            profile_id: "norn.profile.goals",
+            version: "0.1.0",
+            anchor: "goals.Goal.entity",
+            source_path: "registry/packs/goals/goals.ts",
+        },
+    ),
+    (
+        "governance",
+        "governance.profile.json",
+        norn_checker::core_preservation::profile::PinSpec {
+            artifact_id: "governance.profile",
+            namespace: "gov",
+            name: "Governance L1 foundation profile pin",
+            profile_id: "norn.profile.governance",
+            version: "0.1.0",
+            anchor: "gov.Approval.entity",
+            source_path: "registry/packs/governance/governance.ts",
+        },
+    ),
+];
+
+/// Bind every compiled member, retaining the foundation category.
+pub(super) fn foundation_profile(
+    spec: &norn_checker::core_preservation::profile::PinSpec<'_>,
+    members: &[norn_ir::ArtifactEnvelope],
+) -> Value {
+    let mut profile = norn_checker::core_preservation::profile::pin_envelope(spec, members)
+        .expect("one foundation anchor over digestible, distinct members");
+    profile["payload"]["extensions"]["norn.pack-taxonomy/1.0.0"] =
+        json!({"category": "foundation"});
+    profile
+}
+
 /// The file the L2 Roles profile pin is generated into (`registry/profiles/roles`).
 pub(super) const ROLES_PROFILE_FILE: &str = "roles.profile.json";
 

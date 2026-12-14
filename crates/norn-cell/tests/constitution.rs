@@ -161,6 +161,14 @@ fn committed_core_profile_pins_every_core_artifact() {
     let same = |dir: PathBuf, file: &'static str, build: fn(&[ArtifactEnvelope]) -> Value| {
         (dir.clone(), file, dir, file, build)
     };
+    for (pack, file, spec) in g::FOUNDATIONS {
+        let dir = pack_dir(pack);
+        assert_pin_oracle(
+            &dir,
+            file,
+            &g::foundation_profile(&spec, &dir_members(&dir, file)),
+        );
+    }
     let pins: [PinSpec; 6] = [
         same(core_dir(), g::CORE_PROFILE_FILE, g::core_profile),
         same(pack_dir("rea"), g::REA_PROFILE_FILE, g::rea_profile),
