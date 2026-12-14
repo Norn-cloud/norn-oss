@@ -307,9 +307,6 @@ impl Workspace<'_> {
             let quoted = || message.split('`').nth(1);
             let path = match entry.rule {
                 "script-not-allowed"
-                | "script-allowlist-stale"
-                | "script-strict-mode"
-                | "script-dangerous-bash"
                 | "proof-hygiene"
                 | "alchemy-only-iac"
                 | "non-doc-comment"
@@ -515,12 +512,8 @@ impl Workspace<'_> {
                 files,
             );
         }
-        let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
-            return Ok((
-                crate::script_hygiene::check(self.root, allowlist, files)?,
-                None,
-            ));
+            return Ok((crate::script_hygiene::check(self.root, files)?, None));
         }
         let Some(base) = self.options.base else {
             return Ok((Vec::new(), Some("Git comparison base")));
@@ -529,7 +522,6 @@ impl Workspace<'_> {
             crate::baseline_shrink::check(
                 self.root,
                 base,
-                allowlist,
                 &self.config.runtime_reachability.baseline,
                 &self.config.production_ast,
             )?,
