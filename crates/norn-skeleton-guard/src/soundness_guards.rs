@@ -691,6 +691,7 @@ fn check_federation_contract(
             "crates/norn-cell/src/federation/actor.rs",
             "crates/norn-cell/src/federation/decision.rs",
             "crates/norn-cell/src/federation/storage.rs",
+            "crates/norn-checker/src/partition_analysis/graph.rs",
             "crates/norn-cell-do/src/federation.rs",
             "crates/norn-cell-do/src/tenant.rs",
             "crates/norn-cell-do/src/tenant/dispatch.rs",

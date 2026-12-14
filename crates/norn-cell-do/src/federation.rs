@@ -191,6 +191,9 @@ impl<E: SqlEngine> Tenant<E> {
             constraints,
             approval,
         } = review;
+        if !graph.matches_installed_laws(store.model().law_artifacts()) {
+            return Err(FederationError::Placement);
+        }
         norn_checker::partition_analysis::evaluate_reviewed(
             graph,
             installed,

@@ -105,6 +105,20 @@ impl PartitionGraph {
         &self.laws
     }
 
+    /// Match the exact retained governing law revisions on a store before mounting it.
+    /// Action and rule availability remains the admitting host's responsibility.
+    #[must_use]
+    pub fn matches_installed_laws(&self, installed: &[ArtifactEnvelope]) -> bool {
+        let mut seen = BTreeSet::new();
+        installed.len() == self.laws.len()
+            && installed.iter().all(|artifact| {
+                matches!(artifact.payload, ArtifactPayload::Law(_))
+                    && seen.insert(&artifact.artifact_id)
+                    && artifact_pin(artifact)
+                        .is_ok_and(|pin| self.artifact_pins.binary_search(&pin).is_ok())
+            })
+    }
+
     /// Stable content digest of this graph's effective object types, action
     /// dependencies and law footprints. Topology approvals bind to this digest
     /// so a changed dependency closure invalidates an earlier review.

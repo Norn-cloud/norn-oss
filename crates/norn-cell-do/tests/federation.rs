@@ -102,10 +102,9 @@ fn reserve_cmd<'a>(
 
 impl Harness {
     fn new() -> Result<Self> {
-        let (dir, faults) = (tempfile::tempdir()?, FaultSwitch::default());
         let [origin, target] = [1_u8, 2].map(|n| format!("{n:032x}"));
         let (origin, target) = (CellId::try_from(origin)?, CellId::try_from(target)?);
-        let (mut placements, constraints) = (BTreeMap::new(), PartitionConstraints::default());
+        let mut placements = BTreeMap::new();
         for cell in [&origin, &target] {
             let (scope_key, cell) = (cell.as_str().to_owned(), cell.clone());
             let place = norn_cell::federation::PartitionPlacement {
@@ -122,17 +121,15 @@ impl Harness {
             );
         }
         let topology = Topo::new(placements).map_err(|e| format!("{e:?}"))?;
-        let model = Model::from_definitions(&[], &[])?;
-        let graph = PartitionGraph::from_artifacts([], &[])?;
         Ok(Self {
-            dir,
-            faults,
+            dir: tempfile::tempdir()?,
+            faults: FaultSwitch::default(),
             origin,
             target,
             topology,
-            model,
-            graph,
-            constraints,
+            model: Model::from_definitions(&[], &[])?,
+            graph: PartitionGraph::from_artifacts([], &[])?,
+            constraints: PartitionConstraints::default(),
         })
     }
 
@@ -392,6 +389,15 @@ fn check_conflicting_fork(
 }
 
 fn run_federation_property(params: Params) -> Result {
+    let mut stale = Harness::new()?;
+    let law = serde_json::from_str(include_str!(
+        "../../../registry/packs/compute-units/artifacts/compute.TokenPool.available_non_negative_in_tokens.law.json"
+    ))?;
+    stale.model = stale.model.with_governing_laws(&[law])?;
+    assert!(matches!(
+        cause(stale.open("stale-law", 1).err()),
+        Some(Fe::Placement)
+    ));
     let harness = Harness::new()?;
     check_paged_sweep(&harness)?;
     let ((mut origin_cell, mut origin_host), (mut dest_cell, mut dest_host)) =
