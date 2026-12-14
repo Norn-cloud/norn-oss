@@ -2,7 +2,6 @@
 use crate::checker_fixture::check_set as findings;
 use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
-use norn_checker::EntityArtifactSetContext;
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::generators as gs;
 use serde_json::json;
@@ -106,11 +105,7 @@ fn excessive_resource_bounds_never_admit() {
 fn classifier(wire: serde_json::Value) -> norn_checker::classification::Classifier {
     norn_checker::classification::Classifier::prepare(
         &serde_json::from_value(wire).expect("class"),
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[item()],
-            tenant: None,
-        },
+        &crate::checker_fixture::base_context(&[item()]),
     )
     .expect("admitted classifier")
 }

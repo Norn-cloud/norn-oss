@@ -1,9 +1,8 @@
 #![allow(clippy::expect_used, reason = "fixtures")]
 #![allow(clippy::unwrap_used, reason = "fixtures")]
 #![allow(clippy::pedantic, reason = "fixtures")]
-use norn_checker::{EntityArtifactSetContext, explain::explain};
+use norn_checker::explain::explain;
 use norn_ir::{ArtifactEnvelope, explain::ExplainKind};
-use std::collections::BTreeSet;
 fn pool() -> Vec<ArtifactEnvelope> {
     let mut pool: Vec<_> =
         serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).unwrap();
@@ -16,17 +15,8 @@ fn pool() -> Vec<ArtifactEnvelope> {
     pool
 }
 fn run(pool: &[ArtifactEnvelope], kind: ExplainKind, id: &str) -> norn_ir::explain::ExplainReport {
-    explain(
-        pool,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-        kind,
-        id,
-    )
-    .expect("admitted explanation")
+    explain(pool, &crate::checker_fixture::base_context(&[]), kind, id)
+        .expect("admitted explanation")
 }
 #[test]
 fn explanation_is_invariant_under_input_permutation() {

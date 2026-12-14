@@ -7,7 +7,7 @@ use crate::{
 use norn_checker::verification::{
     RetainedLawMembership, codes, effective_law_instances, retained_law_membership,
 };
-use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext};
+use norn_checker::{ArtifactRef, Diagnostic};
 use norn_datalog::graph::Budget;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, CompositionPackRoot, LawIR, LawRoot,
@@ -16,7 +16,7 @@ use norn_ir::{
 use norn_testkit::hegel::generators as gs;
 use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 const ORDER: &str = "commerce.SalesOrder.entity";
 const CONTRACT: &str = "core.Order.interface";
 const RECORDS: &str = include_str!("../../../fixtures/law-ir/entities.json");
@@ -56,11 +56,7 @@ fn project(
 ) -> Result<Vec<norn_ir::verification::EffectiveLawInstance>, Vec<Diagnostic>> {
     effective_law_instances(
         std::slice::from_ref(law),
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
+        &crate::checker_fixture::base_context(base),
         budget,
     )
 }

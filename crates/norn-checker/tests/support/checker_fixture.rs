@@ -10,14 +10,15 @@ pub(crate) fn golden(file: &str, body: &str) -> std::io::Result<()> {
     Ok(())
 }
 pub(crate) fn check_set(pool: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(
-        pool,
-        &EntityArtifactSetContext {
-            base,
-            registry: &BTreeSet::new(),
-            tenant: None,
-        },
-    )
+    check_artifact_set(pool, &base_context(base))
+}
+pub(crate) fn base_context(base: &[ArtifactEnvelope]) -> EntityArtifactSetContext<'_> {
+    static EMPTY: BTreeSet<norn_ir::PropertyTypeName> = BTreeSet::new();
+    EntityArtifactSetContext {
+        base,
+        registry: &EMPTY,
+        tenant: None,
+    }
 }
 pub(crate) fn codes_of(diagnostics: &[Diagnostic]) -> Vec<&str> {
     diagnostics

@@ -1,9 +1,8 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
-use norn_checker::{CheckReceipt, EntityArtifactSetContext, check_artifact_set_with_receipt};
+use norn_checker::{CheckReceipt, check_artifact_set_with_receipt};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 const CATALOG: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json");
 const INTERFACE: &str =
@@ -25,11 +24,7 @@ fn registry_layer() -> Vec<Value> {
         .into()
 }
 fn receipt(artifacts: &[Value]) -> CheckReceipt {
-    let context = EntityArtifactSetContext {
-        registry: &BTreeSet::new(),
-        base: &[],
-        tenant: None,
-    };
+    let context = crate::checker_fixture::base_context(&[]);
     let sources = fixture_sources(&envelopes(artifacts), &[]);
     let limits = ResourceLimitProfile::norn_limits_v1();
     let checked = check_artifact_set_with_receipt(&sources, &context, &limits).expect("receipt");
