@@ -156,8 +156,12 @@ pub(crate) fn wasm_targets(root: &Path) -> Findings {
     let mut out = Vec::new();
     for rule in rules.iter().filter(|rule| rule.ring == Ring::Zero) {
         let checked = script.lines().any(|line| {
-            let words = line.split_whitespace();
-            line.starts_with("cargo check --locked ")
+            let line = line.trim_start();
+            let command = line
+                .strip_prefix("bun scripts/ci/task-env.ts with-checks-cache wasm-target ")
+                .unwrap_or(line);
+            let words = command.split_whitespace();
+            command.starts_with("cargo check --locked ")
                 && line.contains("--target wasm32-unknown-unknown")
                 && words
                     .clone()
