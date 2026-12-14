@@ -427,8 +427,24 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         active_pin,
     )?
     .ok_or_else(action_denied)?;
+    let mut kernel_call = crate::step_pin::build_kernel_call(
+        host,
+        &cell,
+        artifact,
+        action,
+        actor,
+        input,
+        &request.idempotency_key,
+        now,
+        trace,
+    );
     if query.version.is_some_and(|pin| pin != installed_version) {
-        return Err(stale_pin(&mut cell, approved, principal, attempt)?);
+        let stale = stale_pin(&mut cell, approved, principal, attempt)?;
+        return Err(if target_hidden(host, &kernel_call) {
+            action_denied()
+        } else {
+            stale
+        });
     }
     let model = cell.owner().model().clone();
     let (catalog, action_digest) = crate::step_pin::prepare_verified_catalog(
@@ -442,17 +458,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         active_pin,
     )?;
     let now = turn_clock(&mut cell, now)?;
-    let kernel_call = crate::step_pin::build_kernel_call(
-        host,
-        &cell,
-        artifact,
-        action,
-        actor,
-        input,
-        &request.idempotency_key,
-        now,
-        trace,
-    );
+    kernel_call.turn.now = now;
     let outcome = fenced_gate_and_commit(
         host,
         &mut cell,
@@ -608,28 +614,33 @@ fn call_refusal<E: SqlEngine>(
     call: &norn_kernel::ActionCall<'_>,
     error: &norn_kernel::ActionRefusal<norn_cell::CellError>,
 ) -> Refusal {
-    if matches!(error, norn_kernel::ActionRefusal::InvalidInput { .. })
-        && let Some(
-            norn_ir::ActionEffectProgram::UpsertInputObject { object_kind, .. }
-            | norn_ir::ActionEffectProgram::FireTransition { object_kind, .. },
-        ) = &call.action.effect_program
-        && host
-            .authorizer
-            .action_read_type(&norn_kernel::ActionReadTypeAuthzRequest {
-                action: call.action,
-                scope: &call.scope,
-                actor: &call.actor,
-                input: &call.input,
-                object_type: &call
-                    .object_type
-                    .clone()
-                    .unwrap_or_else(|| norn_ir::ObjectTypeName(object_kind.clone())),
-            })
-            .is_err()
+    if matches!(error, norn_kernel::ActionRefusal::InvalidInput { .. }) && target_hidden(host, call)
     {
         return action_denied();
     }
     kernel_refusal(host, &call.actor, &call.action.action_id, error)
+}
+
+fn target_hidden<E: SqlEngine>(host: &DevHost<E>, call: &norn_kernel::ActionCall<'_>) -> bool {
+    let Some(
+        norn_ir::ActionEffectProgram::UpsertInputObject { object_kind, .. }
+        | norn_ir::ActionEffectProgram::FireTransition { object_kind, .. },
+    ) = &call.action.effect_program
+    else {
+        return false;
+    };
+    host.authorizer
+        .action_read_type(&norn_kernel::ActionReadTypeAuthzRequest {
+            action: call.action,
+            scope: &call.scope,
+            actor: &call.actor,
+            input: &call.input,
+            object_type: &call
+                .object_type
+                .clone()
+                .unwrap_or_else(|| norn_ir::ObjectTypeName(object_kind.clone())),
+        })
+        .is_err()
 }
 
 /// The caller's view of a kernel refusal. Visibility and permission refusals
