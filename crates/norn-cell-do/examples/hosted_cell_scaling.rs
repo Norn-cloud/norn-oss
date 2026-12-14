@@ -449,6 +449,15 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     cluster.hosts.clear();
     cluster.dir = backup;
     let restored = reopen_and_retry(cluster, queues, &retries, Some(&checkpoints))?;
+    let reviewed = cluster.review.approval.graph_digest.clone();
+    cluster.review.approval.graph_digest.push('0');
+    let refused = cluster.mount(count, Some(&checkpoints));
+    cluster.review.approval.graph_digest = reviewed;
+    assert!(refused.is_err_and(|error| matches!(
+        error.downcast_ref::<FederationError>(),
+        Some(FederationError::Placement)
+    )));
+    assert!(cluster.hosts.is_empty());
     samples.sort_unstable();
     Ok(json!({
         "spend_receipts_sha256": workload::receipt_digest(&opening, queues, &retries)?,
