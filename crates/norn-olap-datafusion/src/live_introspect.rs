@@ -1074,7 +1074,7 @@ where
                     message: err.to_string(),
                     query: query.to_owned(),
                 })?;
-            match runtime.block_on(tokio::time::timeout(timeout, future)) {
+            match runtime.block_on(async move { tokio::time::timeout(timeout, future).await }) {
                 Ok(Ok(value)) if started.elapsed() <= timeout => Ok(value),
                 Ok(Ok(_)) | Err(_) => Err(timeout_error(started, timeout, query)),
                 Ok(Err(err)) => Err(DriverError::QueryFailed {
