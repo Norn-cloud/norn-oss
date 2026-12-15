@@ -1,188 +1,89 @@
-//! The decision-result commit path (§5).
-//!
-//! A `decide` graph returns a [`DecisionOutput`]: canonical
-//! [`FactChange`]s, command records, and timer records. This module turns it
-//! into **one** [`CellCommit`] — fact writes, ledger [`FactEvent`]s, command
-//! enqueue, timer enqueue, and consumption of the triggering delivery — and
-//! hands it to the [`CellHost`]. Nothing is applied unless all of it is.
-//!
-//! [`prepare_decision`] is pure: it resolves every change against the slice
-//! the decision read, in output order, over a working copy:
-//!
-//! - **`create`** requires the object to be absent; every effective lifecycle
-//!   property it writes (or the property's default, when omitted) must be an
-//!   initial state.
-//! - **`set`** requires the object to exist and never writes a lifecycle
-//!   property (that is what `transition` is for): any property a lifecycle
-//!   is declared over along the lineage, resolved or not.
-//! - **Fail closed.** A lifecycle declared over a property whose states do
-//!   not resolve here (properties come from the lineage and from
-//!   [`TypeCatalog::with_extensions`]) refuses every `create` of the type and
-//!   every `transition` of that property (`decision.unresolved_lifecycle`).
-//! - **`delete`** requires the object to exist.
-//! - **`transition`** resolves the type's effective lifecycle of the named
-//!   property (`norn_ir::effective_lifecycles`, the machine the checker
-//!   validates: inherited lifecycles restricted to the type's narrowed
-//!   `enum`, redeclarations with conjoined guards), finds
-//!   the declared transition, verifies the object's current state is one of
-//!   its `from` states (`norn_ir::Lifecycle::fire`, the per-call semantics
-//!   `norn-checker` uses for `fire_transition`, with the same codes: a repeat
-//!   firing from the target state is refused too), and evaluates every guard as
-//!   an admitted typed Core program against the object's typed state (`self`)
-//!   immediately before the change. A guard that is false, errors, or is not
-//!   boolean refuses the turn (fail closed).
-//!
-//! Every object the decision read and did not write becomes a
-//! compare-and-swap read expectation, and every written object a write
-//! guarded by the version the decision read, so [`commit_decision`] refuses a
-//! decision whose slice changed underneath it (`decision.stale_state`).
-//!
-//! Every refusal is a [`DecisionRefusal`] with a stable [`code`] and a
-//! plain-language explanation (its `Display`), and commits nothing.
-//!
-//! [`code`]: DecisionRefusal::code
+//! Shared type catalog, ledger fact events, turn metadata, and decision refusal
+//! types used by the v2 action-commit pipeline and naming-series allocator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use norn_checker::entity_instance::InstanceError;
 use norn_checker::entity_model::{EntityContext, EntityModel};
-use norn_checker::property_codec::{self, PropertyCodecError};
-use norn_checker::{
-    EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty, effective_object_types,
-};
-use norn_expr::TurnFuel;
+use norn_checker::{EffectiveObjectType, effective_object_types};
 use norn_ir::{
-    ConstraintClass, DataQualityOutcome, DataQualityRuleRef, DecisionOutput, FactChange,
-    InterfaceDef, Invariant, InvariantId, InvariantOwner, Lifecycle, ObjectTypeDef,
-    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyType, PropertyTypeDef,
-    RuntimeValue, RuntimeValueError, TIMER_AFTER_MILLIS_MEMBER, TIMER_ID_MEMBER, TransitionId,
-    declared_lifecycle_properties_with_interfaces, effective_lifecycles_with_interfaces,
+    DataQualityOutcome, InterfaceDef, InvariantId, InvariantOwner, JsonValue, ObjectTypeDef,
+    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyTypeDef, RuntimeValue, TransitionId,
     lifecycle_codes,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cell_host::{
-    CellCommit, CellHost, CommitError, CommitReceipt, Consumed, FactExpectation, FactKey,
-    FactMutation, FactState, FactVersion, FactWrite, JsonObject, JsonValue,
-};
-use crate::creator_stamp::CreatorStamp;
-use crate::effect::{
-    Command, CommandId, Effect, FreshnessPolicy, Generation, IdempotencyKey, Timer, TimerId,
-};
-use crate::envelope::{EnvelopeCounts, TurnEnvelopeMeter, check_decision_envelope};
-use crate::lifecycle_init::with_initial_states;
-use crate::limits::EnvelopeLimits;
+use crate::cell_host::{CommitError, Consumed, FactKey, FactVersion, JsonObject};
+use crate::effect::{Command, Effect, Timer};
 use crate::observations::{LogicalTime, World};
 
-mod fact_change;
-mod lifecycle_admission;
-
-pub(crate) use lifecycle_admission::{
-    check_guards, fill_lifecycle_defaults, materialize_lifecycle_defaults, resolve_transition,
-};
-
-/// Stable platform rule for an exact retained property-domain declaration.
-pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
+pub(crate) fn widen_effect<C: From<JsonObject>, T: From<JsonObject>>(
+    effect: Effect<JsonObject, JsonObject>,
+) -> Effect<C, T> {
+    match effect {
+        Effect::Perform(command) => Effect::Perform(Command {
+            id: command.id,
+            generation: command.generation,
+            idempotency_key: command.idempotency_key,
+            freshness: command.freshness,
+            deadline: command.deadline,
+            payload: command.payload.into(),
+        }),
+        Effect::Schedule(timer) => Effect::Schedule(Timer {
+            id: timer.id,
+            due: timer.due,
+            payload: timer.payload.into(),
+        }),
+        Effect::CancelTimer(id) => Effect::CancelTimer(id),
+    }
+}
 
 mod object_index;
 
 use object_index::ObjectTypeIndex;
 
-/// The object types a cell knows, for resolving effective lifecycles and
-/// property defaults along `extends`.
+/// The object types a cell knows, for resolving effective lifecycles,
+/// owned collections, naming series, and property metadata along `extends`.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCatalog<'a> {
-    pub(crate) observer: Option<&'a dyn crate::action_commit::trace::DecisionObserver>,
-    pub(crate) action_rules: &'a [crate::SynchronousRule],
-    pub(crate) transition_guards: crate::independence::TransitionGuardBinding<'a>,
     pub(crate) law_artifacts: &'a [norn_ir::ArtifactEnvelope],
     pub(crate) setting_artifacts: &'a [norn_ir::ArtifactEnvelope],
-    pub(crate) path_equations:
-        Option<&'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>>,
     types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     extensions: Vec<&'a ObjectTypeExtension>,
     property_types: &'a [PropertyTypeDef],
-    /// Work derived from the object, interface, extension and property-type
-    /// definitions alone, shared with every catalog over the same ones.
     work: Arc<DefinitionWork>,
-    /// ADMIT-CACHE-2: this catalog's resolved law plan. Every builder that
-    /// rebinds the laws or the definition work starts a new one.
-    pub(crate) laws: crate::governing_laws::LawMemo,
 }
 
-/// Work a catalog derives from its object, interface, extension and
-/// property-type definitions alone, done once instead of once per checked
-/// row or per commit (ADMIT-CACHE-1): the effective model, admitted typed Core
-/// action caches, and (ADMIT-CACHE-2) the law plan of each law set bound
-/// over them.
-/// Builder methods that change those definitions start a new one;
-/// [`TypeCatalog::with_definition_work`] shares one across catalogs built
-/// over the same definitions (a cell model keeps one per definitions
-/// version). Its keys are names and canonical program digests, never addresses.
+/// Cached effective-model work derived once from object, interface, extension,
+/// and property-type definitions.
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
-    actions: crate::action_commit::work::ActionWork,
-    /// ADMIT-CACHE-2: the plan of each law set bound over these definitions.
-    laws: crate::governing_laws::LawWork,
 }
 
-impl DefinitionWork {
-    /// Share the immutable allocation of the model's admitted law artifacts.
-    #[must_use]
-    pub fn with_retained_laws(artifacts: Arc<[norn_ir::ArtifactEnvelope]>) -> Self {
-        Self {
-            laws: crate::governing_laws::LawWork::with_retained(artifacts),
-            ..Self::default()
-        }
-    }
-}
-
-/// The checker-derived effective object and link contracts for one catalog.
 #[derive(Debug, Clone, Default)]
 struct EffectiveModel {
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
-    links: BTreeMap<ObjectTypeName, Vec<EffectiveLink>>,
-}
-
-/// The server-resolved classification of a pinned data-quality rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DataQualityRuleClassification {
-    /// A matching invariant rejects violating commands.
-    Integrity,
-    /// A matching invariant records violations without rejecting commands.
-    Quality,
-    /// A supported, version-matched platform rule.
-    Builtin,
-    /// The pinned declaration or built-in version could not be verified.
-    Unverified,
 }
 
 impl<'a> TypeCatalog<'a> {
     /// A catalog over `types` (an admitted artifact set's object types).
     #[must_use]
     pub fn new(types: impl IntoIterator<Item = &'a ObjectTypeDef>) -> Self {
-        norn_ir::counters::bump(norn_ir::counters::Counter::TypeCatalogBuilds);
         Self {
-            observer: None,
-            action_rules: &[],
-            transition_guards: crate::independence::TransitionGuardBinding::Unbound,
             types: ObjectTypeIndex::Built(
                 types
                     .into_iter()
                     .map(|object_type| (object_type.name.as_str(), object_type))
                     .collect(),
             ),
-            path_equations: None,
             law_artifacts: &[],
             setting_artifacts: &[],
             interfaces: BTreeMap::new(),
             extensions: Vec::new(),
             property_types: &[],
             work: Arc::default(),
-            laws: crate::governing_laws::LawMemo::default(),
         }
     }
 
@@ -195,103 +96,34 @@ impl<'a> TypeCatalog<'a> {
         }
     }
 
-    /// Attach ephemeral evidence collection to this catalog.
-    #[must_use]
-    pub fn with_decision_observer(
-        mut self,
-        observer: &'a dyn crate::action_commit::trace::DecisionObserver,
-    ) -> Self {
-        self.observer = Some(observer);
-        self
-    }
-
-    /// ADMIT-CACHE-1: this catalog's definition work, to share with
-    /// later catalogs over exactly the same object, interface, extension and
-    /// property-type definitions.
+    /// Share derived definition work across catalogs over identical definitions.
     #[must_use]
     pub fn definition_work(&self) -> Arc<DefinitionWork> {
         Arc::clone(&self.work)
     }
 
-    /// ADMIT-CACHE-1: reuse `work` that a catalog over exactly the
-    /// same object, interface, extension and property-type definitions
-    /// derived (from [`Self::definition_work`]). Call it after those
-    /// builders: each of them starts new work. Laws and action rules are not
-    /// part of it and may be bound before or after.
+    /// Reuse derived definition work from an identical catalog.
     #[must_use]
     pub fn with_definition_work(mut self, work: Arc<DefinitionWork>) -> Self {
         self.work = work;
-        self.laws = crate::governing_laws::LawMemo::default();
         self
     }
 
-    pub(crate) fn action_work(&self) -> &crate::action_commit::work::ActionWork {
-        &self.work.actions
-    }
-
-    /// ADMIT-CACHE-2: the law work of this catalog's definitions.
-    pub(crate) fn law_work(&self) -> &crate::governing_laws::LawWork {
-        &self.work.laws
-    }
-
-    /// Admitted, immutable synchronous writers available to governed actions.
-    #[must_use]
-    pub fn with_action_rules(mut self, rules: &'a [crate::SynchronousRule]) -> Self {
-        self.action_rules = rules;
-        self
-    }
-
-    /// ACTOR-INDEPENDENT-1: the transitions the admitted actions guard with
-    /// `independentOf`. Without them a writer may fire no transition.
-    #[must_use]
-    pub fn with_transition_guards(mut self, guards: &'a [crate::TransitionGuard]) -> Self {
-        self.transition_guards = crate::independence::TransitionGuardBinding::Bound(guards);
-        self
-    }
-
-    /// ACTOR-INDEPENDENT-1: whether `object_type`, an ancestor or a descendant
-    /// declares a protected property, the types a transition guard can cover.
-    pub(crate) fn related_protected(&self, object_type: &ObjectTypeName) -> bool {
-        let lineage = self.lineage(object_type);
-        self.effective_model().is_ok_and(|model| {
-            model.object_types.iter().any(|(name, effective)| {
-                (lineage.contains(name) || self.lineage(name).contains(object_type))
-                    && effective
-                        .properties
-                        .iter()
-                        .any(EffectiveProperty::protected)
-            })
-        })
-    }
-
-    /// Bind admitted PATH-EQ-1 declarations, retained independently of projected DDL.
-    #[must_use]
-    pub fn with_path_equations(
-        mut self,
-        equations: &'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
-    ) -> Self {
-        self.path_equations = Some(equations);
-        self
-    }
-
-    /// OBS-EVIDENCE-1: bind the retained law artifacts of this definition snapshot.
+    /// Bind retained law artifacts for governing-law digest verification.
     #[must_use]
     pub fn with_governing_laws(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
         self.law_artifacts = artifacts;
-        self.laws = crate::governing_laws::LawMemo::default();
         self
     }
 
-    /// Bind the retained effective-dated setting artifacts read by governing laws.
+    /// Bind retained setting artifacts read by governing laws.
     #[must_use]
     pub fn with_settings(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
         self.setting_artifacts = artifacts;
         self
     }
 
-    /// The same catalog with the admitted interfaces implemented by its
-    /// object types. Interface invariants participate in every effective
-    /// object's invariant set.
+    /// Attach admitted interfaces implemented by object types in this catalog.
     #[must_use]
     pub fn with_interfaces(
         mut self,
@@ -303,13 +135,10 @@ impl<'a> TypeCatalog<'a> {
                 .map(|interface| (interface.name.as_str(), interface)),
         );
         self.work = Arc::default();
-        self.laws = crate::governing_laws::LawMemo::default();
         self
     }
 
-    /// The same catalog with `extensions` (the artifact set's object-type
-    /// extensions): their properties apply to the target and its subtypes,
-    /// so a lifecycle over an extension property is enforced too.
+    /// Attach admitted object-type extensions.
     #[must_use]
     pub fn with_extensions(
         mut self,
@@ -317,280 +146,22 @@ impl<'a> TypeCatalog<'a> {
     ) -> Self {
         self.extensions.extend(extensions);
         self.work = Arc::default();
-        self.laws = crate::governing_laws::LawMemo::default();
         self
     }
 
-    /// The same catalog with the admitted shared property-type definitions
-    /// used to resolve object properties declared with `ref`.
+    /// Attach admitted shared property-type definitions.
     #[must_use]
     pub fn with_property_types(mut self, property_types: &'a [PropertyTypeDef]) -> Self {
         self.property_types = property_types;
         self.work = Arc::default();
-        self.laws = crate::governing_laws::LawMemo::default();
         self
     }
 
-    /// Build the complete stored value of an object after a put: preserve
-    /// submitted values and fill each effective stored property with its
-    /// declared default or `null`. Computed properties are not materialized.
-    ///
-    /// A property's nearest declaration on the type lineage is effective,
-    /// while its inherited default remains effective when the override omits
-    /// one. Submitted typed values and defaults are round-tripped through the
-    /// same scalar codec as cell storage. Extensions add their namespaced
-    /// properties to the target and its subtypes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EffectiveValuesError::Runtime`] when a submitted typed value
-    /// or effective default cannot be represented as an exact runtime value,
-    /// and [`EffectiveValuesError::ValueType`] when its scalar encoding does
-    /// not match the effective property. Valid timestamps are canonicalized
-    /// here so guards and persistence see the same UTC string.
-    pub fn effective_object_values(
-        &self,
-        object_type: &ObjectTypeName,
-        submitted: &JsonObject,
-    ) -> Result<JsonObject, EffectiveValuesError> {
-        let mut values = submitted.clone();
-        let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
-            return Ok(values);
-        };
-        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
-        for property in &effective.properties {
-            if property.is_computed() {
-                continue;
-            }
-            let name = property.id.as_str();
-            let value = match submitted.get(name) {
-                Some(value) => value.clone(),
-                None => property
-                    .default()
-                    .map(|default| property.runtime_default_literal(&default.0))
-                    .transpose()?
-                    .unwrap_or(RuntimeValue::Null),
-            };
-            let kind = effective_property_kind(property);
-            let encoded = property_codec::encode(kind, &value)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property_codec::decode(kind, &encoded)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property.canonical_runtime_value(&value);
-            property
-                .check_value_bounds(&value, &value_limits)
-                .map_err(|error| EffectiveValuesError::ValueBound {
-                    property: name.to_owned(),
-                    reason: error.to_string(),
-                })?;
-            values.insert(name.to_owned(), value);
-        }
-        Ok(values)
-    }
-
-    /// Materialize declared defaults without filling other absent properties
-    /// with `null` or validating caller values. Owned-row expressions run
-    /// before final object validation, so a required property produced by a
-    /// derivation must remain absent until that derivation has run, and a
-    /// derived property may replace an invalid caller-supplied value.
-    pub(crate) fn materialize_object_defaults(
-        &self,
-        object_type: &ObjectTypeName,
-        submitted: &JsonObject,
-    ) -> Result<JsonObject, EffectiveValuesError> {
-        let mut values = submitted.clone();
-        let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
-            return Ok(values);
-        };
-        for property in &effective.properties {
-            if property.is_computed() || submitted.contains_key(property.id.as_str()) {
-                continue;
-            }
-            let name = property.id.as_str();
-            let Some(default) = property.default() else {
-                continue;
-            };
-            let value = property.runtime_default_literal(&default.0)?;
-            let kind = effective_property_kind(property);
-            let encoded = property_codec::encode(kind, &value)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property_codec::decode(kind, &encoded)
-                .map_err(|error| property_codec_error(name, error))?;
-            values.insert(name.to_owned(), property.canonical_runtime_value(&value));
-        }
-        Ok(values)
-    }
-
-    /// Build the complete stored values for one effective link instance:
-    /// preserve submitted values and fill each effective stored property with
-    /// its declared default or `null`. Computed properties are omitted.
-    /// VAL-DECIMAL-SCALE-1: Decimal and Record domains, including defaults,
-    /// are checked before a link can commit. Valid timestamps normalize to UTC.
-    ///
-    /// An unknown source type or link returns `submitted` unchanged; callers
-    /// that admit link facts must fail closed when the shared shape is absent.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EffectiveValuesError::Runtime`] when a submitted typed value
-    /// or effective default cannot be represented as an exact runtime value,
-    /// and [`EffectiveValuesError::ValueType`] when its scalar encoding or
-    /// domain does not match the effective property. Unsupported Record members
-    /// return [`EffectiveValuesError::Unsupported`].
-    pub fn effective_link_values(
-        &self,
-        source: &ObjectTypeName,
-        link: &str,
-        submitted: &JsonObject,
-    ) -> Result<JsonObject, EffectiveValuesError> {
-        let Some(effective_link) = self
-            .effective_model()?
-            .links
-            .get(source)
-            .and_then(|links| links.iter().find(|candidate| candidate.id.as_str() == link))
-        else {
-            return Ok(submitted.clone());
-        };
-
-        crate::decision_links::check_submitted_link_keys(&effective_link.properties, submitted)?;
-        let mut values = JsonObject::new();
-        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
-        for property in &effective_link.properties {
-            if property.is_computed() {
-                continue;
-            }
-            let name = property.id.as_str();
-            let value = match submitted.get(name) {
-                Some(value) => value.clone(),
-                None => property
-                    .default()
-                    .map(|default| property.runtime_default_literal(&default.0))
-                    .transpose()?
-                    .unwrap_or(RuntimeValue::Null),
-            };
-            let kind = effective_property_kind(property);
-            let encoded = property_codec::encode(kind, &value)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property_codec::decode(kind, &encoded)
-                .map_err(|error| property_codec_error(name, error))?;
-            let expected = match &property.kind {
-                EffectiveKind::Base(PropertyType::Decimal { .. }) => Some("valid decimal"),
-                EffectiveKind::Base(PropertyType::Record { .. }) => Some("valid record"),
-                EffectiveKind::Base(_) | EffectiveKind::Registry(_) | EffectiveKind::Unresolved => {
-                    temporal_property_expected(property)
-                }
-            };
-            if let Some(expected) = expected {
-                property
-                    .check_runtime_value(&value)
-                    .map_err(|error| match error {
-                        InstanceError::Unsupported(feature) => EffectiveValuesError::Unsupported {
-                            property: name.to_owned(),
-                            feature,
-                        },
-                        InstanceError::TypeMismatch(_) | InstanceError::ConstraintViolation(_) => {
-                            EffectiveValuesError::ValueType {
-                                property: name.to_owned(),
-                                expected,
-                            }
-                        }
-                    })?;
-            }
-            let value = property.canonical_runtime_value(&value);
-            property
-                .check_value_bounds(&value, &value_limits)
-                .map_err(|error| EffectiveValuesError::ValueBound {
-                    property: name.to_owned(),
-                    reason: error.to_string(),
-                })?;
-            values.insert(name.to_owned(), value);
-        }
-        Ok(values)
-    }
-
-    /// Whether `property` has an effective integer or decimal type on
-    /// `object_type`, including through a resolved shared-property reference.
-    #[must_use]
-    pub fn is_numeric_property(&self, object_type: &ObjectTypeName, property: &str) -> bool {
-        self.effective_type(object_type)
-            .and_then(|object_type| object_type.property(property))
-            .is_some_and(|property| {
-                matches!(
-                    &property.kind,
-                    EffectiveKind::Base(
-                        PropertyType::Integer { .. } | PropertyType::Decimal { .. }
-                    )
-                )
-            })
-    }
-
-    fn effective_property(
-        &self,
-        object_type: &ObjectTypeName,
-        property: &PropertyId,
-    ) -> Option<&EffectiveProperty> {
-        self.effective_type(object_type)
-            .and_then(|object_type| object_type.property(property.as_str()))
-    }
-
-    pub(crate) fn declared_links(&self, owner: &ObjectTypeName) -> Vec<&'a norn_ir::Link> {
-        let mut links: Vec<_> = self
-            .types
-            .get(owner.as_str())
-            .into_iter()
-            .flat_map(|definition| &definition.links)
-            .collect();
-        for extension in self.extensions.iter().copied() {
-            if extension.target == *owner {
-                links.extend(&extension.links);
-            }
-        }
-        links
-    }
-
-    /// The effective object type in this catalog, if it resolves.
-    ///
-    /// `None` is a refused view when the type is declared in this catalog
-    /// (see [`Self::effective_view_refused`]) and a plain absence otherwise.
-    /// Callers that gate a write or a check on a property of the view must
-    /// treat a refused view as a refusal, never as "no such property"; the
-    /// owned-row protection, `has_invariants` and the implicit typed-property
-    /// checks do. A few lookups only read optional metadata and treat `None`
-    /// as "nothing declared" by design. A catalog whose whole view was
-    /// refused (see [`Self::effective_refusal`]) resolves no type; the cell
-    /// never builds such a catalog because its model admission refuses the
-    /// same input first.
     pub(crate) fn effective_type(
         &self,
         object_type: &ObjectTypeName,
     ) -> Option<&EffectiveObjectType> {
         self.effective_model().ok()?.object_types.get(object_type)
-    }
-
-    /// Whether `object_type` is declared here but has no effective view, so
-    /// the checker refused to resolve it. Fail-closed callers refuse on this.
-    pub(crate) fn effective_view_refused(&self, object_type: &ObjectTypeName) -> bool {
-        self.contains(object_type) && self.effective_type(object_type).is_none()
-    }
-
-    /// Test hook: pin an empty effective model so every declared type has a
-    /// refused view. Returns whether the model was pinned.
-    #[cfg(test)]
-    pub(crate) fn refuse_effective_view_for_test(&self) -> bool {
-        self.work
-            .effective_model
-            .set(Ok(EffectiveModel::default()))
-            .is_ok()
-    }
-
-    /// Why this catalog has no effective view: the bounded inheritance
-    /// classification was exhausted (for example more than 4,096 object
-    /// types). `None` when the view derives. A refused catalog must be
-    /// treated as unusable: effective reads fail with
-    /// [`EffectiveValuesError::ViewRefused`] and resolve no effective type.
-    #[must_use]
-    pub fn effective_refusal(&self) -> Option<norn_checker::EffectiveViewRefused> {
-        self.effective_model().err()
     }
 
     fn effective_model(&self) -> Result<&EffectiveModel, norn_checker::EffectiveViewRefused> {
@@ -602,7 +173,6 @@ impl<'a> TypeCatalog<'a> {
     }
 
     fn derive_effective_model(&self) -> Result<EffectiveModel, norn_checker::EffectiveViewRefused> {
-        norn_ir::counters::bump(norn_ir::counters::Counter::EffectiveModelBuilds);
         let object_types: Vec<_> = self.types.values().cloned().collect();
         let interfaces: Vec<_> = self
             .interfaces
@@ -628,81 +198,15 @@ impl<'a> TypeCatalog<'a> {
             tenant: None,
         };
         let mut effective_model = EffectiveModel::default();
-        for (_, (object_type, links)) in effective_object_types(&model, &context)? {
-            let name = object_type.name.clone();
+        for (_, (object_type, _links)) in effective_object_types(&model, &context)? {
             effective_model
                 .object_types
-                .insert(name.clone(), object_type);
-            effective_model.links.insert(name, links);
+                .insert(object_type.name.clone(), object_type);
         }
         Ok(effective_model)
     }
 
-    /// Canonicalize one present temporal property value while preserving
-    /// untyped or computed values and invalid temporal source strings.
-    pub(crate) fn canonicalize_working_temporal_value(
-        &self,
-        object_type: &ObjectTypeName,
-        property_name: &str,
-        value: &JsonValue,
-    ) -> JsonValue {
-        self.effective_type(object_type)
-            .and_then(|effective| effective.property(property_name))
-            .filter(|property| !property.is_computed() && is_temporal_property(property))
-            .map_or_else(
-                || value.clone(),
-                |property| property.canonical_runtime_value(value),
-            )
-    }
-
-    /// Whether `object_type` is known.
-    #[must_use]
-    pub fn contains(&self, object_type: &ObjectTypeName) -> bool {
-        self.types.get(object_type.as_str()).is_some()
-    }
-
-    /// Whether `object_type` has effective invariants of its own, from a
-    /// supertype, or from an implemented interface, or has stored temporal
-    /// properties that require implicit validity checks.
-    ///
-    /// A declared type whose effective view is refused reports `true`, so the
-    /// caller keeps the implicit checks instead of skipping them.
-    ///
-    /// # Errors
-    ///
-    /// Returns the name of an interface referenced by the object's lineage
-    /// that is absent from this catalog.
-    pub fn has_invariants(&self, object_type: &ObjectTypeName) -> Result<bool, ObjectTypeName> {
-        let declared = !self.invariants(object_type)?.is_empty();
-        let temporal = self.effective_type(object_type).map_or_else(
-            || self.effective_view_refused(object_type),
-            |object_type| {
-                object_type
-                    .properties
-                    .iter()
-                    .any(|property| !property.is_computed() && is_temporal_property(property))
-            },
-        );
-        Ok(declared || temporal)
-    }
-
-    pub(crate) fn immutable(&self, object_type: &ObjectTypeName) -> bool {
-        self.ancestry(object_type)
-            .iter()
-            .any(|definition| definition.immutable)
-            || self.lifecycles(object_type).values().any(|lc| {
-                lc.transitions.is_empty()
-                    && !lc.initial.is_empty()
-                    && lc
-                        .initial
-                        .iter()
-                        .all(|state| lc.immutable.contains(state) && lc.terminal.contains(state))
-            })
-    }
-
-    /// `object_type` and then its supertypes, nearest first. Bounded by the
-    /// catalog size, so a cyclic `extends` chain (which the checker rejects)
-    /// cannot loop.
+    /// `object_type` and then its supertypes, nearest first.
     pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
         let mut chain = Vec::new();
         let mut next = self.types.get(object_type.as_str());
@@ -719,314 +223,7 @@ impl<'a> TypeCatalog<'a> {
         chain
     }
 
-    /// All interface contracts held by this type and its object ancestors.
-    pub(crate) fn implements(&self, object_type: &ObjectTypeName, interface: &str) -> bool {
-        self.ancestry(object_type)
-            .iter()
-            .flat_map(|definition| &definition.implements)
-            .any(|name| {
-                name.as_str() == interface
-                    || self
-                        .interfaces
-                        .get(name.as_str())
-                        .is_some_and(|definition| {
-                            definition
-                                .contract_owners(|parent| {
-                                    self.interfaces.get(parent.as_str()).copied()
-                                })
-                                .iter()
-                                .any(|parent| parent.name.as_str() == interface)
-                        })
-            })
-    }
-
-    /// Every invariant that applies to `object_type`, including its own,
-    /// inherited declarations, and implemented interfaces. Owner and id
-    /// form the stable identity; ordering is independent of declaration
-    /// artifact order.
-    pub(crate) fn invariants(
-        &self,
-        object_type: &ObjectTypeName,
-    ) -> Result<Vec<EffectiveInvariant<'a>>, ObjectTypeName> {
-        let mut invariants = BTreeMap::new();
-        for def in self.ancestry(object_type) {
-            for invariant in &def.invariants {
-                invariants.insert(
-                    (
-                        InvariantOwner::Object(def.name.clone()),
-                        invariant.id.clone(),
-                    ),
-                    invariant,
-                );
-            }
-            for interface_name in &def.implements {
-                let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
-                    return Err(ObjectTypeName(interface_name.as_str().to_owned()));
-                };
-                let lineage = object_index::interface_lineage(interface, |name| {
-                    self.interfaces.get(name.as_str()).copied()
-                })
-                .map_err(|name| ObjectTypeName(name.0))?;
-                for owner in lineage {
-                    for invariant in &owner.invariants {
-                        invariants.insert(
-                            (
-                                InvariantOwner::Interface(owner.name.clone()),
-                                invariant.id.clone(),
-                            ),
-                            invariant,
-                        );
-                    }
-                }
-            }
-        }
-        Ok(invariants
-            .into_iter()
-            .map(|((owner, id), invariant)| EffectiveInvariant {
-                owner,
-                id,
-                invariant,
-            })
-            .collect())
-    }
-
-    /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
-    /// its owner, in the order the per-row evaluator checks them. A bulk
-    /// path reads this to evaluate the same declarations, or to refuse.
-    ///
-    /// # Errors
-    /// Returns the name of an interface referenced by the object's lineage
-    /// that is absent from this catalog.
-    pub fn effective_invariants(
-        &self,
-        object_type: &ObjectTypeName,
-    ) -> Result<Vec<(InvariantOwner, &'a Invariant)>, ObjectTypeName> {
-        Ok(self
-            .invariants(object_type)?
-            .into_iter()
-            .map(|effective| (effective.owner, effective.invariant))
-            .collect())
-    }
-
-    /// Owners of the invariants named `id` in the effective contract of the
-    /// object type or interface `name`.
-    ///
-    /// # Errors
-    /// Returns the name of an unknown type or of a missing interface.
-    pub(crate) fn contract_invariant_owners(
-        &self,
-        name: &str,
-        id: &str,
-    ) -> Result<Vec<InvariantOwner>, ObjectTypeName> {
-        if self.types.get(name).is_some() {
-            return Ok(self
-                .invariants(&ObjectTypeName(name.to_owned()))?
-                .into_iter()
-                .filter(|item| item.id.as_str() == id)
-                .map(|item| item.owner)
-                .collect());
-        }
-        let interface = self
-            .interfaces
-            .get(name)
-            .copied()
-            .ok_or_else(|| ObjectTypeName(name.to_owned()))?;
-        let lineage = object_index::interface_lineage(interface, |parent| {
-            self.interfaces.get(parent.as_str()).copied()
-        })
-        .map_err(|missing| ObjectTypeName(missing.0))?;
-        Ok(lineage
-            .into_iter()
-            .filter(|owner| owner.invariants.iter().any(|item| item.id.as_str() == id))
-            .map(|owner| InvariantOwner::Interface(owner.name.clone()))
-            .collect())
-    }
-
-    /// Every retained object type name.
-    pub(crate) fn object_type_names(&self) -> Vec<ObjectTypeName> {
-        self.types
-            .values()
-            .map(|definition| definition.name.clone())
-            .collect()
-    }
-
-    /// Pin an invariant owner to its canonical `EntityIR` declaration content.
-    ///
-    /// Artifact envelopes are not retained by this kernel catalog, so findings
-    /// use a Norn1 digest of the owner definition as their rule version.
-    ///
-    /// # Errors
-    /// Canonical serialization of the typed owner definition failed.
-    pub fn invariant_owner_version(
-        &self,
-        owner: &InvariantOwner,
-    ) -> Result<Option<String>, norn_ir::canonical::CanonicalJsonError> {
-        let canonical = match owner {
-            InvariantOwner::Object(name) => self
-                .types
-                .get(name.as_str())
-                .map(norn_ir::canonical::canonical_json_of)
-                .transpose()?,
-            InvariantOwner::Interface(name) => self
-                .interfaces
-                .get(name.as_str())
-                .map(|definition| norn_ir::canonical::canonical_json_of(*definition))
-                .transpose()?,
-        };
-        Ok(canonical.map(|bytes| {
-            format!(
-                "sha256:{}",
-                norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-            )
-        }))
-    }
-
-    /// PROPERTY-RULE-PIN-1 binds the property and its retained declaration closure,
-    /// including inherited, interface, extension and referenced type constraints.
-    /// The closure is conservative: unrelated shared declarations also invalidate it.
-    /// # Errors
-    /// Canonical serialization of the retained declarations failed.
-    pub fn property_domain_rule_ref(
-        &self,
-        object_type: &ObjectTypeName,
-        property: &PropertyId,
-    ) -> Result<Option<DataQualityRuleRef>, norn_ir::canonical::CanonicalJsonError> {
-        let Some(effective) = self.effective_property(object_type, property) else {
-            return Ok(None);
-        };
-        if effective.is_computed()
-            || !matches!(
-                effective.kind,
-                EffectiveKind::Base(PropertyType::Decimal { .. } | PropertyType::Record { .. })
-            )
-        {
-            return Ok(None);
-        }
-        let mut property_types: Vec<_> = self.property_types.iter().collect();
-        property_types.sort_by_key(|declaration| &declaration.name);
-        let mut extensions = self
-            .extensions
-            .iter()
-            .map(|declaration| {
-                Ok((
-                    (
-                        &declaration.target,
-                        &declaration.namespace,
-                        norn_ir::canonical::canonical_json_of(declaration)?,
-                    ),
-                    *declaration,
-                ))
-            })
-            .collect::<Result<Vec<_>, norn_ir::canonical::CanonicalJsonError>>()?;
-        extensions.sort_by(|left, right| left.0.cmp(&right.0));
-        let extensions: Vec<_> = extensions
-            .into_iter()
-            .map(|(_, declaration)| declaration)
-            .collect();
-        let declarations = (
-            PROPERTY_DOMAIN_RULE_ID,
-            1_u16,
-            object_type,
-            property,
-            self.ancestry(object_type),
-            self.interfaces.values().collect::<Vec<_>>(),
-            property_types,
-            extensions,
-        );
-        let bytes = norn_ir::canonical::canonical_json_of(&declarations)?;
-        Ok(Some(DataQualityRuleRef::Builtin {
-            id: PROPERTY_DOMAIN_RULE_ID.to_owned(),
-            version: format!(
-                "sha256:{}",
-                norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-            ),
-        }))
-    }
-
-    fn has_property_domain_rule(
-        &self,
-        rule: &DataQualityRuleRef,
-    ) -> Result<bool, norn_ir::canonical::CanonicalJsonError> {
-        for definition in self.types.values() {
-            if let Some(effective) = self.effective_type(&definition.name) {
-                for property in &effective.properties {
-                    if self
-                        .property_domain_rule_ref(&definition.name, &property.id)?
-                        .as_ref()
-                        == Some(rule)
-                    {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// Resolve a finding's classification only when its pinned rule reference
-    /// matches the typed owner definition in this catalog.
-    ///
-    /// Built-in identifiers are versioned contracts too: unsupported ids or
-    /// versions remain unverified. Invariant references require both an exact
-    /// owner digest match and an invariant with the referenced id.
-    ///
-    /// # Errors
-    /// Canonical serialization of an owner definition failed.
-    pub fn classify_data_quality_rule(
-        &self,
-        rule_ref: &DataQualityRuleRef,
-    ) -> Result<DataQualityRuleClassification, norn_ir::canonical::CanonicalJsonError> {
-        match rule_ref {
-            DataQualityRuleRef::Law { .. } => Ok(crate::governing_laws::classify(self, rule_ref)),
-            DataQualityRuleRef::Builtin { id, version } => Ok(
-                if (id == PROPERTY_DOMAIN_RULE_ID && self.has_property_domain_rule(rule_ref)?)
-                    || is_supported_builtin_rule(id, version)
-                {
-                    DataQualityRuleClassification::Builtin
-                } else {
-                    DataQualityRuleClassification::Unverified
-                },
-            ),
-            DataQualityRuleRef::Invariant {
-                owner,
-                invariant_id,
-                version,
-            } => {
-                let Some(owner_version) = self.invariant_owner_version(owner)? else {
-                    return Ok(DataQualityRuleClassification::Unverified);
-                };
-                if owner_version != *version {
-                    return Ok(DataQualityRuleClassification::Unverified);
-                }
-                let invariant = match owner {
-                    InvariantOwner::Object(name) => {
-                        self.types.get(name.as_str()).and_then(|definition| {
-                            definition
-                                .invariants
-                                .iter()
-                                .find(|invariant| invariant.id == *invariant_id)
-                        })
-                    }
-                    InvariantOwner::Interface(name) => {
-                        self.interfaces.get(name.as_str()).and_then(|definition| {
-                            definition
-                                .invariants
-                                .iter()
-                                .find(|invariant| invariant.id == *invariant_id)
-                        })
-                    }
-                };
-                Ok(match invariant.map(|invariant| invariant.classification) {
-                    Some(ConstraintClass::Integrity) => DataQualityRuleClassification::Integrity,
-                    Some(ConstraintClass::Quality) => DataQualityRuleClassification::Quality,
-                    None => DataQualityRuleClassification::Unverified,
-                })
-            }
-        }
-    }
-
-    /// `object_type` and then its supertypes, nearest first (empty when the
-    /// type is unknown).
+    /// `object_type` and then its supertypes, nearest first (empty when unknown).
     #[must_use]
     pub fn lineage(&self, object_type: &ObjectTypeName) -> Vec<ObjectTypeName> {
         self.ancestry(object_type)
@@ -1035,9 +232,7 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
-    /// Effective owned collections declared by `object_type` or an ancestor,
-    /// nearest declaration first with unique ids. Admission rejects redeclared
-    /// ids; first-wins keeps malformed unadmitted catalogs deterministic.
+    /// Effective owned collections declared by `object_type` or an ancestor.
     pub(crate) fn owned_collections(
         &self,
         object_type: &ObjectTypeName,
@@ -1060,165 +255,13 @@ impl<'a> TypeCatalog<'a> {
             })
         })
     }
-
-    /// First interface referenced by `object_type`'s lineage (`implements` and
-    /// transitive interface `extends`) that is absent from this catalog.
-    pub(crate) fn missing_interface(
-        &self,
-        object_type: &ObjectTypeName,
-    ) -> Option<norn_ir::InterfaceName> {
-        for def in self.ancestry(object_type) {
-            for interface_name in &def.implements {
-                let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
-                    return Some(interface_name.clone());
-                };
-                if let Err(missing) = object_index::interface_lineage(interface, |name| {
-                    self.interfaces.get(name.as_str()).copied()
-                }) {
-                    return Some(missing);
-                }
-            }
-        }
-        None
-    }
-
-    /// Every effective lifecycle of `object_type`, by property: the state
-    /// machine `norn-checker` validates against
-    /// ([`norn_ir::effective_lifecycles_with_interfaces`]: inherited supertype
-    /// and interface lifecycles restricted to the type's narrowed `enum`,
-    /// redeclarations with conjoined guards).
-    #[must_use]
-    pub fn lifecycles(&self, object_type: &ObjectTypeName) -> BTreeMap<PropertyId, Lifecycle> {
-        let lookup = |name: &str| self.types.get(name);
-        let interfaces = |name: &str| self.interfaces.get(name).copied();
-        effective_lifecycles_with_interfaces(
-            &lookup,
-            &interfaces,
-            &self.extensions,
-            object_type.as_str(),
-        )
-    }
-
-    /// Every property a lifecycle is declared over along `object_type`'s
-    /// lineage and implemented interfaces
-    /// ([`norn_ir::declared_lifecycle_properties_with_interfaces`]), resolved
-    /// or not. Such a property is never written directly, and one without an
-    /// effective lifecycle refuses every create and transition (fail closed).
-    #[must_use]
-    pub fn lifecycle_properties(&self, object_type: &ObjectTypeName) -> BTreeSet<PropertyId> {
-        let lookup = |name: &str| self.types.get(name);
-        let interfaces = |name: &str| self.interfaces.get(name).copied();
-        declared_lifecycle_properties_with_interfaces(&lookup, &interfaces, object_type.as_str())
-    }
-
-    /// The effective lifecycle of `property` on `object_type`.
-    #[must_use]
-    pub fn lifecycle(
-        &self,
-        object_type: &ObjectTypeName,
-        property: &PropertyId,
-    ) -> Option<Lifecycle> {
-        self.lifecycles(object_type).remove(property)
-    }
-
-    /// The first immutable lifecycle state held by this object, if any.
-    pub(crate) fn immutable_state(
-        &self,
-        object_type: &ObjectTypeName,
-        values: &JsonObject,
-    ) -> Option<(PropertyId, String)> {
-        self.lifecycles(object_type)
-            .into_values()
-            .find_map(|lifecycle| {
-                let state = values
-                    .get(lifecycle.property.as_str())
-                    .and_then(JsonValue::as_str)?;
-                lifecycle
-                    .immutable
-                    .iter()
-                    .any(|immutable| immutable == state)
-                    .then(|| (lifecycle.property, state.to_owned()))
-            })
-    }
-
-    /// The effective default of `property` on `object_type`, if declared.
-    fn default_of(
-        &self,
-        object_type: &ObjectTypeName,
-        property: &PropertyId,
-    ) -> Option<&norn_ir::JsonValue> {
-        self.effective_property(object_type, property)
-            .and_then(EffectiveProperty::default)
-            .map(|default| &default.0)
-    }
 }
 
-fn is_supported_builtin_rule(id: &str, version: &str) -> bool {
-    version == "1"
-        && matches!(
-            id,
-            "norn.temporal.property_validity" | "norn.lifecycle.observed_out_of_band"
-        )
-}
-
-fn effective_property_kind(property: &EffectiveProperty) -> PropertyKind {
-    match &property.kind {
-        EffectiveKind::Base(property_type) => property_type.kind(),
-        EffectiveKind::Registry(_) | EffectiveKind::Unresolved => PropertyKind::Ref,
-    }
-}
-
-fn property_codec_error(property: &str, error: PropertyCodecError) -> EffectiveValuesError {
-    match error {
-        PropertyCodecError::Runtime(error) => EffectiveValuesError::Runtime(error),
-        PropertyCodecError::ValueType(expected) => EffectiveValuesError::ValueType {
-            property: property.to_owned(),
-            expected,
-        },
-        PropertyCodecError::Corrupt => {
-            EffectiveValuesError::Runtime(RuntimeValueError::InvalidJson {
-                message: format!(
-                    "effective property {property:?} did not round-trip through storage"
-                ),
-            })
-        }
-    }
-}
-
-/// One invariant together with the declaration that owns its identity.
-#[derive(Debug, Clone)]
-pub(crate) struct EffectiveInvariant<'a> {
-    pub(crate) owner: InvariantOwner,
-    pub(crate) id: InvariantId,
-    pub(crate) invariant: &'a Invariant,
-}
-
-/// The objects a decision read, with the versions it read them at. An object
-/// it read as absent is present with [`FactVersion::ABSENT`] (or its tombstone
-/// version) and no values.
-pub type FactSlice = BTreeMap<FactKey, FactState>;
-
-/// Reads `keys` from `host` into a [`FactSlice`].
-///
-/// # Errors
-///
-/// The host's read failure.
-pub fn load_slice<H: CellHost + ?Sized>(
-    host: &H,
-    keys: impl IntoIterator<Item = FactKey>,
-) -> Result<FactSlice, H::Error> {
-    keys.into_iter()
-        .map(|key| host.load(&key).map(|state| (key, state)))
-        .collect()
-}
-
-/// The turn a decision result is committed in.
+/// The turn a decision or action commits in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionTurn {
-    /// Stable identity of the turn. Command ids, idempotency keys, and default
-    /// timer ids derive from it, so re-preparing the same turn yields the same
-    /// commit.
+    /// Stable identity of the turn.
     pub id: String,
     /// The host's logical time for the turn; timer delays count from it.
     pub now: LogicalTime,
@@ -1228,8 +271,8 @@ pub struct DecisionTurn {
     pub consumes: Option<Consumed>,
 }
 
-/// One ledger event of a committed decision: a fact change as it resolved.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One ledger event of a committed decision or action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "op",
     rename_all = "snake_case",
@@ -1238,8 +281,6 @@ pub struct DecisionTurn {
 )]
 pub enum FactEvent {
     /// An action committed an outbound command in the same transaction.
-    /// The immutable payload is retained with the ledger event so `why` can
-    /// explain the command after its outbox row has completed.
     CommandEnqueued {
         /// The command identity.
         command_id: String,
@@ -1309,9 +350,7 @@ pub enum FactEvent {
         /// Its new value.
         value: JsonValue,
     },
-    /// One deterministic aggregate event for a net change to an existing
-    /// object's stored values. Granular `Set` and `Transitioned` events remain
-    /// in the ledger for their existing consumers.
+    /// One deterministic aggregate event for a net change to an existing object.
     Modified {
         /// The object.
         key: FactKey,
@@ -1344,9 +383,7 @@ pub enum FactEvent {
         /// The state it entered.
         to: String,
     },
-    /// A command-side mutation was refused by a declared invariant. This
-    /// ledger-only event records the stable owner, id, and message; no
-    /// business write, effect, or timer is part of this refusal commit.
+    /// A command-side mutation was refused by a declared invariant.
     InvariantRefused {
         /// The object whose attempted final value failed.
         key: FactKey,
@@ -1363,496 +400,7 @@ pub enum FactEvent {
     },
 }
 
-impl<X> CommitError<X> {
-    pub(crate) fn is_invariant_refusal(&self) -> bool {
-        if matches!(self, Self::InvariantViolation { .. }) {
-            return true;
-        }
-        if let Self::Law {
-            reason: crate::governing_laws::LawEvaluationError::Violated(failure),
-            ..
-        } = self
-        {
-            return failure.invariant.is_some();
-        }
-        false
-    }
-
-    pub(crate) fn invariant_refusal_event(&self, attempt_id: String) -> Option<FactEvent> {
-        if let Self::InvariantViolation {
-            key,
-            owner,
-            id,
-            message,
-            outcome,
-            ..
-        } = self
-        {
-            return Some(FactEvent::InvariantRefused {
-                key: key.as_ref().clone(),
-                owner: owner.clone(),
-                id: id.clone(),
-                message: message.clone(),
-                outcome: outcome.as_ref().clone(),
-                attempt_id,
-            });
-        }
-        if let Self::Law {
-            key,
-            reason: crate::governing_laws::LawEvaluationError::Violated(failure),
-        } = self
-        {
-            let bound = failure.invariant.as_ref()?;
-            let invariant = &bound.failure;
-            return Some(FactEvent::InvariantRefused {
-                key: key.clone(),
-                owner: invariant.owner.clone(),
-                id: invariant.id.clone(),
-                message: invariant.message.clone(),
-                outcome: invariant.outcome.clone(),
-                attempt_id,
-            });
-        }
-        None
-    }
-}
-
-enum FactEventOp {
-    CommandEnqueued,
-    NamingSeriesAllocated,
-    NamingSeriesCounterSeeded,
-    Created,
-    Set,
-    Modified,
-    Deleted,
-    Transitioned,
-    InvariantRefused,
-}
-
-impl FactEventOp {
-    fn parse<E: serde::de::Error>(op: &str) -> Result<Self, E> {
-        match op {
-            "command_enqueued" => Ok(Self::CommandEnqueued),
-            "naming_series_allocated" => Ok(Self::NamingSeriesAllocated),
-            "naming_series_counter_seeded" => Ok(Self::NamingSeriesCounterSeeded),
-            "created" => Ok(Self::Created),
-            "set" => Ok(Self::Set),
-            "modified" => Ok(Self::Modified),
-            "deleted" => Ok(Self::Deleted),
-            "transitioned" => Ok(Self::Transitioned),
-            "invariant_refused" => Ok(Self::InvariantRefused),
-            _unknown => Err(E::unknown_variant(
-                op,
-                &[
-                    "command_enqueued",
-                    "naming_series_allocated",
-                    "naming_series_counter_seeded",
-                    "created",
-                    "set",
-                    "modified",
-                    "deleted",
-                    "transitioned",
-                    "invariant_refused",
-                ],
-            )),
-        }
-    }
-
-    const fn members(&self) -> &'static [&'static str] {
-        match self {
-            Self::CommandEnqueued => &[
-                "op",
-                "commandId",
-                "generation",
-                "idempotencyKey",
-                "actionCall",
-                "payload",
-            ],
-            Self::NamingSeriesAllocated => &[
-                "op",
-                "key",
-                "counter",
-                "pattern",
-                "timezone",
-                "epochMillis",
-                "tzdbVersion",
-                "scope",
-                "period",
-                "value",
-                "resetPolicy",
-                "gapPolicy",
-            ],
-            Self::NamingSeriesCounterSeeded => &[
-                "op",
-                "counter",
-                "objectType",
-                "keyName",
-                "scope",
-                "period",
-                "current",
-            ],
-            Self::Created => &["op", "key", "values"],
-            Self::Set => &["op", "key", "property", "value"],
-            Self::Modified => &[
-                "op",
-                "key",
-                "beforeVersion",
-                "afterVersion",
-                "before",
-                "after",
-                "changedProperties",
-            ],
-            Self::Deleted => &["op", "key"],
-            Self::Transitioned => &["op", "key", "lifecycle", "transition", "from", "to"],
-            Self::InvariantRefused => &[
-                "op",
-                "key",
-                "owner",
-                "id",
-                "message",
-                "outcome",
-                "attemptId",
-            ],
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FactEventWire {
-    op: String,
-    #[serde(default, deserialize_with = "present_event_field")]
-    command_id: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    generation: Option<u64>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    idempotency_key: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    action_call: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    payload: Option<JsonObject>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    key: Option<FactKey>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    values: Option<JsonObject>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    property: Option<PropertyId>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    value: Option<JsonValue>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    before_version: Option<FactVersion>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    after_version: Option<FactVersion>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    before: Option<JsonObject>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    after: Option<JsonObject>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    changed_properties: Option<Vec<PropertyId>>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    lifecycle: Option<PropertyId>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    transition: Option<TransitionId>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    from: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    to: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    owner: Option<InvariantOwner>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    id: Option<InvariantId>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    message: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    outcome: Option<DataQualityOutcome>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    attempt_id: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    counter: Option<FactKey>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    pattern: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    timezone: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    epoch_millis: Option<u64>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    tzdb_version: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    scope: Option<JsonValue>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    period: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    reset_policy: Option<norn_ir::NamingResetPolicy>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    gap_policy: Option<norn_ir::NamingGapPolicy>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    object_type: Option<ObjectTypeName>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    key_name: Option<String>,
-    #[serde(default, deserialize_with = "present_event_field")]
-    current: Option<u64>,
-}
-
-fn present_event_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-fn required_event_field<T, E: serde::de::Error>(
-    value: Option<T>,
-    name: &'static str,
-) -> Result<T, E> {
-    value.ok_or_else(|| E::missing_field(name))
-}
-
-impl FactEventWire {
-    fn into_allocation<E: serde::de::Error>(self) -> Result<FactEvent, E> {
-        let scope = required_event_field::<_, E>(self.scope, "scope")?;
-        let value = required_event_field::<_, E>(self.value, "value")?;
-        Ok(FactEvent::NamingSeriesAllocated {
-            key: required_event_field::<_, E>(self.key, "key")?,
-            counter: required_event_field::<_, E>(self.counter, "counter")?,
-            pattern: required_event_field::<_, E>(self.pattern, "pattern")?,
-            timezone: required_event_field::<_, E>(self.timezone, "timezone")?,
-            epoch_millis: required_event_field::<_, E>(self.epoch_millis, "epochMillis")?,
-            tzdb_version: required_event_field::<_, E>(self.tzdb_version, "tzdbVersion")?,
-            scope: norn_ir::runtime::decode(&scope).map_err(E::custom)?,
-            period: required_event_field::<_, E>(self.period, "period")?,
-            value: norn_ir::runtime::decode(&value).map_err(E::custom)?,
-            reset_policy: required_event_field::<_, E>(self.reset_policy, "resetPolicy")?,
-            gap_policy: required_event_field::<_, E>(self.gap_policy, "gapPolicy")?,
-        })
-    }
-
-    fn into_counter_seed<E: serde::de::Error>(self) -> Result<FactEvent, E> {
-        Ok(FactEvent::NamingSeriesCounterSeeded {
-            counter: required_event_field::<_, E>(self.counter, "counter")?,
-            object_type: required_event_field::<_, E>(self.object_type, "objectType")?,
-            key_name: required_event_field::<_, E>(self.key_name, "keyName")?,
-            scope: required_event_field::<_, E>(self.scope, "scope")?,
-            period: required_event_field::<_, E>(self.period, "period")?,
-            current: required_event_field::<_, E>(self.current, "current")?,
-        })
-    }
-
-    fn checked_op<E: serde::de::Error>(&self) -> Result<FactEventOp, E> {
-        let op = FactEventOp::parse::<E>(&self.op)?;
-        let allowed = op.members();
-        let present = [
-            ("counter", self.counter.is_some()),
-            ("pattern", self.pattern.is_some()),
-            ("timezone", self.timezone.is_some()),
-            ("epochMillis", self.epoch_millis.is_some()),
-            ("tzdbVersion", self.tzdb_version.is_some()),
-            ("scope", self.scope.is_some()),
-            ("period", self.period.is_some()),
-            ("resetPolicy", self.reset_policy.is_some()),
-            ("gapPolicy", self.gap_policy.is_some()),
-            ("objectType", self.object_type.is_some()),
-            ("keyName", self.key_name.is_some()),
-            ("current", self.current.is_some()),
-            ("commandId", self.command_id.is_some()),
-            ("generation", self.generation.is_some()),
-            ("idempotencyKey", self.idempotency_key.is_some()),
-            ("actionCall", self.action_call.is_some()),
-            ("payload", self.payload.is_some()),
-            ("key", self.key.is_some()),
-            ("values", self.values.is_some()),
-            ("property", self.property.is_some()),
-            ("value", self.value.is_some()),
-            ("beforeVersion", self.before_version.is_some()),
-            ("afterVersion", self.after_version.is_some()),
-            ("before", self.before.is_some()),
-            ("after", self.after.is_some()),
-            ("changedProperties", self.changed_properties.is_some()),
-            ("lifecycle", self.lifecycle.is_some()),
-            ("transition", self.transition.is_some()),
-            ("from", self.from.is_some()),
-            ("to", self.to.is_some()),
-            ("owner", self.owner.is_some()),
-            ("id", self.id.is_some()),
-            ("message", self.message.is_some()),
-            ("outcome", self.outcome.is_some()),
-            ("attemptId", self.attempt_id.is_some()),
-        ];
-        if let Some((name, _)) = present
-            .into_iter()
-            .find(|(name, present)| *present && !allowed.contains(name))
-        {
-            return Err(E::unknown_field(name, allowed));
-        }
-        Ok(op)
-    }
-}
-
-struct FactEventVisitor;
-
-impl<'de> serde::de::Visitor<'de> for FactEventVisitor {
-    type Value = FactEventWire;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a ledger event object")
-    }
-
-    fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-        FactEventWire::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-    }
-}
-
-impl<'de> Deserialize<'de> for FactEvent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = deserializer.deserialize_map(FactEventVisitor)?;
-        Ok(match wire.checked_op::<D::Error>()? {
-            FactEventOp::NamingSeriesAllocated => wire.into_allocation::<D::Error>()?,
-            FactEventOp::NamingSeriesCounterSeeded => wire.into_counter_seed::<D::Error>()?,
-            FactEventOp::CommandEnqueued => Self::CommandEnqueued {
-                command_id: required_event_field::<_, D::Error>(wire.command_id, "commandId")?,
-                generation: required_event_field::<_, D::Error>(wire.generation, "generation")?,
-                idempotency_key: required_event_field::<_, D::Error>(
-                    wire.idempotency_key,
-                    "idempotencyKey",
-                )?,
-                action_call: required_event_field::<_, D::Error>(wire.action_call, "actionCall")?,
-                payload: required_event_field::<_, D::Error>(wire.payload, "payload")?,
-            },
-            FactEventOp::Created => Self::Created {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-                values: required_event_field::<_, D::Error>(wire.values, "values")?,
-            },
-            FactEventOp::Set => Self::Set {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-                property: required_event_field::<_, D::Error>(wire.property, "property")?,
-                value: required_event_field::<_, D::Error>(wire.value, "value")?,
-            },
-            FactEventOp::Modified => Self::Modified {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-                before_version: required_event_field::<_, D::Error>(
-                    wire.before_version,
-                    "beforeVersion",
-                )?,
-                after_version: required_event_field::<_, D::Error>(
-                    wire.after_version,
-                    "afterVersion",
-                )?,
-                before: required_event_field::<_, D::Error>(wire.before, "before")?,
-                after: required_event_field::<_, D::Error>(wire.after, "after")?,
-                changed_properties: required_event_field::<_, D::Error>(
-                    wire.changed_properties,
-                    "changedProperties",
-                )?,
-            },
-            FactEventOp::Deleted => Self::Deleted {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-            },
-            FactEventOp::Transitioned => Self::Transitioned {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-                lifecycle: required_event_field::<_, D::Error>(wire.lifecycle, "lifecycle")?,
-                transition: required_event_field::<_, D::Error>(wire.transition, "transition")?,
-                from: required_event_field::<_, D::Error>(wire.from, "from")?,
-                to: required_event_field::<_, D::Error>(wire.to, "to")?,
-            },
-            FactEventOp::InvariantRefused => Self::InvariantRefused {
-                key: required_event_field::<_, D::Error>(wire.key, "key")?,
-                owner: required_event_field::<_, D::Error>(wire.owner, "owner")?,
-                id: required_event_field::<_, D::Error>(wire.id, "id")?,
-                message: required_event_field::<_, D::Error>(wire.message, "message")?,
-                outcome: required_event_field::<_, D::Error>(wire.outcome, "outcome")?,
-                attempt_id: required_event_field::<_, D::Error>(wire.attempt_id, "attemptId")?,
-            },
-        })
-    }
-}
-
-/// Build one net modification event from the values a commit read and wrote.
-/// `before` and `after` are complete, effective stored-value snapshots. The
-/// helper keeps the changed-property order canonical for replay and filters.
-/// Hosts combining multiple prepared observations in one atomic commit can
-/// use the final values to emit one aggregate event per changed object.
-#[must_use]
-pub fn modified_event(
-    key: FactKey,
-    before_version: FactVersion,
-    after_version: FactVersion,
-    before: JsonObject,
-    after: JsonObject,
-) -> Option<FactEvent> {
-    if before == after {
-        return None;
-    }
-    let properties: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    let changed_properties = properties
-        .into_iter()
-        .filter(|property| before.get(*property) != after.get(*property))
-        .map(|property| PropertyId(property.clone()))
-        .collect();
-    Some(FactEvent::Modified {
-        key,
-        before_version,
-        after_version,
-        before,
-        after,
-        changed_properties,
-    })
-}
-
-/// A decision result ready for [`CellHost::commit`]: commands and timers carry
-/// their records as payloads.
-pub type PreparedDecision = CellCommit<FactEvent, JsonObject, JsonObject>;
-
-/// Why a complete effective object value could not be materialized.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EffectiveValuesError {
-    /// A retained property uses semantics the value checker cannot evaluate.
-    #[error("unsupported effective property `{property}`: {feature}")]
-    Unsupported {
-        /// The effective property.
-        property: String,
-        /// The unsupported retained declaration feature.
-        feature: String,
-    },
-    /// A submitted value or declared default is not an exact runtime value.
-    #[error(transparent)]
-    Runtime(#[from] RuntimeValueError),
-    /// A submitted value or declared default does not match its effective
-    /// property's scalar encoding.
-    #[error("effective property `{property}` expects {expected}")]
-    ValueType {
-        /// The effective property.
-        property: String,
-        /// The expected scalar encoding.
-        expected: &'static str,
-    },
-    /// A submitted value or declared default exceeds its effective string or
-    /// collection bound.
-    #[error("effective property `{property}` exceeds bound: {reason}")]
-    ValueBound {
-        /// The effective property.
-        property: String,
-        /// Why the bound was exceeded.
-        reason: String,
-    },
-    /// The catalog has no effective view: the bounded inheritance
-    /// classification was exhausted. No value is materialized.
-    #[error(transparent)]
-    ViewRefused(#[from] norn_checker::EffectiveViewRefused),
-}
-
-fn is_temporal_property(property: &EffectiveProperty) -> bool {
-    temporal_property_expected(property).is_some()
-}
-
-fn temporal_property_expected(property: &EffectiveProperty) -> Option<&'static str> {
-    match &property.kind {
-        EffectiveKind::Base(PropertyType::Date {}) => Some("valid date"),
-        EffectiveKind::Base(PropertyType::Timestamp { .. }) => Some("valid timestamp"),
-        EffectiveKind::Base(_) | EffectiveKind::Registry(_) | EffectiveKind::Unresolved => None,
-    }
-}
-
-/// Why a decision result was refused. Nothing was committed.
+/// Why a commit or decision result was refused. Nothing was committed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum DecisionRefusal<X> {
     /// ID-STABLE-1: a deleted identity needs explicit governed restoration.
@@ -1878,7 +426,7 @@ pub enum DecisionRefusal<X> {
     /// A consumed delivery has foreign or unresolved ownership.
     #[error("core.txn.atomic_boundary: consumed delivery {consumed} is outside the local profile")]
     AtomicDeliveryBoundary {
-        /// Complete local delivery identity, including generation or incarnation.
+        /// Complete local delivery identity.
         consumed: Consumed,
     },
     /// The turn targets a historical, read-only world.
@@ -1926,18 +474,6 @@ pub enum DecisionRefusal<X> {
         /// The type.
         object_type: String,
     },
-    /// A change targets an existing object the decision did not read.
-    #[error("{key} is not in the slice the decision read, so it cannot be changed")]
-    NotInSlice {
-        /// The object.
-        key: FactKey,
-    },
-    /// A rule attempted to mutate an object owned by a source observation.
-    #[error("{key} is owned by a source observation and cannot be changed by a decision")]
-    SourceOwnedTarget {
-        /// The source-owned object.
-        key: FactKey,
-    },
     /// `set`, `delete`, or `transition` of an absent object.
     #[error("{key} does not exist")]
     ObjectMissing {
@@ -1965,172 +501,75 @@ pub enum DecisionRefusal<X> {
     ImmutableStateWrite {
         /// The object.
         key: FactKey,
-        /// The lifecycle property whose current state is immutable.
+        /// The lifecycle property.
         lifecycle: String,
         /// The immutable state.
         state: String,
     },
-    /// `create` writes a lifecycle property that is not an initial state.
-    #[error("{key}: {lifecycle} must start in {allowed}, not {actual}", allowed = initial.join(" or "), actual = state.as_deref().unwrap_or("unset"))]
-    InvalidInitialState {
-        /// The object.
-        key: FactKey,
-        /// The lifecycle property.
-        lifecycle: String,
-        /// The state written (or `None` when there is none and no default).
-        state: Option<String>,
-        /// The declared initial states.
-        initial: Vec<String>,
-    },
-    /// `transition` names a property with no lifecycle on the type.
-    #[error("{key}: {lifecycle} has no declared lifecycle")]
-    UnknownLifecycle {
-        /// The object.
-        key: FactKey,
-        /// The property.
-        lifecycle: String,
-    },
-    /// A lifecycle is declared over the property, but it does not resolve to
-    /// an effective state machine here (for example its states come from a
-    /// shared property type); refused fail-closed.
-    #[error(
-        "{key}: a lifecycle is declared over {lifecycle}, but its states do not resolve in this cell; refused fail-closed"
-    )]
-    UnresolvedLifecycle {
-        /// The object.
-        key: FactKey,
-        /// The lifecycle property.
-        lifecycle: String,
-    },
-    /// `transition` names a transition the lifecycle does not declare.
-    #[error("{key}: the {lifecycle} lifecycle declares no transition {transition}")]
-    UnknownTransition {
-        /// The object.
-        key: FactKey,
-        /// The lifecycle property.
-        lifecycle: String,
-        /// The transition named.
-        transition: String,
-    },
-    /// The object's current state is not a source state of the transition.
-    #[error(
-        "{key}: {lifecycle} is {actual}; transition {transition} only leaves {allowed}, so it cannot fire now", actual = current.as_deref().unwrap_or("unset"), allowed = from.join(" or ")
-    )]
-    NotFromState {
-        /// The lifecycle property.
-        lifecycle: String,
-        /// The object.
-        key: Box<FactKey>,
-        /// The transition.
-        transition: String,
-        /// The object's current state, if it has one.
-        current: Option<String>,
-        /// The transition's source states.
-        from: Vec<String>,
-    },
-    /// A guard of the transition is false.
-    #[error("{key}: guard `{guard}` of transition {transition} does not hold")]
-    GuardFalse {
-        /// Registered guard diagnostic, preserving the underlying failure.
-        diagnostic: Option<&'static str>,
-        /// The object.
-        key: FactKey,
-        /// The transition.
-        transition: String,
-        /// The guard source.
-        guard: String,
-    },
-    /// A guard could not be evaluated to a boolean; refused fail-closed.
-    #[error(
-        "{key}: guard `{guard}` of transition {transition} could not be evaluated ({reason}); refused fail-closed"
-    )]
-    GuardError {
-        /// Registered guard diagnostic, preserving the underlying failure.
-        diagnostic: Option<&'static str>,
-        /// The object.
-        key: Box<FactKey>,
-        /// The transition.
-        transition: String,
-        /// The guard source.
-        guard: String,
-        /// Why evaluation failed.
-        reason: String,
-    },
-    /// The output is malformed (for example a timer record without a valid
-    /// `afterMillis`).
+    /// The decision output was structurally invalid.
     #[error("invalid decision output: {reason}")]
     InvalidOutput {
-        /// What is wrong.
+        /// What was wrong.
         reason: String,
     },
-    /// An object in the slice changed after the decision read it.
-    #[error(
-        "{key} changed since the decision read it (read {expected}, now {current}); decide again on fresh state"
-    )]
+    /// Optimistic concurrency conflict at commit.
+    #[error("{key} changed before commit (expected {expected}, current {current})")]
     Stale {
         /// The object.
         key: FactKey,
-        /// The version the decision read.
+        /// Expected version.
         expected: FactVersion,
-        /// The version now committed.
+        /// Current version.
         current: FactVersion,
     },
-    /// The triggering delivery is no longer pending.
-    #[error("{consumed} is no longer pending; the turn was already committed or superseded")]
+    /// A consumed delivery was no longer pending.
+    #[error("delivery {consumed} is no longer pending")]
     NotPending {
         /// The delivery.
         consumed: Consumed,
     },
-    /// An accounting posting in the resolved commit violates its declaration.
-    #[error("accounting posting for {key} was refused: {reason:?}")]
+    /// Accounting posting admission failed.
+    #[error("{key}: {}", reason.code())]
     AccountingPosting {
-        /// The accounting leg.
+        /// The leg record.
         key: FactKey,
-        /// The accounting invariant that failed.
+        /// Accounting error.
         reason: norn_ir::posting::AccountingError,
     },
-    /// A retained governing law refused the commit.
-    #[error("{key}: {reason}")]
-    Law {
-        /// Subject of the refused write.
-        key: FactKey,
-        /// Stable law diagnostic.
-        reason: crate::governing_laws::LawEvaluationError,
-    },
-    /// The resolved final value failed a declared invariant.
-    #[error("{key}: invariant {} refused the change: {message}", id.as_str())]
+    /// A declared invariant was violated.
+    #[error("{key}: invariant {} on {:?} was refused: {message}", id.as_str(), owner)]
     InvariantViolation {
-        /// The object whose attempted final value failed.
+        /// The object.
         key: Box<FactKey>,
-        /// The declaration that owns the invariant identity.
+        /// Owning declaration.
         owner: InvariantOwner,
-        /// Canonical digest of the owning declaration at evaluation.
+        /// Canonical digest of the owning declaration.
         version: String,
-        /// The invariant id within `owner`.
+        /// Invariant id.
         id: InvariantId,
-        /// The invariant's message.
+        /// Human-readable message.
         message: String,
-        /// Why the invariant did not evaluate to true.
+        /// Outcome.
         outcome: Box<DataQualityOutcome>,
     },
-    /// The bounded runtime invariant budget was exhausted.
-    #[error("invariant evaluation for {key} exceeded the {limit}-unit budget")]
+    /// Runtime invariant evaluation exceeded the commit fuel budget.
+    #[error("invariant evaluation for {key} exceeded the {limit}-unit commit budget")]
     InvariantBudgetExceeded {
-        /// The object being evaluated when the budget was exhausted.
+        /// The object.
         key: FactKey,
-        /// The per-commit unit ceiling.
+        /// The fuel ceiling.
         limit: u64,
     },
-    /// The complete relation traversal could not fit the commit budget.
-    #[error("{key}: {reason}")]
+    /// Traversal exceeded the commit traversal cap.
+    #[error("commit traversal at {key} exceeded limit: {reason}")]
     TraversalLimitExceeded {
-        /// The source whose relation could not be proven.
+        /// The object.
         key: FactKey,
-        /// The exhausted budget.
+        /// The reason.
         reason: String,
     },
-    /// A version, the ledger sequence, or a timer due time would overflow.
-    #[error("a version, ledger position, or due time would overflow")]
+    /// A version or sequence counter overflowed.
+    #[error("fact version or ledger sequence overflow")]
     Overflow,
     /// The host failed; nothing was committed.
     #[error("cell host failure")]
@@ -2138,10 +577,7 @@ pub enum DecisionRefusal<X> {
 }
 
 impl<X> DecisionRefusal<X> {
-    /// Stable machine-readable code of the refusal. Lifecycle violations use
-    /// `norn-checker`'s codes (`norn_ir::lifecycle_codes`), so a refused
-    /// firing has the same code statically and at commit; the rest are
-    /// `decision.*`.
+    /// Stable machine-readable code of the refusal.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -2154,8 +590,6 @@ impl<X> DecisionRefusal<X> {
             Self::IdentifierTooLong { .. } => "commit.identifier_too_long",
             Self::TurnEnvelopeExceeded { .. } => "decision.turn_envelope_exceeded",
             Self::UnknownType { .. } => "decision.unknown_type",
-            Self::NotInSlice { .. } => "decision.not_in_slice",
-            Self::SourceOwnedTarget { .. } => "decision.source_owned_target",
             Self::ObjectMissing { .. } => "decision.object_missing",
             Self::ObjectExists { .. } => "decision.object_exists",
             Self::ClassifiedLinkMutation => "commit.classified_link_mutation",
@@ -2163,23 +597,10 @@ impl<X> DecisionRefusal<X> {
             Self::IdentityCollision { .. } => norn_checker::IDENTITY_COLLISION,
             Self::LifecyclePropertySet { .. } => lifecycle_codes::DIRECT_WRITE,
             Self::ImmutableStateWrite { .. } => lifecycle_codes::IMMUTABLE_STATE_WRITE,
-            Self::InvalidInitialState { .. } | Self::NotFromState { .. } => {
-                lifecycle_codes::UNDECLARED_WRITE
-            }
-            Self::UnknownLifecycle { .. } => lifecycle_codes::NOT_A_LIFECYCLE,
-            Self::UnresolvedLifecycle { .. } => "decision.unresolved_lifecycle",
-            Self::UnknownTransition { .. } => lifecycle_codes::UNKNOWN_TRANSITION,
-            Self::GuardFalse { diagnostic, .. } => {
-                crate::guard_diagnostic::guard_failure_code(*diagnostic, false)
-            }
-            Self::GuardError { diagnostic, .. } => {
-                crate::guard_diagnostic::guard_failure_code(*diagnostic, true)
-            }
             Self::InvalidOutput { .. } => "decision.invalid_output",
             Self::Stale { .. } => "decision.stale_state",
             Self::NotPending { .. } => "decision.not_pending",
             Self::AccountingPosting { reason, .. } => reason.code(),
-            Self::Law { reason, .. } => reason.code(),
             Self::InvariantViolation { .. } => "decision.invariant_violation",
             Self::InvariantBudgetExceeded { .. } => "decision.invariant_budget_exceeded",
             Self::TraversalLimitExceeded { .. } => "commit.traversal_limit_exceeded",
@@ -2189,31 +610,19 @@ impl<X> DecisionRefusal<X> {
     }
 
     /// Stored object referenced by a diagnostic, when this variant binds one.
-    /// A shell must also check the complete read set: expressions and final
-    /// values can depend on other facts. Absence is never proof of public data.
     #[must_use]
     pub fn diagnostic_subject(&self) -> Option<&FactKey> {
         match self {
-            Self::Law { key, .. }
-            | Self::NotInSlice { key }
-            | Self::SourceOwnedTarget { key }
-            | Self::ObjectMissing { key }
+            Self::ObjectMissing { key }
             | Self::ObjectExists { key }
             | Self::LifecyclePropertySet { key, .. }
             | Self::ImmutableStateWrite { key, .. }
-            | Self::InvalidInitialState { key, .. }
-            | Self::UnknownLifecycle { key, .. }
-            | Self::UnresolvedLifecycle { key, .. }
-            | Self::UnknownTransition { key, .. }
-            | Self::GuardFalse { key, .. }
             | Self::Stale { key, .. }
             | Self::AccountingPosting { key, .. }
             | Self::InvariantBudgetExceeded { key, .. }
             | Self::TraversalLimitExceeded { key, .. }
             | Self::AtomicBoundary { key } => Some(key),
-            Self::InvariantViolation { key, .. }
-            | Self::NotFromState { key, .. }
-            | Self::GuardError { key, .. } => Some(key.as_ref()),
+            Self::InvariantViolation { key, .. } => Some(key.as_ref()),
             Self::ClassifiedLinkMutation
             | Self::IdentityReuse
             | Self::IdentityCollision { .. }
@@ -2232,17 +641,13 @@ impl<X> DecisionRefusal<X> {
     }
 
     pub(crate) fn from_commit(error: CommitError<X>) -> Self {
-        use crate::cell_host::CommitError::{AccountingPosting, AtomicDeliveryBoundary};
-
-        if let Some(reason) = Self::read_set_reason(&error) {
-            return Self::InvalidOutput { reason };
-        }
         match error {
             CommitError::ClassifiedLinkMutation => Self::ClassifiedLinkMutation,
             CommitError::IdentityReuse => Self::IdentityReuse,
             CommitError::AtomicBoundary { key } => Self::AtomicBoundary { key },
-            AtomicDeliveryBoundary { consumed } => Self::AtomicDeliveryBoundary { consumed },
-            CommitError::Law { key, reason } => Self::Law { key, reason },
+            CommitError::AtomicDeliveryBoundary { consumed } => {
+                Self::AtomicDeliveryBoundary { consumed }
+            }
             CommitError::IdentityCollision { owner, key, .. } => {
                 Self::IdentityCollision { owner, key }
             }
@@ -2295,7 +700,9 @@ impl<X> DecisionRefusal<X> {
             CommitError::TypeMismatch { key, concrete } => Self::InvalidOutput {
                 reason: format!("{key} is live as {}", concrete.as_str()),
             },
-            AccountingPosting { key, reason } => Self::AccountingPosting { key, reason },
+            CommitError::AccountingPosting { key, reason } => {
+                Self::AccountingPosting { key, reason }
+            }
             CommitError::InvariantViolation {
                 key,
                 owner,
@@ -2303,884 +710,36 @@ impl<X> DecisionRefusal<X> {
                 id,
                 message,
                 outcome,
-            } => Self::commit_invariant_refusal(key, owner, version, id, message, outcome),
+            } => Self::InvariantViolation {
+                key,
+                owner,
+                version,
+                id,
+                message,
+                outcome,
+            },
             CommitError::InvariantBudgetExceeded { key, limit } => {
                 Self::InvariantBudgetExceeded { key, limit }
             }
-            CommitError::InvariantModel { key, interface } => Self::InvalidOutput {
-                reason: format!("{key} references missing interface {interface}"),
-            },
-            CommitError::EffectiveValues { key, reason } => Self::InvalidOutput {
-                reason: format!("{key} has invalid effective property values: {reason}"),
-            },
             CommitError::TraversalLimitExceeded { key, reason } => {
                 Self::TraversalLimitExceeded { key, reason }
             }
-            CommitError::LifecycleInitialization { key, refusal } => Self::from_init(key, *refusal),
+            CommitError::EffectiveValues { key, reason } => Self::InvalidOutput {
+                reason: format!("{key}: {reason}"),
+            },
+            CommitError::InvariantModel { key, interface } => Self::InvalidOutput {
+                reason: format!("{key}: invariant model is missing interface {interface}"),
+            },
             CommitError::ObservationAuthorization => Self::InvalidOutput {
                 reason: "observation authorization did not match its prepared commit".to_owned(),
             },
-            CommitError::EventLimitExceeded { actual, limit } => Self::InvalidOutput {
-                reason: format!("commit emitted {actual} events, limit is {limit}"),
+            CommitError::EventLimitExceeded { limit, actual } => Self::EnvelopeExceeded {
+                kind: crate::decider::EnvelopeKind::Events,
+                limit,
+                actual,
             },
             CommitError::Overflow => Self::Overflow,
             CommitError::Host(error) => Self::Host(error),
         }
-    }
-
-    /// The malformed-commit reason of a link or predicate read-set error;
-    /// `None` for every other commit error.
-    fn read_set_reason(error: &CommitError<X>) -> Option<String> {
-        match error {
-            CommitError::DuplicateLink { key } => {
-                Some(format!("link {key} appears twice in one commit"))
-            }
-            CommitError::LinkConflict { key, .. } => {
-                Some(format!("link {key} changed since the turn read it"))
-            }
-            CommitError::LinkReadConflict { source_key, link } => Some(format!(
-                "link targets for {source_key} -{link}-> changed since the turn read them"
-            )),
-            CommitError::UnsupportedLinkRead { source_key, link } => Some(format!(
-                "host cannot verify link targets for {source_key} -{link}->"
-            )),
-            CommitError::DuplicateLinkRead { source_key, link } => Some(format!(
-                "link targets for {source_key} -{link}-> appear more than once"
-            )),
-            CommitError::LinkReadTooLarge {
-                source_key,
-                link,
-                actual,
-                max,
-            } => Some(Self::link_read_limit_reason(
-                source_key, link, *actual, *max,
-            )),
-            CommitError::InvalidLinkRead { source_key, link } => Some(format!(
-                "link targets for {source_key} -{link}-> are malformed"
-            )),
-            CommitError::PredicateReadConflict { object_type } => Some(format!(
-                "objects matching a predicate over {object_type:?} changed since the turn read them"
-            )),
-            CommitError::UnsupportedPredicateRead { object_type } => Some(format!(
-                "host cannot verify a predicate read over {object_type:?}"
-            )),
-            CommitError::InvalidPredicateRead {
-                object_type,
-                reason,
-            } => Some(format!(
-                "predicate read over {object_type:?} is malformed: {reason}"
-            )),
-            CommitError::DanglingLink { key, missing } => {
-                Some(format!("link {key} would dangle: {missing} does not exist"))
-            }
-            CommitError::LinkTarget { key } => Some(format!(
-                "link {key} is not a declared link to an admitted target"
-            )),
-            CommitError::LinkCardinality { key, endpoint } => {
-                Some(format!("link {key} exceeds its cardinality at {endpoint}"))
-            }
-            CommitError::LinkRequired { parent, link } => {
-                Some(format!("{parent} has no required link {link}"))
-            }
-            CommitError::ClassifiedLinkMutation
-            | CommitError::IdentityReuse
-            | CommitError::AtomicBoundary { .. }
-            | CommitError::AtomicDeliveryBoundary { .. }
-            | CommitError::Law { .. }
-            | CommitError::IdentityCollision { .. }
-            | CommitError::DuplicateKey { .. }
-            | CommitError::OwnedRowsProtected { .. }
-            | CommitError::IdentifierTooLong { .. }
-            | CommitError::ImmutableObject { .. }
-            | CommitError::LifecycleInitialization { .. }
-            | CommitError::NotPending { .. }
-            | CommitError::ReceiptNotAccepted { .. }
-            | CommitError::Conflict { .. }
-            | CommitError::TypeMismatch { .. }
-            | CommitError::AccountingPosting { .. }
-            | CommitError::InvariantViolation { .. }
-            | CommitError::InvariantBudgetExceeded { .. }
-            | CommitError::InvariantModel { .. }
-            | CommitError::EffectiveValues { .. }
-            | CommitError::TraversalLimitExceeded { .. }
-            | CommitError::ObservationAuthorization
-            | CommitError::EventLimitExceeded { .. }
-            | CommitError::Overflow
-            | CommitError::Host(_) => None,
-        }
-    }
-
-    fn link_read_limit_reason(
-        source_key: &FactKey,
-        link: &str,
-        actual: usize,
-        max: usize,
-    ) -> String {
-        format!(
-            "link targets for {source_key} -{link}-> exceed the {max} item/byte limit ({actual})"
-        )
-    }
-
-    fn commit_invariant_refusal(
-        key: Box<FactKey>,
-        owner: InvariantOwner,
-        version: String,
-        id: InvariantId,
-        message: String,
-        outcome: Box<DataQualityOutcome>,
-    ) -> Self {
-        Self::InvariantViolation {
-            key,
-            owner,
-            version,
-            id,
-            message,
-            outcome,
-        }
-    }
-}
-
-/// One object's state while the output is resolved.
-struct Working {
-    /// The version the decision read.
-    expected: FactVersion,
-    /// The values after the changes so far (`None` = absent).
-    values: Option<JsonObject>,
-    /// Whether any change touched it.
-    written: bool,
-}
-
-/// Resolves `output` against `slice` into one commit. Pure; see the module
-/// docs for the rules.
-///
-/// # Errors
-///
-/// The first refusal, in output order: world checks, then each fact change,
-/// then commands, then timers.
-pub fn prepare_decision<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_source_owned_targets(catalog, slice, turn, output, &BTreeSet::new())
-}
-
-/// Prepares a rule decision while refusing direct fact changes to
-/// host-supplied source-owned targets.
-///
-/// # Errors
-/// Refuses a direct change to a source-owned target, or returns the first
-/// ordinary decision admission refusal.
-pub fn prepare_decision_with_source_owned_targets<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    source_owned_targets: &BTreeSet<FactKey>,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_limits_and_source_owned_targets(
-        catalog,
-        slice,
-        turn,
-        output,
-        &EnvelopeLimits::V1,
-        source_owned_targets,
-    )
-}
-
-/// Prepares `output` under the supplied per-decision envelope limits.
-///
-/// # Errors
-/// The first refusal, in order: world checks, envelope caps, then each fact
-/// change, commands, and timers.
-pub fn prepare_decision_with_limits<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_limits_and_source_owned_targets(
-        catalog,
-        slice,
-        turn,
-        output,
-        limits,
-        &BTreeSet::new(),
-    )
-}
-
-fn prepare_decision_with_limits_and_source_owned_targets<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-    source_owned_targets: &BTreeSet<FactKey>,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    crate::decision_links::reject_hostless_links(output)?;
-    prepare_decision_with_limits_for(
-        catalog,
-        slice,
-        turn,
-        output,
-        limits,
-        AdmissionOrigin::Command,
-        source_owned_targets,
-        None,
-        &mut TurnFuel::default(),
-    )
-}
-
-pub(crate) fn prepare_decision_with_links_validated<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_limits_for(
-        catalog,
-        slice,
-        turn,
-        output,
-        limits,
-        AdmissionOrigin::Command,
-        &BTreeSet::new(),
-        None,
-        &mut TurnFuel::default(),
-    )
-}
-
-/// Prepare the object changes for a trusted parent-and-owned-rows action.
-/// Internal manifest writes are assembled separately in its one commit;
-/// this narrow path is the only place generic child writes and parent
-/// cascades are admitted.
-pub(crate) fn prepare_owned_rows<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_limits_for(
-        catalog,
-        slice,
-        turn,
-        output,
-        limits,
-        AdmissionOrigin::OwnedRows,
-        &BTreeSet::new(),
-        None,
-        &mut TurnFuel::default(),
-    )
-}
-
-/// Prepares observed ordinary property facts using the same admission rules
-/// as decisions, except that source observations may revise immutable state.
-///
-/// Observation snapshots are admitted by their source and mapping. Their
-/// property facts record what the source reported; immutable-state protection
-/// remains in force for commands, actions, and rules.
-pub(crate) fn prepare_observed_properties<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    facts: &[FactChange],
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    let output = DecisionOutput {
-        facts: facts.to_vec(),
-        ..DecisionOutput::default()
-    };
-    prepare_decision_with_limits_for(
-        catalog,
-        slice,
-        turn,
-        &output,
-        &EnvelopeLimits::V1,
-        AdmissionOrigin::Observation,
-        &BTreeSet::new(),
-        None,
-        &mut TurnFuel::default(),
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AdmissionOrigin {
-    Command,
-    Observation,
-    OwnedRows,
-}
-
-/// ACTOR-STAMP-1: prepare an action's changes, admitting the one protected
-/// creator stamp of the object it creates (and nothing else protected).
-pub(crate) fn prepare_action_decision<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-    stamp: Option<&CreatorStamp>,
-    fuel: &mut TurnFuel,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    prepare_decision_with_limits_for(
-        catalog,
-        slice,
-        turn,
-        output,
-        limits,
-        AdmissionOrigin::Command,
-        &BTreeSet::new(),
-        stamp,
-        fuel,
-    )
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "origin, source ownership, creator stamp, and shared fuel are explicit admission inputs"
-)]
-fn prepare_decision_with_limits_for<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-    origin: AdmissionOrigin,
-    source_owned_targets: &BTreeSet<FactKey>,
-    stamp: Option<&CreatorStamp>,
-    fuel: &mut TurnFuel,
-) -> Result<PreparedDecision, DecisionRefusal<X>> {
-    if !turn.world.is_writable() {
-        return Err(DecisionRefusal::ReadOnlyWorld);
-    }
-    if !output.commands.is_empty() && !turn.world.may_perform() {
-        return Err(DecisionRefusal::PerformOutsideMain {
-            count: output.commands.len(),
-        });
-    }
-    let counts = output_envelope_counts(output);
-    check_decision_envelope(limits, counts).map_err(|exceeded| {
-        DecisionRefusal::EnvelopeExceeded {
-            kind: exceeded.kind,
-            limit: exceeded.limit,
-            actual: exceeded.actual,
-        }
-    })?;
-    let mut working: BTreeMap<FactKey, Working> = BTreeMap::new();
-    let mut events = Vec::with_capacity(output.facts.len());
-    for change in &output.facts {
-        events.push(fact_change::apply_change(
-            catalog,
-            slice,
-            &mut working,
-            change,
-            origin,
-            source_owned_targets,
-            stamp,
-            fuel,
-        )?);
-    }
-    for (key, entry) in &working {
-        if !entry.written {
-            continue;
-        }
-        let Some(before_state) = slice.get(key) else {
-            continue;
-        };
-        let (Some(before_values), Some(after_values)) =
-            (before_state.values.as_ref(), entry.values.as_ref())
-        else {
-            continue;
-        };
-        let before = catalog
-            .effective_object_values(&key.object_type, before_values)
-            .map_err(|error| DecisionRefusal::InvalidOutput {
-                reason: format!("the before snapshot for {key} is invalid: {error}"),
-            })?;
-        let after = catalog
-            .effective_object_values(&key.object_type, after_values)
-            .map_err(|error| DecisionRefusal::InvalidOutput {
-                reason: format!("the after snapshot for {key} is invalid: {error}"),
-            })?;
-        let Some(after_version) = entry.expected.checked_next() else {
-            return Err(DecisionRefusal::Overflow);
-        };
-        if let Some(event) =
-            modified_event(key.clone(), entry.expected, after_version, before, after)
-        {
-            events.push(event);
-        }
-    }
-    let resolved_counts =
-        EnvelopeCounts::new(events.len(), output.commands.len(), output.timers.len());
-    check_decision_envelope(limits, resolved_counts).map_err(|exceeded| {
-        DecisionRefusal::EnvelopeExceeded {
-            kind: exceeded.kind,
-            limit: exceeded.limit,
-            actual: exceeded.actual,
-        }
-    })?;
-    let mut effects = commands(turn, &output.commands);
-    for (index, record) in output.timers.iter().enumerate() {
-        effects.push(Effect::Schedule(timer(turn, index, record)?));
-    }
-
-    let (reads, writes) = partition_reads_and_writes(slice, working);
-    crate::action_commit::trace::observe_written_types(catalog, &writes);
-    crate::decision_links::validate_decision_links(
-        catalog,
-        slice,
-        &writes,
-        output,
-        events.len(),
-        limits,
-    )?;
-    Ok(CellCommit {
-        consumes: turn.consumes.clone(),
-        reads,
-        writes,
-        events,
-        effects,
-        ..CellCommit::empty()
-    })
-}
-
-fn partition_reads_and_writes(
-    slice: &FactSlice,
-    working: BTreeMap<FactKey, Working>,
-) -> (Vec<FactExpectation>, Vec<FactWrite>) {
-    let reads = slice
-        .iter()
-        .filter(|(key, _)| working.get(*key).is_none_or(|entry| !entry.written))
-        .map(|(key, state)| FactExpectation {
-            key: key.clone(),
-            expected: state.version,
-        })
-        .collect();
-    let writes = working
-        .into_iter()
-        .filter(|(_, entry)| entry.written)
-        .map(|(key, entry)| FactWrite {
-            key,
-            expected: entry.expected,
-            mutation: entry
-                .values
-                .map_or(FactMutation::Delete, |values| FactMutation::Put { values }),
-        })
-        .collect();
-    (reads, writes)
-}
-
-fn output_envelope_counts(output: &DecisionOutput) -> EnvelopeCounts {
-    EnvelopeCounts::new(
-        output.facts.len(),
-        output.commands.len(),
-        output.timers.len(),
-    )
-}
-
-/// Prepares `output` (see [`prepare_decision`]) and commits it through
-/// `host` in one transaction.
-///
-/// # Errors
-///
-/// A [`DecisionRefusal`]; nothing was committed.
-pub fn commit_decision<H>(
-    host: &mut H,
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-) -> Result<CommitReceipt, DecisionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    commit_decision_with_limits(host, catalog, slice, turn, output, &EnvelopeLimits::V1)
-}
-
-/// Prepares and commits a decision under explicit per-decision limits.
-///
-/// # Errors
-///
-/// A [`DecisionRefusal`]; nothing was committed.
-pub fn commit_decision_with_limits<H>(
-    host: &mut H,
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-) -> Result<CommitReceipt, DecisionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    commit_decision_inner(host, catalog, slice, turn, output, limits, None)
-}
-
-/// Prepares and commits a decision under the meter's per-decision and
-/// aggregate turn limits.
-///
-/// The aggregate counter is checked before the commit and charged only after
-/// the host reports success.
-///
-/// # Errors
-///
-/// A [`DecisionRefusal`]; nothing was committed and the meter is unchanged.
-pub fn commit_decision_with_meter<H>(
-    host: &mut H,
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    meter: &mut TurnEnvelopeMeter,
-) -> Result<CommitReceipt, DecisionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    let limits = meter.decision_limits();
-    commit_decision_inner(host, catalog, slice, turn, output, &limits, Some(meter))
-}
-
-fn commit_decision_inner<H>(
-    host: &mut H,
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-    meter: Option<&mut TurnEnvelopeMeter>,
-) -> Result<CommitReceipt, DecisionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    let mut commit = crate::decision_links::build_decision_cell_commit::<_, _, _, H::Error>(
-        catalog, slice, turn, output, limits,
-    )?;
-    let counts = crate::decision_links::finalize_decision_commit(
-        host,
-        catalog,
-        slice,
-        output,
-        meter.as_deref(),
-        &mut commit,
-    )?;
-    match host.commit(commit) {
-        Ok(receipt) => {
-            if let Some(meter) = meter {
-                meter.charge(counts);
-            }
-            Ok(receipt)
-        }
-        Err(error) if error.is_invariant_refusal() => {
-            let Some(event) = error.invariant_refusal_event(turn.id.clone()) else {
-                return Err(DecisionRefusal::from_commit(error));
-            };
-            let refusal = DecisionRefusal::from_commit(error);
-            let mut refusal_commit = CellCommit::empty();
-            refusal_commit.consumes.clone_from(&turn.consumes);
-            refusal_commit.events.push(event.into());
-            match host.commit(refusal_commit) {
-                Ok(_) => Err(refusal),
-                Err(error) => Err(DecisionRefusal::from_commit(error)),
-            }
-        }
-        Err(error) => Err(DecisionRefusal::from_commit(error)),
-    }
-}
-
-/// The whole commit [`commit_decision`] would submit, for a host that commits
-/// a decision through a host-specific verb (RUN-LEDGER-1's run start). The
-/// host commit still runs every commit check; nothing is committed here.
-///
-/// # Errors
-/// The [`DecisionRefusal`] of preparation.
-pub fn decision_cell_commit<E, C, T, X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    turn: &DecisionTurn,
-    output: &DecisionOutput,
-    limits: &EnvelopeLimits,
-) -> Result<CellCommit<E, C, T>, DecisionRefusal<X>>
-where
-    E: From<FactEvent>,
-    C: From<JsonObject>,
-    T: From<JsonObject>,
-{
-    crate::decision_links::reject_hostless_links(output)?;
-    crate::decision_links::build_decision_cell_commit(catalog, slice, turn, output, limits)
-}
-
-pub(crate) use crate::decision_links::widen_effect;
-
-pub(crate) fn fact_key(change: &FactChange) -> FactKey {
-    let (object_type, key) = match change {
-        FactChange::Create {
-            object_type, key, ..
-        }
-        | FactChange::Set {
-            object_type, key, ..
-        }
-        | FactChange::Delete { object_type, key }
-        | FactChange::Transition {
-            object_type, key, ..
-        } => (object_type, key),
-    };
-    FactKey {
-        object_type: object_type.clone(),
-        key: key.clone(),
-    }
-}
-
-/// Each command record as one `perform` effect with turn-derived identity.
-fn commands(turn: &DecisionTurn, records: &[JsonObject]) -> Vec<Effect<JsonObject, JsonObject>> {
-    records
-        .iter()
-        .enumerate()
-        .map(|(index, record)| {
-            let id = format!("{}/command/{index}", turn.id);
-            Effect::Perform(Command {
-                id: CommandId(id.clone()),
-                generation: Generation::default(),
-                idempotency_key: IdempotencyKey(id),
-                freshness: FreshnessPolicy::AppendOnly,
-                deadline: None,
-                payload: record.clone(),
-            })
-        })
-        .collect()
-}
-
-/// One timer record as a timer due `afterMillis` after the turn.
-fn timer<X>(
-    turn: &DecisionTurn,
-    index: usize,
-    record: &JsonObject,
-) -> Result<Timer<JsonObject>, DecisionRefusal<X>> {
-    let invalid = |reason: String| DecisionRefusal::InvalidOutput { reason };
-    let Some(JsonValue::Number(millis)) = record.get(TIMER_AFTER_MILLIS_MEMBER) else {
-        return Err(invalid(format!(
-            "timer {index}: `{TIMER_AFTER_MILLIS_MEMBER}` is required and must be a number"
-        )));
-    };
-    let after: u64 = millis.to_string().parse().map_err(|error| {
-        invalid(format!(
-            "timer {index}: `{TIMER_AFTER_MILLIS_MEMBER}` must be a non-negative integer, not {millis} ({error})"
-        ))
-    })?;
-    let due = turn
-        .now
-        .checked_add_millis(after)
-        .ok_or(DecisionRefusal::Overflow)?;
-    let id = match record.get(TIMER_ID_MEMBER) {
-        None => format!("{}/timer/{index}", turn.id),
-        Some(JsonValue::String(id)) if !id.trim().is_empty() => id.clone(),
-        Some(_) => {
-            return Err(invalid(format!(
-                "timer {index}: `{TIMER_ID_MEMBER}` must be a non-empty string"
-            )));
-        }
-    };
-    Ok(Timer {
-        id: TimerId(id),
-        due,
-        payload: record.clone(),
-    })
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "test fixtures and lookup assertions")]
-mod field_authority_tests {
-    use super::{
-        AdmissionOrigin, BTreeMap, BTreeSet, CreatorStamp, DecisionRefusal, FactChange, FactEvent,
-        FactKey, FactSlice, FactVersion, JsonObject, JsonValue, ObjectTypeDef, ObjectTypeName,
-        TurnFuel, TypeCatalog, Working, fact_change::apply_change,
-    };
-    fn counter() -> ObjectTypeDef {
-        serde_json::from_value(serde_json::json!({
-            "name": "test.Counter", "properties": [{ "id": "total",
-                "type": { "kind": "integer" }, "protected": true }]
-        }))
-        .unwrap()
-    }
-    fn working(key: &FactKey, values: &JsonObject) -> BTreeMap<FactKey, Working> {
-        BTreeMap::from([(
-            key.clone(),
-            Working {
-                expected: FactVersion(1),
-                values: Some(values.clone()),
-                written: false,
-            },
-        )])
-    }
-    fn apply(
-        catalog: &TypeCatalog<'_>,
-        working: &mut BTreeMap<FactKey, Working>,
-        change: &FactChange,
-        origin: AdmissionOrigin,
-        stamp: Option<&CreatorStamp>,
-    ) -> Result<FactEvent, DecisionRefusal<std::convert::Infallible>> {
-        apply_change(
-            catalog,
-            &FactSlice::new(),
-            working,
-            change,
-            origin,
-            &BTreeSet::new(),
-            stamp,
-            &mut TurnFuel::default(),
-        )
-    }
-    #[test]
-    fn protected_and_refused_effective_view_rules_table() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Counter", "properties": [{ "id": "total",
-                "type": { "kind": "integer" } }]
-        }))
-        .unwrap();
-        let resolved = TypeCatalog::new([&object]);
-        assert!(!resolved.has_invariants(&object.name).unwrap());
-        let refused = refused_catalog(&object);
-        assert!(refused.has_invariants(&object.name).unwrap());
-        let key = FactKey::new("test.Counter", "one");
-        let error = crate::commit_check::evaluate_invariants(
-            &refused,
-            &key,
-            &JsonObject::default(),
-            &mut norn_expr::TurnFuel::new(1_000),
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            crate::commit_check::InvariantEvaluationError::InvalidEffectiveValues(
-                crate::EffectiveValuesError::Unsupported { .. }
-            )
-        ));
-        let unknown = ObjectTypeName("test.Missing".to_owned());
-        assert!(!refused.effective_view_refused(&unknown));
-        assert!(!refused.has_invariants(&unknown).unwrap());
-        let obj = counter();
-        let cat = TypeCatalog::new([&obj]);
-        let key = FactKey::new("test.Counter", "one");
-        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
-        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        norn_testkit::hegel::Hegel::new(|tc| {
-            let total = tc.draw(norn_testkit::hegel::generators::integers::<i64>());
-            let vals = JsonObject::from([("total".into(), JsonValue::from(total))]);
-            let origin =
-                match tc.draw(norn_testkit::hegel::generators::integers::<u8>().max_value(2)) {
-                    0 => AdmissionOrigin::Command,
-                    1 => AdmissionOrigin::Observation,
-                    _ => AdmissionOrigin::OwnedRows,
-                };
-            let mut w = working(&key, &vals);
-            for (c, code) in [
-                (&ch[0], "decision.invalid_output"),
-                (&ch[4], "decision.object_exists"),
-            ] {
-                assert_eq!(
-                    apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
-                    code
-                );
-                let e = w.get(&key).unwrap();
-                assert!(e.values.as_ref() == Some(&vals) && !e.written);
-            }
-        })
-        .run();
-        let ref_cat = refused_catalog(&obj);
-        assert!(ref_cat.effective_view_refused(&obj.name));
-        for c in &ch[..4] {
-            let mut w = working(&key, &vals);
-            assert_eq!(
-                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
-                    .unwrap_err()
-                    .code(),
-                "decision.invalid_output"
-            );
-            let e = w.get(&key).unwrap();
-            assert!(e.values.as_ref() == Some(&vals) && !e.written);
-        }
-    }
-    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
-        let catalog = TypeCatalog::new([object]);
-        assert!(catalog.refuse_effective_view_for_test());
-        catalog
-    }
-    #[test]
-    fn creator_stamp_admits_only_its_principal_on_its_own_create() {
-        norn_testkit::hegel::Hegel::new(|tc| {
-            let creator = format!(
-                "person:{}",
-                tc.draw(norn_testkit::hegel::generators::integers::<u64>())
-            );
-            let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-                "name": "test.Note", "properties": [{ "id": "owner",
-                    "type": { "kind": "text" }, "protected": true }]
-            }))
-            .unwrap();
-            let catalog = TypeCatalog::new([&object]);
-            let key = FactKey::new("test.Note", "one");
-            let stamp = super::CreatorStamp {
-                key: key.clone(),
-                properties: BTreeSet::from(["owner".to_owned()]),
-                principal: creator.clone(),
-            };
-            let create = |key: &FactKey, owner: &str| FactChange::Create {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-                values: JsonObject::from([("owner".to_owned(), JsonValue::String(owner.into()))]),
-            };
-            let command = AdmissionOrigin::Command;
-            let principal = stamp.principal.as_str();
-            let mut empty = BTreeMap::new();
-            assert!(
-                apply(
-                    &catalog,
-                    &mut empty,
-                    &create(&key, principal),
-                    command,
-                    Some(&stamp)
-                )
-                .is_ok()
-            );
-            let other = FactKey::new("test.Note", "two");
-            for (target, owner, origin, stamp) in [
-                (&key, principal, command, None),
-                (&key, "person:spoofed", command, Some(&stamp)),
-                (&other, principal, command, Some(&stamp)),
-                (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
-            ] {
-                let change = create(target, owner);
-                let error =
-                    apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
-                assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
-            }
-            let values = JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
-            let mut working = working(&key, &values);
-            let overwrite = FactChange::Set {
-                object_type: key.object_type.clone(),
-                key: key.key.clone(),
-                property: norn_ir::PropertyId("owner".into()),
-                value: JsonValue::String(creator),
-            };
-            let error =
-                apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
-            assert_eq!(error.code(), "decision.invalid_output");
-            assert!(!working.get(&key).unwrap().written);
-        })
-        .run();
     }
 }

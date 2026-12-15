@@ -1,17 +1,64 @@
-//! Admission stages and their shared proposed-state projection.
-mod edges;
-mod law_links;
-mod law_subjects;
-mod overlay_core;
-mod path_equations;
-mod post_state;
-mod pre;
-mod stages;
+//! Commit identity checks, canonical key model, and Verus-verified overlay core.
 
-pub(crate) use law_links::{CommitLinks, MAX_LINK_LAW_SUBJECTS};
-pub(crate) use law_subjects::linked_subjects;
-pub use path_equations::check_live_path_equation;
-pub(crate) use post_state::{PostState, Projection};
-pub use pre::{check_commit_identifiers, check_fact_key_identity};
-pub(crate) use pre::{check_source_markers, recreates_observed_source};
-pub(crate) use stages::{check_commit_local, check_commit_local_with_audit};
+#[allow(
+    dead_code,
+    reason = "Verus-verified overlay core retained for nightly proofs"
+)]
+pub(crate) mod overlay_core;
+
+use crate::cell_host::{CommitError, FactKey};
+use crate::decision_commit::TypeCatalog;
+
+/// Minimal canonical identity model over a [`TypeCatalog`].
+#[derive(Debug, Clone, Copy)]
+pub struct CommitModel<'m, 'a> {
+    catalog: &'m TypeCatalog<'a>,
+}
+
+impl<'m, 'a> CommitModel<'m, 'a> {
+    /// Construct a commit model over `catalog`.
+    #[must_use]
+    pub const fn new(catalog: &'m TypeCatalog<'a>) -> Self {
+        Self { catalog }
+    }
+
+    /// Canonical identity of `key`: its hierarchy root type and key.
+    #[must_use]
+    pub fn canonical(&self, key: &FactKey) -> FactKey {
+        let root = self
+            .catalog
+            .ancestry(&key.object_type)
+            .last()
+            .map_or_else(|| key.object_type.clone(), |def| def.name.clone());
+        FactKey {
+            object_type: root,
+            key: key.key.clone(),
+        }
+    }
+}
+
+/// Enforce declared UTF-8 byte limits on a fact key's object type and key.
+///
+/// # Errors
+///
+/// Returns [`CommitError::IdentifierTooLong`] if either field exceeds its limit.
+pub fn check_fact_key_identity<X>(key: &FactKey) -> Result<(), CommitError<X>> {
+    use norn_ir::identifier_limits::{MAX_OBJECT_KEY_BYTES, MAX_OBJECT_TYPE_NAME_BYTES};
+    let object_type_bytes = key.object_type.as_str().len();
+    if object_type_bytes > MAX_OBJECT_TYPE_NAME_BYTES {
+        return Err(CommitError::IdentifierTooLong {
+            field: "objectType",
+            actual_bytes: object_type_bytes,
+            max_bytes: MAX_OBJECT_TYPE_NAME_BYTES,
+        });
+    }
+    let key_bytes = key.key.len();
+    if key_bytes > MAX_OBJECT_KEY_BYTES {
+        return Err(CommitError::IdentifierTooLong {
+            field: "key",
+            actual_bytes: key_bytes,
+            max_bytes: MAX_OBJECT_KEY_BYTES,
+        });
+    }
+    Ok(())
+}

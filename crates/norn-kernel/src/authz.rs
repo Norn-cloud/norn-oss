@@ -1,14 +1,10 @@
 //! Authorization inside the kernel.
 //!
 //! The kernel repeats authorization on every call; a gateway pre-check is a
-//! convenience, never the trust boundary (2026-09-25
-//! §16). A shell adapts the [`Pdp`] to action calls with
-//! [`PdpActionAuthorizer`], supplying a trusted request mapper and visibility
-//! decision. The PDP is `norn-authz`'s Cedar PDP under the AND rule (capability
-//! ∧ Biscuit slot ∧ `AccessIR` Cedar); every error denies.
+//! convenience, never the trust boundary (2026-09-25 §16). The PDP is
+//! `norn-authz`'s Cedar PDP under the AND rule (capability ∧ Biscuit slot ∧
+//! `AccessIR` Cedar); every error denies.
 
-#[cfg(feature = "pdp")]
-pub use crate::authz_action::PdpActionAuthorizer;
 pub use norn_authz::{
     AccessRequest, ActorKind, AttrValue, Binding, CapabilityGrant, CommitBinding, Delegation,
     EntityRef, PrincipalInput, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,

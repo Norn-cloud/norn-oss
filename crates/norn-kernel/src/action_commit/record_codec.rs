@@ -197,7 +197,7 @@ impl ActionCallRecord {
             None | Some(JsonValue::Null) => Vec::new(),
             Some(value) => {
                 let decoded: Vec<ActionParameterPin> = norn_ir::runtime::decode(value).ok()?;
-                if !decoded.iter().all(super::parameter::validate_parameter_pin) {
+                if !decoded.iter().all(ActionParameterPin::is_valid) {
                     return None;
                 }
                 decoded

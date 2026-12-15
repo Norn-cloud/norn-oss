@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 
+#[allow(dead_code, reason = "turn cap helpers retained for host metering")]
 #[path = "decider_fold.rs"]
 pub(crate) mod decider_fold;
 
