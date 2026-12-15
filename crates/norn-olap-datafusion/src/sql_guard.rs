@@ -444,6 +444,10 @@ pub(crate) struct ReadOnlyViolation {
     pub(crate) message: String,
 }
 
+fn visit_all<N: Visit, V: Visitor<Break = ()>>(node: &N, visitor: &mut V) {
+    let (ControlFlow::Continue(()) | ControlFlow::Break(())) = node.visit(visitor);
+}
+
 /// Exhaustively walk parsed SQL statements with [`Visitor`] and report every
 /// read-only safety violation: non-`Query` statements (including data-modifying
 /// CTEs such as `WITH d AS (DELETE ... RETURNING *) SELECT ...`), `FOR UPDATE` /
@@ -455,7 +459,7 @@ pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOn
         violations: Vec::new(),
     };
     for statement in statements {
-        let _ = statement.visit(&mut visitor);
+        visit_all(statement, &mut visitor);
     }
     visitor.violations
 }
@@ -1504,9 +1508,9 @@ impl ValidatorState<'_> {
                 if right_unique {
                     analysis
                         .chasm_branches
-                        .entry(right_alias.clone())
+                        .entry(right_alias)
                         .or_default()
-                        .insert(left_alias.clone());
+                        .insert(left_alias);
                 }
             }
         }
@@ -1793,7 +1797,7 @@ impl ValidatorState<'_> {
             grouped_columns,
             subquery_depth: 0,
         };
-        let _ = expr.visit(&mut visitor);
+        visit_all(expr, &mut visitor);
     }
 
     fn check_expr_pii_only(&mut self, expr: &Expr, scope: &SelectScope, clause: ExprClause) {
@@ -1803,7 +1807,7 @@ impl ValidatorState<'_> {
             clause,
             subquery_depth: 0,
         };
-        let _ = expr.visit(&mut visitor);
+        visit_all(expr, &mut visitor);
     }
 
     fn scan_subqueries_in_node<N: Visit>(&mut self, node: &N, visible_ctes: &CteTableMap) {
@@ -1812,7 +1816,7 @@ impl ValidatorState<'_> {
             visible_ctes,
             subquery_depth: 0,
         };
-        let _ = node.visit(&mut visitor);
+        visit_all(node, &mut visitor);
     }
 
     fn check_negated_subquery_lcwa(
@@ -2502,7 +2506,6 @@ fn is_aggregate_function_name(name: &ObjectName) -> bool {
 fn expr_contains_aggregate(expr: &Expr) -> bool {
     struct HasAggregateVisitor {
         subquery_depth: usize,
-        found: bool,
     }
 
     impl Visitor for HasAggregateVisitor {
@@ -2524,19 +2527,14 @@ fn expr_contains_aggregate(expr: &Expr) -> bool {
                 && func.over.is_none()
                 && is_aggregate_function_name(&func.name)
             {
-                self.found = true;
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         }
     }
 
-    let mut visitor = HasAggregateVisitor {
-        subquery_depth: 0,
-        found: false,
-    };
-    let _ = expr.visit(&mut visitor);
-    visitor.found
+    let mut visitor = HasAggregateVisitor { subquery_depth: 0 };
+    expr.visit(&mut visitor).is_break()
 }
 
 fn object_name_leaf(name: &ObjectName) -> Option<String> {
@@ -2896,7 +2894,7 @@ fn collect_aggregates(expr: &Expr, out: &mut Vec<AggregateCall>) {
         subquery_depth: 0,
         out,
     };
-    let _ = expr.visit(&mut collector);
+    visit_all(expr, &mut collector);
 }
 
 fn collect_column_refs_in_node<N: Visit>(node: &N, out: &mut Vec<ColumnRef>) {
@@ -2936,7 +2934,7 @@ fn collect_column_refs_in_node<N: Visit>(node: &N, out: &mut Vec<ColumnRef>) {
         subquery_depth: 0,
         out,
     };
-    let _ = node.visit(&mut collector);
+    visit_all(node, &mut collector);
 }
 
 #[allow(
@@ -3485,20 +3483,17 @@ impl HistoryMiner {
         let mut aggregates = Vec::new();
         collect_aggregates(expr, &mut aggregates);
         for agg in aggregates {
-            let (source_table, measure_column) = match agg.arg_refs.first() {
-                Some(col_ref) => {
-                    let (t, c) = resolve_mined_table_and_col(col_ref, alias_to_table);
-                    let src = (t != "*").then_some(t);
-                    (src, c)
-                }
-                None => {
-                    let src = if alias_to_table.len() == 1 {
-                        alias_to_table.values().next().cloned()
-                    } else {
-                        None
-                    };
-                    (src, "*".to_owned())
-                }
+            let (source_table, measure_column) = if let Some(col_ref) = agg.arg_refs.first() {
+                let (t, c) = resolve_mined_table_and_col(col_ref, alias_to_table);
+                let src = (t != "*").then_some(t);
+                (src, c)
+            } else {
+                let src = if alias_to_table.len() == 1 {
+                    alias_to_table.values().next().cloned()
+                } else {
+                    None
+                };
+                (src, "*".to_owned())
             };
             let proposed_name = alias.map_or_else(
                 || {
