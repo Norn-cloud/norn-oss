@@ -29,6 +29,26 @@ fn count(n: usize) -> RuntimeValue {
     RuntimeValue::from(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
+/// Drops null object entries recursively so summary responses omit absent optional fields.
+fn prune_nulls(value: RuntimeValue) -> RuntimeValue {
+    match value {
+        RuntimeValue::Object(obj) => RuntimeValue::Object(
+            obj.into_iter()
+                .filter_map(|(k, v)| {
+                    (!matches!(v, RuntimeValue::Null)).then(|| (k, prune_nulls(v)))
+                })
+                .collect(),
+        ),
+        RuntimeValue::Array(items) => {
+            RuntimeValue::Array(items.into_iter().map(prune_nulls).collect())
+        }
+        scalar @ (RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::String(_)) => scalar,
+    }
+}
+
 /// Arrays become their length and objects past [`COMPACT_DEPTH`] their key count; scalars stay.
 fn compact(value: RuntimeValue, depth: usize) -> RuntimeValue {
     match value {
@@ -36,7 +56,10 @@ fn compact(value: RuntimeValue, depth: usize) -> RuntimeValue {
         RuntimeValue::Object(obj) if depth >= COMPACT_DEPTH => count(obj.len()),
         RuntimeValue::Object(obj) => RuntimeValue::Object(
             obj.into_iter()
-                .map(|(key, val)| (key, compact(val, depth.saturating_add(1))))
+                .filter_map(|(key, val)| {
+                    (!matches!(val, RuntimeValue::Null))
+                        .then(|| (key, compact(val, depth.saturating_add(1))))
+                })
                 .collect(),
         ),
         scalar @ (RuntimeValue::Null
@@ -115,20 +138,22 @@ pub(crate) fn summarize_check(call: CallOutput, detail: Detail) -> CallOutput {
                 out.insert("redTeamSummary".into(), compact(val, 0));
             }
             "diagnostics" => {
-                let (kept, omitted) = cap_diagnostics(val);
+                let (kept, omitted) = cap_diagnostics(prune_nulls(val));
                 out.insert("diagnostics".into(), kept);
                 if omitted > 0 {
                     out.insert("diagnosticsOmitted".into(), count(omitted));
                 }
             }
+            "verification" if matches!(&val, RuntimeValue::Array(items) if items.is_empty()) => {}
+            _ if matches!(val, RuntimeValue::Null) => {}
             _ => {
-                out.insert(key, val);
+                out.insert(key, prune_nulls(val));
             }
         }
     }
     mark_summary(
         &mut out,
-        "pass detail \"full\" for the receipt, every diagnostic and full obligation/red-team reports",
+        "detail:\"full\" for receipt, all diagnostics, full reports",
     );
     CallOutput {
         value: RuntimeValue::Object(out),
@@ -173,14 +198,13 @@ pub(crate) fn summarize_compile(call: CallOutput, detail: Detail) -> CallOutput 
         RuntimeValue::Object(kinds.into_iter().map(|(k, n)| (k, count(n))).collect()),
     );
     let shown = ids.len();
-    obj.insert("artifactIds".into(), RuntimeValue::Array(ids));
+    if !ids.is_empty() {
+        obj.insert("artifactIds".into(), RuntimeValue::Array(ids));
+    }
     if artifacts.len() > shown {
         obj.insert("more".into(), count(artifacts.len().saturating_sub(shown)));
     }
-    mark_summary(
-        &mut obj,
-        "pass detail \"full\" for the compiled IR artifacts",
-    );
+    mark_summary(&mut obj, "detail:\"full\" for raw IR");
     CallOutput {
         value: RuntimeValue::Object(obj),
         is_error,
@@ -219,13 +243,10 @@ pub(crate) fn summarize_explain(call: CallOutput, detail: Detail) -> CallOutput 
         obj.insert("closureOmitted".into(), count(closure_omitted));
     }
     if closure_omitted > 0 || obj.contains_key("truncated") {
-        mark_summary(
-            &mut obj,
-            "pass detail \"full\" for every line and closure entry",
-        );
+        mark_summary(&mut obj, "detail:\"full\" for all lines/closure");
     }
     CallOutput {
-        value: RuntimeValue::Object(obj),
+        value: prune_nulls(RuntimeValue::Object(obj)),
         is_error,
     }
 }

@@ -77,16 +77,15 @@ pub fn action_tool_with_server_filled(
     let destructive =
         legacy_destructive || explicitly_destructive || irreversible || has_non_create_command;
 
+    let title = non_empty(action.title.as_deref());
+    let description = non_empty(action.description.as_deref());
     Ok(McpTool {
         name: action.action_id.clone(),
-        display: norn_ir::action::ToolDisplay {
-            title: action.title.clone(),
-            description: action.description.clone(),
-        },
+        display: norn_ir::action::ToolDisplay { title, description },
         input_schema: caller_input_schema(action, extra_server_filled),
-        output_schema: Some(action.output_schema.clone()),
+        output_schema: compact_output_schema(&action.output_schema),
         annotations: Some(McpToolAnnotations {
-            title: action.title.clone(),
+            title: None,
             effects: norn_ir::action::ToolEffectHints {
                 read_only_hint: Some(read_only),
                 destructive_hint: Some(destructive),
@@ -98,6 +97,75 @@ pub fn action_tool_with_server_filled(
     })
 }
 
+fn non_empty(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn compact_output_schema(schema: &JsonObject) -> Option<JsonObject> {
+    let mut compacted = schema.clone();
+    compact_schema_object(&mut compacted, true, 0);
+    let empty_props = compacted
+        .get("properties")
+        .and_then(JsonValue::as_object)
+        .is_none_or(JsonObject::is_empty);
+    let is_empty_object = compacted.get("type").and_then(JsonValue::as_string) == Some("object")
+        && empty_props
+        && !compacted.contains_key("anyOf")
+        && !compacted.contains_key("oneOf")
+        && !compacted.contains_key("allOf")
+        && !compacted.contains_key("$ref");
+    (!is_empty_object).then_some(compacted)
+}
+
+pub(crate) fn compact_schema_object(schema: &mut JsonObject, drop_closed: bool, depth: usize) {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return;
+    }
+    schema.remove("$schema");
+    for key in ["description", "title"] {
+        if schema
+            .get(key)
+            .and_then(JsonValue::as_string)
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            schema.remove(key);
+        }
+    }
+    if schema
+        .get("required")
+        .and_then(JsonValue::as_array)
+        .is_some_and(<[_]>::is_empty)
+    {
+        schema.remove("required");
+    }
+    if matches!(
+        schema.get("additionalProperties"),
+        Some(JsonValue::Bool(flag)) if *flag || drop_closed
+    ) {
+        schema.remove("additionalProperties");
+    }
+    for value in schema.values_mut() {
+        compact_schema_value(value, drop_closed, depth.saturating_add(1));
+    }
+}
+
+fn compact_schema_value(value: &mut JsonValue, drop_closed: bool, depth: usize) {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return;
+    }
+    match value {
+        JsonValue::Object(child) => compact_schema_object(child, drop_closed, depth),
+        JsonValue::Array(items) => {
+            for item in items {
+                compact_schema_value(item, drop_closed, depth.saturating_add(1));
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
+    }
+}
+
 const fn is_additive_write(change: WriteChange) -> bool {
     match change {
         WriteChange::Created => true,
@@ -106,7 +174,7 @@ const fn is_additive_write(change: WriteChange) -> bool {
 }
 
 const MAX_SCHEMA_DEPTH: usize = 64;
-const DECIMAL_WIRE_DESCRIPTION: &str = "Exact decimal text as a JSON string, for example \"125\". Use a dot decimal separator; do not send a JSON number.";
+const DECIMAL_WIRE_DESCRIPTION: &str = "Decimal string (dot separator, not number).";
 
 fn decimal_wire_schema(schema: &mut JsonObject) {
     decimal_wire_object(schema, 0);
@@ -265,20 +333,43 @@ fn caller_input_schema(action: &ActionRoot, extra_server_filled: &BTreeSet<Strin
                 && projected.insert(&derivation.field)
                 && !schema_allows_null(schema)
             {
-                *schema = JsonValue::Object(JsonObject::from([(
-                    "anyOf".to_owned(),
-                    JsonValue::Array(vec![
-                        schema.clone(),
-                        JsonValue::Object(JsonObject::from([(
-                            "type".to_owned(),
-                            JsonValue::String("null".to_owned()),
-                        )])),
-                    ]),
-                )]));
+                make_nullable(schema);
             }
         }
     }
+    compact_schema_object(&mut input_schema, false, 0);
     input_schema
+}
+
+fn make_nullable(schema: &mut JsonValue) {
+    if let JsonValue::Object(object) = schema
+        && !object.contains_key("enum")
+        && !object.contains_key("const")
+        && !object.contains_key("anyOf")
+        && !object.contains_key("oneOf")
+        && !object.contains_key("allOf")
+        && let Some(JsonValue::String(kind)) = object.get("type")
+    {
+        let kind = kind.clone();
+        object.insert(
+            "type".to_owned(),
+            JsonValue::Array(vec![
+                JsonValue::String(kind),
+                JsonValue::String("null".to_owned()),
+            ]),
+        );
+        return;
+    }
+    *schema = JsonValue::Object(JsonObject::from([(
+        "anyOf".to_owned(),
+        JsonValue::Array(vec![
+            schema.clone(),
+            JsonValue::Object(JsonObject::from([(
+                "type".to_owned(),
+                JsonValue::String("null".to_owned()),
+            )])),
+        ]),
+    )]));
 }
 
 fn program_reads_root(program: &norn_ir::v2::core::CoreProgram, target: &str) -> bool {

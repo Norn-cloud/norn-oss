@@ -104,6 +104,124 @@ struct Page<'a> {
     next_cursor: Option<String>,
     catalog_digest: &'a str,
 }
+const MAX_SCHEMA_DEPTH: usize = 64;
+
+fn compact_schema_object(schema: &mut norn_ir::JsonObject, depth: usize) {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return;
+    }
+    schema.remove("$schema");
+    for key in ["description", "title"] {
+        if schema
+            .get(key)
+            .and_then(norn_ir::JsonValue::as_string)
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            schema.remove(key);
+        }
+    }
+    if schema
+        .get("required")
+        .and_then(norn_ir::JsonValue::as_array)
+        .is_some_and(<[_]>::is_empty)
+    {
+        schema.remove("required");
+    }
+    if matches!(
+        schema.get("additionalProperties"),
+        Some(norn_ir::JsonValue::Bool(true))
+    ) {
+        schema.remove("additionalProperties");
+    }
+    for value in schema.values_mut() {
+        compact_schema_value(value, depth.saturating_add(1));
+    }
+}
+
+fn compact_schema_value(value: &mut norn_ir::JsonValue, depth: usize) {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return;
+    }
+    match value {
+        norn_ir::JsonValue::Object(child) => compact_schema_object(child, depth),
+        norn_ir::JsonValue::Array(items) => {
+            for item in items {
+                compact_schema_value(item, depth.saturating_add(1));
+            }
+        }
+        norn_ir::JsonValue::Null
+        | norn_ir::JsonValue::Bool(_)
+        | norn_ir::JsonValue::Number(_)
+        | norn_ir::JsonValue::String(_) => {}
+    }
+}
+
+fn compact_tool(tool: &mut McpTool) {
+    tool.display.title = tool
+        .display
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    if let Some(description) = tool.display.description.as_deref() {
+        let trimmed = description.trim();
+        if trimmed.len() != description.len() {
+            tool.display.description = Some(trimmed.to_owned());
+        }
+    }
+    if let Some(annotations) = tool.annotations.as_mut()
+        && tool.display.title.is_some()
+        && annotations.title == tool.display.title
+    {
+        annotations.title = None;
+    }
+    compact_schema_object(&mut tool.input_schema, 0);
+    if let Some(output_schema) = tool.output_schema.as_mut() {
+        compact_schema_object(output_schema, 0);
+    }
+}
+
+fn tool_content_text(value: &RuntimeValue, is_error: bool) -> Result<String, Refusal> {
+    if let RuntimeValue::Object(obj) = value {
+        if is_error
+            && let (Some(code), Some(explanation)) = (
+                obj.get("code").and_then(RuntimeValue::as_str),
+                obj.get("explanation").and_then(RuntimeValue::as_str),
+            )
+        {
+            const PLAIN_REFUSAL_KEYS: [&str; 8] = [
+                "category",
+                "code",
+                "diagnostics",
+                "explanation",
+                "format",
+                "message",
+                "reason",
+                "retryable",
+            ];
+            let has_extra = obj
+                .keys()
+                .any(|key| !PLAIN_REFUSAL_KEYS.contains(&key.as_str()));
+            let has_reason = obj
+                .get("reason")
+                .is_some_and(|val| !matches!(val, RuntimeValue::Null));
+            let has_diags = obj
+                .get("diagnostics")
+                .is_some_and(|val| !matches!(val, RuntimeValue::Array(items) if items.is_empty()));
+            if !has_extra && !has_reason && !has_diags {
+                return Ok(format!("{code}: {explanation}"));
+            }
+        }
+        if let Some(RuntimeValue::String(text)) = obj.get("text")
+            && obj.keys().all(|key| matches!(key.as_str(), "ok" | "text"))
+        {
+            return Ok(text.clone());
+        }
+    }
+    document(value)
+}
+
 fn encode(value: &impl Serialize) -> Result<RuntimeValue, Refusal> {
     norn_ir::runtime::encode(value).map_err(Refusal::host)
 }
@@ -165,6 +283,9 @@ impl Session {
                     "tool catalog requires unique names, descriptions and object schemas",
                 ));
             }
+        }
+        for tool in &mut tools {
+            compact_tool(tool);
         }
         tools.sort_by(|a, b| a.name.cmp(&b.name));
         let bytes = encode(&(binding, &tools))?
@@ -316,7 +437,7 @@ impl Session {
                 is_error: true,
             };
         }
-        let text = document(&result.value)?;
+        let text = tool_content_text(&result.value, result.is_error)?;
         response(
             id,
             "result",

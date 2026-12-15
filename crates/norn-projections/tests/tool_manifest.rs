@@ -3,20 +3,11 @@ use norn_projections::tool_manifest::{Domains, TOOL_EXTENSION, ToolManifest, rou
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 use serde_json::{Value, json};
 
-fn declared(arguments: &Value) -> Value {
-    json!({"name": "norn_get_object", "title": "Read a record", "description": "One record by type and id.", "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {"type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}}}, "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}, "view": "records", "offered": "always", "arguments": arguments})
+fn declared() -> Value {
+    json!({"name": "norn_get_object", "title": "Read a record", "description": "One record by type and id.", "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {"type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}}}, "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}, "view": "records", "offered": "always", "arguments": [{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}]})
 }
 fn document(tool: &Value) -> Value {
     json!({"/v1/objects/{type}/{id}": {"get": {"operationId": "get_object", "parameters": [{"in": "query", "name": "orgId"}, {"in": "query", "name": "environmentId"}, {"in": "path", "name": "type"}, {"in": "path", "name": "id"}], TOOL_EXTENSION: tool}}, "/v1/inbox": {"get": {"operationId": "get_inbox"}}})
-}
-fn bound() -> Value {
-    json!([{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}])
-}
-fn dom(object_types: &[String]) -> Domains<'_> {
-    Domains {
-        object_types,
-        questions: &[],
-    }
 }
 #[test]
 fn the_projection_binds_each_domain_to_the_callers_workspace() {
@@ -24,7 +15,7 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
         let index = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let location = ["path", "local", "query", "body"][index(3)];
         let scope = [None, Some("orgId"), Some("environmentId")][index(2)];
-        let mut tool = declared(&bound());
+        let mut tool = declared();
         tool["arguments"][1] = json!({"name": "id", "in": location});
         if let Some(scope) = scope {
             tool["inputSchema"]["properties"][scope] = json!({"type": "string"});
@@ -38,7 +29,8 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
             ps.push(json!({"in": "query", "name": "id"}));
         } else if location == "body" {
             let mut post = op["get"].take();
-            post["requestBody"] = json!({"content": {"application/json": {"schema": {"type": "object"}}}});
+            post["requestBody"] =
+                json!({"content": {"application/json": {"schema": {"type": "object"}}}});
             *op = json!({"post": post});
         }
         let raw: JsonValue = serde_json::from_value(doc).expect("JSON");
@@ -48,22 +40,28 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
             (None, _) => "path segment id has no argument in the path",
         };
         let manifest = match ToolManifest::from_openapi_paths(&raw) {
-            Err(error) => return assert!(!refusal.is_empty() && error.to_string().contains(refusal)),
+            Err(err) => return assert!(!refusal.is_empty() && err.to_string().contains(refusal)),
             Ok(manifest) => manifest,
         };
         assert_eq!(refusal, "");
         let tool = manifest.tool("norn_get_object").expect("declared");
-        let types: Vec<String> = (0..index(3)).map(|_| format!("ns{}.Type{}", index(9), index(9))).collect();
-        let projected = serde_json::to_value(route_tool(tool, &dom(&types))).expect("JSON");
-        assert_eq!((&projected["name"], &projected["title"]), (&json!("norn_get_object"), &json!("Read a record")));
-        assert_eq!(projected["annotations"]["readOnlyHint"], true);
-        assert!(projected.get("_meta").is_none() && projected.get("outputSchema").is_none());
-        let exp = if types.is_empty() {
-            json!({"type": "string", "description": "An object type from norn_catalog."})
-        } else {
-            json!({"type": "string", "enum": types, "description": "An object type this workspace declares."})
+        let name = |_| format!("ns{}.Type{}", index(9), index(9));
+        let types: Vec<String> = (0..index(3)).map(name).collect();
+        let domains = Domains {
+            object_types: &types,
+            questions: &[],
         };
-        assert_eq!(projected["inputSchema"]["properties"]["type"], exp);
+        let got = serde_json::to_value(route_tool(tool, &domains)).expect("JSON");
+        assert_eq!(got["name"], json!("norn_get_object"));
+        assert_eq!(got["title"], json!("Read a record"));
+        assert_eq!(got["annotations"]["readOnlyHint"], true);
+        assert!(got.get("_meta").is_none() && got.get("outputSchema").is_none());
+        let exp = if types.is_empty() {
+            json!({"type": "string", "description": "Object type from norn_catalog."})
+        } else {
+            json!({"type": "string", "enum": types})
+        };
+        assert_eq!(got["inputSchema"]["properties"]["type"], exp);
     })
     .settings(Settings::new().test_cases(128))
     .run();

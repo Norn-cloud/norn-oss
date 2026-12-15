@@ -57,13 +57,13 @@ fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effec
         let additive = created && (effect == 1 || (effect == 0 && !written.is_empty()));
         let destructive =
             (!read_only && !additive) || written.contains(&Deleted) || updates.contains(&true);
-        let hints = action_tool(&action)
-            .expect("tool")
-            .annotations
-            .expect("hints");
-        assert_eq!(hints.effects.read_only_hint, Some(read_only && !external));
-        assert_eq!(hints.effects.destructive_hint, Some(destructive));
-        assert_eq!(hints.effects.idempotent_hint, Some(idempotent));
-        assert_eq!(hints.open_world_hint, Some(external));
+        let tool = action_tool(&action).expect("tool");
+        let h = tool.annotations.expect("hints");
+        let e = h.effects;
+        let ro = Some(read_only && !external);
+        assert_eq!((h.title, e.read_only_hint), (None, ro));
+        assert_eq!(e.destructive_hint, Some(destructive));
+        assert_eq!(e.idempotent_hint, Some(idempotent));
+        assert_eq!(h.open_world_hint, Some(external));
     });
 }
