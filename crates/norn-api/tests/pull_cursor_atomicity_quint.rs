@@ -4,7 +4,6 @@
 //!
 //! Evidence label: bounded state-machine conformance and SQLite mutant replay
 //! over real SQLite transactions (not a mechanized Rust-to-Quint refinement proof).
-
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::expect_used,
@@ -16,11 +15,6 @@
 mod tests {
     use super::super::cursor_fault::{FaultEngine, TempDb, faultable_host};
     use super::super::rest::{self, T0, mapping_input};
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use norn_api::host::{DevHost, SourceCaptureError};
     use norn_api::pull::{PullProfile, Row, Watermark, observation};
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
@@ -30,13 +24,15 @@ mod tests {
     use norn_ir::{ArtifactKind, RuntimeValue};
     use norn_kernel::Observed;
     use serde_json::json;
-
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     const TICK_MS: u64 = 10_000;
     const TTL_MS: u64 = 30_000;
     const CONNECTION_ID: &str = "conn-c2-atomicity";
     const DATASET: &str = "Party";
     const MAX_PAGES: u64 = 3;
-
     fn inbox_row_count(engine: &NativeEngine) -> u64 {
         let rows = engine
             .query("SELECT COUNT(*) FROM \"_norn_inbox\"", &[])
@@ -46,11 +42,9 @@ mod tests {
             other => panic!("unexpected COUNT(*) result: {other:?}"),
         }
     }
-
     fn erpnext_profile() -> PullProfile {
         rest::profile("erpnext").expect("ERPNext profile")
     }
-
     fn page_cursor_json(page: u64) -> String {
         let wm = Watermark {
             version: format!("2026-11-12 12:00:0{page}.000000"),
@@ -58,7 +52,6 @@ mod tests {
         };
         wm.cursor_json().expect("cursor json")
     }
-
     fn build_page_row(
         profile: &PullProfile,
         page: u64,
@@ -87,7 +80,6 @@ mod tests {
         let raw = observation(profile, &row, T0.saturating_add(page)).expect("observation");
         (raw, mapping_input(DATASET))
     }
-
     fn advance_spec(lease: &SourceLease, page: u64, now_ms: u64) -> CursorAdvanceSpec {
         CursorAdvanceSpec {
             connection_id: CONNECTION_ID.to_owned(),
@@ -100,7 +92,6 @@ mod tests {
             renew_ttl_ms: None,
         }
     }
-
     /// Reference oracle mirroring the 6 Quint invariants of `pull-cursor-atomicity.qnt`
     /// and checking them against the real SQLite tables (`_norn_source_lease`,
     /// `_norn_source_cursor`, `_norn_source_pending`, `_norn_inbox`, and canonical
@@ -113,7 +104,6 @@ mod tests {
         captured_records: BTreeMap<u64, Vec<String>>,
         landed_pages: BTreeSet<u64>,
     }
-
     impl Oracle {
         fn check_invariants(&self, host: &DevHost<FaultEngine>, inspector: &NativeEngine) {
             let lease = host.source_lease(CONNECTION_ID).expect("lease read");
@@ -152,7 +142,6 @@ mod tests {
             }
         }
     }
-
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u64 {
@@ -163,7 +152,6 @@ mod tests {
             self.0 >> 32
         }
     }
-
     struct FsmState<'a> {
         model: &'a Model,
         profile: &'a PullProfile,
@@ -177,7 +165,6 @@ mod tests {
         workers: [Option<SourceLease>; 2],
         oracle: Oracle,
     }
-
     impl FsmState<'_> {
         fn step_capture(&mut self, w_idx: usize) {
             let Some(held) = self.workers[w_idx].clone() else {
@@ -208,7 +195,6 @@ mod tests {
             self.fail_cursor.store(inject_fault, Ordering::Release);
             let result = self.host.capture_source_page_atomic(&[row], &spec, 64);
             self.fail_cursor.store(false, Ordering::Release);
-
             if !lease_valid {
                 assert!(matches!(result, Err(SourceCaptureError::LeaseFenced(_))));
             } else if tampered {
@@ -232,7 +218,6 @@ mod tests {
                     .insert(target_page, captured.records);
             }
         }
-
         fn step_recover(&mut self, with_reopen: bool) {
             let had_pending = !self
                 .host
@@ -259,7 +244,6 @@ mod tests {
                 (self.host, self.fail_cursor, self.fail_ledger) = (h, fc, fl);
             }
         }
-
         fn step_once(&mut self) {
             let w_idx = usize::try_from(self.rng.next() % 2).expect("0 or 1");
             let lease_id = if w_idx == 0 { "worker-1" } else { "worker-2" };
@@ -306,7 +290,6 @@ mod tests {
             self.oracle.check_invariants(&self.host, &self.inspector);
         }
     }
-
     #[test]
     fn sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
         let mut artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
@@ -327,7 +310,6 @@ mod tests {
         let (installed, _, _) =
             faultable_host(&model, Some(fixture.path()), Some(input)).expect("installed fixture");
         drop(installed);
-
         hegel::Hegel::new(|tc: hegel::TestCase| {
             let seed = tc.draw(hegel::generators::integers::<u64>());
             let steps = tc.draw(super::super::ints::<u8>(1, 60));

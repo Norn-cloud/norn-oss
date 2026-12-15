@@ -743,7 +743,7 @@ pub(super) fn marking_id(scope: &Scope, node: P<Node>) -> Result<MarkingId, Comp
     }
 }
 
-fn marking_ids(scope: &Scope, node: P<Node>) -> Result<Vec<MarkingId>, CompileError> {
+pub(super) fn marking_ids(scope: &Scope, node: P<Node>) -> Result<Vec<MarkingId>, CompileError> {
     scope
         .list(node)?
         .into_iter()

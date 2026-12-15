@@ -9,14 +9,14 @@
 )]
 mod tests {
     use super::super::cursor_fault::{FaultableHost, TempDb, faultable_host};
+    use super::super::pull_rest::{
+        CFG as ERPNEXT_CONFIG, assert_sync_failure as failure, done, empty_page, profile_of,
+        record, recorded_pages, request,
+    };
     use super::super::rest::{
         self, MAPPING, T0, admit_and_model, artifacts, cell_scope, mapping_input, secrets,
     };
     use hegel::generators as gs;
-    use std::collections::BTreeMap;
-    use std::path::Path;
-    use std::sync::atomic::Ordering;
-
     use norn_api::host::SourceCaptureError::LeaseFenced;
     use norn_api::host::{DevHost, SourceCapturePlan};
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
@@ -27,26 +27,20 @@ mod tests {
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceCursorRecord, SourceLease};
     use norn_cell::{HostStore, StoreOptions};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
-
     use serde_json::{Value, json};
-
-    use super::super::pull_rest::{
-        CFG as ERPNEXT_CONFIG, assert_sync_failure as failure, done, empty_page, profile_of,
-        record, recorded_pages, request,
-    };
-
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
     type Host = DevHost<NativeEngine>;
     type SealedRow = (norn_kernel::Observed<RuntimeValue>, MappingInput);
     const ERP: &str = "erpnext.rest";
     const PARTY: &str = "Party";
     const HOLDING: &str = "Warehouse Lot Balance";
     const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
-
     fn open_faultable_host(path: Option<&Path>) -> FaultableHost {
         let (model, input) = admit_and_model(&artifacts().unwrap()).unwrap();
         faultable_host(&model, path, Some(input)).unwrap()
     }
-
     fn native_with(extra: &[ArtifactEnvelope], file: Option<&Path>) -> Host {
         let mut set = artifacts().unwrap();
         set.extend_from_slice(extra);
@@ -57,16 +51,13 @@ mod tests {
         let store = HostStore::open(path, model, StoreOptions::default()).unwrap();
         DevHost::from_store(store, cell_scope(), |_| BTreeMap::new()).unwrap()
     }
-
     fn native() -> Host {
         native_with(&[], None)
     }
-
     fn dataset<'a>(profile: &'a PullProfile, url: &str) -> &'a str {
         let feed = profile.feeds.iter().find(|f| url.contains(&f.request.path));
         &feed.unwrap().dataset
     }
-
     fn respond<E: SqlEngine>(
         sources: &mut Sources,
         host: &DevHost<E>,
@@ -77,7 +68,6 @@ mod tests {
     ) -> Step {
         sources.step(host, id, Some((status, body.to_string().as_bytes())), now)
     }
-
     fn drive<E: SqlEngine>(
         host: &DevHost<E>,
         id: &str,
@@ -97,12 +87,10 @@ mod tests {
             };
         }
     }
-
     fn lease<E: SqlEngine>(host: &DevHost<E>, id: &str, now: u64) -> SourceLease {
         host.acquire_source_lease(id, "run-capture", now, RUN_LEASE_MS)
             .unwrap()
     }
-
     fn connection_status(host: &Host) -> Option<String> {
         let status = record(host, "source.Connection", ERP)
             .get("status")
@@ -112,21 +100,17 @@ mod tests {
             .and_then(RuntimeValue::as_str)
             .map(str::to_owned)
     }
-
     fn cursors<E: SqlEngine>(host: &DevHost<E>, id: &str) -> BTreeMap<String, SourceCursorRecord> {
         host.source_cursors(id).unwrap()
     }
-
     fn claim(sources: &mut Sources, id: &str, now: u64) {
         sources
             .claim(id, Trigger::Manual, "user:owner@demo", now)
             .unwrap();
     }
-
     fn rest_sources(config: &str) -> Sources {
         Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS).unwrap()
     }
-
     fn seal(dataset: &str, edit: impl FnOnce(&mut Value)) -> (Vec<SealedRow>, Watermark) {
         let mut profile = profile_of("erpnext");
         profile.feeds.retain(|feed| feed.dataset == dataset);
@@ -140,7 +124,6 @@ mod tests {
         let rows = accepted.rows.iter().map(seal).collect();
         (rows, accepted.advance.watermark().unwrap().clone())
     }
-
     fn cursor_advance<E: SqlEngine>(
         (host, connection, dataset): (&DevHost<E>, &str, &str),
         now_ms: u64,
@@ -159,7 +142,6 @@ mod tests {
         };
         (lease, spec)
     }
-
     fn sync<E: SqlEngine>(
         host: &DevHost<E>,
         id: &str,
@@ -180,7 +162,6 @@ mod tests {
                 .unwrap_or_else(|| (200, empty_page(&profile, ds)))
         })
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn dispute_fallback_retries_through_faults_and_fences_an_expired_clock(tc: hegel::TestCase) {
         let ledger_failures = tc.draw(crate::ints::<usize>(0, 3));
@@ -226,7 +207,6 @@ mod tests {
             assert_eq!(cursors.contains_key(HOLDING), complete);
         }
     }
-
     #[hegel::test(crate::hegel_cases(8))]
     fn a_mapping_bind_lands_only_for_the_active_revision_without_a_cursor_fault(
         tc: hegel::TestCase,
@@ -264,7 +244,6 @@ mod tests {
             (!lands, lands)
         );
     }
-
     #[hegel::test(crate::hegel_cases(4))]
     fn a_credentialless_worker_inside_the_lease_cannot_clobber_the_active_one(tc: hegel::TestCase) {
         let offset = tc.draw(crate::ints::<u64>(0, RUN_LEASE_MS.saturating_sub(1)));
@@ -282,7 +261,6 @@ mod tests {
         failure(&fenced, "source.lease_fenced");
         assert_eq!(connection_status(&host).as_deref(), Some("syncing"));
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn quarantine_holds_exactly_the_sibling_connections_that_captured_it(tc: hegel::TestCase) {
         let held: [bool; 3] = std::array::from_fn(|_| tc.draw(gs::booleans()));
@@ -337,7 +315,6 @@ mod tests {
             assert_eq!(outcome, if held { "partial" } else { "ok" }, "{id}");
         }
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows(tc: hegel::TestCase) {
         let after = tc.draw(gs::booleans());
@@ -390,7 +367,6 @@ mod tests {
         };
         assert_eq!(summary.outcome, "ok");
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn empty_terminal_page_advances_cursor_atomically(tc: hegel::TestCase) {
         let empty_pages = tc.draw(crate::ints::<usize>(1, 4));

@@ -104,6 +104,7 @@ pub(super) struct ActionCallMeta {
 pub(super) struct ActionCallFields<'a> {
     pub(super) action_id: Option<&'a Value>,
     pub(super) object: Option<&'a Value>,
+    pub(super) effect_kind: Option<&'a Value>,
 }
 
 impl<'a> ActionCallFields<'a> {
@@ -111,7 +112,12 @@ impl<'a> ActionCallFields<'a> {
         Self {
             action_id: values.get("actionId"),
             object: values.get("object"),
+            effect_kind: values.get("effectKind"),
         }
+    }
+
+    fn is_confidential_refusal(&self) -> bool {
+        self.effect_kind.and_then(Value::as_str) == Some(norn_kernel::CONFIDENTIAL_REFUSED_EFFECT)
     }
 }
 
@@ -178,6 +184,7 @@ pub(super) fn action_calls_in_batch(batch: &CommitBatch) -> BTreeMap<&str, Actio
                     match property.as_str() {
                         "actionId" => fields.action_id = Some(value),
                         "object" => fields.object = Some(value),
+                        "effectKind" => fields.effect_kind = Some(value),
                         _other => {}
                     }
                 }
@@ -185,6 +192,7 @@ pub(super) fn action_calls_in_batch(batch: &CommitBatch) -> BTreeMap<&str, Actio
             FactChange::Transition { .. } => {}
         }
     }
+    calls.retain(|_, fields| !fields.is_confidential_refusal());
     calls
 }
 

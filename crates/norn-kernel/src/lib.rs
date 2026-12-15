@@ -188,6 +188,7 @@ pub use action_commit::trace::{
     ActionDecisionTrace, ApprovalTrace, DecisionObserver, ImmutableRefusalTrace, LawOutcome,
     LawTrace, LifecycleTrace, LifecycleTransitionVerdict, NoopObserver, PreconditionTrace,
 };
+pub use action_commit::v2_exec::CONFIDENTIAL_REFUSED_EFFECT;
 pub use action_commit::{
     ACTION_CALL_TYPE, ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS, ActionArtifactAttribution,
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,

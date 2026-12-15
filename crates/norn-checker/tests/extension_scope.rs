@@ -72,38 +72,25 @@ fn action(
     scope: &Value,
     read: bool,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
-    let mut payload = json!({
-        "actionId": id, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
-        "outputSchema": ir::empty_schema(),
-        "effectProgram": {
-            "kind": "upsert_input_object", "objectKind": "retail.Sku", "objectIdField": "sku_code",
-            "entityArtifactId": "retail.Sku.entity", "entityArtifactVersion": "1.0.0"
-        },
-        "writes": [{"entityKind": "retail.Sku", "change": "created"}]
-    });
+    let mut payload: Value = serde_json::from_str(
+        r#"{"scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"effectProgram":{"kind":"upsert_input_object","objectKind":"retail.Sku","objectIdField":"sku_code","entityArtifactId":"retail.Sku.entity","entityArtifactVersion":"1.0.0"},"writes":[{"entityKind":"retail.Sku","change":"created"}]}"#,
+    )?;
+    payload["actionId"] = json!(id);
     if read {
         payload["inputSchema"] = ir::closed_schema(
-            json!({
-                "sku_code": {"type": "string"}, "partner_id": {"type": "string"}
-            }),
+            json!({"sku_code": {"type": "string"}, "partner_id": {"type": "string"}}),
             &["sku_code", "partner_id"],
         );
         payload["effectProgram"]["writeMode"] = json!({"kind": "create_only"});
-        payload["slice"] = json!([
-            {"name": "sku", "objectType": "retail.Sku",
-                "key": {"property": {"from": "input", "property": "sku_code"}}},
-            {"name": "partner", "objectType": "retail.Partner",
-                "key": {"link": {"from": "sku", "link": "acme__secret_partner"}}},
-            {"name": "partner_target", "objectType": "retail.Partner",
-                "key": {"property": {"from": "input", "property": "partner_id"}}}
-        ]);
-        payload["aggregates"] = json!([{
-            "name": "secret_total", "objectType": "retail.Sku", "maxItems": 100,
-            "aggregate": {"kind": "sum", "property": "acme__secret_amount"}
-        }]);
-        payload["createLinks"] = json!([{
-            "link": "acme__secret_partner", "targetType": "retail.Partner", "targetIdField": "partner_id"
-        }]);
+        payload["slice"] = serde_json::from_str(
+            r#"[{"name":"sku","objectType":"retail.Sku","key":{"property":{"from":"input","property":"sku_code"}}},{"name":"partner","objectType":"retail.Partner","key":{"link":{"from":"sku","link":"acme__secret_partner"}}},{"name":"partner_target","objectType":"retail.Partner","key":{"property":{"from":"input","property":"partner_id"}}}]"#,
+        )?;
+        payload["aggregates"] = serde_json::from_str(
+            r#"[{"name":"secret_total","objectType":"retail.Sku","maxItems":100,"aggregate":{"kind":"sum","property":"acme__secret_amount"}}]"#,
+        )?;
+        payload["createLinks"] = serde_json::from_str(
+            r#"[{"link":"acme__secret_partner","targetType":"retail.Partner","targetIdField":"partner_id"}]"#,
+        )?;
         let mut p = Program::default();
         let amount = CoreType::Decimal(Box::new(widest_decimal(2)));
         let sku = p.read(amount.clone(), "slice", &["sku"], "acme__secret_amount");
@@ -114,21 +101,18 @@ fn action(
                 value: Literal::Decimal(norn_ir::DecimalLiteral("0.00".into())),
             },
         );
-        let a = p.binary(CoreType::Bool, BinOp::Ge, sku, zero);
-        let b = p.binary(CoreType::Bool, BinOp::Ge, agg, zero);
+        let (a, b) = (
+            p.binary(CoreType::Bool, BinOp::Ge, sku, zero),
+            p.binary(CoreType::Bool, BinOp::Ge, agg, zero),
+        );
         let result = p.binary(CoreType::Bool, BinOp::And, a, b);
         payload["preconditions"] = json!([p.finish(result)]);
     } else {
         payload["inputSchema"] = ir::closed_schema(
-            json!({
-                "sku_code": {"type": "string"}, "acme__secret_tag": {"type": "string"}
-            }),
+            json!({"sku_code": {"type": "string"}, "acme__secret_tag": {"type": "string"}}),
             &["sku_code"],
         );
-        payload["writes"] = json!([
-            {"entityKind": "retail.Sku", "change": "created"},
-            {"entityKind": "retail.Sku", "change": "modified"}
-        ]);
+        payload["writes"] = json!([{"entityKind": "retail.Sku", "change": "created"}, {"entityKind": "retail.Sku", "change": "modified"}]);
     }
     envelope(id, "action", scope, payload)
 }

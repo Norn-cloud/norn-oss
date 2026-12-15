@@ -2309,19 +2309,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 continue;
             }
             let labels = match object_type.as_str() {
-                norn_kernel::ACTION_CALL_TYPE => record
-                    .values
-                    .get("object")
-                    .and_then(Value::as_object)
-                    .and_then(|object| {
-                        Some((
-                            object.get("objectType")?.as_str()?,
-                            object.get("key")?.as_str()?,
-                        ))
-                    })
-                    .map(|(target_type, target_key)| self.target_markings(target_type, target_key))
-                    .transpose()?
-                    .unwrap_or_else(unknown_lineage),
+                norn_kernel::ACTION_CALL_TYPE => {
+                    let obj = record.values.get("object").and_then(Value::as_object);
+                    let tgt = obj.and_then(|o| {
+                        Some((o.get("objectType")?.as_str()?, o.get("key")?.as_str()?))
+                    });
+                    let mut labels = tgt
+                        .map(|(ty, k)| self.target_markings(ty, k))
+                        .transpose()?
+                        .unwrap_or_else(unknown_lineage);
+                    labels.extend(self.batch.marking_action_call_labels.iter().cloned());
+                    labels
+                }
                 "norn.CommandTask" => self.command_task_markings(record)?,
                 "norn.RuleRun" => unknown_lineage(),
                 crate::function_receipt::FUNCTION_COMMAND_TYPE => {
@@ -2360,30 +2359,27 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     self.naming_counter_markings(key, record)?
                 }
                 norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE => {
-                    let provenance = record.values.get("provenance").and_then(Value::as_object);
-                    match provenance {
-                        Some(provenance)
-                            if provenance.contains_key("sourceFields")
-                                || provenance.contains_key("markings") =>
-                        {
-                            match provenance.get("markings") {
+                    match record.values.get("provenance").and_then(Value::as_object) {
+                        None => BTreeSet::new(),
+                        Some(p) if p.contains_key("sourceFields") || p.contains_key("markings") => {
+                            match p.get("markings") {
                                 None => BTreeSet::new(),
-                                Some(Value::Array(values)) => {
-                                    let mut labels = BTreeSet::new();
-                                    for value in values {
-                                        let Some(label) = value.as_str() else {
-                                            labels.extend(unknown_lineage());
+                                Some(Value::Array(vals)) => {
+                                    let mut out = BTreeSet::new();
+                                    for v in vals {
+                                        if let Some(l) = v.as_str() {
+                                            out.insert(l.to_owned());
+                                        } else {
+                                            out.extend(unknown_lineage());
                                             break;
-                                        };
-                                        labels.insert(label.to_owned());
+                                        }
                                     }
-                                    labels
+                                    out
                                 }
                                 Some(_) => unknown_lineage(),
                             }
                         }
                         Some(_) => unknown_lineage(),
-                        None => BTreeSet::new(),
                     }
                 }
                 "norn.ObservationHead"
@@ -2401,11 +2397,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     self.extend_marking_snapshot(object_type, key, property, version, &labels)?;
                 }
             }
-            self.close_emitted_markings(&[WrittenRow::new(
-                object_type.clone(),
-                key.clone(),
-                version,
-            )])?;
+            let call_labels = &self.batch.marking_action_call_labels;
+            if object_type == norn_kernel::ACTION_CALL_TYPE && !call_labels.is_empty() {
+                self.apply_occurrence_lineage_to_version(object_type, key, version, call_labels)?;
+            }
+            let written = WrittenRow::new(object_type.clone(), key.clone(), version);
+            self.close_emitted_markings(&[written])?;
         }
         Ok(())
     }

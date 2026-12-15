@@ -2,11 +2,14 @@
 //!
 //! Every action program and entity law is admitted by `norn-core` ([`ProgramFacts`])
 //! and summarized by v2 IFC: writes flow to property markings, refusals and commit
-//! decisions (`commit_pc`) are public sinks, and governing laws join `commit_pc`
-//! unless [`law_flow::framed`] or linear-identity [`law_flow::holds`].
+//! decisions (`commit_pc`) are public sinks unless the action declares a trusted
+//! `confidentialOutcome` label (in which case `commit_pc` may flow into it iff every
+//! dependent effect is protected at or above that label), and governing laws join
+//! `commit_pc` unless [`law_flow::framed`] or linear-identity [`law_flow::holds`].
 //! `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
+mod confidential_outcome;
 mod connector_binding;
 pub mod coverage;
 mod endorsements;
@@ -32,7 +35,6 @@ use norn_ir::v2::core::{
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
-use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
 use serde_json::Value;
 
@@ -69,6 +71,13 @@ pub mod codes {
 
 /// Markings a policy lets some role reveal, each with the roles that may.
 type Grants = BTreeMap<String, BTreeSet<String>>;
+
+type ProgramScope<'a> = (
+    &'a BTreeMap<String, String>,
+    &'a [ImplicitRead],
+    &'a [(String, LabelSet)],
+    Option<&'a LabelSet>,
+);
 
 /// The fuel a v2 program may spend.
 const BUDGET: u64 = 1_000_000;
@@ -430,130 +439,115 @@ impl World {
         };
         let aliases = aliases(action);
         let core_env = snapshot_env(aliases.keys().cloned());
+        let outcome = confidential_outcome::resolve(self, site, action_id, action)
+            .ok()
+            .flatten();
         let writes = self.writes(action, &core_env, &audit);
         let (governing, laws) = self.governing(action, &writes);
-        let mut deciders = Vec::new();
-        let mut untrusted_decider = false;
+        let mut state = confidential_outcome::ActionIfc::default();
         for program in programs(action) {
-            let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
-                continue;
-            };
-            site.matches(&program.pointer, &rule.rule_id, &facts);
-            let core = facts.admitted().program();
-            let schema = self.schema(core, &aliases);
-            let approved = approved(core, audit.grants);
-            let guard = audit.guard(&approved);
-            let result = core.body.result;
-            let Some((object_type, property, sink)) =
-                self.resolve_sink(site, &program.pointer, &rule.rule_id, &program.sink)
-            else {
-                continue;
-            };
-            let target = WriteTarget {
-                object_type: ObjectTypeName(object_type.clone()),
-                property: PropertyId(property.clone()),
-                value: result,
-                sink,
-            };
-            let refusal = matches!(&program.sink, Sink::Refusal { member, .. } if member == "when");
-            let preconditions = if refusal { vec![result] } else { Vec::new() };
-            let flows = ActionFlows {
-                preconditions: &preconditions,
-                identity: &[],
-                writes: std::slice::from_ref(&target),
-                governing: &governing,
-                declassify: guard,
-                schema: &schema,
-            };
-            let report = facts.summarize(&self.catalog, &flows);
-            if let Some(out) = sites.as_deref_mut() {
-                endorsements::record(
-                    out,
-                    (site.artifact, action_id, access.unwrap_or_default()),
-                    (&program.pointer, &rule.rule_id),
-                    (&object_type, &property),
-                    &aliases,
-                    core,
-                    report.summary.endorse,
-                );
-            }
-            if !self.public(&report.summary.commit_pc, &schema) {
-                untrusted_decider |= self.untrusted(&report.summary.commit_pc, &schema);
-                deciders.push(report.summary.commit_pc);
-            }
-            for finding in report.findings {
-                let FlowWitness::IfcFlowPath { source, .. } = finding else {
-                    continue;
-                };
-                let clears = release(self.untrusted(&source, &schema));
-                let sink = match &program.sink {
-                    Sink::Write { .. } => format!("property {object_type}.{property}"),
-                    Sink::Refusal { .. } => format!("refusal {object_type} ({property})"),
-                };
-                site.push(
-                    codes::IFC_FLOW,
-                    &program.pointer,
-                    format!(
-                        "{}: {} flows into {sink} without an approved, audited {clears}",
-                        rule.rule_id,
-                        blame(&self.catalog, &source, &laws)
-                    ),
-                );
-            }
+            self.check_program(
+                site,
+                (action_id, &core_env, &audit),
+                (&aliases, &governing, &laws, outcome.as_ref()),
+                &program,
+                sites.as_deref_mut(),
+                &mut state,
+            );
         }
         if writes.is_empty() && !array(at(action, "/linkWrites")).is_empty() {
-            untrusted_decider |= self.add_link_deciders(&laws, &mut deciders);
+            confidential_outcome::add_link_deciders(self, &laws, &mut state);
         }
-        if !deciders.is_empty() {
-            let decider = LabelExpr::Join { parts: deciders };
-            let clears = release(untrusted_decider);
+        if let Some(l_out) = &outcome {
+            let decision = confidential_outcome::CommitDecision {
+                action_id,
+                ext: at(payload, EXT),
+                action,
+                aliases: &aliases,
+                l_out,
+                commit_floor: &state.commit_floor,
+                deciders: state.deciders,
+                untrusted_decider: state.untrusted_decider,
+                laws: &laws,
+            };
+            confidential_outcome::check_action(self, site, decision);
+        } else if !state.deciders.is_empty() {
+            let decider = LabelExpr::Join {
+                parts: state.deciders,
+            };
+            let clears = release(state.untrusted_decider);
             site.commits(action_id, &blame(&self.catalog, &decider, &laws), clears);
         }
     }
 
-    fn add_link_deciders(
-        &self,
-        laws: &[(String, LabelSet)],
-        deciders: &mut Vec<LabelExpr>,
-    ) -> bool {
-        let mut untrusted = false;
-        for (_, label) in laws {
-            let source = LabelExpr::Static {
-                label: label.clone(),
-            };
-            untrusted |= self.untrusted(&source, &BTreeMap::new());
-            deciders.push(source);
-        }
-        untrusted
-    }
-
-    fn resolve_sink(
+    fn check_program(
         &self,
         site: &mut Site<'_>,
-        pointer: &str,
-        rule_id: &str,
-        sink: &Sink,
-    ) -> Option<(String, String, LabelSet)> {
-        match sink {
-            Sink::Write {
-                object_type,
-                property,
-                ..
-            } => match self.sink(object_type, property) {
-                Ok(label) => Some((object_type.clone(), property.clone(), label)),
-                Err(reason) => {
-                    site.push(
-                        codes::IFC_FLOW,
-                        pointer,
-                        format!("{rule_id} writes {object_type}.{property}, {reason}"),
-                    );
-                    None
-                }
-            },
-            Sink::Refusal { code, member } => {
-                Some((code.clone(), member.clone(), LabelSet::default()))
-            }
+        (action_id, core_env, audit): (&str, &CoreEnv, &Audit<'_>),
+        (aliases, governing, laws, outcome): ProgramScope<'_>,
+        program: &Program<'_>,
+        sites: Option<&mut Vec<ActionEndorsement>>,
+        state: &mut confidential_outcome::ActionIfc,
+    ) {
+        let Some((rule, facts)) = site.admit(&program.pointer, program.rule, core_env) else {
+            return;
+        };
+        site.matches(&program.pointer, &rule.rule_id, &facts);
+        let core = facts.admitted().program();
+        let schema = self.schema(core, aliases);
+        let approved = approved(core, audit.grants);
+        let result = core.body.result;
+        let Some((object_type, property, sink)) = confidential_outcome::resolve_sink(
+            self,
+            site,
+            &program.pointer,
+            &rule.rule_id,
+            &program.sink,
+            outcome,
+        ) else {
+            return;
+        };
+        let target = WriteTarget {
+            object_type: ObjectTypeName(object_type.clone()),
+            property: PropertyId(property.clone()),
+            value: result,
+            sink,
+        };
+        let refusal = matches!(&program.sink, Sink::Refusal { member, .. } if member == "when");
+        let preconditions = if refusal { vec![result] } else { Vec::new() };
+        let flows = ActionFlows {
+            preconditions: &preconditions,
+            identity: &[],
+            writes: std::slice::from_ref(&target),
+            governing,
+            declassify: audit.guard(&approved),
+            schema: &schema,
+        };
+        let report = facts.summarize(&self.catalog, &flows);
+        if let Some(out) = sites {
+            endorsements::record(
+                out,
+                (site.artifact, action_id, audit.access.unwrap_or_default()),
+                (&program.pointer, &rule.rule_id),
+                (&object_type, &property),
+                aliases,
+                core,
+                report.summary.endorse,
+            );
         }
+        let floor = self.floor(&report.summary.commit_pc, &schema);
+        state.commit_floor = self.catalog.join(&state.commit_floor, &floor);
+        if !self.catalog.flows_to(&floor, &LabelSet::default()) {
+            state.untrusted_decider |= matches!(floor.integrity, IntegrityLevel::Untrusted);
+            state.deciders.push(report.summary.commit_pc);
+        }
+        confidential_outcome::report_findings(
+            self,
+            site,
+            (program, &rule.rule_id, &object_type, &property),
+            (&schema, laws),
+            report.findings,
+        );
     }
 
     /// Whether the least label `expr` carries is untrusted, so only an
@@ -563,12 +557,6 @@ impl World {
             self.floor(expr, schema).integrity,
             IntegrityLevel::Untrusted
         )
-    }
-
-    /// Whether the least label `expr` carries is public.
-    fn public(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> bool {
-        let floor = self.floor(expr, schema);
-        self.catalog.flows_to(&floor, &LabelSet::default())
     }
 
     /// The least label `expr` carries: its static part joined with the schema

@@ -38,7 +38,6 @@ const CUST_PROPS: &str = r#"[{"id":"name","type":{"kind":"text"}},{"id":"email",
 type Host = DevHost<NativeEngine>;
 type Fixture = (Host, tempfile::TempDir);
 type Opt<'a> = Option<&'a [u8]>;
-
 fn j(s: &str) -> Json {
     serde_json::from_str(s).unwrap()
 }
@@ -52,12 +51,10 @@ fn physical(org: &str) -> CellScope {
 fn scope(org: &str) -> Sq {
     query_scope(Some(org), Some("dev"))
 }
-
 fn open_store(dir: &tempfile::TempDir, model: Model) -> HostStore {
     let opts = norn_cell::StoreOptions::default();
     HostStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
 }
-
 fn fixture(
     at: CellScope,
     tys: &[Json],
@@ -107,11 +104,9 @@ fn fixture(
         .with_pseudonym_secret(sec);
     (host, dir)
 }
-
 fn put_one(ty: &str, id: &str, field: &str, value: &str) -> FactWriteRow {
     put(ty, id, [(field, V::from(value))])
 }
-
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -124,19 +119,15 @@ impl Authorizer for Policy {
         actor == "auditor" && marking == "pii.contact"
     }
 }
-
 fn customer(id: &str, name: &str, email: &str) -> FactWriteRow {
     put(TYPE, id, [("name", name.into()), ("email", email.into())])
 }
-
 fn customer_type() -> Json {
     json!({"name": TYPE, "properties": j(CUST_PROPS)})
 }
-
 fn host(org: &str, mask: &Json, secret: Opt<'_>) -> Fixture {
     host_with(org, mask, secret, &[])
 }
-
 fn host_with(org: &str, mask: &Json, sec: Opt<'_>, later: &[Vec<FactWriteRow>]) -> Fixture {
     let at = physical(org);
     let init = [
@@ -148,20 +139,16 @@ fn host_with(org: &str, mask: &Json, sec: Opt<'_>, later: &[Vec<FactWriteRow>]) 
     let bs = all.zip(2..).map(|(r, t)| writes(at.key(), t, r)).collect();
     fixture(at, &[customer_type()], std::slice::from_ref(mask), sec, bs)
 }
-
 fn read(cell: &Host, at: &Sq, actor: &str, ty: &str, id: &str) -> Json {
     serde_json::to_value(get_queried_object(cell, at, Some(actor), ty, id, &Mapping).unwrap())
         .unwrap()
 }
-
 fn serialized(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap()
 }
-
 fn pseudonym() -> Json {
     json!({"kind": "pseudonym", "subject": "Customer"})
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn pseudonyms_are_equal_exactly_when_the_withheld_values_are(tc: hegel::TestCase) {
     let emails: Vec<String> = tc.draw(
@@ -208,7 +195,6 @@ fn pseudonyms_are_equal_exactly_when_the_withheld_values_are(tc: hegel::TestCase
     assert_eq!(count(&shown[0]), u64::try_from(same).unwrap());
     assert_eq!(count(&json!(emails[0])), 0);
 }
-
 #[derive(Clone, Copy, Debug)]
 enum RevealAttempt {
     First,
@@ -216,14 +202,12 @@ enum RevealAttempt {
     Viewer,
     Unmarked,
 }
-
 fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
     let (cell, _dir) = host("org_a", &pseudonym(), Some(&SECRET));
     let at = scope(ORG);
     let doc = read(&cell, &at, "auditor", TYPE, "c1");
     assert_eq!(doc["masked"]["email"]["revealable"], true);
     assert_ne!(doc["values"]["email"], "ada@example.com");
-
     let mut committed = None;
     for attempt in attempts {
         use RevealAttempt::{First, Other, Unmarked, Viewer};
@@ -275,11 +259,9 @@ fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
         assert_eq!(after, before, "{attempt:?} must leave the ledger unchanged");
     }
 }
-
 #[test]
 fn reveal_sequences_bind_the_first_allowed_request() {
     use RevealAttempt::{First, Other, Unmarked, Viewer};
-
     let attempts = [First, Other, Viewer, Unmarked];
     hegel::Hegel::new(|c: hegel::TestCase| {
         let g = gs::vecs(gs::sampled_from(attempts.to_vec()));
@@ -292,13 +274,11 @@ fn reveal_sequences_bind_the_first_allowed_request() {
     .settings(crate::hegel_cases(24))
     .run();
 }
-
 fn excludes(text: &str, secrets: &[&str]) {
     for secret in secrets {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
 }
-
 fn guarded_in(writes: Vec<FactWriteRow>, actor: &str, text: &str, ids: &[&str]) -> NornGuarded {
     let (cell, _dir) = host_with(ORG, &pseudonym(), Some(&SECRET), &[writes]);
     let to_ref = |id: &&str| NornGuardRef {
@@ -313,11 +293,9 @@ fn guarded_in(writes: Vec<FactWriteRow>, actor: &str, text: &str, ids: &[&str]) 
     };
     guard(&cell, &scope(ORG), Some(actor), &req, &Mapping).unwrap()
 }
-
 fn shown(g: &NornGuarded) -> (&str, String, &[String]) {
     (&g.safe_prompt, serialized(&g.tokens), &g.withheld)
 }
-
 #[test]
 fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
     let guard = |email: &str, actor: &str, text: &str| {
@@ -348,7 +326,6 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
     .settings(crate::hegel_cases(6))
     .run();
 }
-
 #[test]
 fn a_hidden_context_field_reads_the_same_null_or_populated() {
     let guard = |email: Option<V>| {
@@ -370,12 +347,10 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() {
     .settings(crate::hegel_cases(6))
     .run();
 }
-
 struct Hooked {
     inner: NativeEngine,
     hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
-
 impl Hooked {
     fn fire(&self, sql: &str, params: &[SqlValue]) {
         let m = norn_cell::dataset_manifest::MANIFEST_EVENT;
@@ -387,7 +362,6 @@ impl Hooked {
         }
     }
 }
-
 impl norn_cell::engine::SqlEngine for Hooked {
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.fire(sql, params);
@@ -397,13 +371,11 @@ impl norn_cell::engine::SqlEngine for Hooked {
         self.fire(sql, params);
         self.inner.query(sql, params)
     }
-
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner.transaction(f)
     }
     forward_engine_metadata!();
 }
-
 #[derive(Default)]
 struct Recording(std::sync::Mutex<Vec<String>>);
 impl Transport for Recording {
@@ -418,7 +390,6 @@ impl Transport for Recording {
         None
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel::TestCase) {
     let concurrent = tc.draw(gs::booleans());
@@ -467,11 +438,9 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel:
         assert_eq!(outcome.unwrap_err().status, 403);
     }
 }
-
 fn history(host: &Host, ty: &str, id: &str) -> DisclosedObjectHistory {
     get_object_history(host, &scope(ORG), Some("viewer"), ty, id, &Mapping).unwrap()
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn history_collapses_exactly_the_writes_that_change_only_withheld_values(tc: hegel::TestCase) {
     let count = tc.draw(crate::ints::<u64>(1, 81));

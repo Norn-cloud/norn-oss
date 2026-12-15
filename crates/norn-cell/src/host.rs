@@ -1421,6 +1421,7 @@ where
             property_reads,
             write_lineage,
             cleared_link_markings,
+            action_call_markings,
             mapped,
             mode,
             source_fence,
@@ -1517,6 +1518,7 @@ where
             .marking_value_reads
             .retain(|read| !property_reads.iter().any(|(source, _)| source == read));
         batch.marking_derived_properties = derived.to_vec();
+        batch.marking_action_call_labels = action_call_markings;
         if let Some((request, key)) = quantity {
             batch.quantity = Some(crate::store::QuantityBatch(request.to_vec()));
             batch.idempotency_key = Some(key.to_owned());

@@ -66,6 +66,15 @@ pub(crate) fn entity_object_shape(payload: &Value) -> Option<(String, Value)> {
     if let Some(markings) = object_type.get("markings") {
         shape.insert("markings".to_owned(), markings.clone());
     }
+    if let Some(lifecycles) = object_type.get("lifecycles") {
+        shape.insert("lifecycles".to_owned(), lifecycles.clone());
+    }
+    if let Some(naming_series) = object_type.get("namingSeries") {
+        shape.insert("namingSeries".to_owned(), naming_series.clone());
+    }
+    if let Some(identity) = object_type.get("identity") {
+        shape.insert("identity".to_owned(), identity.clone());
+    }
     shape.insert("properties".to_owned(), Value::Object(properties));
     shape.insert("links".to_owned(), Value::Object(links));
     Some((name, Value::Object(shape)))

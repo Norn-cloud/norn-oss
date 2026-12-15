@@ -500,6 +500,13 @@ fn check_when_event(
                         format!("trigger action {action_id:?} is not admitted in this cell"),
                         "/when/actionId",
                     )),
+                    Some(action) if has_confidential_outcome(action) => issues.push(issue(
+                        AutomationIssueKind::Invalid,
+                        format!(
+                            "trigger action {action_id:?} declares confidentialOutcome and cannot trigger event:action automations"
+                        ),
+                        "/when/actionId",
+                    )),
                     Some(action) if action.effect_program.is_none() => issues.push(issue(
                         AutomationIssueKind::ActionTargetMismatch,
                         format!("trigger action {action_id:?} has no executable effect program"),
@@ -537,6 +544,21 @@ fn check_when_event(
             "/when/event",
         )),
     }
+}
+
+fn has_confidential_outcome(action: &ActionRoot) -> bool {
+    let Some(norn_ir::JsonValue::Object(ext)) = action
+        .extensions
+        .as_ref()
+        .and_then(|exts| exts.get(crate::v2_ext::EXTENSION_KEY))
+    else {
+        return false;
+    };
+    let Some(norn_ir::JsonValue::Object(decl)) = ext.get("action") else {
+        return false;
+    };
+    decl.get("confidentialOutcome")
+        .is_some_and(|raw| !matches!(raw, norn_ir::JsonValue::Null))
 }
 
 fn check_when_lifecycle(

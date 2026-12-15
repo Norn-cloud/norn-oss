@@ -203,8 +203,12 @@ struct CallReceipt {
 }
 
 fn committed(body: &str) -> bool {
-    serde_json::from_str::<CallReceipt>(body)
-        .is_ok_and(|receipt| receipt.outcome == ActionCallOutcome::Committed)
+    serde_json::from_str::<CallReceipt>(body).is_ok_and(|receipt| {
+        matches!(
+            receipt.outcome,
+            ActionCallOutcome::Committed | ActionCallOutcome::Accepted
+        )
+    })
 }
 
 fn evaluate<E: SqlEngine>(

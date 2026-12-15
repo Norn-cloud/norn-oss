@@ -23,7 +23,7 @@ use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 use super::types::ActionCallRecord;
 use super::v2_claims::{ClaimFence, ClaimRead, claim_delta_digest, verify_claim_delta};
 use super::v2_labels::{
-    ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_declassify,
+    ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_outcome,
 };
 use super::v2_lcwa::{
     Kleene, KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law,
@@ -136,6 +136,7 @@ pub enum V2Stop<E> {
 struct Checks<'p, 'a, H: ?Sized> {
     plan: &'p V2CommitPlan<'a, H>,
     declassify: &'p LabelSet,
+    outcome: Option<&'p LabelSet>,
     labels: ClearedLabels,
     fences: Vec<ClaimFence>,
 }
@@ -174,12 +175,13 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             rows: plan.rows,
             links: plan.links,
         };
-        let labels = clear_with_declassify(
+        let labels = clear_with_outcome(
             plan.summary,
             &snapshot,
             plan.catalog,
             plan.clearance,
             self.declassify,
+            self.outcome,
             plan.sinks,
         )
         .map_err(|refused| V2Stop::Labels(Box::new(refused)))?;
@@ -291,12 +293,24 @@ pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
+    check_v2_commit_with_outcome(plan, declassify, None)
+}
+
+/// As [`check_v2_commit_with_declassify`], permitting `commit_pc` and
+/// `write_set_pc` to flow into a declared trusted `outcome` label when every
+/// write sink covers `outcome`.
+pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
+    plan: &V2CommitPlan<'_, H>,
+    declassify: &LabelSet,
+    outcome: Option<&LabelSet>,
+) -> Result<V2Admitted, V2Stop<H::Error>> {
     if !plan.host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
     }
     let mut checks = Checks {
         plan,
         declassify,
+        outcome,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };

@@ -9,7 +9,7 @@
     missing_docs,
     reason = "transform route correspondence"
 )]
-
+use super::governed::GovernedCommit as _;
 use super::hosted_read::Mapping;
 use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
@@ -19,24 +19,19 @@ use norn_api::transform_routes::{
     TransformRowsParams, get_transform_plan, get_transform_rows, refresh_transform,
 };
 use norn_cell::engine::NativeEngine;
-
-use super::governed::GovernedCommit as _;
 use norn_cell::{CommitBatch, HostStore, LinkChange, StoreOptions};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
 const TRANSFORM: &str = "shop.revenue_by_region";
 /// The same plan, materialized with a manual refresh (VIEW-MAT-1).
 const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);
-
 use crate::cell_fixture::{
     demo_query as scope, demo_scope as physical, dev_host, main_batch, put_row as put,
 };
-
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -63,11 +58,9 @@ impl Authorizer for Policy {
         self.read(request).is_ok() && (subject == "full" || (subject == "nosub" && !rush))
     }
 }
-
 fn types() -> [Value; 3] {
     serde_json::from_str(r#"[{"name":"shop.Order","properties":[{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}],"links":[{"id":"customer","target":"shop.Customer","cardinality":{"to":"one","from":"many"}}]},{"name":"shop.Customer","properties":[{"id":"region","type":{"kind":"text"}}]},{"name":"shop.RushOrder","extends":"shop.Order","properties":[]}]"#).expect("types")
 }
-
 fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value {
     let mut doc: Value = serde_json::from_str(r#"{"irVersion":"0.1","namespace":"shop","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"}}"#).expect("art");
     doc["artifactId"] = json!(id);
@@ -77,7 +70,6 @@ fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value 
     doc["payload"] = payload;
     doc
 }
-
 fn definitions() -> Vec<Value> {
     let [order, customer, rush] = types();
     let pin = |id: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true});
@@ -100,16 +92,13 @@ fn definitions() -> Vec<Value> {
     docs.push(stored);
     docs
 }
-
 fn amount(text: &str) -> V {
     V::from(Decimal::parse(text).unwrap())
 }
-
 fn model() -> norn_cell::Model {
     let objects = types().map(|v| serde_json::from_value::<ObjectTypeDef>(v).unwrap());
     norn_cell::Model::from_definitions(&objects, &[]).unwrap()
 }
-
 fn link(order: &str, customer: &str) -> LinkChange {
     LinkChange::Add {
         object_type: "shop.Order".into(),
@@ -120,7 +109,6 @@ fn link(order: &str, customer: &str) -> LinkChange {
         values: BTreeMap::new(),
     }
 }
-
 fn transform_host(
     definitions: &[Value],
     receipt: &str,
@@ -141,7 +129,6 @@ fn transform_host(
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     (dev_host(store, physical(), Policy).expect("host"), dir)
 }
-
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     transform_host(
         &definitions(),
@@ -164,7 +151,6 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         },
     )
 }
-
 #[hegel::test(crate::hegel_cases(12))]
 fn transform_reads_and_refreshes_follow_input_authority(tc: hegel::TestCase) {
     let actors = [

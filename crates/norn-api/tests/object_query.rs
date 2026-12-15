@@ -11,7 +11,6 @@
     missing_docs,
     reason = "object query correspondence"
 )]
-
 use super::hosted_read::{Mapping, ReadPolicy};
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
@@ -28,12 +27,9 @@ use norn_cell::{BindingIndexSpec, FactWriteRow, HostStore, StoreOptions};
 use norn_ir::{Decimal, RuntimeValue as V};
 use serde_json::json;
 use std::collections::BTreeMap;
-
 /// Rows `pop` holds Population on but not Values.
 const WITHHELD: [&str; 2] = ["R-03", "R-06"];
-
 use crate::cell_fixture::{demo_query as scope, demo_scope as physical, dev_host};
-
 /// One conversion; `None` leaves the property missing.
 fn row(key: &str, input: Option<&str>, metal: Option<&str>) -> FactWriteRow {
     let mut values = BTreeMap::from([("occurred_at".to_owned(), V::from("2026-07-10T12:00:00Z"))]);
@@ -49,7 +45,6 @@ fn row(key: &str, input: Option<&str>, metal: Option<&str>) -> FactWriteRow {
         values,
     }
 }
-
 /// Six readable conversions and the two [`WITHHELD`] ones, whose values are
 /// `secret`'s.
 fn writes(secret: [(Option<&str>, Option<&str>); 2]) -> Vec<FactWriteRow> {
@@ -64,7 +59,6 @@ fn writes(secret: [(Option<&str>, Option<&str>); 2]) -> Vec<FactWriteRow> {
         row("R-08", Some("999"), Some("gold")),
     ]
 }
-
 /// The conversion type with every property optional, so a value may be missing.
 fn nullable_type() -> norn_ir::ObjectTypeDef {
     let mut encoded = serde_json::to_value(object_type()).unwrap();
@@ -73,7 +67,6 @@ fn nullable_type() -> norn_ir::ObjectTypeDef {
     }
     serde_json::from_value(encoded).unwrap()
 }
-
 fn query_model() -> norn_cell::Model {
     norn_cell::Model::from_definitions_with_binding_indexes(
         &[nullable_type()],
@@ -83,9 +76,7 @@ fn query_model() -> norn_cell::Model {
     )
     .unwrap()
 }
-
 type Host = DevHost<NativeEngine>;
-
 fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
     let (object, model, key) = (nullable_type(), query_model(), physical().key());
     let defs = [crate::cell_fixture::conversion_entity(&object)];
@@ -117,7 +108,6 @@ fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
     });
     (dev_host(store, physical(), auth).expect("host"), directory)
 }
-
 fn params(limit: Option<&str>, sort: Option<&str>, filter: Option<&str>) -> ObjectQueryParams {
     ObjectQueryParams {
         limit: limit.map(str::to_owned),
@@ -126,11 +116,9 @@ fn params(limit: Option<&str>, sort: Option<&str>, filter: Option<&str>) -> Obje
         after: None,
     }
 }
-
 fn query(host: &Host, actor: &str, params: &ObjectQueryParams) -> Result<Page, Refusal> {
     get_object_query(host, &scope(), Some(actor), TYPE, params, &Mapping)
 }
-
 fn pages(host: &Host, actor: &str, params: &ObjectQueryParams) -> Vec<Page> {
     let mut all = Vec::new();
     let mut params = params.clone();
@@ -143,18 +131,15 @@ fn pages(host: &Host, actor: &str, params: &ObjectQueryParams) -> Vec<Page> {
         }
     }
 }
-
 fn ids(pages: &[Page]) -> Vec<String> {
     pages
         .iter()
         .flat_map(|page| page.records.iter().map(|record| record.id.clone()))
         .collect()
 }
-
 fn filter(clauses: &serde_json::Value) -> String {
     json!({ "all": clauses }).to_string()
 }
-
 /// The queries a grid issues, sorted, filtered and paged.
 fn grid_queries() -> Vec<ObjectQueryParams> {
     let gold = filter(&json!([{"property":"metal","op":"eq","value":"gold"}]));
@@ -185,7 +170,6 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
     }
     queries
 }
-
 #[hegel::test(crate::hegel_cases(8))]
 fn withheld_values_never_change_a_population_only_response(tc: hegel::TestCase) {
     fn pair((i, m): &(Option<String>, Option<String>)) -> (Option<&str>, Option<&str>) {
@@ -206,7 +190,6 @@ fn withheld_values_never_change_a_population_only_response(tc: hegel::TestCase) 
         assert_eq!(one, other, "{params:?} {drawn:?}");
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn grid_filters_values_sort_and_cursors_follow_disclosure(tc: hegel::TestCase) {
     let secret = tc.draw(crate::ints::<u32>(1, 99_999));
@@ -340,7 +323,6 @@ fn grid_filters_values_sort_and_cursors_follow_disclosure(tc: hegel::TestCase) {
     }
     assert_eq!(ids(&pages(&host, "full", &sorted)).len(), 9);
 }
-
 #[hegel::test(crate::hegel_cases(4))]
 fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound(tc: hegel::TestCase) {
     const BOUND: usize = 100;
@@ -376,7 +358,6 @@ fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound(tc: hegel::Test
         }
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn long_ids_page_through_plain_and_sorted(tc: hegel::TestCase) {
     let generated = tc.draw(crate::ints::<usize>(950, 1000));
@@ -396,14 +377,12 @@ fn long_ids_page_through_plain_and_sorted(tc: hegel::TestCase) {
         assert!(cursors.map(String::len).all(|len| len <= MAX_CURSOR_BYTES));
     }
 }
-
 /// Commit one row through a second connection to the cell at `path`.
 fn write_elsewhere(path: &std::path::Path, write: FactWriteRow) {
     let mut store = HostStore::open(path, query_model(), StoreOptions::default()).unwrap();
     let batch = crate::cell_fixture::writes(physical().key(), CLOCK + 5_000, vec![write]);
     store.commit(&batch).unwrap();
 }
-
 #[test]
 fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     const BOUND: usize = 255;

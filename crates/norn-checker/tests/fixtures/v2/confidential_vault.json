@@ -1,0 +1,173 @@
+{
+  "base": [
+    {
+      "irVersion": "0.1",
+      "artifactId": "treasury.markings.entity",
+      "kind": "entity",
+      "namespace": "treasury",
+      "name": "markings",
+      "version": "1.0.0",
+      "lifecycle": "draft",
+      "scope": {"orgId": "org_demo", "environmentId": "dev"},
+      "dependencies": [],
+      "provenance": {"source": "authoring_sdk"},
+      "payload": {
+        "entityVersion": "2.0",
+        "markings": [
+          {"id": "treasury.balance", "label": "Balance", "severity": "high", "category": "treasury", "mask": {"kind": "null"}},
+          {"id": "treasury.other", "label": "Other", "severity": "high", "category": "treasury", "mask": {"kind": "null"}},
+          {"id": "untrusted.feed", "label": "Feed", "severity": "moderate", "category": "untrusted", "mask": {"kind": "null"}}
+        ]
+      }
+    },
+    {
+      "irVersion": "0.1",
+      "artifactId": "treasury.Vault.entity",
+      "kind": "entity",
+      "namespace": "treasury",
+      "name": "Vault",
+      "version": "1.0.0",
+      "lifecycle": "draft",
+      "scope": {"orgId": "org_demo", "environmentId": "dev"},
+      "dependencies": [],
+      "provenance": {"source": "authoring_sdk"},
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "name": "treasury.Vault",
+          "properties": [
+            {"id": "label", "type": {"kind": "text"}},
+            {"id": "status", "type": {"kind": "text"}},
+            {"id": "balance", "type": {"kind": "integer"}, "markings": ["treasury.balance"]},
+            {"id": "feed", "type": {"kind": "integer"}, "markings": ["untrusted.feed"]}
+          ]
+        },
+        "extensions": {
+          "norn.v2/1.0.0": {
+            "object": {
+              "name": "treasury.Vault",
+              "version": "1.0.0",
+              "lifecycle": {"states": ["open", "closed"], "initial": "open"},
+              "properties": {
+                "label": {"type": {"kind": "text", "maxBytes": 32}},
+                "status": {"type": {"kind": "enum", "values": ["open", "closed"]}},
+                "balance": {"type": {"kind": "int", "lo": 0, "hi": 1000}, "markings": ["treasury.balance"]},
+                "feed": {"type": {"kind": "int", "lo": 0, "hi": 1000}, "markings": ["untrusted.feed"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "irVersion": "0.1",
+      "artifactId": "treasury.disburse.action",
+      "kind": "action",
+      "namespace": "treasury",
+      "name": "disburse",
+      "version": "1.0.0",
+      "lifecycle": "draft",
+      "scope": {"orgId": "org_demo", "environmentId": "dev"},
+      "dependencies": [],
+      "provenance": {"source": "authoring_sdk"},
+      "payload": {
+        "actionId": "treasury.disburse",
+        "scopeRequired": ["orgId", "environmentId"],
+        "idempotent": false,
+        "ledgered": true,
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        "access": {"artifactId": "treasury.policy.policy", "version": "1.0.0"},
+        "extensions": {
+          "norn.v2/1.0.0": {
+            "action": {
+              "contract": {"actionId": "treasury.disburse", "actionVersion": "2", "bindings": [{"name": "vault", "objectType": "treasury.Vault", "mode": "pin"}]},
+              "inputSchema": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+              "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}],
+              "writes": [{
+                "binding": "vault",
+                "objectType": "treasury.Vault",
+                "property": "balance",
+                "rule": {
+                  "ruleId": "treasury.disburse.write.vault.balance",
+                  "ruleVersion": "3",
+                  "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+                  "output": {"kind": "int", "lo": 0, "hi": 1000},
+                  "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}],
+                  "program": {
+                    "params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}],
+                    "body": {
+                      "lets": [
+                        {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000}, "op": {"kind": "read", "path": {"alias": "vault", "property": "balance"}}},
+                        {"id": 1, "ty": {"kind": "int", "lo": 1, "hi": 1000}, "op": {"kind": "param", "param": 0}},
+                        {"id": 2, "ty": {"kind": "int", "lo": -1000, "hi": 1000}, "op": {"kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1}}
+                      ],
+                      "result": 2
+                    }
+                  }
+                }
+              }],
+              "preconditions": [{
+                "refusal": "treasury.insufficient_funds",
+                "rule": {
+                  "ruleId": "treasury.disburse.refuse.0",
+                  "ruleVersion": "3",
+                  "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+                  "output": {"kind": "bool"},
+                  "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}],
+                  "program": {
+                    "params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}],
+                    "body": {
+                      "lets": [
+                        {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000}, "op": {"kind": "read", "path": {"alias": "vault", "property": "balance"}}},
+                        {"id": 1, "ty": {"kind": "int", "lo": 1, "hi": 1000}, "op": {"kind": "param", "param": 0}},
+                        {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 1, "rhs": 0}}
+                      ],
+                      "result": 2
+                    }
+                  }
+                },
+                "payload": {}
+              }],
+              "refusals": ["treasury.insufficient_funds"],
+              "access": "treasury.policy",
+              "scope": ["org", "environment"],
+              "confidentialOutcome": ["treasury.balance"]
+            },
+            "refusals": [{"code": "treasury.insufficient_funds", "category": "precondition"}]
+          }
+        }
+      }
+    }
+  ],
+  "writes": {
+    "label": {
+      "binding": "vault", "objectType": "treasury.Vault", "property": "label",
+      "rule": {"ruleId": "treasury.disburse.write.vault.label", "ruleVersion": "3", "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}}, "output": {"kind": "text", "maxBytes": 32}, "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}], "program": {"params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 32}, "op": {"kind": "const", "value": {"kind": "text", "value": "used"}}}], "result": 0}}}
+    },
+    "status": {
+      "binding": "vault", "objectType": "treasury.Vault", "property": "status",
+      "rule": {"ruleId": "treasury.disburse.write.vault.status", "ruleVersion": "3", "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}}, "output": {"kind": "enum", "values": ["open", "closed"]}, "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}], "program": {"params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}], "body": {"lets": [{"id": 0, "ty": {"kind": "enum", "values": ["open", "closed"]}, "op": {"kind": "const", "value": {"kind": "enum", "value": "closed"}}}], "result": 0}}}
+    }
+  },
+  "cases": [
+    {"name": "explicit_guard", "wantFlow": false},
+    {"name": "implicit_range", "wantFlow": false, "set": [["/2/payload/extensions/norn.v2~11.0.0/action/preconditions", []]]},
+    {"name": "no_confidential", "wantFlow": true, "remove": [["/2/payload/extensions/norn.v2~11.0.0/action", "confidentialOutcome"]]},
+    {"name": "empty_confidential", "wantFlow": true, "substr": "at least one non-public marking", "set": [["/2/payload/extensions/norn.v2~11.0.0/action/confidentialOutcome", []]]},
+    {"name": "public_write", "wantFlow": true, "substr": "treasury.Vault.label", "pushWrite": "label"},
+    {"name": "public_lifecycle", "wantFlow": true, "substr": "treasury.Vault.status", "pushWrite": "status"},
+    {"name": "external_command", "wantFlow": true, "substr": "external commands", "insert": [["/2/payload/extensions/norn.v2~11.0.0/action", "commands", [{"connector": "erp", "operation": "create", "doctype": "Journal"}]]]},
+    {"name": "timer", "wantFlow": true, "substr": "timers", "insert": [["/2/payload/extensions/norn.v2~11.0.0/action", "timers", [{"id": "t1", "after": "PT1H", "action": "treasury.disburse"}]]]},
+    {"name": "unmarked_consume", "wantFlow": true, "substr": "consume", "set": [["/2/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode", "consume"]]},
+    {"name": "marked_consume", "wantFlow": true, "substr": "pin bindings", "insert": [["/1/payload/extensions/norn.v2~11.0.0/object", "markings", ["treasury.balance"]]], "set": [["/2/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode", "consume"]]},
+    {"name": "marked_produce", "wantFlow": true, "substr": "pin bindings", "insert": [["/1/payload/extensions/norn.v2~11.0.0/object", "markings", ["treasury.balance"]]], "set": [["/2/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode", "produce"]]},
+    {"name": "link_write", "wantFlow": true, "substr": "link footprints", "insert": [["/1/payload/extensions/norn.v2~11.0.0/object", "markings", ["treasury.balance"]], ["/2/payload/extensions/norn.v2~11.0.0/action", "linkWrites", [{"alias": "vault", "objectType": "treasury.Vault", "link": "peer", "targetType": "treasury.Vault", "targetBinding": "vault"}]]]},
+    {"name": "owned_rows", "wantFlow": true, "substr": "row footprints", "insert": [["/1/payload/extensions/norn.v2~11.0.0/object", "markings", ["treasury.balance"]], ["/2/payload/extensions/norn.v2~11.0.0/action", "ownedRows", [{"binding": "vault", "collection": "lines", "childType": "treasury.Vault", "input": "lines"}]]]},
+    {"name": "untrusted_guard", "wantFlow": true, "substr": "Norn.endorse", "set": [["/2/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body/lets/0/op/path/property", "feed"]]},
+    {"name": "untrusted_outcome", "wantFlow": true, "substr": "Norn.endorse", "set": [["/2/payload/extensions/norn.v2~11.0.0/action/confidentialOutcome", ["treasury.balance", "untrusted.feed"]]]},
+    {"name": "wrong_marking", "wantFlow": true, "substr": "exceeds confidentialOutcome", "set": [["/2/payload/extensions/norn.v2~11.0.0/action/confidentialOutcome", ["treasury.other"]]]},
+    {"name": "raw_entity_lifecycle", "wantFlow": true, "substr": "lifecycle transition", "remove": [["/1/payload", "extensions"]], "insert": [["/1/payload/objectType/properties/1", "markings", ["treasury.balance"]], ["/1/payload/objectType", "lifecycles", [{"property": "status", "initial": ["open"], "transitions": []}]]], "pushWrite": "status"},
+    {"name": "raw_entity_series", "wantFlow": true, "substr": "namingSeries", "remove": [["/1/payload", "extensions"]], "insert": [["/1/payload/objectType", "markings", ["treasury.balance"]], ["/1/payload/objectType", "identity", [{"name": "code", "properties": ["label"], "namingSeries": {"pattern": "V-{#####}", "timezone": "UTC", "resetPolicy": "never", "gapPolicy": "gapless_within_commit"}}]]], "set": [["/2/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode", "produce"]]}
+  ]
+}
