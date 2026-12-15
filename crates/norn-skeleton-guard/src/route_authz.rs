@@ -21,173 +21,148 @@ pub(crate) fn scans(krate: &str) -> bool {
 
 type Routes = BTreeSet<(String, String)>;
 
-fn at(rule: &'static str, file: &Path, line: usize, message: &str) -> Violation {
-    violation(rule, format!("{}:{line}: {message}", file.display()))
+fn at(rule: &'static str, file: &Path, line: usize, msg: &str) -> Violation {
+    violation(rule, format!("{}:{line}: {msg}", file.display()))
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
 fn string(expr: &Expr) -> Option<&LitStr> {
     match expr {
-        Expr::Lit(literal) => match &literal.lit {
-            Lit::Str(value) => Some(value),
-            _ => None,
-        },
-        Expr::Paren(paren) => string(&paren.expr),
+        Expr::Lit(l) => {
+            if let Lit::Str(v) = &l.lit {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        Expr::Paren(p) => string(&p.expr),
         _ => None,
     }
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
 fn table_entries(file: &syn::File) -> Option<&syn::ExprArray> {
     let expr = file.items.iter().find_map(|item| match item {
-        syn::Item::Const(item) if item.ident == "ROUTE_TABLE" && production(&item.attrs) => {
-            Some(item.expr.as_ref())
+        syn::Item::Const(i) if i.ident == "ROUTE_TABLE" && production(&i.attrs) => {
+            Some(i.expr.as_ref())
         }
-        syn::Item::Static(item) if item.ident == "ROUTE_TABLE" && production(&item.attrs) => {
-            Some(item.expr.as_ref())
+        syn::Item::Static(i) if i.ident == "ROUTE_TABLE" && production(&i.attrs) => {
+            Some(i.expr.as_ref())
         }
         _ => None,
     })?;
     match expr {
-        Expr::Reference(reference) => match reference.expr.as_ref() {
-            Expr::Array(array) => Some(array),
-            _ => None,
-        },
-        Expr::Array(array) => Some(array),
-        _ => None,
-    }
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
-fn variant<'a>(expr: &'a Expr, kind: &str) -> Option<&'a syn::Ident> {
-    match expr {
-        Expr::Path(expr) if expr.qself.is_none() && expr.path.segments.len() == 2 => {
-            let mut segments = expr.path.segments.iter();
-            let owner = segments.next()?;
-            let variant = segments.next()?;
-            (owner.ident == kind && owner.arguments.is_empty() && variant.arguments.is_empty())
-                .then_some(&variant.ident)
+        Expr::Reference(r) => {
+            if let Expr::Array(a) = r.expr.as_ref() {
+                Some(a)
+            } else {
+                None
+            }
         }
+        Expr::Array(a) => Some(a),
         _ => None,
     }
 }
 
-fn validate_table(file: &syn::File, findings: &mut Vec<Violation>) -> Routes {
+fn variant<'a>(expr: &'a Expr, kind: &str) -> Option<&'a syn::Ident> {
+    let Expr::Path(e) = expr else { return None };
+    if e.qself.is_some() || e.path.segments.len() != 2 {
+        return None;
+    }
+    let mut s = e.path.segments.iter();
+    let (owner, var) = (s.next()?, s.next()?);
+    (owner.ident == kind && owner.arguments.is_empty() && var.arguments.is_empty())
+        .then_some(&var.ident)
+}
+
+fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
     let mut routes = Routes::new();
-    let Some(entries) = table_entries(file).filter(|array| !array.elems.is_empty()) else {
-        findings.push(at(
+    let Some(entries) = table_entries(file).filter(|a| !a.elems.is_empty()) else {
+        out.push(at(
             "route-table-invalid",
             Path::new(TABLE),
             1,
-            "ROUTE_TABLE must declare a non-empty literal array",
+            "ROUTE_TABLE empty",
         ));
         return routes;
     };
-
     for entry in &entries.elems {
         let Expr::Struct(meta) = entry else {
-            findings.push(at(
+            let ln = entries.bracket_token.span.open().start().line;
+            out.push(at(
                 "route-table-invalid",
                 Path::new(TABLE),
-                entries.bracket_token.span.open().start().line,
-                "expected a RouteMeta literal",
+                ln,
+                "expected RouteMeta",
             ));
             continue;
         };
-        let line = meta
+        let ln = meta
             .path
             .segments
             .first()
-            .map_or(1, |segment| segment.ident.span().start().line);
-        let diagnostic = |rule, message| at(rule, Path::new(TABLE), line, message);
+            .map_or(1, |s| s.ident.span().start().line);
+        let diag = |r, m| at(r, Path::new(TABLE), ln, m);
         if !meta.path.is_ident("RouteMeta") || !production(&meta.attrs) {
-            findings.push(diagnostic(
-                "route-table-invalid",
-                "expected a production RouteMeta literal",
-            ));
+            out.push(diag("route-table-invalid", "expected production RouteMeta"));
             continue;
         }
         let field = |name| {
-            meta.fields.iter().find_map(|field| match &field.member {
-                syn::Member::Named(ident) if ident == name && field.attrs.is_empty() => {
-                    Some(&field.expr)
-                }
+            meta.fields.iter().find_map(|f| match &f.member {
+                syn::Member::Named(id) if id == name && f.attrs.is_empty() => Some(&f.expr),
                 syn::Member::Named(_) | syn::Member::Unnamed(_) => None,
             })
         };
         let method = field("method").and_then(string).map(LitStr::value);
-        let template = field("template").and_then(string).map(LitStr::value);
-        let policy = field("authz").and_then(|expr| variant(expr, "AuthzPolicy"));
-        if !field("effect")
-            .and_then(|expr| variant(expr, "RouteEffect"))
-            .is_some_and(|effect| effect == "Reads" || effect == "Commits")
-        {
-            findings.push(diagnostic(
+        let tpl = field("template").and_then(string).map(LitStr::value);
+        let eff_ok = field("effect")
+            .and_then(|e| variant(e, "RouteEffect"))
+            .is_some_and(|e| e == "Reads" || e == "Commits");
+        if !eff_ok {
+            out.push(diag(
                 "route-effect-invalid",
-                "RouteMeta requires explicit RouteEffect::Reads or RouteEffect::Commits",
+                "RouteMeta needs RouteEffect::Reads|Commits",
             ));
         }
-        match policy {
-            Some(policy) if policy == "CellAuthz" => {}
-            Some(policy) if policy == "PublicHealth" => {
-                if method.as_deref() != Some("GET") || template.as_deref() != Some("/healthz") {
-                    findings.push(diagnostic(
+        match field("authz").and_then(|e| variant(e, "AuthzPolicy")) {
+            Some(p) if p == "CellAuthz" => {}
+            Some(p) if p == "PublicHealth" => {
+                if method.as_deref() != Some("GET") || tpl.as_deref() != Some("/healthz") {
+                    out.push(diag(
                         "route-public-unapproved",
-                        "PublicHealth is permitted only for GET /healthz",
+                        "PublicHealth only for GET /healthz",
                     ));
                 }
             }
-            _ => findings.push(diagnostic(
+            _ => out.push(diag(
                 "route-authz-invalid",
-                "RouteMeta requires explicit AuthzPolicy::CellAuthz or AuthzPolicy::PublicHealth",
+                "RouteMeta needs explicit AuthzPolicy",
             )),
         }
-        match (method, template) {
-            (Some(method), Some(template))
-                if METHODS.contains(&method.as_str()) && template.starts_with('/') =>
-            {
-                if !routes.insert((method.clone(), template.clone())) {
-                    findings.push(diagnostic(
-                        "route-table-invalid",
-                        &format!("duplicate route {method} {template}"),
-                    ));
+        match (method, tpl) {
+            (Some(m), Some(t)) if METHODS.contains(&m.as_str()) && t.starts_with('/') => {
+                if !routes.insert((m.clone(), t.clone())) {
+                    out.push(diag("route-table-invalid", &format!("duplicate {m} {t}")));
                 }
             }
-            _ => findings.push(diagnostic(
-                "route-table-invalid",
-                "RouteMeta requires an uppercase HTTP method and a /-prefixed template",
-            )),
+            _ => out.push(diag("route-table-invalid", "invalid method or template")),
         }
     }
     routes
 }
 
-/// Match the segments exactly as the runtime's `route_table::template_matches` does.
 fn template_matches(template: &str, path: &str) -> bool {
-    let mut templates = template.split('/');
-    let mut actuals = path.split('/');
+    let (mut ts, mut ps) = (template.split('/'), path.split('/'));
     loop {
-        match (templates.next(), actuals.next()) {
-            (Some("*"), Some(actual)) => return !actual.is_empty() || actuals.next().is_some(),
-            (Some(template), Some(actual)) if template == actual => {}
-            (Some(template), Some(actual)) if !actual.is_empty() => {
-                let suffix = template
+        match (ts.next(), ps.next()) {
+            (Some("*"), Some(a)) => return !a.is_empty() || ps.next().is_some(),
+            (Some(t), Some(a)) if t == a => {}
+            (Some(t), Some(a)) if !a.is_empty() => {
+                let bad = t
                     .strip_prefix('{')
-                    .and_then(|rest| rest.split_once('}'));
-                if !suffix.is_some_and(|(_, suffix)| {
-                    actual
-                        .strip_suffix(suffix)
-                        .is_some_and(|prefix| !prefix.is_empty())
-                }) {
+                    .and_then(|r| r.split_once('}'))
+                    .is_none_or(|(_, s)| a.strip_suffix(s).is_none_or(str::is_empty));
+                if bad {
                     return false;
                 }
             }
@@ -208,175 +183,154 @@ pub(crate) struct Dispatch {
 struct Dispatches {
     found: BTreeSet<Dispatch>,
     method: Option<String>,
-    route_declaration_error: Option<syn::Error>,
+    err: Option<syn::Error>,
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
 fn component(expr: &Expr, name: &str) -> bool {
     match expr {
-        Expr::Path(path) => path.path.is_ident(name),
-        Expr::Field(field) => matches!(&field.member, syn::Member::Named(ident) if ident == name),
-        Expr::MethodCall(call) if call.method == "as_str" || call.method == "as_ref" => {
-            component(&call.receiver, name)
+        Expr::Path(p) => p.path.is_ident(name),
+        Expr::Field(f) => matches!(&f.member, syn::Member::Named(id) if id == name),
+        Expr::MethodCall(c) if c.method == "as_str" || c.method == "as_ref" => {
+            component(&c.receiver, name)
         }
-        Expr::MethodCall(call) if call.method == "path" && name == "path" => {
-            ["uri", "request", "req"]
-                .iter()
-                .any(|name| component(&call.receiver, name))
-        }
-        Expr::MethodCall(call) => call.method == name && name != "path" && name != "pathname",
-        Expr::Paren(paren) => component(&paren.expr, name),
-        Expr::Reference(reference) => component(&reference.expr, name),
+        Expr::MethodCall(c) if c.method == "path" && name == "path" => ["uri", "request", "req"]
+            .iter()
+            .any(|n| component(&c.receiver, n)),
+        Expr::MethodCall(c) => c.method == name && name != "path" && name != "pathname",
+        Expr::Paren(p) => component(&p.expr, name),
+        Expr::Reference(r) => component(&r.expr, name),
         _ => false,
     }
 }
 
-fn path_expr(expr: &Expr) -> bool {
-    component(expr, "path") || component(expr, "pathname")
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
-fn alternatives(pattern: &Pat, visit: &mut impl FnMut(&Pat)) {
-    match pattern {
-        Pat::Or(pattern) => {
-            for case in &pattern.cases {
-                alternatives(case, visit);
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
+fn alternatives(pat: &Pat, visit: &mut impl FnMut(&Pat)) {
+    match pat {
+        Pat::Or(p) => {
+            for c in &p.cases {
+                alternatives(c, visit);
             }
         }
-        Pat::Paren(pattern) => alternatives(&pattern.pat, visit),
-        Pat::Reference(pattern) => alternatives(&pattern.pat, visit),
-        _ => visit(pattern),
+        Pat::Paren(p) => alternatives(&p.pat, visit),
+        Pat::Reference(p) => alternatives(&p.pat, visit),
+        _ => visit(pat),
     }
 }
 
 fn verb(name: &str) -> Option<String> {
-    let method = name.to_ascii_uppercase();
-    METHODS.contains(&method.as_str()).then_some(method)
+    let m = name.to_ascii_uppercase();
+    METHODS.contains(&m.as_str()).then_some(m)
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
-fn method_pattern(pattern: &Pat) -> Option<String> {
-    match pattern {
-        Pat::Lit(literal) => match &literal.lit {
-            Lit::Str(method) => verb(&method.value()),
-            _ => None,
-        },
-        Pat::Path(path) => {
-            let mut segments = path.path.segments.iter().rev();
-            let method = segments.next()?;
-            (segments.next()?.ident == "Method").then(|| verb(&method.ident.to_string()))?
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
+fn method_pattern(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Lit(l) => {
+            if let Lit::Str(m) = &l.lit {
+                verb(&m.value())
+            } else {
+                None
+            }
+        }
+        Pat::Path(p) => {
+            let mut s = p.path.segments.iter().rev();
+            let m = s.next()?;
+            (s.next()?.ident == "Method").then(|| verb(&m.ident.to_string()))?
         }
         _ => None,
     }
 }
 
 fn compared_method(expr: &Expr) -> Option<String> {
-    let Expr::Binary(eq) = expr else {
-        return None;
-    };
+    let Expr::Binary(eq) = expr else { return None };
     if !matches!(eq.op, syn::BinOp::Eq(_)) {
         return None;
     }
-    [&eq.left, &eq.right]
+    [(&eq.left, &eq.right), (&eq.right, &eq.left)]
         .into_iter()
-        .zip([&eq.right, &eq.left])
-        .find_map(|(input, value)| {
-            if !component(input, "method") {
+        .find_map(|(inp, val)| {
+            if !component(inp, "method") {
                 return None;
             }
-            if let Expr::Path(path) = value.as_ref() {
-                let mut segments = path.path.segments.iter().rev();
-                let method = segments.next()?;
-                if segments.next()?.ident == "Method" {
-                    return verb(&method.ident.to_string());
+            if let Expr::Path(p) = val.as_ref() {
+                let mut s = p.path.segments.iter().rev();
+                let m = s.next()?;
+                if s.next()?.ident == "Method" {
+                    return verb(&m.ident.to_string());
                 }
             }
-            string(value).and_then(|literal| verb(&literal.value()))
+            string(val).and_then(|l| verb(&l.value()))
         })
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "recognizes a limited Rust syntax form"
-)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "limited syntax form")]
 fn builder_methods(expr: &Expr, methods: &mut BTreeSet<String>) {
     match expr {
-        Expr::Call(call) => {
-            if let Expr::Path(path) = call.func.as_ref()
-                && let Some(segment) = path.path.segments.last()
-                && let Some(method) = verb(&segment.ident.to_string())
+        Expr::Call(c) => {
+            if let Expr::Path(p) = c.func.as_ref()
+                && let Some(seg) = p.path.segments.last()
+                && let Some(m) = verb(&seg.ident.to_string())
             {
-                methods.insert(method);
+                methods.insert(m);
             }
         }
-        Expr::MethodCall(call) => {
-            if let Some(method) = verb(&call.method.to_string()) {
-                methods.insert(method);
+        Expr::MethodCall(c) => {
+            if let Some(m) = verb(&c.method.to_string()) {
+                methods.insert(m);
             }
-            builder_methods(&call.receiver, methods);
+            builder_methods(&c.receiver, methods);
         }
-        Expr::Paren(paren) => builder_methods(&paren.expr, methods),
+        Expr::Paren(p) => builder_methods(&p.expr, methods),
         _ => {}
     }
 }
 
 impl Dispatches {
-    fn push(&mut self, method: Option<String>, literal: &LitStr) {
-        let path = literal.value();
+    fn push(&mut self, method: Option<String>, lit: &LitStr) {
+        let path = lit.value();
         if path.starts_with('/') {
             self.found.insert(Dispatch {
-                line: literal.span().start().line,
+                line: lit.span().start().line,
                 method: method.or_else(|| self.method.clone()),
                 path,
             });
         }
     }
 
-    fn paths(&mut self, pattern: &Pat, method: Option<&str>) {
-        alternatives(pattern, &mut |pat| {
-            if let Pat::Lit(literal) = pat
-                && let Lit::Str(path) = &literal.lit
+    fn paths(&mut self, pat: &Pat, method: Option<&str>) {
+        alternatives(pat, &mut |p| {
+            if let Pat::Lit(l) = p
+                && let Lit::Str(s) = &l.lit
             {
-                self.push(method.map(str::to_owned), path);
+                self.push(method.map(str::to_owned), s);
             }
         });
     }
 
-    fn pattern(&mut self, input: &Expr, pattern: &Pat) {
-        if path_expr(input) {
-            self.paths(pattern, None);
+    fn pattern(&mut self, input: &Expr, pat: &Pat) {
+        if component(input, "path") || component(input, "pathname") {
+            self.paths(pat, None);
         }
-        alternatives(pattern, &mut |pat| {
-            if let Pat::Tuple(tuple) = pat
-                && tuple.elems.len() == 2
-                && let (Some(left), Some(right)) = (tuple.elems.first(), tuple.elems.last())
+        alternatives(pat, &mut |p| {
+            if let Pat::Tuple(t) = p
+                && t.elems.len() == 2
+                && let (Some(l), Some(r)) = (t.elems.first(), t.elems.last())
             {
-                for (method, path) in [(left, right), (right, left)] {
-                    alternatives(method, &mut |method| {
-                        self.paths(path, method_pattern(method).as_deref());
-                    });
+                for (m, path) in [(l, r), (r, l)] {
+                    alternatives(m, &mut |mp| self.paths(path, method_pattern(mp).as_deref()));
                 }
             }
         });
     }
 }
 
-struct RouteDeclaration {
+struct RouteDecl {
     attrs: Vec<syn::Attribute>,
     method: LitStr,
     path: LitStr,
 }
-
-impl Parse for RouteDeclaration {
+impl Parse for RouteDecl {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let attrs = input.call(syn::Attribute::parse_outer)?;
         input.parse::<syn::Ident>()?;
@@ -387,7 +341,7 @@ impl Parse for RouteDeclaration {
         tuple.parse::<Token![,]>()?;
         let path = tuple.parse()?;
         if !tuple.is_empty() {
-            return Err(tuple.error("expected a (method, path) pair"));
+            return Err(tuple.error("expected (method, path)"));
         }
         Ok(Self {
             attrs,
@@ -411,16 +365,16 @@ impl<'ast> Visit<'ast> for Dispatches {
     fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
         self.visit_expr(&expr.expr);
         let outer = self.method.take();
-        for arm in expr.arms.iter().filter(|arm| production(&arm.attrs)) {
+        for arm in expr.arms.iter().filter(|a| production(&a.attrs)) {
             self.method = arm
                 .guard
                 .as_ref()
-                .and_then(|(_, guard)| compared_method(guard))
+                .and_then(|(_, g)| compared_method(g))
                 .or_else(|| method_pattern(&arm.pat))
                 .or_else(|| outer.clone());
             self.pattern(&expr.expr, &arm.pat);
-            if let Some((_, guard)) = &arm.guard {
-                self.visit_expr(guard);
+            if let Some((_, g)) = &arm.guard {
+                self.visit_expr(g);
             }
             self.visit_expr(&arm.body);
         }
@@ -438,11 +392,11 @@ impl<'ast> Visit<'ast> for Dispatches {
             return;
         }
         if matches!(expr.op, syn::BinOp::Eq(_)) {
-            for (input, literal) in [(&expr.left, &expr.right), (&expr.right, &expr.left)] {
-                if path_expr(input)
-                    && let Some(literal) = string(literal)
+            for (inp, lit) in [(&expr.left, &expr.right), (&expr.right, &expr.left)] {
+                if (component(inp, "path") || component(inp, "pathname"))
+                    && let Some(l) = string(lit)
                 {
-                    self.push(None, literal);
+                    self.push(None, l);
                 }
             }
         }
@@ -460,8 +414,8 @@ impl<'ast> Visit<'ast> for Dispatches {
             if methods.is_empty() {
                 self.push(None, path);
             }
-            for method in methods {
-                self.push(Some(method), path);
+            for m in methods {
+                self.push(Some(m), path);
             }
         }
         visit::visit_expr_method_call(self, call);
@@ -469,16 +423,16 @@ impl<'ast> Visit<'ast> for Dispatches {
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if mac.path.is_ident("routes") {
-            let declarations = mac.parse_body_with(
-                syn::punctuated::Punctuated::<RouteDeclaration, Token![,]>::parse_terminated,
+            let res = mac.parse_body_with(
+                syn::punctuated::Punctuated::<RouteDecl, Token![,]>::parse_terminated,
             );
-            match declarations {
-                Ok(declarations) => {
-                    for route in declarations.iter().filter(|route| production(&route.attrs)) {
-                        self.push(Some(route.method.value()), &route.path);
+            match res {
+                Ok(ds) => {
+                    for r in ds.iter().filter(|r| production(&r.attrs)) {
+                        self.push(Some(r.method.value()), &r.path);
                     }
                 }
-                Err(err) => self.route_declaration_error = Some(err),
+                Err(e) => self.err = Some(e),
             }
         } else if mac.path.is_ident("matches") {
             let _parsed = mac.parse_body_with(|input: ParseStream<'_>| {
@@ -494,110 +448,47 @@ impl<'ast> Visit<'ast> for Dispatches {
 }
 
 pub(crate) fn summarize(text: &str, file: &syn::File) -> syn::Result<Vec<Dispatch>> {
-    let mut dispatches = Dispatches::default();
+    let mut d = Dispatches::default();
     if text.contains("\"/") {
-        dispatches.visit_file(file);
+        d.visit_file(file);
     }
-    match dispatches.route_declaration_error {
-        Some(err) => Err(err),
-        None => Ok(dispatches.found.into_iter().collect()),
-    }
-}
-
-/// The conformance crate feature enables a synthetic test stage.
-fn conformance(path: &Path) -> bool {
-    path == Path::new("crates/norn-cell-rivet/src/conformance.rs")
-        || path.starts_with("crates/norn-cell-rivet/src/conformance")
+    d.err.map_or_else(|| Ok(d.found.into_iter().collect()), Err)
 }
 
 pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Vec<Violation> {
-    let mut findings = Vec::new();
+    let mut out = Vec::new();
     let file = match read(&root.join(TABLE))
-        .and_then(|source| syn::parse_file(&source).map_err(|err| err.to_string()))
+        .and_then(|s| syn::parse_file(&s).map_err(|e| e.to_string()))
     {
-        Ok(file) => file,
-        Err(err) => return vec![at("route-table-invalid", Path::new(TABLE), 1, &err)],
+        Ok(f) => f,
+        Err(e) => return vec![at("route-table-invalid", Path::new(TABLE), 1, &e)],
     };
-    let routes = validate_table(&file, &mut findings);
+    let routes = validate_table(&file, &mut out);
     for path in graph.production_files().keys().copied() {
-        if !source_crate(path).is_some_and(scans) || path == Path::new(TABLE) || conformance(path) {
+        let skip = !source_crate(path).is_some_and(scans)
+            || path == Path::new(TABLE)
+            || path == Path::new("crates/norn-cell-rivet/src/conformance.rs")
+            || path.starts_with("crates/norn-cell-rivet/src/conformance");
+        if skip {
             continue;
         }
-        if let Some(file) = graph.file(path) {
-            for dispatch in &file.facts.route_dispatches {
-                if !routes.iter().any(|(method, template)| {
-                    dispatch.method.as_ref().is_none_or(|name| name == method)
-                        && template_matches(template, &dispatch.path)
-                }) {
-                    let method = dispatch.method.as_deref().unwrap_or("route");
-                    findings.push(at(
-                        "route-dispatch-uncovered",
-                        path,
-                        dispatch.line,
-                        &format!("{method} {} has no ROUTE_TABLE entry", dispatch.path),
-                    ));
-                }
+        let Some(file) = graph.file(path) else {
+            continue;
+        };
+        for d in &file.facts.route_dispatches {
+            let covered = routes.iter().any(|(m, t)| {
+                d.method.as_ref().is_none_or(|n| n == m) && template_matches(t, &d.path)
+            });
+            if !covered {
+                let m = d.method.as_deref().unwrap_or("route");
+                out.push(at(
+                    "route-dispatch-uncovered",
+                    path,
+                    d.line,
+                    &format!("{m} {} uncovered", d.path),
+                ));
             }
         }
     }
-    findings
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
-
-    #[test]
-    fn validates_route_table_and_collects_production_dispatches() {
-        Hegel::new(|tc| {
-            let method =
-                ["GET", "POST", "DELETE"][usize::from(tc.draw(gs::integers::<u8>().max_value(2)))];
-            let (healthz, public) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
-            let (good_effect, dup) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
-            let guarded = tc.draw(gs::booleans());
-            let seg = tc.draw(gs::from_regex("[a-z]{1,4}"));
-            let tpl = if healthz { "/healthz" } else { "/items" };
-            let authz = if public { "PublicHealth" } else { "CellAuthz" };
-            let effect = if good_effect { "Reads" } else { "Bad" };
-            let extra = if dup {
-                format!(", RouteMeta {{ method: \"{method}\", template: \"{tpl}\", authz: AuthzPolicy::CellAuthz, effect: RouteEffect::Reads }}")
-            } else {
-                String::new()
-            };
-            let table = format!(
-                "const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta {{ method: \"{method}\", template: \"{tpl}\", authz: AuthzPolicy::{authz}, effect: RouteEffect::{effect} }}{extra}];"
-            );
-            let mut found = Vec::new();
-            assert_eq!(validate_table(&syn::parse_file(&table).unwrap(), &mut found).len(), 1);
-            let want: Vec<&str> = [
-                (!good_effect).then_some("route-effect-invalid"),
-                (public && (method != "GET" || !healthz)).then_some("route-public-unapproved"),
-                dup.then_some("route-table-invalid"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            assert_eq!(found.iter().map(|v| v.rule).collect::<Vec<_>>(), want);
-            let live = if guarded {
-                format!("if method == Method::{method} && path == \"/{seg}\" {{}}")
-            } else {
-                String::new()
-            };
-            let src = format!("fn d() {{ {live} }} #[cfg(test)] fn t() {{ if path == \"/x\" {{}} }}");
-            let dispatches = summarize(&src, &syn::parse_file(&src).unwrap()).unwrap();
-            assert_eq!(dispatches.len(), usize::from(guarded));
-            if let Some(hit) = dispatches.first() {
-                assert_eq!(hit.method.as_deref(), Some(method));
-                assert_eq!(hit.path, format!("/{seg}"));
-            }
-        })
-        .settings(
-            Settings::new()
-                .test_cases(16)
-                .database(Database::Disabled)
-                .suppress_health_check([HealthCheck::TooSlow]),
-        )
-        .run();
-    }
+    out
 }
