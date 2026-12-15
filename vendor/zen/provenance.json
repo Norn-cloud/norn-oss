@@ -11,7 +11,6 @@
     "crates": {
       "zen-expression": "core/expression",
       "zen-macros": "core/macros",
-      "zen-tmpl": "core/template",
       "zen-types": "core/types"
     }
   },
@@ -27,7 +26,6 @@
   "profile": {
     "zen-expression": [],
     "zen-macros": [],
-    "zen-tmpl": [],
     "zen-types": []
   },
   "tree_gate": {
@@ -278,11 +276,6 @@
         "path": "vendor/zen/core/macros/Cargo.toml",
         "sha256": "286cc5ae4d677c8a56756ae7a87214592ad31ea2a3c24968dd7e97788ab971c1",
         "imported_sha256": "4c01c23cadf0205b7820a1bc4312cd616fc70c50e178687115f28726e84d2f05"
-      },
-      {
-        "path": "vendor/zen/core/template/Cargo.toml",
-        "sha256": "9f9fa7dc1f910b3249f3e59faba565cb4f74f6540dc8fadef89e4b90a3c587d9",
-        "imported_sha256": "ab1c6e74ca6f1f3a34929f0c07d89c1947bc709d31f16a7428b32433684012e9"
       },
       {
         "path": "vendor/zen/core/types/Cargo.toml",

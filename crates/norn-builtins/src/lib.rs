@@ -1,6 +1,5 @@
 pub mod action;
 pub mod decision;
-pub mod geo;
 pub mod question;
 
 use std::sync::OnceLock;

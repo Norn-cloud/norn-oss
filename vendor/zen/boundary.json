@@ -15,13 +15,6 @@
       "third_party": []
     },
     {
-      "name": "zen-tmpl",
-      "ring": "Vendored",
-      "allowed_norn": [],
-      "dev_only_norn": [],
-      "third_party": []
-    },
-    {
       "name": "zen-types",
       "ring": "Vendored",
       "allowed_norn": [],

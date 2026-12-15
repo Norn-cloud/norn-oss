@@ -373,39 +373,3 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
 }
 
 const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");
-
-#[test]
-fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() {
-    crate::test_support::assert_hegel(4, |tc| {
-        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
-        let (narrow, ffile) = (rx(&tc, "viewer,[a-z]{4,10}"), rx(&tc, "[a-z]{3,8}[.]js"));
-        let dir = tempfile::tempdir()?;
-        let out = dir.path().join("nornfs");
-        let src = repo_root().join("fixtures/authoring_v2/sales/sales.ts");
-        let mount = |roles: &str, out: &std::path::Path| {
-            let (s, at) = (src.display(), out.display());
-            let argv = format!(
-                "norn mount --json --org {org} --env {env} --out {at} --actor-roles {roles} --source {s}"
-            );
-            <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '))
-                .map(|cli| crate::run(cli.command))
-        };
-        let view = out.join("views/sales/open_orders_summary.ts");
-        for (roles, readable) in [("clerk", true), (narrow.as_str(), false), ("clerk", true)] {
-            let o = mount(roles, &out)?;
-            assert!(
-                o.exit_code == 0 && view.is_file() == readable,
-                "{roles}: {}",
-                o.stderr
-            );
-        }
-        assert!(out.join("manifest.json").is_file() && mount("clerk", dir.path())?.exit_code != 0);
-        let foreign = dir.path().join("foreign");
-        std::fs::create_dir(&foreign)?;
-        let list = json!({"files": {&ffile: "abc"}}).to_string();
-        std::fs::write(foreign.join("manifest.json"), list)?;
-        std::fs::write(foreign.join(&ffile), "keep")?;
-        assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join(&ffile).is_file());
-        Ok(())
-    });
-}

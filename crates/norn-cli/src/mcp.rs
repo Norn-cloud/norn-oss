@@ -29,7 +29,6 @@ fn platform_tools() -> Result<Vec<McpTool>, String> {
 
 struct Human {
     workspace_root: Option<PathBuf>,
-    explore: Option<norn_api::explore::ExploreManager>,
 }
 
 impl Human {
@@ -37,7 +36,6 @@ impl Human {
     const fn current_dir() -> Self {
         Self {
             workspace_root: None,
-            explore: None,
         }
     }
 
@@ -45,7 +43,6 @@ impl Human {
     const fn with_workspace(root: PathBuf) -> Self {
         Self {
             workspace_root: Some(root),
-            explore: None,
         }
     }
 }
@@ -63,11 +60,6 @@ impl Backend for Human {
                 .and_then(std::fs::canonicalize)
                 .map_err(Refusal::host)?,
         };
-        if let Some(manager) = &mut self.explore
-            && name.starts_with("norn.explore_")
-        {
-            return crate::explore_mcp::call(manager, name, arguments, &workspace_root);
-        }
         crate::mcp_tools::call_tool(name, arguments, &workspace_root)
     }
 }
@@ -175,27 +167,12 @@ fn serving_session_for(workspace_root: &Path) -> Result<Session, Refusal> {
     Ok(catalog_session_for(workspace_root)?.with_instructions(crate::mcp_tools::MCP_INSTRUCTIONS))
 }
 
-fn exploring_session_for(root: &Path) -> Result<Session, String> {
-    let mut tools = platform_tools()?;
-    tools.extend(crate::explore_mcp::tools()?);
-    Session::new(tools, &root.to_string_lossy())
-        .map_err(|error| error.explanation)
-        .map(|session| session.with_instructions(crate::mcp_tools::MCP_EXPLORE_INSTRUCTIONS))
-}
-
-pub(super) fn serve(explore: bool) -> Result<(String, bool), String> {
+pub(super) fn serve() -> Result<(String, bool), String> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
-    let mut session = if explore {
-        exploring_session_for(&cwd)?
-    } else {
-        serving_session_for(&cwd).map_err(|error| error.explanation)?
-    };
+    let mut session = serving_session_for(&cwd).map_err(|error| error.explanation)?;
     let mut backend = Human::with_workspace(cwd);
-    if explore {
-        backend.explore = Some(norn_api::explore::ExploreManager::default());
-    }
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     serve_io(&mut session, &mut backend, &mut input, &mut output)?;

@@ -12,13 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 norn-ir = { path = "../norn-ir" }
-norn-expr = { path = "../norn-expr" }
-norn-formats = { path = "../norn-formats" }
 norn-api = { path = "../norn-api", features = ["datafusion", "scenario-harness"] }
 norn-authoring = { path = "../norn-authoring" }
 norn-checker-wasm = { path = "../norn-checker-wasm" }
-norn-intake-gateway = { path = "../norn-intake-gateway" }
-norn-workers = { path = "../norn-workers" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }

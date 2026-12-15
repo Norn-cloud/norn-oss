@@ -6,9 +6,7 @@
 
 mod dev_auth;
 mod dev_server;
-pub(crate) mod explore;
 mod http_wire;
-mod mount;
 mod pack;
 mod perform;
 mod scenario;
@@ -37,10 +35,32 @@ use norn_api::scope::CellScope;
 use crate::authoring::CommandOutput;
 
 pub(crate) use dev_server::{DevArgs, execute_dev};
-pub(crate) use mount::{MountArgs, execute_mount};
 pub(crate) use perform::{PerformArgs, execute_perform};
 pub(crate) use scenario::{TestArgs, execute_test, execute_test_confined};
 pub(crate) use serve::{ServeArgs, execute_serve};
+
+pub(crate) mod explore {
+    use std::path::Path;
+
+    use clap::Args;
+
+    use super::scenario::TestArgs;
+    use crate::authoring::CommandOutput;
+
+    /// Compatibility stub keeping `norn test` scenario arguments compiling.
+    #[derive(Debug, Args, Default)]
+    pub(crate) struct ExploreArgs {
+        #[arg(long, hide = true)]
+        pub(crate) explore: Option<String>,
+    }
+
+    pub(crate) fn execute_explore_test(
+        _args: &TestArgs,
+        _boundary_root: Option<&Path>,
+    ) -> CommandOutput {
+        CommandOutput::usage_or_io_error("`norn test --explore` has been removed")
+    }
+}
 
 use self::pack::{
     LoadedBaseLayers, LoadedPacks, PackInput, PackLoadError, load_app_layer_bounded,
