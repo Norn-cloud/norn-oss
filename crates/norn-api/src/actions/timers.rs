@@ -9,7 +9,7 @@
 //! decision read. All other failures (including policy denials, IFC denials,
 //! CAS conflicts, and host errors) leave it pending for due-work backoff.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
 use norn_cell::due_retry;
@@ -82,6 +82,7 @@ struct InstancePin<'a> {
     property: &'a str,
     date: &'a str,
     timezone: &'a str,
+    object_version: Option<u64>,
 }
 
 struct Delivery<'a> {
@@ -131,7 +132,7 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
     let cell = host.cell()?;
     cell.owner()
         .read()
-        .next_eligible_timer()
+        .next_eligible_action_timer()
         .map_err(Refusal::host)
 }
 
@@ -155,7 +156,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     let due_rows = cell
         .owner()
         .read()
-        .eligible_due_timers(now.as_millis(), MAX_DUE_PER_TURN, false)
+        .eligible_due_action_timers(now.as_millis(), MAX_DUE_PER_TURN)
         .map_err(Refusal::host)?;
     for pending in due_rows {
         let item = due_retry::timer_item(&pending.timer.timer_id);
@@ -203,7 +204,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     work.next = cell
         .owner()
         .read()
-        .next_eligible_timer()
+        .next_eligible_action_timer()
         .map_err(Refusal::host)?;
     Ok(work)
 }
@@ -322,6 +323,24 @@ fn read_instance_pin<'a>(
                     .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| Refusal::host(format!("invalid action timer pin {name}")))
             };
+            let object_version = match pin.get("objectVersion") {
+                None => None,
+                Some(RuntimeValue::Number(number)) if number.is_integer() => {
+                    Some(number.to_string().parse::<u64>().map_err(|error| {
+                        Refusal::host(format!("invalid action timer pin objectVersion: {error}"))
+                    })?)
+                }
+                Some(
+                    RuntimeValue::Null
+                    | RuntimeValue::Bool(_)
+                    | RuntimeValue::Number(_)
+                    | RuntimeValue::String(_)
+                    | RuntimeValue::Array(_)
+                    | RuntimeValue::Object(_),
+                ) => {
+                    return Err(Refusal::host("invalid action timer pin objectVersion"));
+                }
+            };
             let parsed = InstancePin {
                 binding: pin_field("binding")?,
                 object_type: pin_field("objectType")?,
@@ -329,6 +348,7 @@ fn read_instance_pin<'a>(
                 property: pin_field("property")?,
                 date: pin_field("date")?,
                 timezone: pin_field("timezone")?,
+                object_version,
             };
             if bound_ids.get(parsed.binding).and_then(RuntimeValue::as_str)
                 != Some(parsed.object_id)
@@ -394,11 +414,6 @@ fn dispatch<E: SqlEngine>(
     due: &DueTimer<RuntimeObject>,
     now: LogicalTime,
 ) -> Result<(), Refusal> {
-    host.authorizer.authorize(&AccessRequest {
-        scope: host.scope(),
-        actor: Some(TIMER_PRINCIPAL),
-        operation: Operation::CallAction(delivery.action.to_owned()),
-    })?;
     let retained = load_retained_actions(cell)?;
     if host
         .authorizer
@@ -413,20 +428,34 @@ fn dispatch<E: SqlEngine>(
     {
         return Err(Refusal::host("timer action authority is stale"));
     }
-    let (_, source_action) = retained
+    let Some((_, source_action)) = retained
         .actions
         .iter()
         .find(|(_, act)| act.action_id == delivery.source)
-        .ok_or_else(|| Refusal::host("timer source action is not installed"))?;
-    verify_source_timer(source_action, delivery)?;
-    let (artifact, action) = retained
+    else {
+        return consume_orphaned_timer(cell, &retained, delivery, due);
+    };
+    if verify_source_timer(source_action, delivery).is_err() {
+        return consume_orphaned_timer(cell, &retained, delivery, due);
+    }
+    let Some((artifact, action)) = retained
         .actions
         .iter()
         .find(|(_, act)| act.action_id == delivery.action)
-        .ok_or_else(|| Refusal::host("timer target is not installed"))?;
-    let contract =
-        v2_contract(action).ok_or_else(|| Refusal::host("timer target is not a v2 action"))?;
-    verify_target_binding(&contract, delivery)?;
+    else {
+        return consume_orphaned_timer(cell, &retained, delivery, due);
+    };
+    let Some(contract) = v2_contract(action) else {
+        return consume_orphaned_timer(cell, &retained, delivery, due);
+    };
+    if verify_target_binding(&contract, delivery).is_err() {
+        return consume_orphaned_timer(cell, &retained, delivery, due);
+    }
+    host.authorizer.authorize(&AccessRequest {
+        scope: host.scope(),
+        actor: Some(TIMER_PRINCIPAL),
+        operation: Operation::CallAction(delivery.action.to_owned()),
+    })?;
     let kernel_call = build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
     commit_timer_delivery(
         host,
@@ -437,15 +466,60 @@ fn dispatch<E: SqlEngine>(
     )
 }
 
+fn consume_orphaned_timer<E: SqlEngine>(
+    cell: &mut ActionCell<E>,
+    retained: &RetainedActions,
+    delivery: &Delivery<'_>,
+    due: &DueTimer<RuntimeObject>,
+) -> Result<(), Refusal> {
+    cell.with_definitions_version(retained.version, |cell| {
+        let head = cell
+            .owner()
+            .read()
+            .head_commit_seq()
+            .map_err(Refusal::host)?;
+        cell.commit_timer_refusal(due, head, delivery.action, "timer.declaration_removed")
+            .map(|_receipt| ())
+            .map_err(|error| Refusal::from_commit_host_error(&error))
+    })
+    .map_err(Refusal::host)?
+}
+
+fn link_derived_bindings(action: &ActionRoot) -> BTreeSet<String> {
+    let Some(raw) = action
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(V2_EXTENSION))
+    else {
+        return BTreeSet::new();
+    };
+    let Ok(value) = serde_json::to_value(raw) else {
+        return BTreeSet::new();
+    };
+    value
+        .pointer("/action/slice")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            entry.pointer("/key/link/from")?.as_str()?;
+            entry.pointer("/key/link/link")?.as_str()?;
+            entry.get("name")?.as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
 fn build_timer_call<'a, E: SqlEngine>(
     host: &DevHost<E>,
     (artifact, action, contract): (&'a ArtifactEnvelope, &'a ActionRoot, &ActionContractV2),
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     now: LogicalTime,
 ) -> Result<ActionCall<'a>, Refusal> {
+    let linked = link_derived_bindings(action);
     let bound_ids = contract
         .bindings
         .iter()
+        .filter(|binding| !linked.contains(&binding.name))
         .filter_map(|binding| {
             delivery
                 .ids
@@ -488,7 +562,7 @@ fn build_timer_call<'a, E: SqlEngine>(
 }
 
 fn verify_source_timer(source_action: &ActionRoot, delivery: &Delivery<'_>) -> Result<(), Refusal> {
-    let (timer_spec, source_tz) = v2_timer_spec(source_action, delivery.timer, delivery.action)
+    let (timer_spec, _source_tz) = v2_timer_spec(source_action, delivery.timer, delivery.action)
         .ok_or_else(|| Refusal::host("timer target is not declared by source action"))?;
     match (timer_spec.schedule(), &delivery.instance_pin) {
         (Ok(ActionTimerSchedule::After(_)), None) => Ok(()),
@@ -496,18 +570,11 @@ fn verify_source_timer(source_action: &ActionRoot, delivery: &Delivery<'_>) -> R
             Ok(ActionTimerSchedule::At(ActionTimerDeadline::NextLocalDayStart {
                 binding,
                 property,
-                timezone,
+                ..
             })),
             Some(pin),
         ) => {
-            let expected_tz = timezone
-                .as_deref()
-                .or(source_tz.as_deref())
-                .unwrap_or("UTC");
-            if pin.binding != binding
-                || pin.property != property.as_str()
-                || pin.timezone != expected_tz
-            {
+            if pin.binding != binding || pin.property != property.as_str() {
                 return Err(Refusal::host(
                     "timer schedule does not match source action declaration",
                 ));
@@ -563,8 +630,12 @@ fn commit_timer_delivery<E: SqlEngine>(
             .head_commit_seq()
             .map_err(Refusal::host)?;
         if let Some(pin) = &delivery.instance_pin
-            && let Some(code) =
-                check_instance_pin(cell, (action, contract, kernel_call), &authority, pin)?
+            && let Some(code) = check_instance_pin(
+                cell,
+                (action, contract, kernel_call),
+                &authority,
+                (delivery, due, pin),
+            )?
         {
             return cell
                 .commit_timer_refusal(due, head, delivery.action, code)
@@ -596,7 +667,7 @@ fn check_instance_pin<E: SqlEngine>(
     cell: &ActionCell<E>,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
     authority: &KernelAuthorizer<'_>,
-    pin: &InstancePin<'_>,
+    (delivery, due, pin): (&Delivery<'_>, &DueTimer<RuntimeObject>, &InstancePin<'_>),
 ) -> Result<Option<&'static str>, Refusal> {
     let key = FactKey::new(pin.object_type, pin.object_id);
     let state = cell.load(&key).map_err(Refusal::host)?;
@@ -649,6 +720,28 @@ fn check_instance_pin<E: SqlEngine>(
         .and_then(|values| values.get(pin.property))
         .and_then(RuntimeValue::as_str);
     if current_date != Some(pin.date) {
+        return Ok(Some("timer.deadline_superseded"));
+    }
+    if pin
+        .object_version
+        .is_some_and(|pinned| state.version.0 < pinned)
+    {
+        return Ok(Some("timer.deadline_superseded"));
+    }
+    let version_advanced = pin
+        .object_version
+        .is_some_and(|pinned| state.version.0 > pinned);
+    if cell
+        .owner()
+        .read()
+        .is_action_deadline_superseded(
+            due.incarnation.0,
+            (pin.object_type, pin.object_id, pin.property),
+            delivery.action,
+            version_advanced,
+        )
+        .map_err(Refusal::host)?
+    {
         return Ok(Some("timer.deadline_superseded"));
     }
     Ok(None)
@@ -714,7 +807,8 @@ mod tests {
     use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
     use norn_kernel::{
         ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
-        ActionReadTypeAuthzRequest, DecisionTurn, LogicalTime, World, commit_action,
+        ActionReadTypeAuthzRequest, CellCommit, CellHost, Consumed, DecisionTurn, Effect,
+        LogicalTime, Timer, TimerId, World, commit_action,
     };
     use serde_json::{Value, json};
 
@@ -722,11 +816,13 @@ mod tests {
         STUCK_RETRY_MS, TIMER_PRINCIPAL, action_refusal_to_host, load_retained_actions, next_due,
         run_due,
     };
-    use crate::action_cell::admitted_store_on;
+    use crate::action_cell::{admitted_install, admitted_store_on};
     use crate::authz::{AccessRequest, Authorizer, KernelAuthorizer, read_denied};
     use crate::host::DevHost;
     use crate::kernel_set::prepare_action_model_for;
+    use crate::policy::{LocalActor, PolicyEngine, with_actor};
     use crate::refusal::Refusal;
+    use crate::runtime::{CellRuntime, LocalCellPacks};
     use crate::scope::demo_scope;
 
     type Checked = Result<(), Box<dyn std::error::Error>>;
@@ -1452,5 +1548,355 @@ mod tests {
         assert!(retried.failed.is_empty(), "{:?}", retried.failed);
         assert_eq!((retried.timers, retried.next), (1, None));
         assert_pass_status(&host, "p_policy", "expired")
+    }
+
+    fn open_day_pass_store(
+        db_path: &std::path::Path,
+        documents: &[Value],
+    ) -> Result<HostStore<NativeEngine>, Box<dyn std::error::Error>> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.to_vec().into())?;
+        let engine = NativeEngine::open(db_path, StoreOptions::default())?;
+        Ok(admitted_store_on(engine, documents, |model| {
+            prepare_action_model_for(model, &artifacts)
+        }))
+    }
+
+    fn install_day_pass_revision<E: SqlEngine>(
+        host: &DevHost<E>,
+        documents: &[Value],
+        expected_version: u64,
+        installed_at: u64,
+    ) -> Checked {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.to_vec().into())?;
+        let (model, input) = admitted_install(
+            documents,
+            |m| prepare_action_model_for(m, &artifacts),
+            installed_at,
+        );
+        let _installed = host
+            .install_definitions(model, input, Some(expected_version))
+            .map_err(refused)?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_cell_runtime_executes_due_action_timers_and_reports_next_wake() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("native-runtime.sqlite");
+        let documents = day_pass_documents("America/New_York");
+        let store = open_day_pass_store(&db_path, &documents)?;
+        drop(store);
+
+        let expected_due = 1_781_582_400_000_u64;
+        let issued_at = expected_due.checked_sub(3_600_000).ok_or("underflow")?;
+        let engine = NativeEngine::open(&db_path, StoreOptions::default())?;
+        let runtime = CellRuntime::open_engine(
+            engine,
+            demo_scope(),
+            issued_at,
+            &LocalCellPacks::default(),
+            None,
+        )
+        .map_err(refused)?;
+        let caller = LocalActor::new("clerk", vec!["member".to_owned()]);
+        let _issued = with_actor(Some(&caller), || {
+            invoke_input(
+                runtime.host(),
+                "clerk",
+                "passes.issue",
+                "k-rt",
+                &json!({"pass": "p_rt"}),
+                &json!({"valid_through": "2026-06-15"}),
+                issued_at,
+            )
+        })
+        .map_err(refused)?;
+        assert_eq!(
+            runtime.next_due_timer().map_err(refused)?,
+            Some(expected_due)
+        );
+
+        let _before = runtime.advance_clock_to(expected_due.checked_sub(1).ok_or("underflow")?);
+        let early = runtime.run_due_timers().map_err(refused)?;
+        assert_eq!((early.timers, early.next), (0, Some(expected_due)));
+        assert_pass_status(runtime.host(), "p_rt", "active")?;
+
+        let _at = runtime.advance_clock_to(expected_due);
+        let work = runtime.run_due_timers().map_err(refused)?;
+        assert!(work.failed.is_empty(), "{:?}", work.failed);
+        assert_eq!((work.timers, work.next), (1, None));
+        assert_pass_status(runtime.host(), "p_rt", "expired")
+    }
+
+    #[test]
+    fn non_action_timers_before_batch_limit_do_not_starve_action_timer() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("starvation.sqlite");
+        let documents = day_pass_documents("UTC");
+        let store = open_day_pass_store(&db_path, &documents)?;
+        let host = test_host(store, Floor)?;
+
+        let expected_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let issued_at = expected_due.checked_sub(3_600_000).ok_or("underflow")?;
+        {
+            let mut cell = host.cell().map_err(refused)?;
+            cell.advance_to(LogicalTime::from_millis(issued_at));
+            let mut effects = Vec::with_capacity(70);
+            for idx in 0_u64..70 {
+                let due = issued_at
+                    .checked_add(idx)
+                    .and_then(|v| v.checked_add(1))
+                    .ok_or("overflow")?;
+                effects.push(Effect::Schedule(Timer {
+                    id: TimerId(format!("flow/non-action/{idx:03}")),
+                    due: LogicalTime::from_millis(due),
+                    payload: RuntimeObject::from([(
+                        "type".to_owned(),
+                        RuntimeValue::String("flow.wake/v1".to_owned()),
+                    )]),
+                }));
+            }
+            let _receipt = cell.commit(CellCommit {
+                effects,
+                ..CellCommit::empty()
+            })?;
+        }
+        let _issued = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-starve",
+            &json!({"pass": "p_starve"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at,
+        )
+        .map_err(refused)?;
+
+        assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
+        let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
+        assert!(work.failed.is_empty(), "{:?}", work.failed);
+        assert_eq!((work.timers, work.next), (1, None));
+        assert_pass_status(&host, "p_starve", "expired")?;
+
+        let remaining = host
+            .cell()
+            .map_err(refused)?
+            .owner()
+            .read()
+            .pending_timers()?;
+        assert_eq!(remaining.len(), 70, "non-action timers must remain pending");
+        Ok(())
+    }
+
+    #[test]
+    fn policy_engine_authorizes_permitted_timer_and_denies_forbidden_timer() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let due = 1_781_568_000_000_u64;
+        let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
+        let caller = LocalActor::new("clerk", vec!["member".to_owned()]);
+
+        // Permitted by AccessIR policy (`norn.timer` granted on `passes.expire` and `norn.read`).
+        let allowed_docs = day_pass_documents("UTC");
+        let allowed_store =
+            open_day_pass_store(&dir.path().join("pe-allow.sqlite"), &allowed_docs)?;
+        let allowed_policy = PolicyEngine::new();
+        allowed_policy.refresh(&allowed_store).map_err(refused)?;
+        let allowed_host = test_host(allowed_store, allowed_policy)?;
+        let _issued = with_actor(Some(&caller), || {
+            invoke_input(
+                &allowed_host,
+                "clerk",
+                "passes.issue",
+                "k-pe-allow",
+                &json!({"pass": "p_allow"}),
+                &json!({"valid_through": "2026-06-15"}),
+                issued_at,
+            )
+        })
+        .map_err(refused)?;
+        let allowed_work =
+            run_due(&allowed_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        assert!(allowed_work.failed.is_empty(), "{:?}", allowed_work.failed);
+        assert_eq!((allowed_work.timers, allowed_work.next), (1, None));
+        assert_pass_status(&allowed_host, "p_allow", "expired")?;
+
+        // Forbidden by AccessIR policy (`norn.timer` removed from `passes.expire`).
+        let mut denied_docs = day_pass_documents("UTC");
+        for doc in &mut denied_docs {
+            if doc.get("artifactId").and_then(Value::as_str) == Some("passes.ops.policy")
+                && let Some(roles) = doc.pointer_mut("/payload/rules/1/allOf/0/role/anyOf")
+            {
+                *roles = json!(["clerk"]);
+            }
+        }
+        let denied_store = open_day_pass_store(&dir.path().join("pe-deny.sqlite"), &denied_docs)?;
+        let denied_policy = PolicyEngine::new();
+        denied_policy.refresh(&denied_store).map_err(refused)?;
+        let denied_host = test_host(denied_store, denied_policy)?;
+        let _issued = with_actor(Some(&caller), || {
+            invoke_input(
+                &denied_host,
+                "clerk",
+                "passes.issue",
+                "k-pe-deny",
+                &json!({"pass": "p_deny"}),
+                &json!({"valid_through": "2026-06-15"}),
+                issued_at,
+            )
+        })
+        .map_err(refused)?;
+        let denied_work = run_due(&denied_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        assert_eq!(
+            (
+                denied_work.timers,
+                denied_work.failed.len(),
+                denied_work.next
+            ),
+            (
+                0,
+                1,
+                Some(due.checked_add(STUCK_RETRY_MS).ok_or("overflow")?)
+            )
+        );
+        assert_pass_status(&denied_host, "p_deny", "active")
+    }
+
+    #[test]
+    fn timezone_definition_change_after_issuance_still_delivers_issued_deadline() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("tz-change.sqlite");
+        let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
+        let host = test_host(store, Floor)?;
+
+        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
+        let _issued = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-tz",
+            &json!({"pass": "p_tz"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at,
+        )
+        .map_err(refused)?;
+
+        install_day_pass_revision(
+            &host,
+            &day_pass_documents("America/New_York"),
+            1,
+            issued_at.checked_add(1_000).ok_or("overflow")?,
+        )?;
+
+        let work = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        assert!(work.failed.is_empty(), "{:?}", work.failed);
+        assert_eq!((work.timers, work.next), (1, None));
+        assert_pass_status(&host, "p_tz", "expired")
+    }
+
+    #[test]
+    fn same_date_renewal_in_different_timezone_supersedes_old_deadline() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("same-date-renew.sqlite");
+        let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
+        let host = test_host(store, Floor)?;
+
+        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let ny_due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z
+        let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
+        let _issued = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-issue",
+            &json!({"pass": "p_same"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at,
+        )
+        .map_err(refused)?;
+
+        install_day_pass_revision(
+            &host,
+            &day_pass_documents("America/New_York"),
+            1,
+            issued_at.checked_add(1_000).ok_or("overflow")?,
+        )?;
+        let _renewed = invoke_input(
+            &host,
+            "clerk",
+            "passes.renew",
+            "k-renew",
+            &json!({"pass": "p_same"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at.checked_add(2_000).ok_or("overflow")?,
+        )
+        .map_err(refused)?;
+
+        let before_utc = host.verified_head().map_err(refused)?;
+        let work_utc = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        assert!(work_utc.failed.is_empty(), "{:?}", work_utc.failed);
+        assert_eq!((work_utc.timers, work_utc.next), (1, Some(ny_due)));
+        assert_pass_status(&host, "p_same", "active")?;
+
+        let audit = host
+            .cell()
+            .map_err(refused)?
+            .owner()
+            .read()
+            .ledger_page(before_utc.seq, 5)?;
+        let refused_codes: Vec<&str> = audit
+            .iter()
+            .filter_map(|entry| entry.event.get("code").and_then(RuntimeValue::as_str))
+            .collect();
+        assert_eq!(refused_codes, vec!["timer.deadline_superseded"]);
+
+        let work_ny = run_due(&host, LogicalTime::from_millis(ny_due)).map_err(refused)?;
+        assert!(work_ny.failed.is_empty(), "{:?}", work_ny.failed);
+        assert_eq!((work_ny.timers, work_ny.next), (1, None));
+        assert_pass_status(&host, "p_same", "expired")
+    }
+
+    #[test]
+    fn typed_commits_decode_cleanly_after_stale_timer_refusal() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("commits-after-refusal.sqlite");
+        let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
+        let host = test_host(store, Floor)?;
+
+        let due = 1_781_568_000_000_u64;
+        let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
+        let _issued = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-issue",
+            &json!({"pass": "p_hist"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at,
+        )
+        .map_err(refused)?;
+        let _cancelled = invoke_input(
+            &host,
+            "clerk",
+            "passes.cancel",
+            "k-cancel",
+            &json!({"pass": "p_hist"}),
+            &json!({}),
+            issued_at.checked_add(1_000).ok_or("overflow")?,
+        )
+        .map_err(refused)?;
+
+        let work = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
+        assert!(work.failed.is_empty(), "{:?}", work.failed);
+        assert_eq!((work.timers, work.next), (1, None));
+
+        let commits = host.cell().map_err(refused)?.commits()?;
+        assert!(
+            commits
+                .iter()
+                .any(|record| matches!(record.consumed, Some(Consumed::Timer { .. }))),
+            "expected timer refusal commit record in typed history: {commits:?}"
+        );
+        Ok(())
     }
 }

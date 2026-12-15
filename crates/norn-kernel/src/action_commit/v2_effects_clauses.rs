@@ -621,6 +621,15 @@ fn stage_timer<X>(
             let due_millis =
                 norn_expr::temporal::resolve_next_local_day_start_millis(date, timezone)
                     .map_err(|_error| invalid(property))?;
+            let post_version = if pending.contains_key(&row.key) {
+                row.state
+                    .version
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| invalid(property))?
+            } else {
+                row.state.version.0
+            };
             let pin = JsonObject::from([
                 (
                     "binding".to_owned(),
@@ -642,6 +651,10 @@ fn stage_timer<X>(
                 (
                     "timezone".to_owned(),
                     RuntimeValue::String((*timezone).to_owned()),
+                ),
+                (
+                    "objectVersion".to_owned(),
+                    RuntimeValue::Number(norn_ir::Decimal::from(post_version)),
                 ),
             ]);
             (LogicalTime::from_millis(due_millis), Some(pin))

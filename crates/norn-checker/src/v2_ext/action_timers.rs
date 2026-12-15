@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_expr::temporal::{resolve_next_local_day_start_millis, validate_timezone};
 use norn_ir::v2::connector_function::duration_millis;
 use norn_ir::v2::core::{Block, Literal, Op};
+use norn_ir::v2::idx::{IdxVec, TableId, ValueId};
 use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::matching::MatchTable;
 use norn_ir::v2::timer::{
     ActionTimerDeadline, ActionTimerSchedule, ActionTimerScheduleError, ActionTimerSpec,
 };
@@ -133,6 +135,7 @@ fn check_entry(
                     ),
                 );
             }
+            check_target_arguments(world, site, ctx, (&spec, &ptr));
         }
         Ok(ActionTimerSchedule::At(ActionTimerDeadline::NextLocalDayStart {
             binding,
@@ -272,20 +275,29 @@ fn check_next_local_day_start(
         && let Some(written) = written
         && let Some(program) = &written.program
     {
-        check_constant_dates(&program.body, &mut |date_str| {
-            if let Err(error) = resolve_next_local_day_start_millis(date_str, effective_tz) {
-                site.push(
-                    codes::CORE_ADMIT,
-                    &format!("{ptr}/at"),
-                    format!(
-                        "{action_id}: timer {} constant date {date_str:?} in {effective_tz:?} cannot resolve to a valid day boundary: {error}",
-                        spec.id
-                    ),
-                );
-            }
-        });
+        let mut env = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        check_constant_dates(
+            &program.body,
+            &program.tables,
+            &mut env,
+            &mut seen,
+            &mut |date_str| {
+                if let Err(error) = resolve_next_local_day_start_millis(date_str, effective_tz) {
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &format!("{ptr}/at"),
+                        format!(
+                            "{action_id}: timer {} constant date {date_str:?} in {effective_tz:?} cannot resolve to a valid day boundary: {error}",
+                            spec.id
+                        ),
+                    );
+                }
+            },
+        );
     }
 
+    check_target_arguments(world, site, ctx, (spec, ptr));
     check_target_and_ifc(
         world,
         site,
@@ -293,6 +305,90 @@ fn check_next_local_day_start(
         (binding, object_type, property),
         written,
     );
+}
+
+fn check_target_arguments(
+    world: &World,
+    site: &mut Site<'_>,
+    ctx: &TimerContext<'_>,
+    (spec, ptr): (&ActionTimerSpec, &str),
+) {
+    let Some(target_action) = world.actions.get(spec.action.as_str()) else {
+        return;
+    };
+    let action_id = ctx.action_id;
+    if let Some(fields) = at(target_action, "/inputSchema").as_object() {
+        for (field, schema) in fields {
+            if at(schema, "/kind").as_str() != Some("option") {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/action"),
+                    format!(
+                        "{action_id}: timer {} target action {} requires input {field:?} that timer delivery cannot supply",
+                        spec.id, spec.action
+                    ),
+                );
+            }
+        }
+    }
+    let link_sources: BTreeMap<&str, &str> = array(at(target_action, "/slice"))
+        .iter()
+        .filter_map(|entry| {
+            let name = at(entry, "/name").as_str()?;
+            let from = at(entry, "/key/link/from").as_str()?;
+            at(entry, "/key/link/link").as_str()?;
+            Some((name, from))
+        })
+        .collect();
+    let mut resolved = BTreeSet::new();
+    for entry in array(at(target_action, "/contract/bindings")) {
+        let (Some(name), Some(target_type)) = (
+            at(entry, "/name").as_str(),
+            at(entry, "/objectType").as_str(),
+        ) else {
+            continue;
+        };
+        if let Some(&from) = link_sources.get(name) {
+            if resolved.contains(from) {
+                resolved.insert(name);
+            } else {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/action"),
+                    format!(
+                        "{action_id}: timer {} target action {} binding {name:?} derives via link from unresolved binding {from:?}",
+                        spec.id, spec.action
+                    ),
+                );
+            }
+            continue;
+        }
+        match ctx.bindings.get(name) {
+            Some(&(_, source_type)) if source_type == target_type => {
+                resolved.insert(name);
+            }
+            Some(&(_, source_type)) => {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/action"),
+                    format!(
+                        "{action_id}: timer {} target action {} binding {name:?} expects type {target_type}, but source action binds {source_type}",
+                        spec.id, spec.action
+                    ),
+                );
+            }
+            None => {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/action"),
+                    format!(
+                        "{action_id}: timer {} target action {} requires binding {name:?} of type {target_type} that source action does not supply",
+                        spec.id, spec.action
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn check_target_and_ifc(
@@ -357,19 +453,38 @@ fn action_bindings(action: &Value) -> BTreeMap<&str, (&str, &str)> {
         .collect()
 }
 
-fn check_constant_dates(block: &Block, check: &mut impl FnMut(&str)) {
-    let Some(entry) = block.lets.iter().find(|entry| entry.id == block.result) else {
+fn check_constant_dates<'a>(
+    block: &'a Block,
+    tables: &'a IdxVec<TableId, MatchTable>,
+    env: &mut BTreeMap<ValueId, &'a Op>,
+    seen: &mut BTreeSet<ValueId>,
+    check: &mut impl FnMut(&str),
+) {
+    for entry in &block.lets {
+        env.insert(entry.id, &entry.op);
+    }
+    if !seen.insert(block.result) {
+        return;
+    }
+    let Some(op) = env.get(&block.result).copied() else {
         return;
     };
-    match &entry.op {
+    match op {
         Op::Const {
             value: Literal::Date(date),
         } => check(date),
         Op::If {
             then, otherwise, ..
         } => {
-            check_constant_dates(then, check);
-            check_constant_dates(otherwise, check);
+            check_constant_dates(then, tables, env, seen, check);
+            check_constant_dates(otherwise, tables, env, seen, check);
+        }
+        Op::Match { table, .. } => {
+            if let Some(match_table) = tables.get(*table) {
+                for arm in match_table.arms.iter() {
+                    check_constant_dates(&arm.body, tables, env, seen, check);
+                }
+            }
         }
         Op::Const { .. }
         | Op::Param { .. }
@@ -391,7 +506,6 @@ fn check_constant_dates(block: &Block, check: &mut impl FnMut(&str)) {
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Fold { .. }
-        | Op::Match { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -721,5 +835,145 @@ mod tests {
                 "case {name} expected v2.core.admit diagnostic, got: {diags:?}"
             );
         }
+    }
+
+    fn check_timer_with_expire_mutation(
+        mutate_expire: impl FnOnce(&mut Value),
+    ) -> Vec<crate::Diagnostic> {
+        let day_timer = json!({
+            "id": "day_end",
+            "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"},
+            "action": "passes.expire"
+        });
+        let mut expire = expire_action_artifact();
+        mutate_expire(&mut expire);
+        let docs = Value::Array(vec![
+            day_pass_entity(),
+            expire,
+            issue_action_artifact(&day_timer, Some(param_date_write()), Some("UTC")),
+        ]);
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs).unwrap();
+        crate::v2_ext::check(&arts, &[])
+    }
+
+    #[test]
+    fn rejects_timer_targets_requiring_unsupplied_inputs_or_unlinked_bindings() {
+        let required_input = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    "inputSchema".to_owned(),
+                    json!({"notify": {"kind": "bool"}}),
+                );
+        });
+        assert!(
+            required_input
+                .iter()
+                .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
+                    && d.message.contains("requires input")),
+            "expected required input refusal, got: {required_input:?}"
+        );
+
+        let extra_binding = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action/contract/bindings")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"mode": "pin", "name": "extra", "objectType": "passes.DayPass"}));
+        });
+        assert!(
+            extra_binding
+                .iter()
+                .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
+                    && d.message.contains("requires binding")),
+            "expected extra binding refusal, got: {extra_binding:?}"
+        );
+    }
+
+    #[test]
+    fn admits_timer_targets_with_optional_inputs_or_link_derived_bindings() {
+        let optional_input = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    "inputSchema".to_owned(),
+                    json!({"note": {"kind": "option", "inner": {"kind": "text", "maxBytes": 32}}}),
+                );
+        });
+        assert!(
+            optional_input.is_empty(),
+            "optional input should be admitted, got: {optional_input:?}"
+        );
+
+        let linked_binding = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action/contract/bindings")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"mode": "pin", "name": "parent", "objectType": "passes.DayPass"}));
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action/slice")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "key": {"link": {"from": "pass", "link": "parent"}},
+                    "name": "parent",
+                    "objectType": "passes.DayPass"
+                }));
+        });
+        assert!(
+            linked_binding.is_empty(),
+            "link-derived target binding should be admitted, got: {linked_binding:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_inherited_enclosing_overflow_date_returned_from_if_branches() {
+        let write = json!({
+            "binding": "pass",
+            "objectType": "passes.DayPass",
+            "property": "valid_through",
+            "rule": {
+                "ruleId": "passes.issue.write.pass.valid_through",
+                "ruleVersion": "3",
+                "params": {},
+                "output": {"kind": "date"},
+                "slice": [],
+                "program": {
+                    "params": [],
+                    "body": {
+                        "lets": [
+                            {"id": 0, "op": {"kind": "const", "value": {"kind": "date", "value": "9999-12-31"}}, "ty": {"kind": "date"}},
+                            {"id": 1, "op": {"kind": "const", "value": {"kind": "bool", "value": true}}, "ty": {"kind": "bool"}},
+                            {"id": 2, "op": {"kind": "if", "cond": 1, "then": {"lets": [], "result": 0}, "otherwise": {"lets": [], "result": 0}}, "ty": {"kind": "date"}}
+                        ],
+                        "result": 2
+                    }
+                }
+            }
+        });
+        let timer = json!({
+            "id": "day_end",
+            "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"},
+            "action": "passes.expire"
+        });
+        let arts = base_artifacts(&timer, Some(write), Some("UTC"));
+        let diags = crate::v2_ext::check(&arts, &[]);
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
+                    && d.message.contains("9999-12-31")),
+            "expected inherited overflow date rejection, got: {diags:?}"
+        );
     }
 }

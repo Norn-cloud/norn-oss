@@ -13,11 +13,19 @@ use serde::de::DeserializeOwned;
 use super::{
     CommitRecord, SqliteCell, due_timer, from_runtime, written_link_versions, written_versions,
 };
-use crate::engine::SqlEngine;
+use crate::due_retry::DUE_RETRY;
+use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::HostReader;
-use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD};
+use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
+use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD, TimerEntry};
+use crate::system::LEDGER;
+
+const ACTION_TIMER_REFUSED_EVENT_TYPE: &str = "norn.action.timer.refused/v1";
+const ACTION_TIMER_JOIN: &str = r#"LEFT JOIN "_norn_due_retry" AS r ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#;
+const ACTION_TIMER_ORDINARY: &str =
+    r#"(t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0')"#;
+const ACTION_TIMER_TYPE_MATCH: &str = r#"json_type(t."timer", '$.payload.type')='text' AND json_extract(t."timer", '$.payload.type')=?1"#;
 
 #[derive(Default)]
 pub(crate) struct CommitProofs {
@@ -331,7 +339,7 @@ where
         code: &str,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         let event = norn_ir::runtime::encode(&serde_json::json!({
-            "type": "norn.action.timer.refused/v1",
+            "type": ACTION_TIMER_REFUSED_EVENT_TYPE,
             "timer": due.timer.id.0,
             "incarnation": due.incarnation.0,
             "action": action,
@@ -348,6 +356,19 @@ where
             options,
         )
     }
+}
+
+fn is_host_bookkeeping_event(event: &norn_ir::RuntimeValue) -> bool {
+    matches!(
+        event.get("type").and_then(norn_ir::RuntimeValue::as_str),
+        Some(
+            ACTION_TIMER_REFUSED_EVENT_TYPE
+                | "definitions.installed"
+                | "definitions.readmitted"
+                | "quantity.transition"
+                | crate::system::STORE_FORMAT
+        )
+    )
 }
 
 impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine>
@@ -382,10 +403,22 @@ impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine
     }
 
     /// Every committed ledger entry, in order.
+    ///
+    /// Host bookkeeping events (such as `norn.action.timer.refused/v1`,
+    /// `definitions.installed`, `definitions.readmitted`, `quantity.transition`,
+    /// and store format boundary records) are decoded when `E` accepts them and
+    /// otherwise omitted from the typed event list while keeping their
+    /// `CommitRecord` and consumed timer metadata.
     pub fn commits(&self) -> Result<Vec<CommitRecord<E>>, CellError> {
         let reader = self.store.read();
         let mut events: BTreeMap<u64, Vec<E>> = BTreeMap::new();
         for entry in reader.ledger(0)? {
+            if is_host_bookkeeping_event(&entry.event) {
+                if let Ok(decoded) = from_runtime::<E>(&entry.event) {
+                    events.entry(entry.commit_seq).or_default().push(decoded);
+                }
+                continue;
+            }
             events
                 .entry(entry.commit_seq)
                 .or_default()
@@ -405,5 +438,126 @@ impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine
                 })
             })
             .collect()
+    }
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    /// Up to `limit` v2 action timers (`norn.action.timer/v1`) due at `now` and
+    /// eligible to be tried under the shared retry table, earliest first, ties
+    /// by id. Filtering happens in SQL before `LIMIT` so earlier non-action
+    /// timers cannot starve action timer delivery.
+    ///
+    /// # Errors
+    /// SQL engine or decode errors.
+    pub fn eligible_due_action_timers(
+        &self,
+        now: u64,
+        limit: usize,
+    ) -> Result<Vec<PendingTimer>, CellError> {
+        self.check_live()?;
+        let rows = self.conn.query(
+            &format!(
+                r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND t."due"<=?2 AND (r."item" IS NULL OR r."eligible_at"<=?2) ORDER BY t."due",t."timer_id" LIMIT ?3"#
+            ),
+            params![
+                norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE,
+                to_i64(now, "timer time")?,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for values in rows {
+            let row = SqlRow(values);
+            let timer: String = row.get(3)?;
+            out.push(PendingTimer {
+                commit_seq: to_u64(row.get(0)?, "timer incarnation")?,
+                timer: TimerEntry {
+                    timer_id: row.get(1)?,
+                    due: to_u64(row.get(2)?, "timer due")?,
+                    timer: serde_json::from_str(&timer)?,
+                },
+            });
+        }
+        Ok(out)
+    }
+
+    /// Earliest timestamp at which any pending v2 action timer
+    /// (`norn.action.timer/v1`) may next be tried (accounting for retry
+    /// backoff), ignoring non-action timers.
+    ///
+    /// # Errors
+    /// SQL engine or decode errors.
+    pub fn next_eligible_action_timer(&self) -> Result<Option<u64>, CellError> {
+        self.check_live()?;
+        let fresh = self.conn.query_optional(
+            &format!(
+                r#"SELECT t."due" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."item" IS NULL ORDER BY t."due",t."timer_id" LIMIT 1"#
+            ),
+            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
+            |row| to_u64(row.get(0)?, "timer due"),
+        )?;
+        let retried = self.conn.query_optional(
+            &format!(
+                r#"SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH}"#
+            ),
+            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
+            |row| row.get::<Option<i64>>(0),
+        )?;
+        let retried = match retried.flatten() {
+            Some(value) => Some(to_u64(value, "timer retry")?),
+            None => None,
+        };
+        Ok(norn_kernel::timer_schedule::earliest(fresh, retried))
+    }
+
+    /// Whether a pinned `nextLocalDayStart` action timer staged at
+    /// `after_commit_seq` has been superseded by a newer deadline schedule on
+    /// the same instance and property or by instance deletion/recreation.
+    ///
+    /// # Errors
+    /// SQL engine or range errors.
+    pub fn is_action_deadline_superseded(
+        &self,
+        after_commit_seq: u64,
+        (object_type, object_id, property): (&str, &str, &str),
+        target_action: &str,
+        version_advanced: bool,
+    ) -> Result<bool, CellError> {
+        self.check_live()?;
+        let seq = to_i64(after_commit_seq, "timer commit_seq")?;
+        let has_newer_pending = self
+            .conn
+            .query_optional(
+                &format!(
+                    r#"SELECT 1 FROM "_norn_timer" AS t WHERE {ACTION_TIMER_ORDINARY} AND t."commit_seq">?2 AND {ACTION_TIMER_TYPE_MATCH} AND json_extract(t."timer", '$.payload.action')=?3 AND json_type(t."timer", '$.payload.instancePin')='object' AND json_extract(t."timer", '$.payload.instancePin.objectType')=?4 AND json_extract(t."timer", '$.payload.instancePin.objectId')=?5 AND json_extract(t."timer", '$.payload.instancePin.property')=?6 LIMIT 1"#
+                ),
+                params![
+                    norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE,
+                    seq,
+                    target_action,
+                    object_type,
+                    object_id,
+                    property
+                ],
+                |row| row.get::<i64>(0),
+            )?
+            .is_some();
+        if has_newer_pending {
+            return Ok(true);
+        }
+        if !version_advanced {
+            return Ok(false);
+        }
+        let recreated = self
+            .conn
+            .query_optional(
+                &format!(
+                    r#"SELECT 1 FROM "{LEDGER}" WHERE "world"=?1 AND "commit_seq">?2 AND json_extract("event", '$.op') IN ('created', 'deleted') AND json_extract("event", '$.key.objectType')=?3 AND json_extract("event", '$.key.key')=?4 LIMIT 1"#
+                ),
+                params![MAIN_WORLD, seq, object_type, object_id],
+                |row| row.get::<i64>(0),
+            )?
+            .is_some();
+        Ok(recreated)
     }
 }
