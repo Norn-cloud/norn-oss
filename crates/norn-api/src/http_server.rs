@@ -16,6 +16,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use norn_cell::engine::SqlEngine;
 use serde_json::json;
+use subtle::ConstantTimeEq as _;
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 use crate::policy::LocalActor;
 use crate::principal::{Principal, STUDIO_ROLES, TokenVerifier};
@@ -40,14 +42,7 @@ const MIN_TOKEN_BYTES: usize = 16;
 /// Constant-time byte comparison for static bearer and dev session secrets.
 #[must_use]
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    bool::from(left.ct_eq(right))
 }
 
 /// Generate a 32-byte (64-hex-char) cryptographically random session secret.
@@ -55,10 +50,10 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 /// # Errors
 /// Fails if OS randomness is unavailable.
 pub fn generate_random_hex_token() -> Result<String, String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|err| format!("randomness unavailable: {err}"))?;
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(&mut *bytes).map_err(|err| format!("randomness unavailable: {err}"))?;
     let mut out = String::with_capacity(64);
-    for byte in bytes {
+    for byte in &*bytes {
         use std::fmt::Write as _;
         let _written = write!(out, "{byte:02x}");
     }
@@ -90,8 +85,10 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
             ));
         }
     }
-    let raw = std::fs::read_to_string(path)
-        .map_err(|err| format!("failed reading token file `{}`: {err}", path.display()))?;
+    let raw = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|err| format!("failed reading token file `{}`: {err}", path.display()))?,
+    );
     let stripped = raw.strip_suffix('\n').unwrap_or(&raw);
     let line = stripped.strip_suffix('\r').unwrap_or(stripped);
     if line.len() < MIN_TOKEN_BYTES
@@ -110,7 +107,7 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
 /// Reloadable owner-only static bearer secret.
 pub struct StaticToken {
     path: PathBuf,
-    secret: RwLock<String>,
+    secret: RwLock<Zeroizing<String>>,
 }
 
 impl StaticToken {
@@ -119,7 +116,7 @@ impl StaticToken {
     /// # Errors
     /// Fails if `path` fails [`read_token_file`].
     pub fn load(path: &Path) -> Result<Self, String> {
-        let secret = read_token_file(path)?;
+        let secret = Zeroizing::new(read_token_file(path)?);
         Ok(Self {
             path: path.to_path_buf(),
             secret: RwLock::new(secret),
@@ -131,7 +128,7 @@ impl StaticToken {
     /// # Errors
     /// Fails if the file cannot be read or fails validation.
     pub fn reload(&self) -> Result<(), String> {
-        let next = read_token_file(&self.path)?;
+        let next = Zeroizing::new(read_token_file(&self.path)?);
         let mut guard = self
             .secret
             .write()
@@ -235,6 +232,14 @@ pub struct PrincipalResolver {
     /// Optional JWKS JWT verifier (`--jwks-url` + `--issuer`).
     pub jwks: Option<JwksVerifier>,
 }
+
+impl Drop for PrincipalResolver {
+    fn drop(&mut self) {
+        self.dev_token.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PrincipalResolver {}
 
 impl PrincipalResolver {
     /// Dev-mode resolver accepting only `dev_token`.
@@ -577,4 +582,77 @@ pub fn wall_clock_ms() -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_eq_handles_equal_differing_and_length_mismatch() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token-1234", b"secret-token-1234"));
+        assert!(!constant_time_eq(
+            b"secret-token-1234",
+            b"secret-token-1235"
+        ));
+        assert!(!constant_time_eq(b"short", b"longer-secret"));
+    }
+
+    #[test]
+    fn static_token_load_verify_and_reload() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("token.txt");
+        let first = "first-operator-token-0123456789";
+        let second = "second-operator-token-9876543210";
+        std::fs::write(&path, format!("{first}\n"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let token = StaticToken::load(&path)?;
+        assert!(token.verify(first));
+        assert!(!token.verify(second));
+
+        std::fs::write(&path, format!("{second}\n"))?;
+        token.reload()?;
+        assert!(!token.verify(first));
+        assert!(token.verify(second));
+        Ok(())
+    }
+
+    #[test]
+    fn dev_resolver_verifies_token_in_constant_time() {
+        let secret = "dev-session-token-0123456789abcdef";
+        let resolver = PrincipalResolver::dev(secret.to_owned());
+        let scope = CellScope {
+            org_id: "org-1".to_owned(),
+            environment_id: "env-1".to_owned(),
+        };
+        let mut headers = BTreeMap::new();
+        headers.insert("authorization".to_owned(), vec![format!("Bearer {secret}")]);
+        let ok_req = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/v1/objects".to_owned(),
+            query: String::new(),
+            headers,
+            body: String::new(),
+        };
+        assert!(matches!(resolver.resolve(&ok_req, &scope, 0), Ok(None)));
+
+        let mut bad_headers = BTreeMap::new();
+        bad_headers.insert(
+            "authorization".to_owned(),
+            vec!["Bearer wrong-session-token-0123456789".to_owned()],
+        );
+        let bad_req = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/v1/objects".to_owned(),
+            query: String::new(),
+            headers: bad_headers,
+            body: String::new(),
+        };
+        assert!(resolver.resolve(&bad_req, &scope, 0).is_err());
+    }
 }

@@ -2,27 +2,27 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::sync::atomic::{Ordering, compiler_fence};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hmac::{Hmac, KeyInit as _, Mac as _};
+use chacha20poly1305::aead::AeadInOut as _;
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit as _};
+use hkdf::Hkdf;
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq as _;
 use transparency_sha2::Sha256;
+use zeroize::Zeroizing;
 
 use crate::CellError;
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlValue, params};
 
-pub const SEALED_FIELD_VERSION: u32 = 1;
-const ENC_KEY_DOMAIN: &[u8] = b"norn.sealed-field.enc-key/1";
-const MAC_KEY_DOMAIN: &[u8] = b"norn.sealed-field.mac-key/1";
-const CTR_BLOCK_DOMAIN: &[u8] = b"norn.sealed-field.ctr/1";
+pub const SEALED_FIELD_VERSION: u32 = 2;
+const AEAD_INFO_DOMAIN: &[u8] = b"norn.sealed-field.aead/2";
+const AAD_DOMAIN: &str = "norn.sealed-field.aad/2";
 const SUBJECT_KEY_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS "_norn_subject_key" ("subject_id" TEXT NOT NULL PRIMARY KEY, "key_id" TEXT NOT NULL, "key_material" BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS "_norn_subject_shred_receipt" ("subject_id" TEXT NOT NULL PRIMARY KEY, "key_id" TEXT NOT NULL, "shredded_at_ms" INTEGER NOT NULL, "commitment_sha256" TEXT NOT NULL);
 "#;
-
-type HmacSha256 = Hmac<Sha256>;
 
 macro_rules! sealed_types { ($($item:item)*) => {$($item)*}; }
 
@@ -38,8 +38,8 @@ sealed_types! {
         #[error("invalid sealed field input: {0}")] InvalidInput(&'static str),
         #[error("sealed field encoding error: {0}")] Encoding(String),
     }
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct SubjectKey { key_id: String, material: [u8; 32] }
+    #[derive(Clone)]
+    pub struct SubjectKey { key_id: String, material: Zeroizing<[u8; 32]> }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct SealedFieldEnvelope {
@@ -62,29 +62,32 @@ impl SubjectKey {
         if key_id.trim().is_empty() {
             return Err(SealedFieldError::InvalidInput("key_id must not be blank"));
         }
-        Ok(Self { key_id, material })
+        Ok(Self {
+            key_id,
+            material: Zeroizing::new(material),
+        })
     }
     #[must_use]
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
     #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_bytes(&self) -> &[u8; 32] {
         &self.material
     }
 }
+impl PartialEq for SubjectKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_id == other.key_id && bool::from(self.material.ct_eq(&*other.material))
+    }
+}
+impl Eq for SubjectKey {}
 impl fmt::Debug for SubjectKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SubjectKey")
             .field("key_id", &self.key_id)
             .field("material", &"<redacted>")
             .finish()
-    }
-}
-impl Drop for SubjectKey {
-    fn drop(&mut self) {
-        self.material.fill(0);
-        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -95,15 +98,16 @@ impl SealedFieldEnvelope {
             && !self.subject_id.trim().is_empty()
             && !self.key_id.trim().is_empty()
             && !field_path.trim().is_empty()
-            && field_commitment(self, field_path)
-                .is_ok_and(|e| ct_eq(e.as_bytes(), self.field_commitment_sha256.as_bytes()))
+            && field_commitment(self, field_path).is_ok_and(|e| {
+                bool::from(e.as_bytes().ct_eq(self.field_commitment_sha256.as_bytes()))
+            })
     }
 }
 impl ShredReceipt {
     #[must_use]
     pub fn verify_commitment(&self) -> bool {
         shred_commitment(&self.subject_id, &self.key_id, self.shredded_at_ms)
-            .is_ok_and(|e| ct_eq(e.as_bytes(), self.commitment_sha256.as_bytes()))
+            .is_ok_and(|e| bool::from(e.as_bytes().ct_eq(self.commitment_sha256.as_bytes())))
     }
 }
 
@@ -120,20 +124,29 @@ pub fn seal_field(
             "subject_id and field_path must not be blank",
         ));
     }
-    let (enc_key, mac_key) = (
-        subkey(&key.material, ENC_KEY_DOMAIN, &key.key_id)?,
-        subkey(&key.material, MAC_KEY_DOMAIN, &key.key_id)?,
-    );
+    let nonce_hex = encode_hex(&nonce);
+    let material = derive_aead_material(key, &nonce, subject_id, field_path)?;
+    let aad = aead_aad(
+        SEALED_FIELD_VERSION,
+        subject_id,
+        key.key_id(),
+        field_path,
+        &nonce_hex,
+    )?;
+    let cipher = ChaCha20Poly1305::new((&*material.key).into());
+    let mut buf = plaintext.as_bytes().to_vec();
+    let tag = cipher
+        .encrypt_inout_detached((&*material.nonce).into(), &aad, buf.as_mut_slice().into())
+        .map_err(|_err| SealedFieldError::InvalidInput("sealed payload too large"))?;
     let mut env = SealedFieldEnvelope {
         version: SEALED_FIELD_VERSION,
         subject_id: subject_id.to_owned(),
         key_id: key.key_id.clone(),
-        nonce_hex: encode_hex(&nonce),
-        ciphertext_b64: STANDARD.encode(ctr_xor(&enc_key, &nonce, plaintext.as_bytes())?),
-        tag_hex: String::new(),
+        nonce_hex,
+        ciphertext_b64: STANDARD.encode(&buf),
+        tag_hex: encode_hex(tag.as_slice()),
         field_commitment_sha256: String::new(),
     };
-    env.tag_hex = encode_hex(&compute_tag(&mac_key, &env, field_path)?);
     env.field_commitment_sha256 = field_commitment(&env, field_path)?;
     Ok(env)
 }
@@ -164,28 +177,30 @@ pub fn unseal_field(
     let nonce: [u8; 16] = decode_hex(&env.nonce_hex)
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| SealedFieldError::Encoding("nonce must be 32 hex digits".to_owned()))?;
-    let tag = decode_hex(&env.tag_hex)
-        .filter(|b| b.len() == 32)
-        .ok_or_else(|| SealedFieldError::Encoding("tag must be 64 hex digits".to_owned()))?;
-    if !ct_eq(
-        &compute_tag(
-            &subkey(&key.material, MAC_KEY_DOMAIN, &key.key_id)?,
-            env,
-            field_path,
-        )?,
-        &tag,
-    ) {
-        return Err(SealedFieldError::AuthenticationFailed);
-    }
-    let ct = STANDARD
+    let tag_bytes: [u8; 16] = decode_hex(&env.tag_hex)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| SealedFieldError::Encoding("tag must be 32 hex digits".to_owned()))?;
+    let mut buf = STANDARD
         .decode(&env.ciphertext_b64)
         .map_err(|e| SealedFieldError::Encoding(e.to_string()))?;
-    String::from_utf8(ctr_xor(
-        &subkey(&key.material, ENC_KEY_DOMAIN, &key.key_id)?,
-        &nonce,
-        &ct,
-    )?)
-    .map_err(|e| SealedFieldError::Encoding(e.to_string()))
+    let material = derive_aead_material(key, &nonce, &env.subject_id, field_path)?;
+    let aad = aead_aad(
+        env.version,
+        &env.subject_id,
+        &env.key_id,
+        field_path,
+        &env.nonce_hex,
+    )?;
+    let cipher = ChaCha20Poly1305::new((&*material.key).into());
+    cipher
+        .decrypt_inout_detached(
+            (&*material.nonce).into(),
+            &aad,
+            buf.as_mut_slice().into(),
+            (&tag_bytes).into(),
+        )
+        .map_err(|_err| SealedFieldError::AuthenticationFailed)?;
+    String::from_utf8(buf).map_err(|e| SealedFieldError::Encoding(e.to_string()))
 }
 
 impl SubjectKeyVault {
@@ -408,54 +423,60 @@ fn shredded_err(subject_id: &str, key_id: &str) -> SealedFieldError {
         key_id: Some(key_id.to_owned()),
     }
 }
-fn hmac_bytes(key: &[u8; 32], parts: &[&[u8]]) -> Result<[u8; 32], SealedFieldError> {
-    let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|_len| SealedFieldError::Encoding("invalid key length".to_owned()))?;
-    for p in parts {
-        mac.update(p);
-    }
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(&mac.finalize().into_bytes());
-    Ok(out)
+struct AeadMaterial {
+    key: Zeroizing<[u8; 32]>,
+    nonce: Zeroizing<[u8; 12]>,
 }
-fn subkey(master: &[u8; 32], domain: &[u8], key_id: &str) -> Result<[u8; 32], SealedFieldError> {
-    hmac_bytes(master, &[domain, &[0_u8], key_id.as_bytes()])
-}
-fn ctr_xor(
-    enc_key: &[u8; 32],
+fn derive_aead_material(
+    key: &SubjectKey,
     nonce: &[u8; 16],
-    input: &[u8],
+    subject_id: &str,
+    field_path: &str,
+) -> Result<AeadMaterial, SealedFieldError> {
+    let hk = Hkdf::<Sha256>::new(Some(nonce), key.as_bytes());
+    let mut okm = Zeroizing::new([0_u8; 44]);
+    hk.expand_multi_info(
+        &[
+            AEAD_INFO_DOMAIN,
+            &[0_u8],
+            subject_id.as_bytes(),
+            &[0_u8],
+            key.key_id().as_bytes(),
+            &[0_u8],
+            field_path.as_bytes(),
+        ],
+        &mut *okm,
+    )
+    .map_err(|_err| SealedFieldError::Encoding("hkdf expand failed".to_owned()))?;
+    let (Some(k), Some(n)) = (okm.first_chunk::<32>(), okm.last_chunk::<12>()) else {
+        return Err(SealedFieldError::Encoding(
+            "hkdf output length mismatch".to_owned(),
+        ));
+    };
+    let mut enc_key = Zeroizing::new([0_u8; 32]);
+    enc_key.copy_from_slice(k);
+    let mut aead_nonce = Zeroizing::new([0_u8; 12]);
+    aead_nonce.copy_from_slice(n);
+    Ok(AeadMaterial {
+        key: enc_key,
+        nonce: aead_nonce,
+    })
+}
+fn aead_aad(
+    version: u32,
+    subject_id: &str,
+    key_id: &str,
+    field_path: &str,
+    nonce_hex: &str,
 ) -> Result<Vec<u8>, SealedFieldError> {
-    let (mut out, mut ctr) = (Vec::with_capacity(input.len()), 0_u32);
-    for chunk in input.chunks(32) {
-        let block = hmac_bytes(enc_key, &[CTR_BLOCK_DOMAIN, nonce, &ctr.to_be_bytes()])?;
-        out.extend(chunk.iter().zip(block.iter()).map(|(&b, &m)| b ^ m));
-        ctr = ctr
-            .checked_add(1)
-            .ok_or(SealedFieldError::InvalidInput("sealed payload too large"))?;
-    }
-    Ok(out)
+    canonical_json_of(&(
+        AAD_DOMAIN, version, subject_id, key_id, field_path, nonce_hex,
+    ))
+    .map_err(|err| SealedFieldError::Encoding(err.to_string()))
 }
 fn canon_hash<T: Serialize>(v: &T) -> Result<String, SealedFieldError> {
     let pre = canonical_json_of(v).map_err(|e| SealedFieldError::Encoding(e.to_string()))?;
     Ok(HashProfile::Norn1.hash_canonical_bytes(&pre))
-}
-fn compute_tag(
-    mac_key: &[u8; 32],
-    e: &SealedFieldEnvelope,
-    path: &str,
-) -> Result<[u8; 32], SealedFieldError> {
-    let pre = canonical_json_of(&(
-        "norn.sealed-field.mac/1",
-        e.version,
-        &e.subject_id,
-        &e.key_id,
-        path,
-        &e.nonce_hex,
-        &e.ciphertext_b64,
-    ))
-    .map_err(|err| SealedFieldError::Encoding(err.to_string()))?;
-    hmac_bytes(mac_key, &[&pre])
 }
 fn field_commitment(e: &SealedFieldEnvelope, path: &str) -> Result<String, SealedFieldError> {
     canon_hash(&(
@@ -508,11 +529,103 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         })
         .collect()
 }
-fn ct_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right.iter())
-            .fold(0_u8, |a, (&l, &r)| a | (l ^ r))
-            == 0
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_key(id: &str, fill: u8) -> Result<SubjectKey, SealedFieldError> {
+        SubjectKey::new(id, [fill; 32])
+    }
+
+    #[test]
+    fn seal_unseal_roundtrip_and_tamper_detection() -> Result<(), Box<dyn std::error::Error>> {
+        let key = test_key("k-1", 0x42)?;
+        let wrong_key = test_key("k-1", 0x99)?;
+        let nonce = [0x11_u8; 16];
+        let path = "customer.email";
+
+        for plaintext in ["", r#"{"email":"alice@example.com"}"#, &"x".repeat(512)] {
+            let env = seal_field("subj-1", path, plaintext, &key, nonce)?;
+            assert_eq!(env.version, SEALED_FIELD_VERSION);
+            assert_eq!(env.tag_hex.len(), 32);
+            assert!(env.verify_commitment(path));
+            assert_eq!(unseal_field(&env, path, &key)?, plaintext);
+        }
+
+        let env = seal_field("subj-1", path, r#""secret""#, &key, nonce)?;
+
+        // Wrong key material with same key_id fails AEAD authentication.
+        assert_eq!(
+            unseal_field(&env, path, &wrong_key),
+            Err(SealedFieldError::AuthenticationFailed)
+        );
+
+        // Tampered ciphertext without recomputing commitment fails commitment check.
+        let mut tampered = env.clone();
+        tampered.ciphertext_b64 = STANDARD.encode(b"tampered");
+        assert_eq!(
+            unseal_field(&tampered, path, &key),
+            Err(SealedFieldError::CommitmentMismatch)
+        );
+
+        // Tampered ciphertext with recomputed commitment fails AEAD authentication.
+        tampered.field_commitment_sha256 = field_commitment(&tampered, path)?;
+        assert_eq!(
+            unseal_field(&tampered, path, &key),
+            Err(SealedFieldError::AuthenticationFailed)
+        );
+
+        // Tampered tag with recomputed commitment fails AEAD authentication.
+        let mut bad_tag = env.clone();
+        bad_tag.tag_hex = encode_hex(&[0x00_u8; 16]);
+        bad_tag.field_commitment_sha256 = field_commitment(&bad_tag, path)?;
+        assert_eq!(
+            unseal_field(&bad_tag, path, &key),
+            Err(SealedFieldError::AuthenticationFailed)
+        );
+
+        // Wrong field_path even with recomputed commitment fails AEAD authentication (AAD + HKDF binding).
+        let mut wrong_path = env.clone();
+        wrong_path.field_commitment_sha256 = field_commitment(&wrong_path, "customer.phone")?;
+        assert_eq!(
+            unseal_field(&wrong_path, "customer.phone", &key),
+            Err(SealedFieldError::AuthenticationFailed)
+        );
+
+        // Legacy v1 envelopes are rejected explicitly.
+        let mut legacy = env;
+        legacy.version = 1;
+        assert_eq!(
+            unseal_field(&legacy, path, &key),
+            Err(SealedFieldError::UnsupportedVersion(1))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn subject_key_redacts_debug_and_vault_shred_works() -> Result<(), Box<dyn std::error::Error>> {
+        let key_a = test_key("k-1", 0xAA)?;
+        let key_b = test_key("k-1", 0xAA)?;
+        let key_c = test_key("k-1", 0xBB)?;
+        assert_eq!(key_a, key_b);
+        assert_ne!(key_a, key_c);
+        let debug_repr = format!("{key_a:?}");
+        assert!(debug_repr.contains("<redacted>"));
+        assert!(!debug_repr.contains("170"));
+
+        let mut vault = SubjectKeyVault::new();
+        vault.register_subject_key("subj-1", key_a)?;
+        let env = vault.seal_field("subj-1", "ssn", r#""123-45-6789""#, [7_u8; 16])?;
+        assert_eq!(vault.unseal_field(&env, "ssn")?, r#""123-45-6789""#);
+
+        let receipt = vault.shred_subject_key("subj-1", 1_700_000_000_000)?;
+        assert!(receipt.verify_commitment());
+        assert!(matches!(
+            vault.unseal_field(&env, "ssn"),
+            Err(SealedFieldError::KeyShredded { .. })
+        ));
+        Ok(())
+    }
 }
