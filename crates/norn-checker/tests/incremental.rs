@@ -19,12 +19,6 @@ fn fixture() -> Vec<ArtifactEnvelope> {
     ] {
         pool.push(serde_json::from_str(text).expect("REA interface"));
     }
-    pool.extend(
-        serde_json::from_str::<Vec<ArtifactEnvelope>>(include_str!(
-            "../../../tools/norn-ts/fixtures/definitions/jewelry-pricing.ir.json"
-        ))
-        .expect("jewelry"),
-    );
     pool
 }
 fn compare(

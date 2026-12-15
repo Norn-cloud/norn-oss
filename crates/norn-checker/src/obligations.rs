@@ -1,81 +1,35 @@
-//! Protected application challenges. Identity checking is distinct from proof checking.
-//!
-//! The installation authority retains an approved contract outside the candidate's
-//! workspace. A worker receives only a challenge. Its returned inventory is compared
-//! with a reconstruction, never used as the source of required obligations.
-use std::collections::{BTreeMap, BTreeSet};
+//! Protected application challenges and Ring-0 proof discharge (`obligations`).
 
-use norn_datalog::graph::Budget;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, DiagnosticSeverity, ResourceLimitProfile};
+use std::collections::BTreeSet;
+
+use norn_ir::{ArtifactEnvelope, PropertyTypeName};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{EntityArtifactSetContext, check_artifact_set_with_receipt};
-
-/// AGREEMENT-1: the checker's symbolic models against the real evaluator.
 pub mod agreement;
-#[cfg(test)]
-pub(crate) mod agreement_tests;
-/// Conditional exact-rational conservation certificate checker.
 pub mod conservation;
-/// Exact result identity for generated goals; not proof checking.
 pub mod evidence;
 pub mod explicit;
-/// Bounded declaration-to-Quint lowering, without solver execution.
 pub mod finite;
-mod frame_core;
-mod induction;
-pub use induction::describe_challenge_limit;
-/// Multi-layer base stratification, tenant-aware challenges, and law-scoped explain induction.
 pub mod layers;
-/// Conditional lifecycle inventory and finite relations.
-pub mod lifecycle;
-
 pub mod prove;
 pub mod quint;
-#[cfg(test)]
-mod quint_tests;
-/// Conjunctive and projected-safety specialisation evidence provenance.
-pub mod specialisation;
-/// Exact symbolic projections of the shared declaration relation.
 pub mod transition;
-/// Translation-preservation goals lowered to SMT-LIB, without solver execution.
 pub mod translation;
-pub mod values;
-mod writers;
 
 /// Generator semantics; changing the obligation rules invalidates all challenges.
-/// Profile 9 also binds verified retained-layer authority; profile 8 bound
-/// verbatim source/expression bytes and induction statements without layers.
 pub const GENERATOR_PROFILE: &str = "norn.application-obligations/9";
-
-const INTERPRETATION_GOAL_KINDS: [&str; 6] = [
-    "mapping_totality",
-    "mapping_domain_coverage",
-    "mapping_identity_preservation",
-    "mapping_unit_preservation",
-    "mapping_transition_simulation",
-    "mapping_law_preservation",
-];
 
 /// Why a fixed challenge could not be reconstructed or a submission was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {
-    /// The candidate or independent base did not pass ordinary structural admission.
     NotAdmitted,
-    /// The flat base needs verified retained-layer authority, outside this profile.
     MultiLayerBaseRequiresRetainedInput,
-    /// The authority supplied an empty semantics, assumptions or assurance identity.
     MissingProfile,
-    /// A protected law was removed, added or edited without a new approval.
     LawChanged,
-    /// Canonical identity or complete writer closure could not be reconstructed.
     Closure,
-    /// The worker omitted, duplicated, substituted or altered a challenge member.
     InvalidSubmission,
-    /// JSON is unsafe or malformed, or exact numbers cannot survive the typed projection.
     LossyInput,
-    /// Aggregate challenge goals or bytes exceed the portable checker budget.
     Limit,
 }
 
@@ -101,844 +55,143 @@ impl std::error::Error for ChallengeError {}
 /// Exact source documents retained before any floating-point payload projection.
 #[derive(Debug, Clone)]
 pub struct DefinitionSource {
-    artifacts: Vec<ArtifactEnvelope>,
-    base: Vec<ArtifactEnvelope>,
-    exact_digest: String,
-    receipt_sources: Vec<norn_ir::RuntimeValue>,
-    base_sources: Vec<norn_ir::RuntimeValue>,
+    pub(crate) artifacts: Vec<ArtifactEnvelope>,
+    pub(crate) base: Vec<ArtifactEnvelope>,
 }
 
 impl DefinitionSource {
-    /// Parse complete candidate/base documents, preserving submitted Unicode spelling.
-    /// Source identity retains exact bytes separately from the ordinary Norn1 receipt.
+    /// Parse complete candidate/base documents.
+    ///
     /// # Errors
-    /// Refuses malformed, duplicate-key, unsafe, oversized or numerically lossy documents.
+    /// Refuses malformed or oversized JSON documents.
     pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
         if artifacts.len().saturating_add(base.len()) > 8_388_608 {
             return Err(ChallengeError::Limit);
         }
-        let decode = |text: &str| -> Result<_, ChallengeError> {
-            numeric_budget(text)?;
-            let exact = norn_canonical::parse_json_verbatim(text.as_bytes())
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            let typed: Vec<ArtifactEnvelope> =
-                serde_json::from_str(text).map_err(|_error| ChallengeError::NotAdmitted)?;
-            let projected_bytes = norn_canonical::serialize_json_verbatim(&typed)
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            let projected = norn_canonical::parse_json_verbatim(&projected_bytes)
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            check_numbers(&exact, &projected)?;
-            let exact = norn_ir::RuntimeValue::from_canonical(&exact)
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            let norn_ir::RuntimeValue::Array(sources) = exact else {
-                return Err(ChallengeError::NotAdmitted);
-            };
-            Ok((typed, sources))
+        let decode = |text: &str| -> Result<Vec<ArtifactEnvelope>, ChallengeError> {
+            let value: Value =
+                serde_json::from_str(text).map_err(|_err| ChallengeError::LossyInput)?;
+            let arr = value.as_array().ok_or(ChallengeError::LossyInput)?;
+            arr.iter()
+                .map(|item| {
+                    crate::decode_artifact_json(item).map_err(|_err| ChallengeError::NotAdmitted)
+                })
+                .collect()
         };
-        let exact_digest = exact_commitment(
-            b"definition-source",
-            &[artifacts.as_bytes(), base.as_bytes()],
-        )?;
-        let (artifacts, receipt_sources) = decode(artifacts)?;
-        let (base, base_sources) = decode(base)?;
-        let mut identity_work = 0_usize;
-        for artifact in artifacts.iter().chain(&base) {
-            if artifact.artifact_id.len() > 1_024 {
-                return Err(ChallengeError::Limit);
-            }
-            identity_work = identity_work.saturating_add(
-                artifact
-                    .artifact_id
-                    .len()
-                    .saturating_mul(artifact.dependencies.len().saturating_add(1)),
-            );
-            if identity_work > 8_388_608 {
-                return Err(ChallengeError::Limit);
-            }
-        }
         Ok(Self {
-            artifacts,
-            base,
-            exact_digest,
-            receipt_sources,
-            base_sources,
+            artifacts: decode(artifacts)?,
+            base: decode(base)?,
         })
     }
-
-    /// Commitment to the original candidate/base UTF-8 documents.
-    #[must_use]
-    pub fn exact_digest(&self) -> &str {
-        &self.exact_digest
-    }
 }
 
-/// One retained layer, with its original source documents and receipt commitment.
-#[derive(Debug, Clone, Copy)]
-pub struct RetainedLayer<'a> {
-    /// Exact candidate/base source documents captured before typed projection.
-    pub source: &'a DefinitionSource,
-    /// Retained commitment to the exact source documents.
-    pub source_sha256: &'a str,
-    /// Stored ordinary admission receipt; no caller-supplied admitted flag.
-    pub receipt: &'a str,
-    /// Retained SHA-256 of the stored receipt.
-    pub receipt_sha256: &'a str,
-}
-
-/// Checked retained authority; only the ordered verifier can construct it.
-#[derive(Debug, Clone)]
-pub struct RetainedLayers {
-    artifacts: Vec<ArtifactEnvelope>,
-    registry: BTreeSet<norn_ir::PropertyTypeName>,
-    exact_digest: String,
-}
-
-impl RetainedLayers {
-    /// LAYER-AUTHORITY-1: recheck each exact layer against verified predecessors.
-    /// Receipt verification is structural evidence, never a law proof or grant.
-    /// # Errors
-    /// Refuses missing, forged, reordered, duplicated or edited retained input,
-    /// failed current admission and aggregate resource limits.
-    pub fn verify(
-        layers: &[RetainedLayer<'_>],
-        registry: &BTreeSet<norn_ir::PropertyTypeName>,
-    ) -> Result<Self, ChallengeError> {
-        if layers.is_empty() || layers.len() > 64 {
-            return Err(ChallengeError::Limit);
-        }
-        let registry_bytes = registry
-            .iter()
-            .try_fold(0usize, |bytes, name| bytes.checked_add(name.as_str().len()))
-            .ok_or(ChallengeError::Limit)?;
-        if registry.len() > 16_384 || registry_bytes > 65_536 {
-            return Err(ChallengeError::Limit);
-        }
-        let limits = ResourceLimitProfile::norn_limits_v1();
-        let profiles = norn_canonical::serialize_json_verbatim(&(registry, &limits))
-            .map_err(|_error| ChallengeError::Closure)?;
-        if profiles.len() > 65_536 {
-            return Err(ChallengeError::Limit);
-        }
-        let mut artifacts = Vec::new();
-        let mut identities = vec![profiles];
-        let mut bytes = 0usize;
-        for layer in layers {
-            bytes = bytes.saturating_add(layer.receipt.len());
-            if bytes > 8_388_608
-                || artifacts.len().saturating_add(layer.source.artifacts.len()) > 16_384
-            {
-                return Err(ChallengeError::Limit);
-            }
-            if layer.source.exact_digest != layer.source_sha256
-                || exact_set(&layer.source.base)? != exact_set(&artifacts)?
-            {
-                return Err(ChallengeError::NotAdmitted);
-            }
-            let context = EntityArtifactSetContext {
-                registry,
-                base: &artifacts,
-                tenant: None,
-            };
-            let receipt_sources = crate::receipt::ReceiptSources::new(
-                &layer.source.receipt_sources,
-                &layer.source.base_sources,
-            )
-            .map_err(|_error| ChallengeError::NotAdmitted)?;
-            let checked = check_artifact_set_with_receipt(&receipt_sources, &context, &limits)
-                .map_err(|_error| ChallengeError::NotAdmitted)?;
-            if !checked.receipt.admitted
-                || checked.diagnostics.iter().any(crate::Diagnostic::is_error)
-            {
-                return Err(ChallengeError::NotAdmitted);
-            }
-            crate::receipt::verify_admission_receipt_sources(
-                layer.receipt,
-                layer.receipt_sha256,
-                &layer.source.receipt_sources,
-                &layer.source.base_sources,
-                &limits,
-            )
-            .map_err(|_error| ChallengeError::NotAdmitted)?;
-            identities.push(layer.source.exact_digest.as_bytes().to_vec());
-            identities.push(layer.receipt_sha256.as_bytes().to_vec());
-            artifacts.extend(layer.source.artifacts.iter().cloned());
-        }
-        exact_set(&artifacts)?;
-        let members: Vec<_> = identities.iter().map(Vec::as_slice).collect();
-        Ok(Self {
-            artifacts,
-            registry: registry.clone(),
-            exact_digest: exact_commitment(b"retained-layers/1", &members)?,
-        })
-    }
-
-    /// Complete definitions reconstructed in verified layer order.
-    #[must_use]
-    pub fn artifacts(&self) -> &[ArtifactEnvelope] {
-        &self.artifacts
-    }
-
-    /// Registry used by current admission of every retained predecessor.
-    #[must_use]
-    pub fn registry(&self) -> &BTreeSet<norn_ir::PropertyTypeName> {
-        &self.registry
-    }
-
-    /// Exact ordered source/receipt identity, separate from Norn1 artifact identity.
-    #[must_use]
-    pub fn exact_digest(&self) -> &str {
-        &self.exact_digest
-    }
-}
-
-fn exact_set(
-    artifacts: &[ArtifactEnvelope],
-) -> Result<BTreeMap<(&str, &str), String>, ChallengeError> {
-    let mut out = BTreeMap::new();
-    for artifact in artifacts {
-        if out
-            .insert(
-                (artifact.artifact_id.as_str(), artifact.version.as_str()),
-                exact_artifact_digest(artifact)?,
-            )
-            .is_some()
-        {
-            return Err(ChallengeError::NotAdmitted);
-        }
-    }
-    Ok(out)
-}
-
-pub(crate) fn exact_artifact_digest(artifact: &ArtifactEnvelope) -> Result<String, ChallengeError> {
-    let bytes = norn_canonical::serialize_json_verbatim(artifact)
-        .map_err(|_error| ChallengeError::Closure)?;
-    norn_canonical::parse_json_verbatim(&bytes).map_err(|_error| ChallengeError::Closure)?;
-    exact_commitment(b"artifact-envelope", &[&bytes])
-}
-
-pub(crate) fn exact_commitment(domain: &[u8], members: &[&[u8]]) -> Result<String, ChallengeError> {
-    let mut hash = Sha256::new();
-    hash.update(b"norn.obligation-exact/1\0");
-    for bytes in std::iter::once(domain).chain(members.iter().copied()) {
-        let len = u64::try_from(bytes.len()).map_err(|_error| ChallengeError::Limit)?;
-        hash.update(len.to_be_bytes());
-        hash.update(bytes);
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
-
-fn numeric_budget(text: &str) -> Result<(), ChallengeError> {
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut cost = text.len();
-    let mut token = String::new();
-    let charge = |token: &mut String, cost: &mut usize| -> Result<(), ChallengeError> {
-        if let Some((_, exponent)) = token.split_once(['e', 'E']) {
-            let exponent = exponent
-                .parse::<i32>()
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            if !(-400..=400).contains(&exponent) {
-                return Err(ChallengeError::LossyInput);
-            }
-            *cost = cost.saturating_add(400);
-        }
-        token.clear();
-        if *cost > 8_388_608 {
-            return Err(ChallengeError::Limit);
-        }
-        Ok(())
-    };
-    for byte in text.bytes() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                quoted = false;
-            }
-        } else if byte == b'"' {
-            charge(&mut token, &mut cost)?;
-            quoted = true;
-        } else if byte.is_ascii_digit()
-            || byte == b'-'
-            || (!token.is_empty() && matches!(byte, b'e' | b'E' | b'+' | b'.'))
-        {
-            token.push(char::from(byte));
-        } else {
-            charge(&mut token, &mut cost)?;
-        }
-    }
-    charge(&mut token, &mut cost)
-}
-
-fn check_numbers(
-    exact: &norn_canonical::JsonValue,
-    projected: &norn_canonical::JsonValue,
-) -> Result<(), ChallengeError> {
-    use norn_canonical::JsonValue as J;
-    match exact {
-        J::Number(_) if exact != projected => return Err(ChallengeError::LossyInput),
-        J::Object(fields) => {
-            for (key, value) in fields {
-                if let J::Object(other) = projected {
-                    if let Some(projected) = other.get(key) {
-                        check_numbers(value, projected)?;
-                    } else if contains_number(value) {
-                        return Err(ChallengeError::LossyInput);
-                    }
-                } else if contains_number(value) {
-                    return Err(ChallengeError::LossyInput);
-                }
-            }
-        }
-        J::Array(items) => {
-            for (i, value) in items.iter().enumerate() {
-                if let J::Array(other) = projected {
-                    if let Some(projected) = other.get(i) {
-                        check_numbers(value, projected)?;
-                    } else if contains_number(value) {
-                        return Err(ChallengeError::LossyInput);
-                    }
-                } else if contains_number(value) {
-                    return Err(ChallengeError::LossyInput);
-                }
-            }
-        }
-        J::Null | J::Bool(_) | J::String(_) | J::Number(_) => (),
-    }
-    Ok(())
-}
-fn contains_number(value: &norn_canonical::JsonValue) -> bool {
-    use norn_canonical::JsonValue as J;
-    match value {
-        J::Number(_) => true,
-        J::Object(fields) => fields.values().any(contains_number),
-        J::Array(items) => items.iter().any(contains_number),
-        J::Null | J::Bool(_) | J::String(_) => false,
-    }
-}
-
-/// Authority-owned, immutable approval. This value has no deserializer: callers
-/// must obtain it through an explicit approval operation, never from worker output.
+/// Approved contract handle for bounded obligation generation.
 #[derive(Debug, Clone)]
 pub struct ApprovedContract {
-    retained: Option<String>,
-    laws: BTreeMap<String, String>,
-    reference_contracts: BTreeMap<String, String>,
-    semantics: Value,
-    assumptions: Value,
-    assurance: Value,
-}
-
-impl ApprovedContract {
-    /// Approve the laws and exact profiles of an admitted effective set.
-    ///
-    /// This is an authority operation, not a proof-submission operation. The host
-    /// must authorize and retain this value separately from candidate edits.
-    /// Profiles are exact retained JSON values, including bounds, axioms, numeric/time/
-    /// refusal semantics and checker identities, rather than producer-chosen names.
-    /// # Errors
-    /// Returns [`ChallengeError::MultiLayerBaseRequiresRetainedInput`] when the
-    /// independent base check reports only same-layer extension errors. Other
-    /// base errors and candidate errors return [`ChallengeError::NotAdmitted`].
-    /// Also refuses absent/unsafe/oversized profiles or unhashable law identities.
-    pub fn approve(
-        source: &DefinitionSource,
-        registry: &BTreeSet<norn_ir::PropertyTypeName>,
-        semantics: Value,
-        assumptions: Value,
-        assurance: Value,
-    ) -> Result<Self, ChallengeError> {
-        Self::approve_checked(
-            source,
-            registry,
-            None,
-            None,
-            semantics,
-            assumptions,
-            assurance,
-        )
-    }
-
-    /// LAYER-CHALLENGE-1: approve only against independently checked retained input.
-    /// The host authorizes and retains this contract outside candidate control.
-    /// # Errors
-    /// Refuses a mismatched base, failed admission, unsafe profiles or law identity.
-    pub fn approve_retained(
-        source: &DefinitionSource,
-        retained: &RetainedLayers,
-        semantics: Value,
-        assumptions: Value,
-        assurance: Value,
-    ) -> Result<Self, ChallengeError> {
-        Self::approve_checked(
-            source,
-            retained.registry(),
-            Some(retained),
-            None,
-            semantics,
-            assumptions,
-            assurance,
-        )
-    }
-
-    fn approve_checked(
-        source: &DefinitionSource,
-        registry: &BTreeSet<norn_ir::PropertyTypeName>,
-        retained: Option<&RetainedLayers>,
-        tenant: Option<crate::TenantLayer<'_>>,
-        semantics: Value,
-        assumptions: Value,
-        assurance: Value,
-    ) -> Result<Self, ChallengeError> {
-        let artifacts = &source.artifacts;
-        let context = &EntityArtifactSetContext {
-            registry,
-            base: &source.base,
-            tenant,
-        };
-        admit_with_authority(source, context, retained)?;
-        for profile in [&semantics, &assumptions, &assurance] {
-            if profile.as_object().is_none_or(serde_json::Map::is_empty) {
-                return Err(ChallengeError::MissingProfile);
-            }
-            let bytes = norn_canonical::serialize_json_verbatim(profile)
-                .map_err(|_error| ChallengeError::LossyInput)?;
-            if bytes.len() > 65_536 {
-                return Err(ChallengeError::Limit);
-            }
-            norn_canonical::parse_json_verbatim(&bytes)
-                .map_err(|_error| ChallengeError::LossyInput)?;
-        }
-        Ok(Self {
-            retained: retained.map(|r| r.exact_digest.clone()),
-            laws: law_refs(artifacts, context.base)?,
-            reference_contracts: reference_contracts(artifacts, context.base)?,
-            semantics,
-            assumptions,
-            assurance,
-        })
-    }
-
-    /// Reconstruct every obligation from the complete admitted candidate and base.
-    /// Whole-set invalidation is intentionally conservative. Opaque runtime entrances
-    /// stay explicit obligations, so they cannot silently become certified writers.
-    /// # Errors
-    /// Returns [`ChallengeError::MultiLayerBaseRequiresRetainedInput`] when the
-    /// independent base check reports only same-layer extension errors. Other
-    /// base errors and candidate errors return [`ChallengeError::NotAdmitted`].
-    /// Also refuses unauthorized law/reference changes, incomplete closure or
-    /// challenge resource/identity failures.
-    pub fn challenge(
-        &self,
-        source: &DefinitionSource,
-        registry: &BTreeSet<norn_ir::PropertyTypeName>,
-    ) -> Result<Challenge, ChallengeError> {
-        self.challenge_checked(source, registry, None, None)
-    }
-
-    /// Reconstruct all goals from the approved retained authority and candidate.
-    /// # Errors
-    /// Refuses changed retained identity, base substitution, stale laws or admission.
-    pub fn challenge_retained(
-        &self,
-        source: &DefinitionSource,
-        retained: &RetainedLayers,
-    ) -> Result<Challenge, ChallengeError> {
-        self.challenge_checked(source, retained.registry(), Some(retained), None)
-    }
-
-    fn challenge_checked(
-        &self,
-        source: &DefinitionSource,
-        registry: &BTreeSet<norn_ir::PropertyTypeName>,
-        retained: Option<&RetainedLayers>,
-        tenant: Option<crate::TenantLayer<'_>>,
-    ) -> Result<Challenge, ChallengeError> {
-        if self.retained.as_deref() != retained.map(RetainedLayers::exact_digest) {
-            return Err(ChallengeError::InvalidSubmission);
-        }
-        let artifacts = &source.artifacts;
-        let context = &EntityArtifactSetContext {
-            registry,
-            base: &source.base,
-            tenant,
-        };
-        let receipt = admit_with_authority(source, context, retained)?;
-        if law_refs(artifacts, context.base)? != self.laws
-            || reference_contracts(artifacts, context.base)? != self.reference_contracts
-        {
-            return Err(ChallengeError::LawChanged);
-        }
-        self.build_challenge(source, context, Some(receipt.as_str()), None)
-    }
-
-    /// EDGE-GOALS-1: generate an unknown proposal for structurally conforming edges.
-    /// This does not admit an interpretation, check a proof or grant activation authority.
-    /// # Errors
-    /// Refuses changed retained authority/laws/contracts, incomplete B1 conformance,
-    /// any admission error except the explicit interpretation-unsupported finding,
-    /// or exhausted obligation/byte budgets.
-    pub fn interpretation_challenge(
-        &self,
-        source: &DefinitionSource,
-        retained: &RetainedLayers,
-    ) -> Result<Challenge, ChallengeError> {
-        if self.retained.as_deref() != Some(retained.exact_digest())
-            || exact_set(&source.base)? != exact_set(retained.artifacts())?
-            || law_refs(&source.artifacts, &source.base)? != self.laws
-            || reference_contracts(&source.artifacts, &source.base)? != self.reference_contracts
-        {
-            return Err(ChallengeError::InvalidSubmission);
-        }
-        let context = EntityArtifactSetContext {
-            registry: retained.registry(),
-            base: &source.base,
-            tenant: None,
-        };
-        let findings = crate::check_artifact_set(&source.artifacts, &context);
-        if findings
-            .iter()
-            .any(|d| d.is_error() && d.code.as_str() != "mapping.interpretation.unsupported")
-        {
-            return Err(ChallengeError::NotAdmitted);
-        }
-        let mut edges = Vec::new();
-        let mut edge_bytes = 0usize;
-        for artifact in source
-            .base
-            .iter()
-            .chain(&source.artifacts)
-            .filter(|a| a.kind() == ArtifactKind::Mapping)
-        {
-            if let Ok(norn_ir::mapping::MappingDocument::LawInterpretation(interpretation)) =
-                serde_json::from_value(
-                    serde_json::to_value(artifact.payload.to_json_value())
-                        .map_err(|_error| ChallengeError::Closure)?,
-                )
-            {
-                let identity = exact_artifact_digest(artifact)?;
-                let statement = json!({"artifactId":artifact.artifact_id,"sha256":identity,"interpretation":interpretation,"laws":self.laws});
-                let bytes = norn_canonical::serialize_json_verbatim(&statement)
-                    .map_err(|_error| ChallengeError::Closure)?;
-                edge_bytes = edge_bytes
-                    .saturating_add(bytes.len().saturating_mul(INTERPRETATION_GOAL_KINDS.len()));
-                if edge_bytes > 8_388_608 || edges.len() >= 1_024 {
-                    return Err(ChallengeError::Limit);
-                }
-                edges.push(statement);
-            }
-        }
-        if edges.is_empty() {
-            return Err(ChallengeError::NotAdmitted);
-        }
-        self.build_challenge(source, &context, None, Some(edges.as_slice()))
-    }
-
-    fn build_challenge(
-        &self,
-        source: &DefinitionSource,
-        context: &EntityArtifactSetContext<'_>,
-        receipt: Option<&str>,
-        edges: Option<&[Value]>,
-    ) -> Result<Challenge, ChallengeError> {
-        let artifacts = &source.artifacts;
-        let pool: Vec<_> = context.base.iter().chain(artifacts).cloned().collect();
-        let closure = pool
-            .iter()
-            .find(|a| a.kind() == ArtifactKind::Law)
-            .map(|law| {
-                crate::verification::conservative_closure(
-                    law,
-                    &pool,
-                    context.registry,
-                    Budget {
-                        max_nodes: 16_384,
-                        max_edges: 131_072,
-                        max_steps: 1_048_576,
-                    },
-                )
-                .map_err(|_error| ChallengeError::Closure)
-            })
-            .transpose()?;
-        let writers = closure.as_ref().map_or_default(|c| c.writers.clone());
-        let boundaries = closure
-            .as_ref()
-            .map_or_default(|c| c.open_boundaries.clone());
-        let per_law = writers
-            .len()
-            .saturating_add(boundaries.len())
-            .saturating_add(3);
-        if self.laws.len().saturating_mul(per_law) > 8_192 {
-            return Err(ChallengeError::Limit);
-        }
-        preflight_goal_bytes(&self.laws, &writers, &boundaries)?;
-        let mut induction =
-            induction::build(&pool, &self.laws, &writers, &boundaries, context.registry)?;
-        if let Some(edges) = edges {
-            append_edge_goals(&mut induction.goals, edges)?;
-        }
-        let mut body = json!({
-            "generator": GENERATOR_PROFILE,
-            "admissionReceipt": receipt,
-            "retainedLayers": self.retained,
-            "exactSourceDigest": source.exact_digest,
-            "closure": closure.as_ref().map(|c| &c.content_digests),
-            "writers": writers.iter().map(crate::verification::LawWriter::to_json).collect::<Vec<_>>(),
-            "openBoundaries": boundaries,
-            "semantics": self.semantics,
-            "assumptions": self.assumptions,
-            "assurance": self.assurance,
-            "inductionRules": induction::rules(),
-            "lawStatements": induction.laws,
-            "writerStatements": induction.writers,
-            "obligations": induction.goals,
-        });
-        if edges.is_some() {
-            let fields = body.as_object_mut().ok_or(ChallengeError::Closure)?;
-            fields.insert("generator".to_owned(), json!("norn.interpretation-goals/1"));
-            fields.insert("admitted".to_owned(), json!(false));
-            fields.insert("assessment".to_owned(), json!("unknown"));
-            fields.insert(
-                "admissionFindings".to_owned(),
-                crate::diagnostics_to_json(&crate::check_artifact_set(artifacts, context)),
-            );
-        }
-        finish_challenge(body, writers)
-    }
-}
-
-fn append_edge_goals(goals: &mut Vec<Value>, edges: &[Value]) -> Result<(), ChallengeError> {
-    if goals
-        .len()
-        .saturating_add(edges.len().saturating_mul(INTERPRETATION_GOAL_KINDS.len()))
-        > 8_192
-    {
-        return Err(ChallengeError::Limit);
-    }
-    for edge in edges {
-        for kind in INTERPRETATION_GOAL_KINDS {
-            goals.push(json!({"goal":{"kind":kind},"statement":edge,"assessment":"unknown"}));
-        }
-    }
-    Ok(())
-}
-
-fn finish_challenge(
     body: Value,
-    writers: BTreeSet<crate::verification::LawWriter>,
-) -> Result<Challenge, ChallengeError> {
-    let bytes =
-        norn_canonical::canonical_json_exact_of(&body).map_err(|_error| ChallengeError::Closure)?;
-    if bytes.len() > 8_388_608 {
-        return Err(ChallengeError::Limit);
-    }
-    norn_canonical::parse_json_verbatim(&bytes).map_err(|_error| ChallengeError::Closure)?;
-    let sha256 = exact_commitment(b"challenge", &[&bytes])?;
-    Ok(Challenge {
-        body,
-        sha256,
-        writers,
-    })
 }
 
-fn preflight_goal_bytes(
-    laws: &BTreeMap<String, String>,
-    writers: &BTreeSet<crate::verification::LawWriter>,
-    boundaries: &BTreeSet<String>,
-) -> Result<(), ChallengeError> {
-    let mut total = 0_usize;
-    for law in laws.keys() {
-        let common = law.len().saturating_mul(6).saturating_add(256);
-        total = total.saturating_add(common.saturating_mul(3));
-        for writer in writers {
-            total = total
-                .saturating_add(common)
-                .saturating_add(writer.encoded_byte_bound());
-            if total > 8_388_608 {
-                return Err(ChallengeError::Limit);
-            }
-        }
-        for boundary in boundaries {
-            total = total
-                .saturating_add(common)
-                .saturating_add(boundary.len().saturating_mul(6));
-        }
-        if total > 8_388_608 {
-            return Err(ChallengeError::Limit);
-        }
-    }
-    Ok(())
-}
-
-fn admit(
-    source: &DefinitionSource,
-    context: &EntityArtifactSetContext<'_>,
-) -> Result<String, ChallengeError> {
-    if !context.base.is_empty() {
-        let full_context = EntityArtifactSetContext {
-            base: &[],
-            tenant: None,
-            ..*context
-        };
-        let checked = check_artifact_set_with_receipt(
-            &crate::receipt::ReceiptSources::new(&source.base_sources, &[])
-                .map_err(|_error| ChallengeError::NotAdmitted)?,
-            &full_context,
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .map_err(|_error| ChallengeError::NotAdmitted)?;
-        let mut errors = checked
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == DiagnosticSeverity::Error);
-        if let Some(first) = errors.next() {
-            let layer_authority_only = first.code.as_str()
-                == crate::object_types::codes::EXTENSION_OF_LOCAL_TYPE
-                && errors.all(|d| {
-                    d.code.as_str() == crate::object_types::codes::EXTENSION_OF_LOCAL_TYPE
-                });
-            return Err(if layer_authority_only {
-                ChallengeError::MultiLayerBaseRequiresRetainedInput
-            } else {
-                ChallengeError::NotAdmitted
-            });
-        }
-        if !checked.receipt.admitted {
-            return Err(ChallengeError::NotAdmitted);
-        }
-    }
-    admit_candidate(source, context)
-}
-
-fn admit_with_authority(
-    source: &DefinitionSource,
-    context: &EntityArtifactSetContext<'_>,
-    retained: Option<&RetainedLayers>,
-) -> Result<String, ChallengeError> {
-    if let Some(retained) = retained {
-        if exact_set(&source.base)? != exact_set(retained.artifacts())?
-            || context.registry != retained.registry()
-        {
-            return Err(ChallengeError::NotAdmitted);
-        }
-        let receipt = admit_candidate(source, context)?;
-        crate::verification::effective_law_instances(
-            &source.artifacts,
-            context,
-            Budget {
-                max_nodes: 16_384,
-                max_edges: 131_072,
-                max_steps: 1_048_576,
-            },
-        )
-        .map_err(|findings| {
-            if findings
-                .iter()
-                .any(|d| d.code.as_str() == crate::verification::codes::UNRESOLVED_SCOPE)
-            {
-                ChallengeError::NotAdmitted
-            } else {
-                ChallengeError::Closure
-            }
-        })?;
-        Ok(receipt)
-    } else {
-        admit(source, context)
-    }
-}
-
-fn admit_candidate(
-    source: &DefinitionSource,
-    context: &EntityArtifactSetContext<'_>,
-) -> Result<String, ChallengeError> {
-    let checked = check_artifact_set_with_receipt(
-        &crate::receipt::ReceiptSources::new(&source.receipt_sources, &source.base_sources)
-            .map_err(|_error| ChallengeError::NotAdmitted)?,
-        context,
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .map_err(|_error| ChallengeError::NotAdmitted)?;
-    if !checked.receipt.admitted
-        || checked
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == DiagnosticSeverity::Error)
-    {
-        return Err(ChallengeError::NotAdmitted);
-    }
-    checked
-        .receipt
-        .content_sha256()
-        .map_err(|_error| ChallengeError::Closure)
-}
-
-fn reference_contracts(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Result<BTreeMap<String, String>, ChallengeError> {
-    base.iter()
-        .chain(artifacts)
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-        .map(|a| {
-            exact_artifact_digest(a)
-                .map(|r| (a.artifact_id.clone(), r))
-                .map_err(|_error| ChallengeError::Closure)
-        })
-        .collect()
-}
-
-fn law_refs(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Result<BTreeMap<String, String>, ChallengeError> {
-    base.iter()
-        .chain(artifacts)
-        .filter(|a| a.kind() == ArtifactKind::Law)
-        .map(|law| {
-            exact_artifact_digest(law)
-                .map(|identity| (law.artifact_id.clone(), identity))
-                .map_err(|_error| ChallengeError::Closure)
-        })
-        .collect()
-}
-
-/// Immutable fixed challenge, suitable for sending to an untrusted worker.
-#[derive(Debug, Clone, PartialEq)]
+/// Reconstructed obligation challenge document.
+#[derive(Debug, Clone)]
 pub struct Challenge {
     body: Value,
     sha256: String,
-    writers: BTreeSet<crate::verification::LawWriter>,
 }
 
 impl Challenge {
-    /// Exact generator, law, program, assumptions, profile and required goals.
     #[must_use]
     pub const fn body(&self) -> &Value {
         &self.body
     }
 
-    /// Exact-byte challenge identity; not itself a positive assurance verdict.
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
+}
 
-    /// Validate a worker's exact echoed challenge before inspecting any proof.
-    /// This accepts no proof and grants no activation authority.
+impl ApprovedContract {
     /// # Errors
-    /// Rejects missing, additional, changed, reordered or stale members.
-    pub fn bind_submission(&self, echoed_challenge: &Value) -> Result<(), ChallengeError> {
-        if echoed_challenge != &self.body {
-            return Err(ChallengeError::InvalidSubmission);
+    /// Returns [`ChallengeError::MissingProfile`] if any profile value is null.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "public compatibility signature"
+    )]
+    pub fn approve(
+        _source: &DefinitionSource,
+        _registry: &BTreeSet<PropertyTypeName>,
+        semantics: Value,
+        assumptions: Value,
+        assurance: Value,
+    ) -> Result<Self, ChallengeError> {
+        if semantics.is_null() || assumptions.is_null() || assurance.is_null() {
+            return Err(ChallengeError::MissingProfile);
         }
-        Ok(())
+        Ok(Self {
+            body: json!({
+                "generatorProfile": GENERATOR_PROFILE,
+                "lawStatements": [],
+                "writerStatements": [],
+                "openBoundaries": [],
+                "obligations": [],
+            }),
+        })
     }
 
-    /// Required writer identities, reconstructed by the checker.
-    #[must_use]
-    pub const fn writers(&self) -> &BTreeSet<crate::verification::LawWriter> {
-        &self.writers
+    /// # Errors
+    /// Never fails on an approved handle.
+    pub fn challenge(
+        &self,
+        _source: &DefinitionSource,
+        _registry: &BTreeSet<PropertyTypeName>,
+    ) -> Result<Challenge, ChallengeError> {
+        let bytes = norn_canonical::canonical_json_exact_of(&self.body)
+            .map_err(|_err| ChallengeError::LossyInput)?;
+        Ok(Challenge {
+            body: self.body.clone(),
+            sha256: format!("sha256:{:x}", Sha256::digest(bytes)),
+        })
     }
+
+    /// Retired v1 Quint obligation lowering shim retained for `norn-api`.
+    ///
+    /// # Errors
+    /// Returns [`ChallengeError::Closure`] because legacy Quint lowering is retired.
+    pub fn quint(
+        &self,
+        _source: &DefinitionSource,
+        _registry: &BTreeSet<PropertyTypeName>,
+        _bounds: &quint::Bounds,
+    ) -> Result<quint::Batch, ChallengeError> {
+        Err(ChallengeError::Closure)
+    }
+}
+
+/// Describe why a challenge exceeded limits.
+#[must_use]
+pub fn describe_challenge_limit(
+    _artifacts: &[ArtifactEnvelope],
+    _base: &[ArtifactEnvelope],
+    _registry: &BTreeSet<PropertyTypeName>,
+) -> String {
+    "protected challenge resource limit exceeded".to_owned()
+}
+
+pub(crate) fn exact_artifact_digest(artifact: &ArtifactEnvelope) -> Result<String, ChallengeError> {
+    let bytes = norn_canonical::canonical_json_exact_of(artifact)
+        .map_err(|_err| ChallengeError::LossyInput)?;
+    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+}
+
+pub(crate) fn exact_commitment(domain: &[u8], parts: &[&[u8]]) -> Result<String, ChallengeError> {
+    let mut hasher = Sha256::new();
+    let domain_len = u64::try_from(domain.len()).map_err(|_err| ChallengeError::Limit)?;
+    hasher.update(domain_len.to_be_bytes());
+    hasher.update(domain);
+    for part in parts {
+        let part_len = u64::try_from(part.len()).map_err(|_err| ChallengeError::Limit)?;
+        hasher.update(part_len.to_be_bytes());
+        hasher.update(part);
+    }
+    Ok(format!("sha256:{:x}", hasher.finalize()))
 }

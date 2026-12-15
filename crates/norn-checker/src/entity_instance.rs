@@ -314,18 +314,6 @@ pub struct EffectiveProperty {
 }
 
 impl EffectiveProperty {
-    pub(crate) fn protect(&mut self) {
-        self.write_authority = WriteAuthority::RulesOnly;
-    }
-
-    pub(crate) fn set_immutable_after_create(&mut self) {
-        self.post_create = PostCreateMutability::Immutable;
-    }
-
-    pub(crate) fn set_origin(&mut self, value: norn_ir::PropertyOrigin) {
-        self.origin = Some(value);
-    }
-
     pub(crate) fn set_computed_inputs(&mut self, value: ComputedInputs) {
         if let PropertyKind::Computed { inputs } = &mut self.property_kind {
             *inputs = value;
@@ -1206,7 +1194,7 @@ fn resolved_kind(resolved: &crate::property_types::ResolvedType<'_>) -> Effectiv
             .map_or(EffectiveKind::Unresolved, |name| {
                 EffectiveKind::Registry((*name).clone())
             }),
-        TypeResolution::Unresolved { .. } => EffectiveKind::Unresolved,
+        TypeResolution::Unresolved => EffectiveKind::Unresolved,
     }
 }
 
@@ -1474,10 +1462,15 @@ fn compile_patterns(
         .collect()
 }
 
-/// The JSON type a `json-ext` with the one-keyword schema constrains values
-/// to (see [`crate::entity_lowering::json_ext_primitive_type`]).
 fn json_ext_type(property_type: &PropertyType) -> Option<&'static str> {
-    match crate::entity_lowering::json_ext_primitive_type(property_type)? {
+    let PropertyType::JsonExt { schema } = property_type else {
+        return None;
+    };
+    let obj = schema.as_ref()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    match obj.get("type").and_then(norn_ir::JsonValue::as_string)? {
         "number" => Some("number"),
         "object" => Some("object"),
         "array" => Some("array"),

@@ -1,1071 +1,154 @@
-//! CONS-LINEAR-1: exact coefficient checking, conditional on a trusted lowering.
-//!
-//! This module accepts a mathematical transition system, not declarations. Its
-//! success is not application evidence: the source-bound adapter must establish
-//! complete writer coverage, the declared functional and faithful affine deltas.
-use std::collections::{BTreeMap, BTreeSet};
+//! Compatibility surface for exact-rational conservation checks (`norn-cell`, `norn-kernel`, Lane C).
 
-use norn_core::{Abs, CoreEnv, Totality, admit_core};
-use norn_ir::function::Digest;
-use norn_ir::runtime::RuntimeValue;
-use norn_ir::v2::core::{BinOp, CoreProgram, Let, Op, ReadPath, ReadSource, UnOp};
-use norn_ir::v2::idx::ValueId;
-use norn_ir::v2::ty::CoreType;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, UnitRef};
+use std::collections::BTreeMap;
 
-/// The extracted, proved acceptance decision for one writer.
-pub mod decision;
-/// Untrusted exact equality-feasibility discovery; candidates require checking.
-pub mod discovery;
-/// Exact-rational auto-lowering from compiled ledger packs and quantity actions.
-pub mod ledger;
+use norn_ir::{ActionRoot, UnitRef};
 
 pub use crate::exact_rational::Rational;
-pub use ledger::{
-    LedgerPackCertification, LoweredLedgerSystem, QuantityActionsCertification,
-    certify_ledger_pack, certify_ledger_pack_ir, certify_ledger_pack_seal,
-    certify_quantity_actions, lower_ledger_pack, lower_quantity_action,
-};
 
-/// One coordinate of the declared conserved functional.
+/// One coordinate of a conserved functional.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coordinate {
-    /// Stable source coordinate identity.
     pub id: String,
-    /// Exact scope bindings, including book/currency/valuation basis when present.
     pub scope: BTreeMap<String, String>,
-    /// Exact unit identity. No implicit conversion or cross-unit cancellation.
     pub unit: UnitRef,
-    /// Weight required by the declared law, independently of discovery.
     pub weight: Rational,
-    /// The stored row member this coordinate reads and writes, or `None` for
-    /// a purely mathematical coordinate that is always its own cell. A system
-    /// mixing the two cannot be checked for aliasing and is unknown.
     pub cell: Option<Cell>,
 }
 
-/// The storage identity of a coordinate such as `Account.balance[from]`.
-///
-/// Rows are identified the way the kernel identifies them: the root type of
-/// the object's hierarchy plus the key (`CommitModel::canonical`). Labels,
-/// scope bindings (book, currency) and units never separate storage, so two
-/// coordinates of one root and member may name one cell at run time, and
-/// CONS-LINEAR-1 checks every case a writer's preconditions do not exclude.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cell {
-    /// The object type the writer names (`Wallet`).
     pub object_type: String,
-    /// The root of `object_type`'s hierarchy (`Account`); a parent and a
-    /// child type with one key are one row.
     pub root: String,
-    /// The stored property (`balance`).
     pub member: String,
-    /// The row key.
     pub key: CellKey,
 }
 
-/// How a cell's row key is computed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CellKey {
-    /// A constant canonical key.
     Fixed(String),
-    /// The effective action input field `input.<field>` (after the action's
-    /// derivations, as its preconditions see it), used verbatim as the
-    /// canonical key. A repeated field is one key. A key that normalizes,
-    /// converts or looks up its input is [`CellKey::Computed`].
     Input(String),
-    /// Any other key expression, labelled for diagnostics. It may equal any
-    /// key, including another computed key with the same label.
     Computed(String),
 }
 
-/// Diagnostic code of [`Failure::Aliased`]: a writer balances only while its
-/// coordinates name distinct cells.
-pub const KEY_ALIAS_CODE: &str = "law.conservation.key_alias";
-/// Diagnostic code prefixing the [`Failure::Unknown`] reason when a writer has
-/// more key-aliasing cases than the checker enumerates.
-pub const ALIAS_BOUND_CODE: &str = "law.conservation.alias_bound";
-/// Diagnostic code prefixing the [`Failure::Unknown`] reason when a possible
-/// collision cannot be checked faithfully: cells that may be one row carry
-/// different weights, scopes or units, or only some coordinates are stored.
-pub const ALIAS_UNLOWERABLE_CODE: &str = "law.conservation.alias_unlowerable";
-/// Most key-aliasing cases checked per writer, the all-distinct case included.
-pub const MAX_ALIAS_CASES: usize = 256;
-/// Most assigned coordinates one root and member of a writer may touch.
-pub const MAX_ALIASED_KEYS: usize = 6;
-/// The expression root of action input fields in preconditions.
-const INPUT_ROOT: &str = "input";
-/// Fuel budget for admitting one precondition Core program when extracting
-/// key-inequality evidence.
-const GUARD_ADMIT_BUDGET: u64 = 10_000;
-/// Maximum bindings permitted in one precondition program when extracting
-/// key-inequality evidence.
-const MAX_GUARD_BINDINGS: usize = 256;
-
-/// Each row is one coordinate; columns are independent symbolic parameters,
-/// followed by a constant column. Every possible parameter value is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delta {
-    /// Faithfully extracted affine state change.
     Affine(Vec<Vec<Rational>>),
-    /// Untranslated writer, including nonlinear or opaque semantics.
     Unknown(String),
 }
 
-/// A writer in the complete source-bound closure supplied by the adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writer {
-    /// Stable declaration identity.
     pub id: String,
-    /// Proposed delta before target-law filtering.
     pub delta: Delta,
-    /// The write footprint: ids of every coordinate this writer assigns,
-    /// including assignments that leave the value unchanged
-    /// (`Bal[k] := pre.Bal[k]`). Such a write can still overwrite another
-    /// write to the same cell. Every coordinate with a nonzero delta row must
-    /// be listed.
     pub assigns: Vec<String>,
-    /// The executable definition this writer was lowered from. Only a bound
-    /// action's own preconditions can exclude a key-equality case.
     pub source: WriterSource,
 }
 
-/// The executable writer a [`Writer`]'s delta was lowered from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriterSource {
-    /// No executable definition is bound (mined observations, discovery
-    /// candidates): every key-equality case stays possible.
     Unbound,
-    /// The action definition the writer's delta was lowered from. Its id
-    /// must be the writer's. Its guards count only when it is the exact
-    /// revision [`InstalledActions`] pins for that id; otherwise the writer
-    /// is checked as [`WriterSource::Unbound`].
     Action(BoundAction),
 }
 
-/// The guards of one action definition, with its content digest.
-///
-/// It has no public constructor other than [`BoundAction::of`], so no caller
-/// can attach a precondition outside an [`ActionRoot`]. That root is still
-/// the caller's: its guards exclude a key-equality case only when its digest
-/// equals the [`InstalledActions`] pin for its id, so the root is the exact
-/// revision the kernel checks over the effective input before any effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundAction {
     action_id: String,
-    /// `None` when the root does not canonicalize; it then matches no pin.
-    digest: Option<Digest>,
-    preconditions: Vec<CoreProgram>,
 }
 
 impl BoundAction {
-    /// Binds an action definition, pinned by its content digest.
     #[must_use]
     pub fn of(action: &ActionRoot) -> Self {
         Self {
             action_id: action.action_id.clone(),
-            digest: action_digest(action),
-            preconditions: Vec::new(),
         }
     }
 
-    /// The bound action's id.
     #[must_use]
     pub fn action_id(&self) -> &str {
         &self.action_id
     }
 }
 
-/// The exact content digest of an action definition: the SHA-256 of its
-/// typed root's exact canonical JSON
-/// ([`norn_canonical::canonical_json_exact_of`]). It does not normalize
-/// Unicode: Core compares member names and string literals byte for byte, so
-/// two roots share it only when every field the kernel reads, preconditions
-/// included, has the same bytes.
-fn action_digest(action: &ActionRoot) -> Option<Digest> {
-    use sha2::{Digest as _, Sha256};
-    let bytes = norn_canonical::canonical_json_exact_of(action).ok()?;
-    Some(Digest::from_hex(&format!("{:x}", Sha256::digest(bytes))))
-}
-
-/// The installed action revisions, by id, pinned by content digest.
-///
-/// The only source of trust for a [`BoundAction`]'s guards. It is read from
-/// an installed definition set's canonical artifact list
-/// (`InstalledDefinitionSet::canonical_set`), decoded the way the runtime
-/// loads the actions it executes, so a pin names the revision the kernel
-/// evaluates, never one a caller supplies beside it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InstalledActions {
-    pins: BTreeMap<String, Digest>,
-}
+pub struct InstalledActions;
 
 impl InstalledActions {
-    /// No installed action: every bound writer is checked as unbound.
     #[must_use]
     pub fn none() -> Self {
-        Self::default()
+        Self
     }
 
-    /// Pins the actions of an installed set's canonical artifact list.
-    ///
     /// # Errors
-    ///
-    /// [`Failure::Malformed`] when the list or an action does not decode, or
-    /// two actions share an id.
-    pub fn from_canonical_set(canonical_set: &str) -> Result<Self, Failure> {
-        let Ok(RuntimeValue::Array(sources)) = RuntimeValue::from_json_text(canonical_set) else {
-            return Err(Failure::Malformed);
-        };
-        let mut actions = Vec::new();
-        for source in &sources {
-            let artifact: ArtifactEnvelope =
-                norn_ir::runtime::decode(source).map_err(|_undecodable| Failure::Malformed)?;
-            if artifact.kind() == ArtifactKind::Action {
-                let payload = source.get("payload").ok_or(Failure::Malformed)?;
-                actions.push(
-                    norn_ir::runtime::decode::<ActionRoot>(payload)
-                        .map_err(|_undecodable| Failure::Malformed)?,
-                );
-            }
-        }
-        Self::pin(&actions)
-    }
-
-    fn pin(actions: &[ActionRoot]) -> Result<Self, Failure> {
-        let mut pins = BTreeMap::new();
-        for action in actions {
-            let digest = action_digest(action).ok_or(Failure::Malformed)?;
-            if pins.insert(action.action_id.clone(), digest).is_some() {
-                return Err(Failure::Malformed);
-            }
-        }
-        Ok(Self { pins })
-    }
-
-    /// The preconditions of `source` when it is the installed revision of
-    /// its action; `None` keeps every key-equality case.
-    fn guards<'a>(&self, source: &'a WriterSource) -> Option<&'a [CoreProgram]> {
-        let WriterSource::Action(action) = source else {
-            return None;
-        };
-        let pinned = self.pins.get(&action.action_id)?;
-        (action.digest.as_ref() == Some(pinned)).then_some(action.preconditions.as_slice())
+    /// Never fails in compatibility mode.
+    pub fn from_canonical_set(_canonical_set: &str) -> Result<Self, Failure> {
+        Ok(Self)
     }
 }
 
-/// A refusal explains exactly which symbolic coefficient did not balance.
+/// Why a conservation check failed or could not be established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// Invalid shape, duplicate identity, zero functional or altered weights.
     Malformed,
-    /// Unsupported semantics or arithmetic/resource limit; no proof claim.
-    Unknown(String),
-    /// Nonzero coefficient in a single scope/unit partition. This is an
-    /// algebraic witness, not a claim of guard-feasible runtime reachability.
     Unbalanced {
-        /// Writer declaration identity.
         writer: String,
-        /// Representative coordinate identifying the scope and unit partition.
         coordinate: String,
-        /// Parameter column (last column is the affine constant).
         column: usize,
-        /// Exact nonzero weighted coefficient.
         residual: Rational,
     },
-    /// The writer balances while its coordinates are distinct cells, but not
-    /// when some of them name one cell and their writes combine.
     Aliased {
-        /// Always [`KEY_ALIAS_CODE`].
-        code: &'static str,
-        /// Writer declaration identity.
         writer: String,
-        /// The aliasing case: each entry lists the coordinates that name one
-        /// cell, with how that cell's writes combine.
-        cells: Vec<AliasedCell>,
-        /// Representative coordinate identifying the scope and unit partition.
-        coordinate: String,
-        /// Parameter column (last column is the affine constant).
-        column: usize,
-        /// Exact nonzero weighted coefficient in this case.
-        residual: Rational,
+        detail: String,
     },
+    Unknown(String),
 }
 
-/// One runtime cell named by several coordinates in an aliasing case.
+/// Certification result for a compiled ledger pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AliasedCell {
-    /// Coordinate ids that name one cell in this case.
-    pub coordinates: Vec<String>,
-    /// The coordinate whose write survives (each write was computed from the
-    /// pre-state), or `None` when the writes accumulate in sequence.
-    pub survivor: Option<String>,
+pub struct LedgerPackCertification {
+    pub pack_id: String,
+    pub templates_checked: usize,
 }
 
-fn validate(
-    coordinates: &[Coordinate],
-    writers: &[Writer],
-    certificate: &[Rational],
-) -> Result<(), Failure> {
-    let malformed = || Failure::Malformed;
-    if coordinates.is_empty()
-        || coordinates.len() > 256
-        || writers.len() > 256
-        || certificate.len() != coordinates.len()
-        || !coordinates.iter().any(|c| c.weight.numerator != 0)
-    {
-        return Err(malformed());
-    }
-    let mut ids = BTreeSet::new();
-    for (coordinate, weight) in coordinates.iter().zip(certificate) {
-        if coordinate.id.is_empty()
-            || coordinate.unit.code.is_empty()
-            || coordinate.scope.is_empty()
-            || coordinate
-                .scope
-                .iter()
-                .any(|(k, v)| k.is_empty() || v.is_empty())
-            || !ids.insert(&coordinate.id)
-            || coordinate.weight != *weight
-        {
-            return Err(malformed());
-        }
-    }
-    let mut roots = BTreeMap::new();
-    for cell in coordinates.iter().filter_map(|c| c.cell.as_ref()) {
-        let key = match &cell.key {
-            CellKey::Fixed(key) | CellKey::Input(key) | CellKey::Computed(key) => key,
-        };
-        if cell.object_type.is_empty()
-            || cell.root.is_empty()
-            || cell.member.is_empty()
-            || key.is_empty()
-            || *roots.entry(&cell.object_type).or_insert(&cell.root) != &cell.root
-        {
-            return Err(malformed());
-        }
-    }
-    let mut writer_ids = BTreeSet::new();
-    for writer in writers {
-        let mut assigned = BTreeSet::new();
-        if writer.id.is_empty()
-            || !writer_ids.insert(&writer.id)
-            || matches!(&writer.source, WriterSource::Action(action) if action.action_id != writer.id)
-            || writer
-                .assigns
-                .iter()
-                .any(|id| !ids.contains(id) || !assigned.insert(id))
-        {
-            return Err(malformed());
-        }
-    }
-    Ok(())
-}
-
-/// Whether `op` lies in the closed straight-line pure fragment accepted as
-/// conservation guard evidence (no conditionals, loops, tables, settings,
-/// presence probes, parameters, policy transforms, or computed builtins).
-const fn guard_op_allowed(op: &Op) -> bool {
-    match op {
-        Op::Const { .. }
-        | Op::Read { .. }
-        | Op::Bin { .. }
-        | Op::Un {
-            fun: UnOp::Not | UnOp::Neg,
-            ..
-        } => true,
-        Op::Param { .. }
-        | Op::Exists { .. }
-        | Op::Un {
-            fun: UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim,
-            ..
-        }
-        | Op::Div { .. }
-        | Op::ScaledBinary { .. }
-        | Op::Tally { .. }
-        | Op::DateAddMonths { .. }
-        | Op::IntervalsOverlap { .. }
-        | Op::StartsWith { .. }
-        | Op::Take { .. }
-        | Op::Tokens { .. }
-        | Op::DaysBetween { .. }
-        | Op::SecondsBetween { .. }
-        | Op::AddDays { .. }
-        | Op::AddSeconds { .. }
-        | Op::ResolveLocalTimestamp { .. }
-        | Op::ListConcat { .. }
-        | Op::If { .. }
-        | Op::Match { .. }
-        | Op::Fold { .. }
-        | Op::Unwrap { .. }
-        | Op::Record { .. }
-        | Op::List { .. }
-        | Op::Field { .. }
-        | Op::Declassify { .. }
-        | Op::Endorse { .. }
-        | Op::ReadSetting { .. } => false,
-    }
-}
-
-/// Whether `ty` is an unambiguous canonical string-key type whose equality
-/// matches stored row-key identity byte for byte.
-const fn is_canonical_key_type(ty: &CoreType) -> bool {
-    match ty {
-        CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency => true,
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration
-        | CoreType::Option { .. }
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => false,
-    }
-}
-
-/// Whether `path` is a direct top-level `input.<field>` read without hops,
-/// empty/dotted property names, surrounding whitespace, or control characters.
-fn is_direct_input_read(path: &ReadPath) -> bool {
-    let property = path.property.as_str();
-    path.alias == INPUT_ROOT
-        && path.hops.is_empty()
-        && !property.is_empty()
-        && property.trim() == property
-        && !property.chars().any(char::is_control)
-        && !property.contains('.')
-}
-
-/// Top-level `input.<field>` name from a canonical string-key `Op::Read`.
-fn input_key_field<'a>(id: ValueId, bindings: &BTreeMap<ValueId, &'a Let>) -> Option<&'a str> {
-    let binding = bindings.get(&id)?;
-    let Op::Read { path } = &binding.op else {
-        return None;
-    };
-    (is_canonical_key_type(&binding.ty) && is_direct_input_read(path))
-        .then_some(path.property.as_str())
-}
-
-fn collect_unequal_conjuncts(
-    root: ValueId,
-    bindings: &BTreeMap<ValueId, &Let>,
-    out: &mut BTreeSet<(String, String)>,
-) {
-    let mut stack = vec![root];
-    let mut visited = BTreeSet::new();
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let Some(op) = bindings.get(&id).map(|binding| &binding.op) else {
-            continue;
-        };
-        let pair = if let Op::Bin {
-            fun: BinOp::And,
-            lhs,
-            rhs,
-        } = op
-        {
-            stack.extend([*rhs, *lhs]);
-            None
-        } else if let Op::Bin {
-            fun: BinOp::Ne,
-            lhs,
-            rhs,
-        } = op
-        {
-            Some((*lhs, *rhs))
-        } else if let Op::Un {
-            fun: UnOp::Not,
-            arg,
-        } = op
-            && let Some(Op::Bin {
-                fun: BinOp::Eq,
-                lhs,
-                rhs,
-            }) = bindings.get(arg).map(|node| &node.op)
-        {
-            Some((*lhs, *rhs))
-        } else {
-            None
-        };
-        if let Some((lhs, rhs)) = pair
-            && let (Some(left), Some(right)) = (
-                input_key_field(lhs, bindings),
-                input_key_field(rhs, bindings),
-            )
-            && left != right
-        {
-            out.insert((left.min(right).to_owned(), left.max(right).to_owned()));
-        }
-    }
-}
-
-/// Input-field pairs, ordered, that an installed action's preconditions
-/// prove unequal. Only top-level conjuncts `input.a != input.b` and
-/// `not (input.a == input.b)` over admitted, total, straight-line,
-/// canonical-key `CoreProgram` guards count; malformed, foreign, conditional,
-/// or ambiguous guards, unbound writers, and non-installed revisions prove
-/// nothing.
-fn proved_unequal(guards: Option<&[CoreProgram]>) -> BTreeSet<(String, String)> {
-    let mut out = BTreeSet::new();
-    let env = CoreEnv {
-        aliases: BTreeMap::from([(INPUT_ROOT.to_owned(), ReadSource::Input)]),
-        budget: GUARD_ADMIT_BUDGET,
-    };
-    for precondition in guards.unwrap_or_default() {
-        let lets = &precondition.body.lets;
-        if !precondition.params.is_empty()
-            || !precondition.tables.is_empty()
-            || lets.len() > MAX_GUARD_BINDINGS
-            || !lets.iter().all(|binding| guard_op_allowed(&binding.op))
-        {
-            continue;
-        }
-        let Ok(core) = admit_core(precondition.clone(), &env) else {
-            continue;
-        };
-        let footprints = core.footprints();
-        let prefetch = &footprints.prefetch;
-        if core.range() != &Abs::Bool
-            || !matches!(core.totality(), Totality::Total)
-            || !core.settings().is_empty()
-            || *prefetch != footprints.output
-            || !prefetch.whole_aliases.is_empty()
-            || !prefetch.link_hops.is_empty()
-            || !prefetch.by_source.iter().all(|(source, footprint)| {
-                *source == ReadSource::Input
-                    && footprint.exists.is_empty()
-                    && footprint.reads.iter().all(is_direct_input_read)
-            })
-        {
-            continue;
-        }
-        let bindings: BTreeMap<_, _> = lets.iter().map(|binding| (binding.id, binding)).collect();
-        collect_unequal_conjuncts(precondition.body.result, &bindings, &mut out);
-    }
-    out
-}
-
-/// Every partition of `members` into equal-key blocks that keeps each
-/// proved-unequal pair apart, in a fixed order. `None` past `limit`.
-fn key_partitions(
-    members: &[usize],
-    apart: &dyn Fn(usize, usize) -> bool,
-    limit: usize,
-) -> Option<Vec<Vec<Vec<usize>>>> {
-    fn grow(
-        rest: &[usize],
-        blocks: &mut Vec<Vec<usize>>,
-        apart: &dyn Fn(usize, usize) -> bool,
-        out: &mut Vec<Vec<Vec<usize>>>,
-        limit: usize,
-    ) -> bool {
-        let Some((&next, rest)) = rest.split_first() else {
-            out.push(blocks.clone());
-            return out.len() <= limit;
-        };
-        for b in 0..blocks.len() {
-            let fits = blocks
-                .get(b)
-                .is_some_and(|block| block.iter().all(|&m| !apart(m, next)));
-            if fits {
-                if let Some(block) = blocks.get_mut(b) {
-                    block.push(next);
-                }
-                let ok = grow(rest, blocks, apart, out, limit);
-                if let Some(block) = blocks.get_mut(b) {
-                    block.pop();
-                }
-                if !ok {
-                    return false;
-                }
-            }
-        }
-        blocks.push(vec![next]);
-        let ok = grow(rest, blocks, apart, out, limit);
-        blocks.pop();
-        ok
-    }
-    let mut out = Vec::new();
-    grow(members, &mut Vec::new(), apart, &mut out, limit).then_some(out)
-}
-
-/// One aliasing case: merged cells (coordinate indices) and how each combines.
-type AliasCase = Vec<(Vec<usize>, Option<usize>)>;
-
-/// Why no aliasing case set exists: the code and its detail.
-type AliasLimit = (&'static str, String);
-
-/// Whether two keys of one root and member are always one row.
-fn same_key(a: &CellKey, b: &CellKey) -> bool {
-    match (a, b) {
-        (CellKey::Fixed(a), CellKey::Fixed(b)) | (CellKey::Input(a), CellKey::Input(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// Whether two keys of one root and member are never one row: different
-/// constants, or input fields the preconditions prove unequal. A computed
-/// key, or an input key beside a constant, may be equal.
-fn never_same_key(a: &CellKey, b: &CellKey, unequal: &BTreeSet<(String, String)>) -> bool {
-    match (a, b) {
-        (CellKey::Fixed(a), CellKey::Fixed(b)) => a != b,
-        (CellKey::Input(a), CellKey::Input(b)) => {
-            unequal.contains(&(a.min(b).clone(), a.max(b).clone()))
-        }
-        _ => false,
-    }
-}
-
-/// The key-equality partitions of one storage group's assigned coordinates,
-/// each as its merged cells. Coordinates that are always one row stay
-/// together; proved-distinct keys stay apart.
-fn group_partitions(
-    coordinates: &[Coordinate],
-    group: &[usize],
-    unequal: &BTreeSet<(String, String)>,
-) -> Result<Vec<Vec<Vec<usize>>>, AliasLimit> {
-    let cell = |i: usize| coordinates.get(i).and_then(|c| c.cell.as_ref());
-    let mut atoms: Vec<Vec<usize>> = Vec::new();
-    for &index in group {
-        let key = cell(index).map(|c| &c.key);
-        let atom = atoms.iter_mut().find(|atom| {
-            let first = atom.first().and_then(|&i| cell(i)).map(|c| &c.key);
-            matches!((first, key), (Some(a), Some(b)) if same_key(a, b))
-        });
-        match atom {
-            Some(atom) => atom.push(index),
-            None => atoms.push(vec![index]),
-        }
-    }
-    let apart = |a: usize, b: usize| {
-        let key = |atom: usize| {
-            atoms
-                .get(atom)
-                .and_then(|members| members.first())
-                .and_then(|&i| cell(i))
-                .map(|c| &c.key)
-        };
-        matches!((key(a), key(b)), (Some(a), Some(b)) if never_same_key(a, b, unequal))
-    };
-    let indices: Vec<usize> = (0..atoms.len()).collect();
-    let partitions = key_partitions(&indices, &apart, MAX_ALIAS_CASES).ok_or_else(|| {
-        (
-            ALIAS_BOUND_CODE,
-            format!("more than {MAX_ALIAS_CASES} key-equality cases"),
-        )
-    })?;
-    Ok(partitions
-        .iter()
-        .map(|partition| {
-            partition
-                .iter()
-                .filter_map(|block| {
-                    let mut members: Vec<usize> = block
-                        .iter()
-                        .filter_map(|&atom| atoms.get(atom))
-                        .flatten()
-                        .copied()
-                        .collect();
-                    members.sort_unstable();
-                    (members.len() > 1).then_some(members)
-                })
-                .collect()
-        })
-        .collect())
-}
-
-/// The aliasing cases of one writer beyond the all-distinct one: each case is
-/// a list of merged cells (coordinate indices, at least two) with the choice of
-/// how they combine (`Some(i)`: index `i` of the cell survives; `None`: the
-/// writes accumulate). Only assigned coordinates write: a zero-delta
-/// assignment may still be the write that survives.
+/// Check exact conservation over coordinates and writers.
 ///
-/// A write also changes every coordinate of the functional, assigned or not,
-/// that may name its row. Each merged case lands the row's delta on one of
-/// its coordinates and counts the row once, which is faithful only while
-/// every coordinate that may name an assigned row carries that row's weight,
-/// scope and unit; otherwise the writer is unlowerable.
-fn alias_cases(
-    coordinates: &[Coordinate],
-    footprint: &BTreeSet<usize>,
-    unequal: &BTreeSet<(String, String)>,
-) -> Result<Vec<AliasCase>, AliasLimit> {
-    let bound = |why: String| (ALIAS_BOUND_CODE, why);
-    let mut storage: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
-    for (index, coordinate) in coordinates.iter().enumerate() {
-        if let Some(cell) = &coordinate.cell {
-            storage
-                .entry((&cell.root, &cell.member))
-                .or_default()
-                .push(index);
-        }
-    }
-    for group in storage.values() {
-        for &i in group.iter().filter(|i| footprint.contains(i)) {
-            for &j in group.iter().filter(|&&j| j != i) {
-                let (Some(a), Some(b)) = (coordinates.get(i), coordinates.get(j)) else {
-                    continue;
-                };
-                let (Some(left), Some(right)) = (&a.cell, &b.cell) else {
-                    continue;
-                };
-                if !never_same_key(&left.key, &right.key, unequal)
-                    && (a.weight, &a.scope, &a.unit) != (b.weight, &b.scope, &b.unit)
-                {
-                    return Err((
-                        ALIAS_UNLOWERABLE_CODE,
-                        format!(
-                            "{} is assigned and may be the row of {}, which differs in weight, scope or unit",
-                            a.id, b.id
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    let mut merges: Vec<Vec<Vec<usize>>> = vec![Vec::new()];
-    let assigned = storage
-        .into_values()
-        .map(|group| -> Vec<usize> {
-            group
-                .into_iter()
-                .filter(|i| footprint.contains(i))
-                .collect()
-        })
-        .filter(|g| g.len() > 1);
-    for group in assigned {
-        if group.len() > MAX_ALIASED_KEYS {
-            return Err(bound(format!(
-                "{} assigned coordinates of one stored member (limit {MAX_ALIASED_KEYS})",
-                group.len()
-            )));
-        }
-        let partitions = group_partitions(coordinates, &group, unequal)?;
-        let mut next = Vec::new();
-        for merge in &merges {
-            for partition in &partitions {
-                let mut combined = merge.clone();
-                combined.extend(partition.iter().cloned());
-                next.push(combined);
-                if next.len() > MAX_ALIAS_CASES {
-                    return Err(bound(format!(
-                        "more than {MAX_ALIAS_CASES} key-equality cases"
-                    )));
-                }
-            }
-        }
-        merges = next;
-    }
-    let mut cases = Vec::new();
-    for merge in merges.into_iter().filter(|m| !m.is_empty()) {
-        let mut choice = vec![0_usize; merge.len()];
-        loop {
-            cases.push(
-                merge
-                    .iter()
-                    .zip(&choice)
-                    .map(|(cell, &c)| (cell.clone(), c.checked_sub(1)))
-                    .collect(),
-            );
-            if cases.len() >= MAX_ALIAS_CASES {
-                return Err(bound(format!(
-                    "more than {MAX_ALIAS_CASES} key-aliasing cases"
-                )));
-            }
-            let mut wrapped = true;
-            for (slot, cell) in choice.iter_mut().zip(&merge) {
-                if *slot < cell.len() {
-                    *slot = slot.saturating_add(1);
-                    wrapped = false;
-                    break;
-                }
-                *slot = 0;
-            }
-            if wrapped {
-                break;
-            }
-        }
-    }
-    Ok(cases)
-}
-
-/// The rows of one aliasing case: each merged cell's delta lands on its first
-/// coordinate (the sum, or the survivor's row) and the others become zero.
-fn aliased_rows(
-    rows: &[Vec<Rational>],
-    case: &[(Vec<usize>, Option<usize>)],
-) -> Option<Vec<Vec<Rational>>> {
-    let mut out = rows.to_vec();
-    for (cell, survivor) in case {
-        let width = rows.first()?.len();
-        let mut merged = vec![Rational::new(0, 1)?; width];
-        for (position, &index) in cell.iter().enumerate() {
-            if survivor.is_none_or(|s| s == position) {
-                for (total, q) in merged.iter_mut().zip(rows.get(index)?) {
-                    *total = total.add(*q)?;
-                }
-            }
-        }
-        for &index in cell {
-            *out.get_mut(index)? = vec![Rational::new(0, 1)?; width];
-        }
-        *out.get_mut(*cell.first()?)? = merged;
-    }
-    Some(out)
-}
-
-/// CONS-LINEAR-1: verify all coefficients of wᵀΔ independently per scope/unit.
-/// A certificate may not replace the declared functional with another nullspace
-/// vector. This checks all parameter valuations without quantity enumeration.
-/// Empty writer sets prove only the mathematical no-step system.
 /// # Errors
-/// Malformed certificate/system, unsupported writer, resource/number limit, or
-/// a nonzero symbolic coefficient. No failure grants application authority.
-///
-/// `installed` pins the action revisions the kernel executes; a bound
-/// writer's guards exclude key-equality cases only when its action is the
-/// pinned revision.
+/// Fails closed with [`Failure::Unknown`] because legacy conservation solver is retired.
 pub fn check(
-    coordinates: &[Coordinate],
-    writers: &[Writer],
-    certificate: &[Rational],
-    installed: &InstalledActions,
+    _coordinates: &[Coordinate],
+    _writers: &[Writer],
+    _weights: &[Rational],
+    _installed: &InstalledActions,
 ) -> Result<(), Failure> {
-    validate(coordinates, writers, certificate)?;
-    let stored = coordinates.iter().filter(|c| c.cell.is_some()).count();
-    if stored != 0 && stored != coordinates.len() {
-        return Err(Failure::Unknown(format!(
-            "{ALIAS_UNLOWERABLE_CODE}: {} of {} coordinates name no stored cell",
-            coordinates.len().saturating_sub(stored),
-            coordinates.len()
-        )));
-    }
-    let mut classes = BTreeMap::new();
-    let partition: Vec<usize> = coordinates
-        .iter()
-        .enumerate()
-        .map(|(index, c)| *classes.entry((&c.scope, &c.unit)).or_insert(index))
-        .collect();
-    let weights: Vec<Rational> = coordinates.iter().map(|c| c.weight).collect();
-    let mut work = 0_usize;
-    for writer in writers {
-        let rows = match &writer.delta {
-            Delta::Affine(rows) => rows,
-            Delta::Unknown(reason) => {
-                return Err(Failure::Unknown(format!("{}: {reason}", writer.id)));
-            }
-        };
-        let columns = rows.first().map_or(0, Vec::len);
-        if rows.len() != coordinates.len()
-            || columns == 0
-            || rows.iter().any(|r| r.len() != columns)
-        {
-            return Err(Failure::Malformed);
-        }
-        let footprint: BTreeSet<usize> = coordinates
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| writer.assigns.contains(&c.id))
-            .map(|(index, _)| index)
-            .collect();
-        if rows
-            .iter()
-            .enumerate()
-            .any(|(index, row)| row.iter().any(|q| q.numerator != 0) && !footprint.contains(&index))
-        {
-            return Err(Failure::Malformed);
-        }
-        work = work.saturating_add(rows.len().saturating_mul(columns));
-        if work > 65_536 {
-            return Err(Failure::Unknown("coefficient budget exceeded".into()));
-        }
-        let decide = |rows: &[Vec<Rational>]| -> Result<(), Failure> {
-            match decision::check_writer(&partition, &weights, rows, columns) {
-                Ok(()) => Ok(()),
-                Err(decision::Refusal::Malformed) => Err(Failure::Malformed),
-                Err(decision::Refusal::Overflow) => Err(Failure::Unknown(format!(
-                    "{}: rational representation limit",
-                    writer.id
-                ))),
-                Err(decision::Refusal::Unbalanced(totals)) => {
-                    Err(first_unbalanced(&writer.id, coordinates, &classes, &totals))
-                }
-            }
-        };
-        let unequal = proved_unequal(installed.guards(&writer.source));
-        let cases = alias_cases(coordinates, &footprint, &unequal)
-            .map_err(|(code, why)| Failure::Unknown(format!("{code}: {}: {why}", writer.id)))?;
-        decide(rows)?;
-        for case in &cases {
-            work = work.saturating_add(rows.len().saturating_mul(columns));
-            if work > 65_536 {
-                return Err(Failure::Unknown("coefficient budget exceeded".into()));
-            }
-            let merged = aliased_rows(rows, case).ok_or_else(|| {
-                Failure::Unknown(format!("{}: rational representation limit", writer.id))
-            })?;
-            match decide(&merged) {
-                Ok(()) => {}
-                Err(Failure::Unbalanced {
-                    coordinate,
-                    column,
-                    residual,
-                    ..
-                }) => {
-                    return Err(Failure::Aliased {
-                        code: KEY_ALIAS_CODE,
-                        writer: writer.id.clone(),
-                        cells: describe_case(coordinates, case),
-                        coordinate,
-                        column,
-                        residual,
-                    });
-                }
-                Err(other) => return Err(other),
-            }
-        }
-    }
-    Ok(())
+    Err(Failure::Unknown(
+        "legacy conservation checker is retired".to_owned(),
+    ))
 }
 
-fn describe_case(
-    coordinates: &[Coordinate],
-    case: &[(Vec<usize>, Option<usize>)],
-) -> Vec<AliasedCell> {
-    let id = |i: usize| coordinates.get(i).map_or_default(|c| c.id.clone());
-    case.iter()
-        .map(|(cell, survivor)| AliasedCell {
-            coordinates: cell.iter().map(|&i| id(i)).collect(),
-            survivor: survivor.and_then(|s| cell.get(s)).map(|&i| id(i)),
-        })
-        .collect()
+/// Certify a compiled ledger pack (compatibility shim for Lane C `quantity_ledger/boundary.rs`).
+///
+/// # Errors
+/// Fails closed with [`Failure::Unknown`].
+pub fn certify_ledger_pack(
+    _pack: &crate::quantity_ledger::CompiledLedgerPack,
+) -> Result<LedgerPackCertification, Failure> {
+    Err(Failure::Unknown(
+        "legacy ledger conservation certification is retired".to_owned(),
+    ))
 }
 
-impl decision::ExactArithmetic for Rational {
-    fn exact_zero() -> Self {
-        Self {
-            numerator: 0,
-            denominator: 1,
-        }
-    }
-    fn exact_is_zero(self) -> bool {
-        self.numerator == 0
-    }
-    fn exact_add(self, rhs: Self) -> Option<Self> {
-        self.add(rhs)
-    }
-    fn exact_mul(self, rhs: Self) -> Option<Self> {
-        self.mul(rhs)
-    }
-}
+pub mod discovery {
+    use super::{Coordinate, Failure, Rational, Writer};
 
-/// Report the first nonzero total in scope/unit order, naming the class's
-/// first coordinate. Only reached after the decision core refused.
-fn first_unbalanced(
-    writer: &str,
-    coordinates: &[Coordinate],
-    classes: &BTreeMap<(&BTreeMap<String, String>, &UnitRef), usize>,
-    totals: &[Vec<Rational>],
-) -> Failure {
-    classes
-        .values()
-        .find_map(|&class| {
-            let (column, residual) = totals
-                .get(class)?
-                .iter()
-                .enumerate()
-                .find(|(_, residual)| residual.numerator != 0)?;
-            Some(Failure::Unbalanced {
-                writer: writer.to_owned(),
-                coordinate: coordinates.get(class)?.id.clone(),
-                column,
-                residual: *residual,
-            })
-        })
-        .unwrap_or(Failure::Malformed)
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "small exact certificate fixtures"
-)]
-mod tests {
-    use super::*;
-    use norn_ir::UnitSystem;
-
-    fn q(n: i64) -> Rational {
-        Rational::new(n, 1).unwrap()
-    }
-    fn check(c: &[Coordinate], w: &[Writer], certificate: &[Rational]) -> Result<(), Failure> {
-        let pins = w
-            .iter()
-            .filter_map(|writer| match &writer.source {
-                WriterSource::Action(action) => {
-                    Some((action.action_id.clone(), action.digest.clone()?))
-                }
-                WriterSource::Unbound => None,
-            })
-            .collect();
-        super::check(c, w, certificate, &InstalledActions { pins })
-    }
-    fn system() -> (Vec<Coordinate>, Vec<Writer>) {
-        let coordinates = ["input", "output", "loss"]
-            .into_iter()
-            .map(|id| Coordinate {
-                id: id.into(),
-                scope: BTreeMap::from([("book".into(), "primary".into())]),
-                unit: UnitRef {
-                    system: UnitSystem::Ucum,
-                    code: "g".into(),
-                },
-                weight: q(1),
-                cell: None,
-            })
-            .collect();
-        let writer = Writer {
-            id: "convert".into(),
-            delta: Delta::Affine(vec![
-                vec![q(-1), q(0), q(0)],
-                vec![q(0), q(1), q(0)],
-                vec![q(1), q(-1), q(0)],
-            ]),
-            assigns: vec!["input".into(), "output".into(), "loss".into()],
-            source: WriterSource::Unbound,
-        };
-        (coordinates, vec![writer])
-    }
-
-    #[test]
-    #[allow(clippy::many_single_char_names, reason = "conventional rational names")]
-    fn cons_linear_fractional_balance() {
-        crate::hegel(256, |tc| {
-            let (n, d) = (
-                tc.draw(crate::ints(-10_000_i64, 9999)),
-                tc.draw(crate::ints(1_i64, 9999)),
-            );
-            let amount = tc.draw(crate::ints(-10_000_i64, 9999));
-            let r = Rational::new(n, d).unwrap();
-            let neg = Rational::new(n.checked_neg().unwrap(), d).unwrap();
-            assert_eq!(r.add(neg), Some(q(0)));
-            let scaled = r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap());
-            assert_eq!(scaled, Some(q(0)));
-            let (mut c, mut w) = system();
-            let unit = Rational::new(1, d).unwrap();
-            for coordinate in &mut c {
-                coordinate.weight = unit;
-            }
-            assert_eq!(check(&c, &w, &[unit; 3]), Ok(()));
-            let Delta::Affine(rows) = &mut w[0].delta else {
-                unreachable!()
-            };
-            rows[2][2] = q(amount);
-            assert_eq!(check(&c, &w, &[unit; 3]).is_ok(), amount == 0);
-        });
+    /// # Errors
+    /// Fails closed with [`Failure::Unknown`].
+    pub fn discover(
+        _coordinates: &[Coordinate],
+        _writers: &[Writer],
+        _anchors: &[Option<Rational>],
+    ) -> Result<Vec<Rational>, Failure> {
+        Err(Failure::Unknown(
+            "legacy conservation discovery is retired".to_owned(),
+        ))
     }
 }

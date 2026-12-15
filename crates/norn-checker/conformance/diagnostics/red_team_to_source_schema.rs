@@ -1,466 +1,70 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "red_team.admission.analysis_incomplete",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "RED-TEAM-1 compulsory safety analysis did not complete: {reason}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.invalid_waiver",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Invalid norn.red_team/1 acknowledge waiver: {reason}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.missing_read_policy",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Governed or sensitive object type `{objectType}` omits an explicit `norn.read` policy ({reasons})",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.missing_write_policy",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.scope_confinement",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Scoped role `{role}` holds unscoped grant `{ruleId}` for `{actionId}` on `{resourceType}` without `{missingAttribute}`",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.self_ratifiable_transition",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Role `{role}` can both create `{objectType}` and fire sensitive transition `{transitionId}` via `{actionId}` without separation of duties",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "red_team.admission.unauthenticated_settlement",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "External settlement transition `{objectType}.{transitionId}` fired by `{actionId}` lacks an `acceptReceipt` contract",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "relation.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "RelationIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "relation.validation.v2_relation_is_link",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "RelationIR has no v2 form: declare an EntityIR v2 relation as a link in the source entity's payload.objectType.links",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_binding",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a decide rule's triggers or slice are invalid: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_decision_contract",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a decide graph's {schema} declares exactly {members}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_fact_change",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a decide graph's facts item schema is not the canonical fact change: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "RuleIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_schema",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "RuleIR {schema} is not a closed schema: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.invalid_source_command",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a declared source command or activation contract is invalid: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_custom_node_rejected",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "customNode is not admitted by the Norn profile: inline custom nodes are rejected; use a pool Function",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_cycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "nodes {nodeIds} form a cycle; a decision graph is acyclic",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_dangling_edge",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "edge {edgeId} names node {nodeId}, which the graph does not have",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_duplicate_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{what} id {id} is not unique",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_function_node_rejected",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "functionNode is not admitted by the Norn profile: JavaScript is forbidden in the deterministic core",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_hit_policy_rejected",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "hit policy {policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_invalid_edge",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "edge {edgeId} {problem}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_invalid_expression",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{source} is not a ZEN {form}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_io_node_count",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the graph has {count} {inputOrOutput} nodes; a decision graph has exactly one",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_recursive_sub_decision",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "sub-decision {key} names this rule; a decision graph cannot call itself",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_switch_default",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "switch {nodeId} {problem}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_switch_unconnected_branch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "branch {statementId} of switch {nodeId} has no outgoing edge, so an event that takes it reaches no node",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unique_overlap",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "two rows of a unique decision table match the same input: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unique_unproved",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the checker cannot prove a unique decision table's rows disjoint, so it is refused: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unknown_column",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "row {rowId} has a cell for {columnId}, which is not a column of the table",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unknown_node_type",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "node type {type} is not a JDM node type; the Norn profile admits inputNode, outputNode, expressionNode, decisionTableNode, switchNode, and decisionNode",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unreachable_node",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "node {nodeId} {problem}; every node of a decision graph lies on a path from input to output",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unresolved_import",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "import {import} does not resolve: the Norn profile has no importable policy documents; declare value types in EntityIR v2",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.jdm_unresolved_sub_decision",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "sub-decision {key} is not a required rule dependency of this artifact; the key is the artifactId of a RuleIR v2 rule declared in dependencies",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "rule.validation.ordered_fold_invalid",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ordered-fold declaration violates the typed, ordered, bounded structural contract",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.ordered_fold_unsupported",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ordered-fold execution is unavailable in this semantics profile",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.principal_input_invalid",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "rule.validation.principal_input_undeclared",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "sealing.extension_point.capability_missing",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "operation lacks the capabilities its extension point grants: {capabilities}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.extension_point.contract_violation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "overlay payload violates the extension-point contract: {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.extension_point.kind_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "extension-point contribution kind does not match the operation",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.extension_point.unresolved",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{operation} references an extension point not exposed by its seal",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.input.duplicate_extension_point",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "extension-point definitions must contain at most one entry per ID",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.input.duplicate_seal",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "seal annotations must contain at most one entry per node",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.monotonic.unseal_forbidden",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "downstream overlays cannot unseal an upstream seal",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.overlay.base_mutation_denied",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "base node '{nodeId}' is immutable: {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.overlay.sealed_mutation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "sealed base nodes cannot be mutated without an exposed extension point",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.overlay.tenant_namespace_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "additive customization node and scope must belong to the declared tenant namespace",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.overlay.tenant_namespace_required",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "additive tenant customization requires a tenant namespace",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.runtime.capability_denied",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "custom code receives no handle to sealed nodes unless an extension point grants capabilities",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "sealing.upgrade.monotonic_violation",
-        tier: Tier::T4,
-        severity: Severity::Error,
-        message: "base upgrades cannot weaken or remove an existing seal without kernel migration authority",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "setting.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "SettingIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.blank_value",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the value must not be blank",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.constraint_shape",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "constraint {id}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.duplicate_code",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "code set {id} is empty or lists {value} twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.duplicate_field",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "dataset {dataset} declares field {field} (or ordinal {ordinal}) twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.duplicate_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{list} declares id {id} twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.invalid_document",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the document is not a SourceSchemaIR document: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.invalid_evidence",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "evidence {uri} needs a non-blank uri and a lower-case hex SHA-256",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.invalid_source_identity",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "source identity components must not contain control characters",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.invalid_timestamp",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{value} is not an RFC 3339 timestamp with an explicit offset",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.profile_counts",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "profile measures are inconsistent: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.promoted_inference",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{entry} has origin {origin}, which its list does not admit; an inference is never a declaration",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.sample_bound",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "sample set exceeds its bound: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.unknown_dataset",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "dataset {dataset} is not declared",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "source_schema.validation.unknown_field",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "dataset {dataset} has no field {field}",
-        since: "0.1.0",
-    },
-];
+decls! {
+    "red_team.admission.analysis_incomplete", T3, Error, "RED-TEAM-1 compulsory safety analysis did not complete: {reason}", "0.2.0";
+    "red_team.admission.invalid_waiver", T3, Error, "Invalid norn.red_team/1 acknowledge waiver: {reason}", "0.2.0";
+    "red_team.admission.missing_read_policy", T3, Error, "Governed or sensitive object type `{objectType}` omits an explicit `norn.read` policy ({reasons})", "0.2.0";
+    "red_team.admission.missing_write_policy", T3, Error, "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})", "0.2.0";
+    "red_team.admission.scope_confinement", T3, Error, "Scoped role `{role}` holds unscoped grant `{ruleId}` for `{actionId}` on `{resourceType}` without `{missingAttribute}`", "0.2.0";
+    "red_team.admission.self_ratifiable_transition", T3, Error, "Role `{role}` can both create `{objectType}` and fire sensitive transition `{transitionId}` via `{actionId}` without separation of duties", "0.2.0";
+    "red_team.admission.unauthenticated_settlement", T3, Error, "External settlement transition `{objectType}.{transitionId}` fired by `{actionId}` lacks an `acceptReceipt` contract", "0.2.0";
+    "relation.validation.invalid_payload", T2, Error, "RelationIR payload is invalid at {path}: {detail}", "0.1.0";
+    "relation.validation.v2_relation_is_link", T2, Error, "RelationIR has no v2 form: declare an EntityIR v2 relation as a link in the source entity's payload.objectType.links", "0.1.0";
+    "rule.validation.invalid_binding", T2, Error, "a decide rule's triggers or slice are invalid: {detail}", "0.1.0";
+    "rule.validation.invalid_decision_contract", T2, Error, "a decide graph's {schema} declares exactly {members}: {detail}", "0.1.0";
+    "rule.validation.invalid_fact_change", T2, Error, "a decide graph's facts item schema is not the canonical fact change: {detail}", "0.1.0";
+    "rule.validation.invalid_payload", T2, Error, "RuleIR payload is invalid at {path}: {detail}", "0.1.0";
+    "rule.validation.invalid_schema", T2, Error, "RuleIR {schema} is not a closed schema: {detail}", "0.1.0";
+    "rule.validation.invalid_source_command", T2, Error, "a declared source command or activation contract is invalid: {detail}", "0.2.0";
+    "rule.validation.jdm_custom_node_rejected", T2, Error, "customNode is not admitted by the Norn profile: inline custom nodes are rejected; use a pool Function", "0.1.0";
+    "rule.validation.jdm_cycle", T2, Error, "nodes {nodeIds} form a cycle; a decision graph is acyclic", "0.1.0";
+    "rule.validation.jdm_dangling_edge", T2, Error, "edge {edgeId} names node {nodeId}, which the graph does not have", "0.1.0";
+    "rule.validation.jdm_duplicate_id", T2, Error, "{what} id {id} is not unique", "0.1.0";
+    "rule.validation.jdm_function_node_rejected", T2, Error, "functionNode is not admitted by the Norn profile: JavaScript is forbidden in the deterministic core", "0.1.0";
+    "rule.validation.jdm_hit_policy_rejected", T2, Error, "hit policy {policy} is not admitted by the Norn profile: JDM admits first and collect; other DMN hit policies are translated or rejected at DMN ingress", "0.1.0";
+    "rule.validation.jdm_invalid_edge", T2, Error, "edge {edgeId} {problem}", "0.1.0";
+    "rule.validation.jdm_invalid_expression", T2, Error, "{source} is not a ZEN {form}: {detail}", "0.1.0";
+    "rule.validation.jdm_io_node_count", T2, Error, "the graph has {count} {inputOrOutput} nodes; a decision graph has exactly one", "0.1.0";
+    "rule.validation.jdm_recursive_sub_decision", T2, Error, "sub-decision {key} names this rule; a decision graph cannot call itself", "0.1.0";
+    "rule.validation.jdm_switch_default", T2, Error, "switch {nodeId} {problem}", "0.1.0";
+    "rule.validation.jdm_switch_unconnected_branch", T2, Error, "branch {statementId} of switch {nodeId} has no outgoing edge, so an event that takes it reaches no node", "0.1.0";
+    "rule.validation.jdm_unique_overlap", T2, Error, "two rows of a unique decision table match the same input: {detail}", "0.2.0";
+    "rule.validation.jdm_unique_unproved", T2, Error, "the checker cannot prove a unique decision table's rows disjoint, so it is refused: {detail}", "0.2.0";
+    "rule.validation.jdm_unknown_column", T2, Error, "row {rowId} has a cell for {columnId}, which is not a column of the table", "0.1.0";
+    "rule.validation.jdm_unknown_node_type", T2, Error, "node type {type} is not a JDM node type; the Norn profile admits inputNode, outputNode, expressionNode, decisionTableNode, switchNode, and decisionNode", "0.1.0";
+    "rule.validation.jdm_unreachable_node", T2, Error, "node {nodeId} {problem}; every node of a decision graph lies on a path from input to output", "0.1.0";
+    "rule.validation.jdm_unresolved_import", T2, Error, "import {import} does not resolve: the Norn profile has no importable policy documents; declare value types in EntityIR v2", "0.1.0";
+    "rule.validation.jdm_unresolved_sub_decision", T2, Error, "sub-decision {key} is not a required rule dependency of this artifact; the key is the artifactId of a RuleIR v2 rule declared in dependencies", "0.1.0";
+    "rule.validation.ordered_fold_invalid", T2, Error, "ordered-fold declaration violates the typed, ordered, bounded structural contract", "0.2.0";
+    "rule.validation.ordered_fold_unsupported", T2, Error, "ordered-fold execution is unavailable in this semantics profile", "0.2.0";
+    "rule.validation.principal_input_invalid", T2, Error, "{detail}", "0.2.0";
+    "rule.validation.principal_input_undeclared", T2, Error, "{detail}", "0.2.0";
+    "sealing.extension_point.capability_missing", T3, Error, "operation lacks the capabilities its extension point grants: {capabilities}", "0.1.0";
+    "sealing.extension_point.contract_violation", T3, Error, "overlay payload violates the extension-point contract: {reason}", "0.1.0";
+    "sealing.extension_point.kind_mismatch", T3, Error, "extension-point contribution kind does not match the operation", "0.1.0";
+    "sealing.extension_point.unresolved", T3, Error, "{operation} references an extension point not exposed by its seal", "0.1.0";
+    "sealing.input.duplicate_extension_point", T3, Error, "extension-point definitions must contain at most one entry per ID", "0.1.0";
+    "sealing.input.duplicate_seal", T3, Error, "seal annotations must contain at most one entry per node", "0.1.0";
+    "sealing.monotonic.unseal_forbidden", T3, Error, "downstream overlays cannot unseal an upstream seal", "0.1.0";
+    "sealing.overlay.base_mutation_denied", T3, Error, "base node '{nodeId}' is immutable: {reason}", "0.1.0";
+    "sealing.overlay.sealed_mutation", T3, Error, "sealed base nodes cannot be mutated without an exposed extension point", "0.1.0";
+    "sealing.overlay.tenant_namespace_mismatch", T3, Error, "additive customization node and scope must belong to the declared tenant namespace", "0.1.0";
+    "sealing.overlay.tenant_namespace_required", T3, Error, "additive tenant customization requires a tenant namespace", "0.1.0";
+    "sealing.runtime.capability_denied", T6, Error, "custom code receives no handle to sealed nodes unless an extension point grants capabilities", "0.1.0";
+    "sealing.upgrade.monotonic_violation", T4, Error, "base upgrades cannot weaken or remove an existing seal without kernel migration authority", "0.1.0";
+    "setting.validation.invalid_payload", T2, Error, "SettingIR payload is invalid at {path}: {detail}", "0.1.0";
+    "source_schema.validation.blank_value", T2, Error, "the value must not be blank", "0.1.0";
+    "source_schema.validation.constraint_shape", T2, Error, "constraint {id}: {detail}", "0.1.0";
+    "source_schema.validation.duplicate_code", T2, Error, "code set {id} is empty or lists {value} twice", "0.1.0";
+    "source_schema.validation.duplicate_field", T2, Error, "dataset {dataset} declares field {field} (or ordinal {ordinal}) twice", "0.1.0";
+    "source_schema.validation.duplicate_id", T2, Error, "{list} declares id {id} twice", "0.1.0";
+    "source_schema.validation.invalid_document", T2, Error, "the document is not a SourceSchemaIR document: {detail}", "0.1.0";
+    "source_schema.validation.invalid_evidence", T2, Error, "evidence {uri} needs a non-blank uri and a lower-case hex SHA-256", "0.1.0";
+    "source_schema.validation.invalid_source_identity", T2, Error, "source identity components must not contain control characters", "0.1.0";
+    "source_schema.validation.invalid_timestamp", T2, Error, "{value} is not an RFC 3339 timestamp with an explicit offset", "0.1.0";
+    "source_schema.validation.profile_counts", T2, Error, "profile measures are inconsistent: {detail}", "0.1.0";
+    "source_schema.validation.promoted_inference", T2, Error, "{entry} has origin {origin}, which its list does not admit; an inference is never a declaration", "0.1.0";
+    "source_schema.validation.sample_bound", T2, Error, "sample set exceeds its bound: {detail}", "0.1.0";
+    "source_schema.validation.unknown_dataset", T2, Error, "dataset {dataset} is not declared", "0.1.0";
+    "source_schema.validation.unknown_field", T2, Error, "dataset {dataset} has no field {field}", "0.1.0";
+}

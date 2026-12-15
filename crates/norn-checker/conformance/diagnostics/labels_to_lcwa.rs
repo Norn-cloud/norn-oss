@@ -1,298 +1,46 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "labels.admission.conflicting_label",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "two candidate labels artifacts label the same target in the same locale",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.admission.unknown_target",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label names a definition that neither the artifact set nor the installed base declares",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.lint.missing_label",
-        tier: Tier::T2,
-        severity: Severity::Warning,
-        message: "{count} definitions have no {locale} label: {targets}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.bidi_control",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label or description contains a bidi embedding, override or isolate control",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.blank_text",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label or description is blank, or an entry has no label",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.duplicate_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label locale appears twice, ignoring case",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.duplicate_target",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a labels artifact labels one target more than once",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.invalid_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label locale is not a BCP 47 language tag",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "labels payload does not match its strict root",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.limit_exceeded",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "labels.validation.not_nfc",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a label or description is not in Unicode NFC form",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "labels.validation.unlabelled_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a description or review state names a locale that has no label",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "law.conservation.alias_bound",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "conservation writer has more key-aliasing cases than the checker enumerates: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.conservation.alias_unlowerable",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "conservation writer may write one row through coordinates the checker cannot reconcile: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.conservation.key_alias",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "conservation writer does not balance when its keys name one cell: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.example.mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a law example's verdict differs from its expectation: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.example.unsupported",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a law example cannot be evaluated on one value: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law exception overrides chain never reaches its law",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.dangling_override",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law exception overrides neither its law nor an exception of the same tree",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.invalid_declaration",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law exception declaration is malformed: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.limit",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law exception tree exceeds its declaration limit",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.two_homes",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a rule declares exceptions on itself and on its embedded law; declare them in one place",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.exception.unsupported_response",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law response cannot be lifted by an exception",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.model.closure_refused",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "whole-set law dependency closure refused: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.model.predicate_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law predicate does not type-check against the effective ZEN environment: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.model.unknown_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law slot requires an admitted ontology binding and exact visible dependency: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.model.weakens_inherited",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "existing law identities cannot be replaced; tightening adds a conjunctive identity",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.validation.invalid_document",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "law document is invalid: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.validation.unsupported_temporal",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "law temporal shape is unsupported: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.wording.duplicate_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "Reviewed wording locale map was refused: duplicate_locale",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.wording.incomplete_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a declared requirement locale lacks a slot, label or term its rendering needs: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.wording.invalid_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "Reviewed wording locale map was refused: invalid_locale",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "law.wording.unknown_locale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "Reviewed wording locale map was refused: unknown_locale",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "layout.validation.invalid_inline_field",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "legacy layout field is invalid: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "layout.validation.merge_conflict",
-        tier: Tier::T2,
-        severity: Severity::Warning,
-        message: "retained or explicit layout value at {path} took precedence over conflicting inline layout",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "layout.validation.orphaned_entry",
-        tier: Tier::T2,
-        severity: Severity::Warning,
-        message: "layout {kind} id {id} has no matching semantic entry and was pruned",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.connector.missing_envelope",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "connector {connector} covers {objectType} as {mode} without a scoped completeness envelope",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.connector.zero_max_lag",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "connector {connector} declares a completeness envelope for {objectType} with maxLagMs 0",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.declaration.duplicate_closure",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "closure for {subject} is declared more than once",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.law.unhandled_unknown",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "write law {law} folds the open slice {slice} without an onUnknown policy",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.query.known_only_scope",
-        tier: Tier::T3,
-        severity: Severity::Info,
-        message: "question {question} answers over the observed rows of {slice} only",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lcwa.query.silent_cwa_over_open",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "question {question} folds the open slice {slice} as if it were complete",
-        since: "0.2.0",
-    },
-];
+decls! {
+    "labels.admission.conflicting_label", T2, Error, "two candidate labels artifacts label the same target in the same locale", "0.1.0";
+    "labels.admission.unknown_target", T2, Error, "a label names a definition that neither the artifact set nor the installed base declares", "0.1.0";
+    "labels.lint.missing_label", T2, Warning, "{count} definitions have no {locale} label: {targets}", "0.1.0";
+    "labels.validation.bidi_control", T2, Error, "a label or description contains a bidi embedding, override or isolate control", "0.1.0";
+    "labels.validation.blank_text", T2, Error, "a label or description is blank, or an entry has no label", "0.1.0";
+    "labels.validation.duplicate_locale", T2, Error, "a label locale appears twice, ignoring case", "0.1.0";
+    "labels.validation.duplicate_target", T2, Error, "a labels artifact labels one target more than once", "0.1.0";
+    "labels.validation.invalid_locale", T2, Error, "a label locale is not a BCP 47 language tag", "0.1.0";
+    "labels.validation.invalid_payload", T2, Error, "labels payload does not match its strict root", "0.1.0";
+    "labels.validation.limit_exceeded", T2, Error, "a labels catalog exceeds a lexicon entry, alias, glossary, or string byte limit", "0.2.0";
+    "labels.validation.not_nfc", T2, Error, "a label or description is not in Unicode NFC form", "0.1.0";
+    "labels.validation.unlabelled_locale", T2, Error, "a description or review state names a locale that has no label", "0.1.0";
+    "law.conservation.alias_bound", T3, Error, "conservation writer has more key-aliasing cases than the checker enumerates: {detail}", "0.2.0";
+    "law.conservation.alias_unlowerable", T3, Error, "conservation writer may write one row through coordinates the checker cannot reconcile: {detail}", "0.2.0";
+    "law.conservation.key_alias", T3, Error, "conservation writer does not balance when its keys name one cell: {detail}", "0.2.0";
+    "law.example.mismatch", T2, Error, "a law example's verdict differs from its expectation: {detail}", "0.2.0";
+    "law.example.unsupported", T2, Error, "a law example cannot be evaluated on one value: {detail}", "0.2.0";
+    "law.exception.cycle", T3, Error, "law exception overrides chain never reaches its law", "0.2.0";
+    "law.exception.dangling_override", T3, Error, "law exception overrides neither its law nor an exception of the same tree", "0.2.0";
+    "law.exception.invalid_declaration", T3, Error, "law exception declaration is malformed: {detail}", "0.2.0";
+    "law.exception.limit", T3, Error, "law exception tree exceeds its declaration limit", "0.2.0";
+    "law.exception.two_homes", T3, Error, "a rule declares exceptions on itself and on its embedded law; declare them in one place", "0.2.0";
+    "law.exception.unsupported_response", T3, Error, "law response cannot be lifted by an exception", "0.2.0";
+    "law.model.closure_refused", T3, Error, "whole-set law dependency closure refused: {detail}", "0.2.0";
+    "law.model.predicate_type", T3, Error, "law predicate does not type-check against the effective ZEN environment: {detail}", "0.2.0";
+    "law.model.unknown_binding", T3, Error, "law slot requires an admitted ontology binding and exact visible dependency: {detail}", "0.2.0";
+    "law.model.weakens_inherited", T3, Error, "existing law identities cannot be replaced; tightening adds a conjunctive identity", "0.2.0";
+    "law.validation.invalid_document", T2, Error, "law document is invalid: {detail}", "0.2.0";
+    "law.validation.unsupported_temporal", T2, Error, "law temporal shape is unsupported: {detail}", "0.2.0";
+    "law.wording.duplicate_locale", T2, Error, "Reviewed wording locale map was refused: duplicate_locale", "0.2.0";
+    "law.wording.incomplete_locale", T2, Error, "a declared requirement locale lacks a slot, label or term its rendering needs: {detail}", "0.2.0";
+    "law.wording.invalid_locale", T2, Error, "Reviewed wording locale map was refused: invalid_locale", "0.2.0";
+    "law.wording.unknown_locale", T2, Error, "Reviewed wording locale map was refused: unknown_locale", "0.2.0";
+    "layout.validation.invalid_inline_field", T2, Error, "legacy layout field is invalid: {detail}", "0.2.0";
+    "layout.validation.merge_conflict", T2, Warning, "retained or explicit layout value at {path} took precedence over conflicting inline layout", "0.2.0";
+    "layout.validation.orphaned_entry", T2, Warning, "layout {kind} id {id} has no matching semantic entry and was pruned", "0.2.0";
+    "lcwa.connector.missing_envelope", T3, Error, "connector {connector} covers {objectType} as {mode} without a scoped completeness envelope", "0.2.0";
+    "lcwa.connector.zero_max_lag", T3, Error, "connector {connector} declares a completeness envelope for {objectType} with maxLagMs 0", "0.2.0";
+    "lcwa.declaration.duplicate_closure", T3, Error, "closure for {subject} is declared more than once", "0.2.0";
+    "lcwa.law.unhandled_unknown", T3, Error, "write law {law} folds the open slice {slice} without an onUnknown policy", "0.2.0";
+    "lcwa.query.known_only_scope", T3, Info, "question {question} answers over the observed rows of {slice} only", "0.2.0";
+    "lcwa.query.silent_cwa_over_open", T3, Error, "question {question} folds the open slice {slice} as if it were complete", "0.2.0";
+}

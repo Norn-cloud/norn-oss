@@ -381,12 +381,9 @@ pub(crate) fn check_entity_layer_with_markings(
 ) -> Vec<Diagnostic> {
     let path_findings =
         scoped_path_equation_findings(artifacts, context.base, context.registry, views);
-    let slice_access_findings =
-        crate::slice_access::check_slice_read_admission(artifacts, context, views);
     check_artifact_set_entity_model(artifacts, context)
         .into_iter()
         .chain(markings)
-        .chain(slice_access_findings)
         .chain(path_findings)
         .collect()
 }

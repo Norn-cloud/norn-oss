@@ -1,627 +1,93 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "action.validation.command_environment_underivable",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "outbound command expressions require an object input schema with a derivable expression environment",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_enum_not_subset",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input {field} admits {values}, which its target property does not declare",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_enum_unbound",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input {field} declares an enum but writes no enum property",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_group_duplicate_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input group id {id} is used twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_group_field_regrouped",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input field {pointer} is in more than one group",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_group_invalid_shape",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input x-norn.groups is not a list of {id, title, fields}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_group_title_invalid",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "An ActionIR input group title is not a display string of 1 to {max} characters",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_group_unknown_field",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR input group field {pointer} is not an input property",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.input_label_invalid",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "An ActionIR input {label} is not a display string of 1 to {max} characters without control characters",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.invalid_effect_program",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "payload.effectProgram is invalid: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "action.validation.invalid_schema",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ActionIR {schema} is not a closed schema: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "agent.validation.budget_unbounded",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{budget} must be a positive exact bound at most {cap}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "agent.validation.invalid_decision_policy",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the decision policy cannot decide: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "agent.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the agent payload is invalid: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "agent.validation.unbound_tool",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "tool {tool} is not a binding bound for this org, or is listed more than once",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "agent.validation.unknown_law",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law {law} is not admitted",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "agent.validation.unknown_model",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "model {model} is not in the model allowlist",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.capability.hierarchy_requires_acyclic",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "object type {object_type} declares self-referential hierarchy link {link} without acyclic: true",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.capability.interval_requires_time_interval",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "temporal interval capability in {source} targets object type {target} without core.TimeInterval ancestry",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.capability.ledger_requires_rea",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "ledger capability in {source} targets object type {target} without REA core ancestry",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.capability.mapping_requires_observation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "mapping {mapping} map {map} targets object type {target} without core.Observation or core.Evidence ancestry",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.bare_process_escape",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.manual_conserved_ledger",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.materialized_projection_object",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "domain object type {object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.unanchored_object",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.unprovenanced_observation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "domain object type {object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "anchoring.domain.workflow_wrapper_bloat",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.access.subtype_read_intersection",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.compensation_cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "action compensation forms a cycle: {cycle}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.create_link",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the action's create-only link effect or its authorized target slice is invalid",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.duplicate_action_id",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "actionId {actionId} is already used by another action of the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.effect_kind_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the effect writes {objectKind}, but entity artifact {artifactId} version {version} defines {definition}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.independent_actor",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "an independent-actor check names a property that is not a protected text actor property of an existing transition target",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.invalid_aggregate",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "an action aggregate input names an unknown type or property, or a property the fold cannot read",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.invalid_compensation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "compensating action {actionId} is invalid: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.invalid_slice",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "an action slice reads an unknown key property or link",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.invalid_write_mode",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the action write mode is not valid for its effective lifecycle",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.missing_slice_read_policy",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "action `{actionId}` reads governed slice type `{objectType}` without slice or direct read coverage for role(s): {roles}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.naming_series_target_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the action input does not match the target key's naming-series create or update contract",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.quantity_effect",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the action's quantity effect or its input bindings are invalid: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.target_not_writable",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{target} of {objectKind} is not writable by a generic action: {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.undeclared_effect_write",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the effect program may write {objectKind} ({change}), but the write set does not declare it",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.unknown_slice_kind",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the action slice names an object type that is not in the artifact set or installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.unknown_write_kind",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the write set names {entityKind}, which is not an object type of the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.unresolved_compensation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "compensation names action {actionId}, which is not an action of the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.unresolved_effect_entity",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the effect pins entity artifact {artifactId} version {version}, which is not an entity artifact of the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.action.write_without_effect",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the write set declares {entityKind} ({change}), which the effect program never writes",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.fact_literal_outside_schema",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the literal {member} {value} is not admitted by the facts item schema's {member} enum {admitted}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.invalid_source_command",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a declared source command does not bind an exact observed mapping and guarded connector capability: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.invalid_stored_property_write",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the decision writes {property} of {objectType}, which violates its effective stored-property contract: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.principal_input_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.principal_input_unknown",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.sub_decision_bound",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "sub-decision {key} nests {depth} levels deep, or the closure holds {count} graphs; the Norn profile admits at most {max}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.sub_decision_target",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "sub-decision {key} resolves to {artifactId} version {version}, which is not a RuleIR v2 decision graph",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.unknown_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.unknown_fact_object_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the decision writes {objectType}, which is not an object type of the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.decision.unresolved_stored_property_contract",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the decision writes {objectType}, whose effective stored-property contracts cannot be resolved: {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.entity.duplicate_object_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "object type {name} is already defined by entity artifact {artifactId}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.expression.environment_underivable",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the ZEN Expression type environment of the artifact set cannot be derived: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.duplicate_flow",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "flow id {flowId} appears more than once in the flow source map",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.duplicate_step",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "step id {stepId} is empty or appears more than once in the flow",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.invalid_edge",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "edge {from} -> {to} must reference steps in the same flow",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.invalid_location",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "source location requires a file and one-based line and column numbers",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.invalid_mapping",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "flow source map contains an invalid or duplicate mapping: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.missing_artifact",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "flow artifact {artifactId} version {version} is not in the admitted set",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.missing_decision_row",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "decision row id {rowId} is not declared by a mapped RuleIR artifact",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.missing_state",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "state id {stateId} is not declared by a mapped entity artifact",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.flow_source_map.stale_artifact",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "flow artifact {artifactId} hash does not match its admitted version",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.delete_lifecycle_object",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the decision may delete {objectType}, which has a declared lifecycle; delete then create would reset its status without a transition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.direct_write",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{writer} writes {property} of {objectType}, which its lifecycle owns; a status changes only through a declared transition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.not_a_lifecycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{property} of {objectType} has no declared lifecycle to transition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.unconstrained_state",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the decision creates {objectType} with lifecycle property {property}, which must be a string enum of initial states",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.undeclared_transition_literal",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the expression fires transition {transition}, but {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.unknown_transition",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{transition} is not a declared transition of the {property} lifecycle of {objectType}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.lifecycle.unresolved_lifecycles",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{writer} writes {objectType}, whose lifecycles cannot be resolved ({reason}); its status writes fail closed",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.marking.duplicate",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "marking id {id} is already declared in the base or candidate set, or a marking reference is repeated",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.marking.unknown",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "marking reference {id} has no declaration in the base or candidate set",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.policy.principal_catalog_conflict",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.conflicting_version",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "artifact {artifactId} is in the artifact set at versions {first} and {second}; a resolved set holds one version of each artifact",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.dependency_cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "artifacts {artifactIds} depend on each other in a cycle; the set has no installation order",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.duplicate_artifact",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "artifact {artifactId} version {version} appears more than once in the artifact set",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.kind_incompatible",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a {fromKind} artifact may not reference a {toKind} artifact ({artifactId})",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.kind_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{artifactId} is referenced as a {declaredKind} artifact but is a {kind} artifact",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.missing_dependency",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "required {kind} {artifactId} version {version} is neither in the artifact set nor installed",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.shadows_base",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{artifactId} is an installed base artifact, which is read-only",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.resolution.version_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{artifactId} is pinned at version {version}, but resolves only at {available}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.scope.incompatible_reference",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{artifactId} is scoped to {dimension} {value}, which the referring artifact's scope cannot see",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "artifact_set.webhook.invalid_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a norn.webhook/1 binding does not resolve to a webhook resource, mapping and dataset of its connector: {detail}",
-        since: "0.2.0",
-    },
-];
+decls! {
+    "action.validation.command_environment_underivable", T2, Error, "outbound command expressions require an object input schema with a derivable expression environment", "0.1.0";
+    "action.validation.input_enum_not_subset", T2, Error, "ActionIR input {field} admits {values}, which its target property does not declare", "0.1.0";
+    "action.validation.input_enum_unbound", T2, Error, "ActionIR input {field} declares an enum but writes no enum property", "0.1.0";
+    "action.validation.input_group_duplicate_id", T2, Error, "ActionIR input group id {id} is used twice", "0.1.0";
+    "action.validation.input_group_field_regrouped", T2, Error, "ActionIR input field {pointer} is in more than one group", "0.1.0";
+    "action.validation.input_group_invalid_shape", T2, Error, "ActionIR input x-norn.groups is not a list of {id, title, fields}: {detail}", "0.1.0";
+    "action.validation.input_group_title_invalid", T2, Error, "An ActionIR input group title is not a display string of 1 to {max} characters", "0.1.0";
+    "action.validation.input_group_unknown_field", T2, Error, "ActionIR input group field {pointer} is not an input property", "0.1.0";
+    "action.validation.input_label_invalid", T2, Error, "An ActionIR input {label} is not a display string of 1 to {max} characters without control characters", "0.1.0";
+    "action.validation.invalid_effect_program", T2, Error, "payload.effectProgram is invalid: {detail}", "0.1.0";
+    "action.validation.invalid_payload", T2, Error, "ActionIR payload is invalid at {path}: {detail}", "0.1.0";
+    "action.validation.invalid_schema", T2, Error, "ActionIR {schema} is not a closed schema: {detail}", "0.1.0";
+    "agent.validation.budget_unbounded", T2, Error, "{budget} must be a positive exact bound at most {cap}", "0.2.0";
+    "agent.validation.invalid_decision_policy", T2, Error, "the decision policy cannot decide: {detail}", "0.2.0";
+    "agent.validation.invalid_payload", T2, Error, "the agent payload is invalid: {detail}", "0.2.0";
+    "agent.validation.unbound_tool", T3, Error, "tool {tool} is not a binding bound for this org, or is listed more than once", "0.2.0";
+    "agent.validation.unknown_law", T3, Error, "law {law} is not admitted", "0.2.0";
+    "agent.validation.unknown_model", T3, Error, "model {model} is not in the model allowlist", "0.2.0";
+    "anchoring.capability.hierarchy_requires_acyclic", T3, Error, "object type {object_type} declares self-referential hierarchy link {link} without acyclic: true", "0.2.0";
+    "anchoring.capability.interval_requires_time_interval", T3, Error, "temporal interval capability in {source} targets object type {target} without core.TimeInterval ancestry", "0.2.0";
+    "anchoring.capability.ledger_requires_rea", T3, Error, "ledger capability in {source} targets object type {target} without REA core ancestry", "0.2.0";
+    "anchoring.capability.mapping_requires_observation", T3, Error, "mapping {mapping} map {map} targets object type {target} without core.Observation or core.Evidence ancestry", "0.2.0";
+    "anchoring.domain.bare_process_escape", T3, Error, "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics", "0.2.0";
+    "anchoring.domain.manual_conserved_ledger", T3, Warning, "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations", "0.2.0";
+    "anchoring.domain.materialized_projection_object", T3, Error, "domain object type {object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor", "0.2.0";
+    "anchoring.domain.unanchored_object", T3, Error, "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type", "0.2.0";
+    "anchoring.domain.unprovenanced_observation", T3, Error, "domain object type {object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry", "0.2.0";
+    "anchoring.domain.workflow_wrapper_bloat", T3, Error, "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement", "0.2.0";
+    "artifact_set.access.subtype_read_intersection", T3, Warning, "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}", "0.2.0";
+    "artifact_set.action.compensation_cycle", T3, Error, "action compensation forms a cycle: {cycle}", "0.1.0";
+    "artifact_set.action.create_link", T3, Error, "the action's create-only link effect or its authorized target slice is invalid", "0.1.0";
+    "artifact_set.action.duplicate_action_id", T3, Error, "actionId {actionId} is already used by another action of the artifact set or the installed base", "0.1.0";
+    "artifact_set.action.effect_kind_mismatch", T3, Error, "the effect writes {objectKind}, but entity artifact {artifactId} version {version} defines {definition}", "0.1.0";
+    "artifact_set.action.independent_actor", T3, Error, "an independent-actor check names a property that is not a protected text actor property of an existing transition target", "0.1.0";
+    "artifact_set.action.invalid_aggregate", T3, Error, "an action aggregate input names an unknown type or property, or a property the fold cannot read", "0.2.0";
+    "artifact_set.action.invalid_compensation", T3, Error, "compensating action {actionId} is invalid: {detail}", "0.1.0";
+    "artifact_set.action.invalid_slice", T3, Error, "an action slice reads an unknown key property or link", "0.1.0";
+    "artifact_set.action.invalid_write_mode", T3, Error, "the action write mode is not valid for its effective lifecycle", "0.1.0";
+    "artifact_set.action.missing_slice_read_policy", T3, Warning, "action `{actionId}` reads governed slice type `{objectType}` without slice or direct read coverage for role(s): {roles}", "0.2.0";
+    "artifact_set.action.naming_series_target_mismatch", T3, Error, "the action input does not match the target key's naming-series create or update contract", "0.1.0";
+    "artifact_set.action.quantity_effect", T3, Error, "the action's quantity effect or its input bindings are invalid: {detail}", "0.1.0";
+    "artifact_set.action.target_not_writable", T3, Error, "{target} of {objectKind} is not writable by a generic action: {reason}", "0.1.0";
+    "artifact_set.action.undeclared_effect_write", T3, Error, "the effect program may write {objectKind} ({change}), but the write set does not declare it", "0.1.0";
+    "artifact_set.action.unknown_slice_kind", T3, Error, "the action slice names an object type that is not in the artifact set or installed base", "0.1.0";
+    "artifact_set.action.unknown_write_kind", T3, Error, "the write set names {entityKind}, which is not an object type of the artifact set or the installed base", "0.1.0";
+    "artifact_set.action.unresolved_compensation", T3, Error, "compensation names action {actionId}, which is not an action of the artifact set or the installed base", "0.1.0";
+    "artifact_set.action.unresolved_effect_entity", T3, Error, "the effect pins entity artifact {artifactId} version {version}, which is not an entity artifact of the artifact set or the installed base", "0.1.0";
+    "artifact_set.action.write_without_effect", T3, Error, "the write set declares {entityKind} ({change}), which the effect program never writes", "0.1.0";
+    "artifact_set.decision.fact_literal_outside_schema", T3, Error, "the literal {member} {value} is not admitted by the facts item schema's {member} enum {admitted}", "0.1.0";
+    "artifact_set.decision.invalid_source_command", T3, Error, "a declared source command does not bind an exact observed mapping and guarded connector capability: {detail}", "0.2.0";
+    "artifact_set.decision.invalid_stored_property_write", T3, Error, "the decision writes {property} of {objectType}, which violates its effective stored-property contract: {detail}", "0.1.0";
+    "artifact_set.decision.principal_input_type", T3, Error, "{detail}", "0.2.0";
+    "artifact_set.decision.principal_input_unknown", T3, Error, "{detail}", "0.2.0";
+    "artifact_set.decision.sub_decision_bound", T3, Error, "sub-decision {key} nests {depth} levels deep, or the closure holds {count} graphs; the Norn profile admits at most {max}", "0.1.0";
+    "artifact_set.decision.sub_decision_target", T3, Error, "sub-decision {key} resolves to {artifactId} version {version}, which is not a RuleIR v2 decision graph", "0.1.0";
+    "artifact_set.decision.unknown_binding", T3, Error, "{detail}", "0.1.0";
+    "artifact_set.decision.unknown_fact_object_type", T3, Error, "the decision writes {objectType}, which is not an object type of the artifact set or the installed base", "0.1.0";
+    "artifact_set.decision.unresolved_stored_property_contract", T3, Error, "the decision writes {objectType}, whose effective stored-property contracts cannot be resolved: {reason}", "0.1.0";
+    "artifact_set.entity.duplicate_object_type", T3, Error, "object type {name} is already defined by entity artifact {artifactId}", "0.1.0";
+    "artifact_set.expression.environment_underivable", T3, Error, "the ZEN Expression type environment of the artifact set cannot be derived: {detail}", "0.1.0";
+    "artifact_set.flow_source_map.duplicate_flow", T3, Error, "flow id {flowId} appears more than once in the flow source map", "0.1.0";
+    "artifact_set.flow_source_map.duplicate_step", T3, Error, "step id {stepId} is empty or appears more than once in the flow", "0.1.0";
+    "artifact_set.flow_source_map.invalid_edge", T3, Error, "edge {from} -> {to} must reference steps in the same flow", "0.1.0";
+    "artifact_set.flow_source_map.invalid_location", T3, Error, "source location requires a file and one-based line and column numbers", "0.1.0";
+    "artifact_set.flow_source_map.invalid_mapping", T3, Error, "flow source map contains an invalid or duplicate mapping: {detail}", "0.1.0";
+    "artifact_set.flow_source_map.missing_artifact", T3, Error, "flow artifact {artifactId} version {version} is not in the admitted set", "0.1.0";
+    "artifact_set.flow_source_map.missing_decision_row", T3, Error, "decision row id {rowId} is not declared by a mapped RuleIR artifact", "0.1.0";
+    "artifact_set.flow_source_map.missing_state", T3, Error, "state id {stateId} is not declared by a mapped entity artifact", "0.1.0";
+    "artifact_set.flow_source_map.stale_artifact", T3, Error, "flow artifact {artifactId} hash does not match its admitted version", "0.1.0";
+    "artifact_set.lifecycle.delete_lifecycle_object", T3, Error, "the decision may delete {objectType}, which has a declared lifecycle; delete then create would reset its status without a transition", "0.1.0";
+    "artifact_set.lifecycle.direct_write", T3, Error, "{writer} writes {property} of {objectType}, which its lifecycle owns; a status changes only through a declared transition", "0.1.0";
+    "artifact_set.lifecycle.not_a_lifecycle", T3, Error, "{property} of {objectType} has no declared lifecycle to transition", "0.1.0";
+    "artifact_set.lifecycle.unconstrained_state", T3, Error, "the decision creates {objectType} with lifecycle property {property}, which must be a string enum of initial states", "0.1.0";
+    "artifact_set.lifecycle.undeclared_transition_literal", T3, Error, "the expression fires transition {transition}, but {reason}", "0.1.0";
+    "artifact_set.lifecycle.unknown_transition", T3, Error, "{transition} is not a declared transition of the {property} lifecycle of {objectType}", "0.1.0";
+    "artifact_set.lifecycle.unresolved_lifecycles", T3, Error, "{writer} writes {objectType}, whose lifecycles cannot be resolved ({reason}); its status writes fail closed", "0.1.0";
+    "artifact_set.marking.duplicate", T3, Error, "marking id {id} is already declared in the base or candidate set, or a marking reference is repeated", "0.1.0";
+    "artifact_set.marking.unknown", T3, Error, "marking reference {id} has no declaration in the base or candidate set", "0.1.0";
+    "artifact_set.policy.principal_catalog_conflict", T3, Error, "{detail}", "0.2.0";
+    "artifact_set.resolution.conflicting_version", T3, Error, "artifact {artifactId} is in the artifact set at versions {first} and {second}; a resolved set holds one version of each artifact", "0.1.0";
+    "artifact_set.resolution.dependency_cycle", T3, Error, "artifacts {artifactIds} depend on each other in a cycle; the set has no installation order", "0.1.0";
+    "artifact_set.resolution.duplicate_artifact", T3, Error, "artifact {artifactId} version {version} appears more than once in the artifact set", "0.1.0";
+    "artifact_set.resolution.kind_incompatible", T3, Error, "a {fromKind} artifact may not reference a {toKind} artifact ({artifactId})", "0.1.0";
+    "artifact_set.resolution.kind_mismatch", T3, Error, "{artifactId} is referenced as a {declaredKind} artifact but is a {kind} artifact", "0.1.0";
+    "artifact_set.resolution.missing_dependency", T3, Error, "required {kind} {artifactId} version {version} is neither in the artifact set nor installed", "0.1.0";
+    "artifact_set.resolution.shadows_base", T3, Error, "{artifactId} is an installed base artifact, which is read-only", "0.1.0";
+    "artifact_set.resolution.version_mismatch", T3, Error, "{artifactId} is pinned at version {version}, but resolves only at {available}", "0.1.0";
+    "artifact_set.scope.incompatible_reference", T3, Error, "{artifactId} is scoped to {dimension} {value}, which the referring artifact's scope cannot see", "0.1.0";
+    "artifact_set.webhook.invalid_binding", T3, Error, "a norn.webhook/1 binding does not resolve to a webhook resource, mapping and dataset of its connector: {detail}", "0.2.0";
+}

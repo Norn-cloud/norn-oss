@@ -14,18 +14,6 @@ path = "src/lib.rs"
 name = "suites"
 path = "tests/suites.rs"
 
-[features]
-native-proof-driver = []
-
-[[bin]]
-name = "norn-proof-quint"
-path = "src/bin/norn-proof-quint.rs"
-required-features = ["native-proof-driver"]
-
-[[example]]
-name = "jewelry_demo"
-test = true
-
 [dependencies]
 norn-canonical = { path = "../norn-canonical" }
 # Ring-0 proof-certificate checker every solver certificate is admitted through.
@@ -44,7 +32,6 @@ serde_path_to_error = "=0.1.20"
 sha2 = "0.10.9"
 
 [build-dependencies]
-norn-datalog = { path = "../norn-datalog" }
 regex-lite = "0.1.9"
 serde_json = "1.0.150"
 
