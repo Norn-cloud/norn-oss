@@ -174,8 +174,8 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) {
-    if let Ok(bytes) = serde_json::to_vec(value) {
-        write_atomic(path, &bytes);
+    if let Ok(text) = serde_json::to_string(value) {
+        write_atomic(path, text.as_bytes());
     }
 }
 
