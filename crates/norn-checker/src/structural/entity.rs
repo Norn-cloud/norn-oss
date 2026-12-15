@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityRoot, InterfaceDef, Invariant,
-    Lifecycle, LifecycleOutcome, ObjectTypeDef, PropertyId, Transition, TransitionTrigger,
+    DiagnosticSeverity, InterfaceDef, Invariant, Lifecycle, LifecycleOutcome, ObjectTypeDef,
+    PropertyId, Transition, TransitionTrigger,
 };
 use serde_json::{Value, json};
 
 use crate::entity_model::{EntityContext, EntityModel, check_entity_model};
 
-use super::StructuralGraph;
 use super::index::IndexedUnit;
 use super::matching::FeatureBag;
 use super::normalizer::CanonicalNormalizer;
+use super::{StructuralGraph, has_in};
 
 #[derive(Debug)]
 enum Definition {
@@ -31,35 +31,19 @@ pub(super) struct EntityShape {
     pub(super) contract: EntityContract,
 }
 
-pub(super) fn shapes(artifacts: &[ArtifactEnvelope]) -> BTreeMap<String, EntityShape> {
-    artifacts
-        .iter()
-        .filter_map(|artifact| {
-            let ArtifactPayload::Entity(payload) = &artifact.payload else {
-                return None;
-            };
-            let value = serde_json::to_value(payload.to_json_value()).ok()?;
-            match serde_json::from_value::<EntityRoot>(value).ok()? {
-                EntityRoot::V2(root) => Some(object_shape(
-                    root.object_type,
-                    root.mutation_authority.as_ref(),
-                )),
-                EntityRoot::V2Interface(root) => Some(interface_shape(root.interface)),
-                EntityRoot::V1(_)
-                | EntityRoot::V2Extension(_)
-                | EntityRoot::V2PropertyTypes(_)
-                | EntityRoot::V2Markings(_) => None,
-            }
-        })
-        .collect()
+fn contract_entry(kind: &str, id: &str, ty: &Value, cons: &Value) -> String {
+    format!(
+        "interface contract {kind} {id}:{}:{}",
+        sorted_label(ty),
+        sorted_label(cons)
+    )
 }
 
-fn object_shape(
+pub(super) fn object_shape(
     def: ObjectTypeDef,
     mutation_authority: Option<&norn_ir::EntityMutationAuthority>,
-) -> (String, EntityShape) {
-    let id = def.name.as_str().to_owned();
-    let mut graph = StructuralGraph::default();
+) -> EntityShape {
+    let mut g = StructuralGraph::default();
     let head = shape(
         json!(def),
         &[
@@ -75,96 +59,70 @@ fn object_shape(
             "distinctFrom",
         ],
     );
-    let owner = graph.add_node("objectType");
+    let owner = g.add_node("objectType");
     attach_root_attrs(
-        &mut graph,
+        &mut g,
         owner,
         &head,
         def.immutable,
         &def.implements,
         mutation_authority,
     );
-    let lifecycle_props: BTreeSet<&PropertyId> =
-        def.lifecycles.iter().map(|lc| &lc.property).collect();
-    let properties = computed_members(&mut graph, owner, &def.properties, &lifecycle_props);
-    attach_object_links_and_keys(&mut graph, owner, &def, &properties);
-    behavior(
-        &mut graph,
-        owner,
-        &properties,
-        &def.invariants,
-        &def.lifecycles,
-    );
+    let lc_props: BTreeSet<&PropertyId> = def.lifecycles.iter().map(|lc| &lc.property).collect();
+    let props = computed_members(&mut g, owner, &def.properties, &lc_props);
+    for link in &def.links {
+        let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
+        if link.target == def.name
+            && let Some(f) = data.as_object_mut()
+        {
+            f.insert("target".to_owned(), json!("$self"));
+        }
+        let node = attach(&mut g, owner, "link", &data);
+        computed_members(&mut g, node, &link.properties, &BTreeSet::new());
+    }
+    for key in &def.identity {
+        let mut data = shape(json!(key), &["name", "properties"]);
+        if let Some(s) = data.get_mut("namingSeries").and_then(Value::as_object_mut) {
+            s.remove("prefix");
+            s.remove("property");
+        }
+        let node = attach(&mut g, owner, "key", &data);
+        for (pos, prop) in key.properties.iter().enumerate() {
+            member_edge(&mut g, node, &props, prop, &format!("component:{pos}"));
+        }
+    }
+    behavior(&mut g, owner, &props, &def.invariants, &def.lifecycles);
     let features = FeatureBag::contract(
         def.properties
             .iter()
             .map(|p| {
-                contract_feature(
+                contract_entry(
                     "property",
                     p.id.as_str(),
                     &json!(p.property_type),
                     &json!(p.constraints),
                 )
             })
-            .chain(def.links.iter().map(|link| {
-                contract_feature(
+            .chain(def.links.iter().map(|l| {
+                contract_entry(
                     "link",
-                    link.id.as_str(),
-                    &json!(link.target),
-                    &json!(link.cardinality),
+                    l.id.as_str(),
+                    &json!(l.target),
+                    &json!(l.cardinality),
                 )
             })),
     );
-    (
-        id,
-        EntityShape {
-            graph,
-            contract: EntityContract {
-                definition: Definition::Object(Box::new(def)),
-                features,
-            },
+    EntityShape {
+        graph: g,
+        contract: EntityContract {
+            definition: Definition::Object(Box::new(def)),
+            features,
         },
-    )
-}
-
-fn attach_object_links_and_keys(
-    graph: &mut StructuralGraph,
-    owner: usize,
-    def: &ObjectTypeDef,
-    properties: &BTreeMap<&PropertyId, usize>,
-) {
-    for link in &def.links {
-        let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
-        if link.target == def.name
-            && let Some(fields) = data.as_object_mut()
-        {
-            fields.insert("target".to_owned(), json!("$self"));
-        }
-        let node = attach(graph, owner, "link", &data);
-        computed_members(graph, node, &link.properties, &BTreeSet::new());
-    }
-    for key in &def.identity {
-        let mut data = shape(json!(key), &["name", "properties"]);
-        if let Some(series) = data.get_mut("namingSeries").and_then(Value::as_object_mut) {
-            series.remove("prefix");
-            series.remove("property");
-        }
-        let node = attach(graph, owner, "key", &data);
-        for (position, property) in key.properties.iter().enumerate() {
-            member_edge(
-                graph,
-                node,
-                properties,
-                property,
-                &format!("component:{position}"),
-            );
-        }
     }
 }
 
-fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
-    let id = def.name.as_str().to_owned();
-    let mut graph = StructuralGraph::default();
+pub(super) fn interface_shape(def: InterfaceDef) -> EntityShape {
+    let mut g = StructuralGraph::default();
     let head = shape(
         json!(def),
         &[
@@ -176,129 +134,120 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
             "invariants",
         ],
     );
-    let owner = graph.add_node("interface");
-    attach_root_attrs(&mut graph, owner, &head, false, &[], None);
-    let lifecycle_props: BTreeSet<&PropertyId> =
-        def.lifecycles.iter().map(|lc| &lc.property).collect();
-    let properties = members(&mut graph, owner, &def.properties, |p| {
-        (
-            &p.id,
-            property_shape(json!(p), lifecycle_props.contains(&p.id)),
-        )
-    });
+    let owner = g.add_node("interface");
+    attach_root_attrs(&mut g, owner, &head, false, &[], None);
+    let lc_props: BTreeSet<&PropertyId> = def.lifecycles.iter().map(|lc| &lc.property).collect();
+    let props: BTreeMap<_, _> = def
+        .properties
+        .iter()
+        .map(|p| {
+            (
+                &p.id,
+                attach(
+                    &mut g,
+                    owner,
+                    "property",
+                    &property_shape(json!(p), has_in(&lc_props, &&p.id)),
+                ),
+            )
+        })
+        .collect();
     for link in &def.links {
         attach(
-            &mut graph,
+            &mut g,
             owner,
             "link",
             &shape(json!(link), &["id", "description"]),
         );
     }
-    behavior(
-        &mut graph,
-        owner,
-        &properties,
-        &def.invariants,
-        &def.lifecycles,
-    );
+    behavior(&mut g, owner, &props, &def.invariants, &def.lifecycles);
     let features = FeatureBag::contract(
         def.properties
             .iter()
             .map(|p| {
-                contract_feature(
+                contract_entry(
                     "property",
                     p.id.as_str(),
                     &json!(p.property_type),
                     &json!(p.constraints),
                 )
             })
-            .chain(def.links.iter().map(|link| {
-                contract_feature(
+            .chain(def.links.iter().map(|l| {
+                contract_entry(
                     "link",
-                    link.id.as_str(),
-                    &json!(link.target),
-                    &json!(link.cardinality),
+                    l.id.as_str(),
+                    &json!(l.target),
+                    &json!(l.cardinality),
                 )
             })),
     );
-    (
-        id,
-        EntityShape {
-            graph,
-            contract: EntityContract {
-                definition: Definition::Interface(Box::new(def)),
-                features,
-            },
+    EntityShape {
+        graph: g,
+        contract: EntityContract {
+            definition: Definition::Interface(Box::new(def)),
+            features,
         },
-    )
+    }
 }
 
 fn attach_root_attrs(
-    graph: &mut StructuralGraph,
+    g: &mut StructuralGraph,
     owner: usize,
     head: &Value,
     immutable: bool,
     implements: &[norn_ir::InterfaceName],
-    mutation_authority: Option<&norn_ir::EntityMutationAuthority>,
+    authority: Option<&norn_ir::EntityMutationAuthority>,
 ) {
     if immutable {
-        let node = graph.add_node("attr:immutable=true");
-        graph.add_edge(owner, node, "has_attr");
+        g.child(owner, "has_attr", "attr:immutable=true");
     }
-    let mut sorted_ifaces: Vec<&str> = implements
+    let ifaces: BTreeSet<&str> = implements
         .iter()
         .map(norn_ir::InterfaceName::as_str)
         .collect();
-    sorted_ifaces.sort_unstable();
-    sorted_ifaces.dedup();
-    for iface in sorted_ifaces {
-        let node = graph.add_node(format!("attr:implements={iface}"));
-        graph.add_edge(owner, node, "has_attr");
+    for iface in ifaces {
+        g.child(owner, "has_attr", format!("attr:implements={iface}"));
     }
-    if let Some(authority) = mutation_authority {
-        let node = graph.add_node(format!("attr:authority={authority:?}"));
-        graph.add_edge(owner, node, "has_attr");
+    if let Some(auth) = authority {
+        g.child(owner, "has_attr", format!("attr:authority={auth:?}"));
     }
     if let Some(fields) = head.as_object() {
         let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         keys.sort_unstable();
         for key in keys {
-            if let Some(val) = fields.get(key) {
-                let empty = val.is_null()
+            if let Some(val) = fields.get(key)
+                && !(val.is_null()
                     || val.as_bool() == Some(false)
                     || val.as_array().is_some_and(Vec::is_empty)
-                    || val.as_object().is_some_and(serde_json::Map::is_empty);
-                if !empty {
-                    let val = sorted_label(val);
-                    let node = graph.add_node(format!("attr:{key}={val}"));
-                    graph.add_edge(owner, node, "has_attr");
-                }
+                    || val.as_object().is_some_and(serde_json::Map::is_empty))
+            {
+                g.child(
+                    owner,
+                    "has_attr",
+                    format!("attr:{key}={}", sorted_label(val)),
+                );
             }
         }
     }
 }
 
-/// Replace local read names with slots in program order. Keep the typed
-/// operations intact and connect each slot to its actual property node.
 fn computed_members<'a>(
-    graph: &mut StructuralGraph,
+    g: &mut StructuralGraph,
     owner: usize,
     props: &'a [norn_ir::Property],
     lifecycle: &BTreeSet<&PropertyId>,
 ) -> BTreeMap<&'a PropertyId, usize> {
-    let mut reads = Vec::new();
-    let mut properties = BTreeMap::new();
-    let fields = props.iter().map(|p| (p, lifecycle.contains(&p.id)));
-    for (property, governs_state) in fields {
-        let mut shape = property_shape(json!(property), governs_state);
+    let (mut reads, mut map) = (Vec::new(), BTreeMap::new());
+    for prop in props {
+        let mut s = property_shape(json!(prop), has_in(lifecycle, &&prop.id));
         let mut slots = Vec::new();
-        if let Some(program) = &property.computed
-            && program.is_snapshot_program()
-            && let Some(fields) = shape.as_object_mut()
+        if let Some(prog) = &prop.computed
+            && prog.is_snapshot_program()
+            && let Some(fields) = s.as_object_mut()
         {
-            let mut normalized = program.clone();
-            read_slots(&mut normalized.body, &mut slots);
-            for table in normalized.tables.iter_mut() {
+            let mut norm = prog.clone();
+            read_slots(&mut norm.body, &mut slots);
+            for table in norm.tables.iter_mut() {
                 for arm in table.arms.iter_mut() {
                     if let Some(guard) = &mut arm.guard {
                         read_slots(guard, &mut slots);
@@ -306,21 +255,16 @@ fn computed_members<'a>(
                     read_slots(&mut arm.body, &mut slots);
                 }
             }
-            fields.insert("computed".to_owned(), json!(normalized));
+            fields.insert("computed".to_owned(), json!(norm));
         }
-        let node = attach(graph, owner, "property", &shape);
-        properties.insert(&property.id, node);
-        reads.extend(
-            slots
-                .into_iter()
-                .enumerate()
-                .map(|(slot, id)| (node, slot, id)),
-        );
+        let node = attach(g, owner, "property", &s);
+        map.insert(&prop.id, node);
+        reads.extend(slots.into_iter().enumerate().map(|(i, id)| (node, i, id)));
     }
     for (node, slot, id) in reads {
-        member_edge(graph, node, &properties, &id, &format!("read:{slot}"));
+        member_edge(g, node, &map, &id, &format!("read:{slot}"));
     }
-    properties
+    map
 }
 
 fn read_slots(block: &mut norn_ir::v2::core::Block, slots: &mut Vec<PropertyId>) {
@@ -341,9 +285,9 @@ fn read_slots(block: &mut norn_ir::v2::core::Block, slots: &mut Vec<PropertyId>)
     }
 }
 
-fn property_shape(raw: Value, is_lifecycle_prop: bool) -> Value {
+fn property_shape(raw: Value, is_lc: bool) -> Value {
     let mut val = shape(raw, &["id", "description"]);
-    if is_lifecycle_prop && let Some(fields) = val.as_object_mut() {
+    if is_lc && let Some(fields) = val.as_object_mut() {
         if let Some(ty) = fields.get_mut("type").and_then(Value::as_object_mut)
             && ty.get("kind").and_then(Value::as_str) == Some("enum")
             && let Some(count) = ty.get("values").and_then(Value::as_array).map(Vec::len)
@@ -372,79 +316,68 @@ fn sorted_label(value: &Value) -> Value {
     label
 }
 
-fn attach(graph: &mut StructuralGraph, owner: usize, kind: &str, data: &Value) -> usize {
-    let data = sorted_label(data);
-    let node = graph.add_node(format!("{kind}:{data}"));
-    graph.add_edge(owner, node, format!("has_{kind}"));
-    node
-}
-
-fn members<'a, P>(
-    graph: &mut StructuralGraph,
-    owner: usize,
-    props: &'a [P],
-    describe: impl Fn(&'a P) -> (&'a PropertyId, Value),
-) -> BTreeMap<&'a PropertyId, usize> {
-    props
-        .iter()
-        .map(|property| {
-            let (id, value) = describe(property);
-            (id, attach(graph, owner, "property", &value))
-        })
-        .collect()
+fn attach(g: &mut StructuralGraph, owner: usize, kind: &str, data: &Value) -> usize {
+    g.child(
+        owner,
+        &format!("has_{kind}"),
+        format!("{kind}:{}", sorted_label(data)),
+    )
 }
 
 fn member_edge(
-    graph: &mut StructuralGraph,
-    source: usize,
-    properties: &BTreeMap<&PropertyId, usize>,
-    property: &PropertyId,
+    g: &mut StructuralGraph,
+    src: usize,
+    props: &BTreeMap<&PropertyId, usize>,
+    prop: &PropertyId,
     role: &str,
 ) {
-    let target = properties
-        .get(property)
+    let dst = props
+        .get(prop)
         .copied()
-        .unwrap_or_else(|| graph.add_node(format!("external_property:{}", property.as_str())));
-    graph.add_edge(source, target, role);
+        .unwrap_or_else(|| g.add_node(format!("external_property:{}", prop.as_str())));
+    g.add_edge(src, dst, role);
 }
 
 fn behavior(
-    graph: &mut StructuralGraph,
+    g: &mut StructuralGraph,
     owner: usize,
-    properties: &BTreeMap<&PropertyId, usize>,
+    props: &BTreeMap<&PropertyId, usize>,
     invariants: &[Invariant],
     lifecycles: &[Lifecycle],
 ) {
-    for invariant in invariants {
-        let norm = CanonicalNormalizer::program(&invariant.rule.program);
-        let policy = invariant.rule.on_unknown;
-        let rule = if policy.is_implicit() {
-            json!({"program":norm.digest})
+    for inv in invariants {
+        let norm = CanonicalNormalizer::program(&inv.rule.program);
+        let rule = if inv.rule.on_unknown.is_implicit() {
+            json!({"program": norm.digest})
         } else {
-            json!({"program":norm.digest,"onUnknown":policy.effective()})
+            json!({"program": norm.digest, "onUnknown": inv.rule.on_unknown.effective()})
         };
-        let data = json!({"classification":invariant.classification,"rule":rule});
-        let inv_node = attach(graph, owner, "invariant", &data);
+        let node = attach(
+            g,
+            owner,
+            "invariant",
+            &json!({"classification": inv.classification, "rule": rule}),
+        );
         for (path, slot) in &norm.var_map {
-            let prop_name = path
+            let name = path
                 .strip_prefix("self.")
                 .unwrap_or(path)
                 .split('.')
                 .next()
                 .unwrap_or(path);
-            if let Some(&target) = properties.get(&PropertyId(prop_name.to_owned())) {
-                graph.add_edge(inv_node, target, format!("ref:{slot}"));
+            if let Some(&target) = props.get(&PropertyId(name.to_owned())) {
+                g.add_edge(node, target, format!("ref:{slot}"));
             }
         }
     }
-    for lifecycle in lifecycles {
-        attach_lifecycle(graph, owner, properties, lifecycle);
+    for lc in lifecycles {
+        attach_lifecycle(g, owner, props, lc);
     }
 }
 
-fn transition_shape(transition: &Transition) -> Value {
+fn transition_shape(tr: &Transition) -> Value {
     let mut data = shape(
-        json!(transition),
+        json!(tr),
         &[
             "id",
             "description",
@@ -455,145 +388,123 @@ fn transition_shape(transition: &Transition) -> Value {
             "guards",
         ],
     );
-    if matches!(transition.trigger, Some(TransitionTrigger::Event { .. }))
-        && let Some(fields) = data.as_object_mut()
-    {
-        fields.insert("trigger".to_owned(), json!({"kind": "event"}));
-    }
-    if !transition.guards.is_empty()
-        && let Some(fields) = data.as_object_mut()
-    {
-        let mut digests: Vec<String> = transition
-            .guards
-            .iter()
-            .map(|g| CanonicalNormalizer::program(g).source)
-            .collect();
-        digests.sort_unstable();
-        fields.insert("guards".to_owned(), json!(digests));
+    if let Some(fields) = data.as_object_mut() {
+        if matches!(tr.trigger, Some(TransitionTrigger::Event { .. })) {
+            fields.insert("trigger".to_owned(), json!({"kind": "event"}));
+        }
+        if !tr.guards.is_empty() {
+            let mut digests: Vec<_> = tr
+                .guards
+                .iter()
+                .map(|g| CanonicalNormalizer::program(g).source)
+                .collect();
+            digests.sort_unstable();
+            fields.insert("guards".to_owned(), json!(digests));
+        }
     }
     data
 }
 
-fn attach_lifecycle_states<'a>(
-    graph: &mut StructuralGraph,
-    machine: usize,
-    lifecycle: &'a Lifecycle,
-) -> BTreeMap<&'a String, usize> {
-    let endings: BTreeMap<&str, &LifecycleOutcome> = lifecycle
+fn attach_lifecycle(
+    g: &mut StructuralGraph,
+    owner: usize,
+    props: &BTreeMap<&PropertyId, usize>,
+    lc: &Lifecycle,
+) {
+    fn str_set(list: &[String]) -> BTreeSet<&str> {
+        list.iter().map(String::as_str).collect()
+    }
+    let machine = g.child(owner, "has_lifecycle", "lifecycle");
+    member_edge(g, machine, props, &lc.property, "governs");
+    let (init_s, term_s, imm_s) = (
+        str_set(&lc.initial),
+        str_set(&lc.terminal),
+        str_set(&lc.immutable),
+    );
+    let endings: BTreeMap<&str, &LifecycleOutcome> = lc
         .endings
         .iter()
-        .map(|ending| (ending.state.as_str(), &ending.outcome))
+        .map(|e| (e.state.as_str(), &e.outcome))
         .collect();
-    lifecycle
+    let all: BTreeSet<&String> = lc
         .initial
         .iter()
-        .chain(&lifecycle.terminal)
-        .chain(&lifecycle.immutable)
+        .chain(&lc.terminal)
+        .chain(&lc.immutable)
         .chain(
-            lifecycle
-                .transitions
+            lc.transitions
                 .iter()
                 .flat_map(|t| t.from.iter().chain(std::iter::once(&t.to))),
         )
-        .collect::<BTreeSet<_>>()
+        .collect();
+    let states: BTreeMap<&String, usize> = all
         .into_iter()
-        .map(|state| {
-            let label = match endings.get(state.as_str()) {
-                Some(outcome) => format!(
-                    "state:initial={}:terminal={}:immutable={}:ending={outcome:?}",
-                    lifecycle.initial.contains(state),
-                    lifecycle.terminal.contains(state),
-                    lifecycle.immutable.contains(state),
-                ),
-                None => format!(
-                    "state:initial={}:terminal={}:immutable={}",
-                    lifecycle.initial.contains(state),
-                    lifecycle.terminal.contains(state),
-                    lifecycle.immutable.contains(state),
-                ),
-            };
-            let node = graph.add_node(label);
-            graph.add_edge(machine, node, "has_state");
-            (state, node)
+        .map(|st| {
+            let s = st.as_str();
+            let end = endings
+                .get(s)
+                .map_or_else(String::new, |o| format!(":ending={o:?}"));
+            let lbl = format!(
+                "state:initial={}:terminal={}:immutable={}{end}",
+                has_in(&init_s, s),
+                has_in(&term_s, s),
+                has_in(&imm_s, s)
+            );
+            (st, g.child(machine, "has_state", lbl))
         })
-        .collect()
-}
-
-fn attach_lifecycle(
-    graph: &mut StructuralGraph,
-    owner: usize,
-    properties: &BTreeMap<&PropertyId, usize>,
-    lifecycle: &Lifecycle,
-) {
-    let machine = graph.add_node("lifecycle");
-    graph.add_edge(owner, machine, "has_lifecycle");
-    member_edge(graph, machine, properties, &lifecycle.property, "governs");
-    let states = attach_lifecycle_states(graph, machine, lifecycle);
-    let events: BTreeMap<&str, usize> = lifecycle
+        .collect();
+    let events: BTreeMap<&str, usize> = lc
         .events
         .iter()
-        .map(|event| {
-            let node = graph.add_node("lifecycle_event");
-            graph.add_edge(machine, node, "has_event");
-            for ignored in &event.ignored_in {
-                for state in &ignored.states {
-                    if let Some(&target) = states.get(state) {
-                        graph.add_edge(node, target, "ignored_in");
-                    }
+        .map(|ev| {
+            let node = g.child(machine, "has_event", "lifecycle_event");
+            for st in ev.ignored_in.iter().flat_map(|ig| &ig.states) {
+                if let Some(&dst) = states.get(st) {
+                    g.add_edge(node, dst, "ignored_in");
                 }
             }
-            (event.id.as_str(), node)
+            (ev.id.as_str(), node)
         })
         .collect();
-    let transitions: BTreeMap<_, _> = lifecycle
+    let trs: BTreeMap<_, _> = lc
         .transitions
         .iter()
-        .map(|transition| {
-            let data = transition_shape(transition);
-            let node = attach(graph, machine, "transition", &data);
-            for state in &transition.from {
-                if let Some(&source) = states.get(state) {
-                    graph.add_edge(source, node, "from");
+        .map(|tr| {
+            let node = attach(g, machine, "transition", &transition_shape(tr));
+            for st in &tr.from {
+                if let Some(&src) = states.get(st) {
+                    g.add_edge(src, node, "from");
                 }
             }
-            if let Some(&target) = states.get(&transition.to) {
-                graph.add_edge(node, target, "to");
+            if let Some(&dst) = states.get(&tr.to) {
+                g.add_edge(node, dst, "to");
             }
-            if let Some(TransitionTrigger::Event { event }) = &transition.trigger
-                && let Some(&ev_node) = events.get(event.as_str())
+            if let Some(TransitionTrigger::Event { event }) = &tr.trigger
+                && let Some(&ev) = events.get(event.as_str())
             {
-                graph.add_edge(node, ev_node, "triggered_by");
+                g.add_edge(node, ev, "triggered_by");
             }
-            (&transition.id, node)
+            (&tr.id, node)
         })
         .collect();
-    for transition in &lifecycle.transitions {
-        if let Some(other) = &transition.compensated_by
-            && let (Some(&source), Some(&target)) =
-                (transitions.get(&transition.id), transitions.get(other))
+    for tr in &lc.transitions {
+        if let Some(other) = &tr.compensated_by
+            && let (Some(&s), Some(&d)) = (trs.get(&tr.id), trs.get(other))
         {
-            graph.add_edge(source, target, "compensated_by");
+            g.add_edge(s, d, "compensated_by");
         }
     }
-    for path_prop in &lifecycle.path_properties {
-        if let (Some(&via), Some(&target)) =
-            (states.get(&path_prop.via), states.get(&path_prop.target))
-        {
-            graph.add_edge(via, target, "must_precede");
+    for pp in &lc.path_properties {
+        if let (Some(&v), Some(&t)) = (states.get(&pp.via), states.get(&pp.target)) {
+            g.add_edge(v, t, "must_precede");
         }
     }
-}
-
-fn contract_feature(kind: &str, id: &str, ty: &Value, constraints: &Value) -> String {
-    let ty = sorted_label(ty);
-    let constraints = sorted_label(constraints);
-    format!("interface contract {kind} {id}:{ty}:{constraints}")
 }
 
 pub(super) fn is_object(unit: &IndexedUnit) -> bool {
     unit.contract
         .as_ref()
-        .is_some_and(|contract| matches!(contract.definition, Definition::Object(_)))
+        .is_some_and(|c| matches!(c.definition, Definition::Object(_)))
 }
 
 pub(super) fn object_def(unit: &IndexedUnit) -> Option<&ObjectTypeDef> {
@@ -606,34 +517,32 @@ pub(super) fn object_def(unit: &IndexedUnit) -> Option<&ObjectTypeDef> {
 pub(super) fn is_interface(unit: &IndexedUnit) -> bool {
     unit.contract
         .as_ref()
-        .is_some_and(|contract| matches!(contract.definition, Definition::Interface(_)))
+        .is_some_and(|c| matches!(c.definition, Definition::Interface(_)))
 }
 
 pub(super) fn suggestion(base: &IndexedUnit, candidate: &IndexedUnit, base_id: &str) -> String {
-    if let (Some(base), Some(candidate)) = (&base.contract, &candidate.contract)
-        && let Definition::Object(object) = &candidate.definition
-        && let Some(relation) = checked_relation(&base.definition, object)
+    if let (Some(b), Some(c)) = (&base.contract, &candidate.contract)
+        && let Definition::Object(object) = &c.definition
+        && let Some(rel) = checked_relation(&b.definition, object)
     {
-        return format!("Consider `{relation}` with `{base_id}`");
+        return format!("Consider `{rel}` with `{base_id}`");
     }
     format!("Structurally overlaps --base unit `{base_id}`")
 }
 
-fn checked_relation(target: &Definition, candidate: &ObjectTypeDef) -> Option<&'static str> {
-    let mut proposed = candidate.clone();
-    let (model, relation) = match target {
-        Definition::Interface(interface)
-            if interface.status.is_active()
-                && interface.name.as_str() != candidate.name.as_str()
-                && interface
-                    .role
-                    .is_none_or(|role| Some(role) == candidate.role)
-                && !candidate.implements.contains(&interface.name) =>
+fn checked_relation(target: &Definition, cand: &ObjectTypeDef) -> Option<&'static str> {
+    let mut proposed = cand.clone();
+    let (base, rel) = match target {
+        Definition::Interface(iface)
+            if iface.status.is_active()
+                && iface.name.as_str() != cand.name.as_str()
+                && iface.role.is_none_or(|r| Some(r) == cand.role)
+                && !cand.implements.contains(&iface.name) =>
         {
-            proposed.implements.push(interface.name.clone());
+            proposed.implements.push(iface.name.clone());
             (
                 EntityModel {
-                    interfaces: std::slice::from_ref(interface.as_ref()),
+                    interfaces: std::slice::from_ref(iface.as_ref()),
                     ..EntityModel::EMPTY
                 },
                 "implements",
@@ -641,19 +550,18 @@ fn checked_relation(target: &Definition, candidate: &ObjectTypeDef) -> Option<&'
         }
         Definition::Object(parent)
             if parent.status.is_active()
-                && parent.name != candidate.name
-                && candidate.extends.is_none()
-                && parent.immutable == candidate.immutable
-                && parent.role.is_none_or(|role| Some(role) == candidate.role)
-                && parent
-                    .properties
-                    .iter()
-                    .all(|member| candidate.properties.iter().any(|p| p.id == member.id))
-                && parent
-                    .links
-                    .iter()
-                    .all(|member| candidate.links.iter().any(|link| link.id == member.id)) =>
+                && parent.name != cand.name
+                && cand.extends.is_none()
+                && parent.immutable == cand.immutable
+                && parent.role.is_none_or(|r| Some(r) == cand.role) =>
         {
+            let cp: BTreeSet<_> = cand.properties.iter().map(|p| &p.id).collect();
+            let cl: BTreeSet<_> = cand.links.iter().map(|l| &l.id).collect();
+            if !parent.properties.iter().all(|m| has_in(&cp, &&m.id))
+                || !parent.links.iter().all(|m| has_in(&cl, &&m.id))
+            {
+                return None;
+            }
             proposed.extends = Some(parent.name.clone());
             (
                 EntityModel {
@@ -665,18 +573,18 @@ fn checked_relation(target: &Definition, candidate: &ObjectTypeDef) -> Option<&'
         }
         Definition::Interface(_) | Definition::Object(_) => return None,
     };
-    let context = EntityContext {
+    let ctx = EntityContext {
         catalog: &[],
         registry: &BTreeSet::new(),
-        base: model,
+        base,
         tenant: None,
     };
     let local = EntityModel {
         object_types: std::slice::from_ref(&proposed),
         ..EntityModel::EMPTY
     };
-    check_entity_model(&local, &context)
+    check_entity_model(&local, &ctx)
         .iter()
         .all(|d| d.severity != DiagnosticSeverity::Error)
-        .then_some(relation)
+        .then_some(rel)
 }

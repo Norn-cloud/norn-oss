@@ -1,11 +1,4 @@
 //! Concrete symbolic-vs-runtime agreement verification (`#78`).
-//!
-//! Cross-checks concrete integer witnesses emitted by Ring-0 symbolic analyses
-//! (such as [`OctagonDomain`] model extraction or law-weakening refutations)
-//! against the real [`norn_expr::evaluate_core_metered`] runtime evaluator,
-//! surfacing checker-vs-runtime divergences explicitly as
-//! [`AgreementVerdict::Misread`] and tracking `compared_paths` vs
-//! `uncompared_paths` coverage so gaps are never silently ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,213 +14,152 @@ use super::octagon::{OctagonConstraint, OctagonDomain};
 
 const WITNESS_ALIAS: &str = "w";
 
-/// A concrete symbolic witness to cross-check against the real runtime
-/// [`norn_expr::evaluate_core_metered`] evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolicWitness {
-    /// Deterministic identifier for this witness path.
     pub witness_id: String,
-    /// Concrete integer assignments keyed by variable path (supports both
-    /// top-level names like `"amount"` and nested paths like `"self.amount"`
-    /// or `"input.limit"`).
     pub assignments: BTreeMap<String, i128>,
-    /// Outcome predicted by the symbolic checker (`true` = expression holds,
-    /// `false` = symbolic counterexample predicting a violation).
     pub symbolic_outcome: bool,
 }
 
-/// Classification of one symbolic witness after replaying it through the real
-/// runtime evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgreementVerdict {
-    /// Symbolic prediction (`true`) matched the concrete runtime boolean result
-    /// (`true`).
     Agreed,
-    /// Symbolic counterexample (`false`) was confirmed as a real violation by
-    /// the runtime evaluator (`false`).
     Violated {
-        /// Identifier of the confirmed witness.
         witness_id: String,
-        /// Concrete integer assignments that reproduced the violation.
         assignments: BTreeMap<String, i128>,
     },
-    /// Symbolic witness did not produce a comparable boolean result at runtime
-    /// (compile failure, evaluation error, out-of-range integer, or non-boolean
-    /// return value).
     Unconfirmed {
-        /// Identifier of the unconfirmed witness.
         witness_id: String,
-        /// Concrete integer assignments supplied to the evaluator.
         assignments: BTreeMap<String, i128>,
-        /// Concrete runtime error or non-boolean value description.
         runtime_result: String,
     },
-    /// Explicit checker-vs-runtime semantic divergence: both produced booleans
-    /// and they disagreed.
     Misread {
-        /// Identifier of the diverging witness.
         witness_id: String,
-        /// Concrete integer assignments where checker and runtime disagreed.
         assignments: BTreeMap<String, i128>,
-        /// Boolean outcome predicted by the symbolic checker.
         symbolic_outcome: bool,
-        /// Boolean outcome returned by the real runtime evaluator.
         runtime_outcome: bool,
     },
 }
 
-/// Direction of a checker-vs-runtime boolean disagreement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MisreadDirection {
-    /// Symbolic checker predicted `true` while the runtime returned `false`.
     FalsePositive,
-    /// Symbolic checker predicted `false` while the runtime returned `true`.
     FalseNegative,
 }
 
 impl MisreadDirection {
-    /// Boolean outcome predicted by the symbolic checker.
     #[must_use]
     pub const fn symbolic_outcome(self) -> bool {
         matches!(self, Self::FalsePositive)
     }
 
-    /// Boolean outcome returned by the runtime evaluator.
     #[must_use]
     pub const fn runtime_outcome(self) -> bool {
         matches!(self, Self::FalseNegative)
     }
 }
 
-/// Detailed record of one checker-vs-runtime semantic divergence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MisreadDetail {
-    /// Identifier of the diverging witness.
     pub witness_id: String,
-    /// Concrete integer assignments where checker and runtime disagreed.
     pub assignments: BTreeMap<String, i128>,
-    /// Direction of the divergence (makes agreeing outcomes unrepresentable).
     pub direction: MisreadDirection,
 }
 
 impl MisreadDetail {
-    /// Boolean outcome predicted by the symbolic checker.
     #[must_use]
     pub const fn symbolic_outcome(&self) -> bool {
         self.direction.symbolic_outcome()
     }
 
-    /// Boolean outcome returned by the runtime evaluator.
     #[must_use]
     pub const fn runtime_outcome(&self) -> bool {
         self.direction.runtime_outcome()
     }
 }
 
-/// Coverage and verdict summary returned by [`verify_symbolic_agreement`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgreementReport {
-    /// Source expression evaluated by the runtime engine.
     pub expression: String,
-    /// Per-witness verdicts in input order.
     pub verdicts: Vec<AgreementVerdict>,
-    /// Number of witness paths that yielded a concrete boolean runtime comparison.
     pub compared_paths: usize,
-    /// Number of witness paths that could not be compared at runtime.
     pub uncompared_paths: usize,
-    /// All checker-vs-runtime semantic divergences detected across witnesses.
     pub misreads: Vec<MisreadDetail>,
 }
 
 impl AgreementReport {
-    /// Returns `true` when zero checker-vs-runtime semantic divergences
-    /// (`Misread`) were observed.
     #[must_use]
     pub fn is_sound_agreement(&self) -> bool {
         self.misreads.is_empty()
     }
 }
 
-/// Verifies symbolic predictions for `expression` against the real
-/// [`norn_expr::evaluate_core_metered`] runtime evaluator across `witnesses`.
-///
-/// Variable paths in each witness's `assignments` map are bound cleanly into
-/// the runtime snapshot: bare names and dotted paths such as `self.amount` or
-/// `input.limit` are checked against exact `i64` Core reads.
+/// Verifies symbolic predictions for `expression` against [`norn_expr::evaluate_core_metered`].
 #[must_use]
 pub fn verify_symbolic_agreement(
     expression: &str,
     witnesses: &[SymbolicWitness],
 ) -> AgreementReport {
-    let mut verdicts = Vec::with_capacity(witnesses.len());
-    let mut compared_paths = 0_usize;
-    let mut uncompared_paths = 0_usize;
-    let mut misreads = Vec::new();
-
+    let unconf = |w: &SymbolicWitness, runtime_result: String| AgreementVerdict::Unconfirmed {
+        witness_id: w.witness_id.clone(),
+        assignments: w.assignments.clone(),
+        runtime_result,
+    };
     let compiled = match compile_agreement_program(expression) {
         Ok(expr) => expr,
         Err(error) => {
             let reason = format!("compile error: {error}");
-            for witness in witnesses {
-                uncompared_paths = uncompared_paths.saturating_add(1);
-                verdicts.push(AgreementVerdict::Unconfirmed {
-                    witness_id: witness.witness_id.clone(),
-                    assignments: witness.assignments.clone(),
-                    runtime_result: reason.clone(),
-                });
-            }
             return AgreementReport {
                 expression: expression.to_owned(),
-                verdicts,
-                compared_paths,
-                uncompared_paths,
-                misreads,
+                verdicts: witnesses
+                    .iter()
+                    .map(|w| unconf(w, reason.clone()))
+                    .collect(),
+                compared_paths: 0,
+                uncompared_paths: witnesses.len(),
+                misreads: Vec::new(),
             };
         }
     };
-
-    for witness in witnesses {
-        match evaluate_witness_bool(&compiled, &witness.assignments) {
-            Ok(runtime_outcome) => {
+    let (mut verdicts, mut misreads) = (Vec::with_capacity(witnesses.len()), Vec::new());
+    let (mut compared_paths, mut uncompared_paths) = (0_usize, 0_usize);
+    for w in witnesses {
+        match evaluate_witness_bool(&compiled, &w.assignments) {
+            Ok(rt) => {
                 compared_paths = compared_paths.saturating_add(1);
-                if runtime_outcome == witness.symbolic_outcome {
-                    if runtime_outcome {
-                        verdicts.push(AgreementVerdict::Agreed);
+                if rt == w.symbolic_outcome {
+                    verdicts.push(if rt {
+                        AgreementVerdict::Agreed
                     } else {
-                        verdicts.push(AgreementVerdict::Violated {
-                            witness_id: witness.witness_id.clone(),
-                            assignments: witness.assignments.clone(),
-                        });
-                    }
+                        AgreementVerdict::Violated {
+                            witness_id: w.witness_id.clone(),
+                            assignments: w.assignments.clone(),
+                        }
+                    });
                 } else {
                     misreads.push(MisreadDetail {
-                        witness_id: witness.witness_id.clone(),
-                        assignments: witness.assignments.clone(),
-                        direction: if witness.symbolic_outcome {
+                        witness_id: w.witness_id.clone(),
+                        assignments: w.assignments.clone(),
+                        direction: if w.symbolic_outcome {
                             MisreadDirection::FalsePositive
                         } else {
                             MisreadDirection::FalseNegative
                         },
                     });
                     verdicts.push(AgreementVerdict::Misread {
-                        witness_id: witness.witness_id.clone(),
-                        assignments: witness.assignments.clone(),
-                        symbolic_outcome: witness.symbolic_outcome,
-                        runtime_outcome,
+                        witness_id: w.witness_id.clone(),
+                        assignments: w.assignments.clone(),
+                        symbolic_outcome: w.symbolic_outcome,
+                        runtime_outcome: rt,
                     });
                 }
             }
-            Err(runtime_result) => {
+            Err(res) => {
                 uncompared_paths = uncompared_paths.saturating_add(1);
-                verdicts.push(AgreementVerdict::Unconfirmed {
-                    witness_id: witness.witness_id.clone(),
-                    assignments: witness.assignments.clone(),
-                    runtime_result,
-                });
+                verdicts.push(unconf(w, res));
             }
         }
     }
-
     AgreementReport {
         expression: expression.to_owned(),
         verdicts,
@@ -237,14 +169,7 @@ pub fn verify_symbolic_agreement(
     }
 }
 
-/// Deterministically extracts a concrete integer assignment satisfying every
-/// constraint in a tightly closed [`OctagonDomain`] over `var_names`.
-///
-/// Iteratively assigns each variable in sorted name order to the valid integer
-/// closest to zero inside `[lower_bound(v), upper_bound(v)]` and re-closes the
-/// DBM after every assignment. Because tightly closed integer octagons have
-/// exact unary projections, this procedure is exact for satisfiable closed
-/// domains.
+/// Deterministically extracts a concrete integer assignment satisfying a closed [`OctagonDomain`].
 #[must_use]
 pub fn extract_integer_model(
     domain: &OctagonDomain,
@@ -261,12 +186,15 @@ pub fn extract_integer_model(
             model.insert(name.to_owned(), 0);
             continue;
         };
-        let value = pick_witness_integer(work.lower_bound(var), work.upper_bound(var))?;
-        if value.checked_mul(2).is_none()
-            || value.checked_neg().and_then(|v| v.checked_mul(2)).is_none()
-        {
-            return None;
-        }
+        let value = match (work.lower_bound(var), work.upper_bound(var)) {
+            (Some(l), Some(h)) if l > h => return None,
+            (Some(l), Some(h)) => 0_i128.clamp(l, h),
+            (Some(l), None) => l.max(0),
+            (None, Some(h)) => h.min(0),
+            (None, None) => 0,
+        };
+        let _ = value.checked_mul(2)?;
+        let _ = value.checked_neg()?.checked_mul(2)?;
         work.add_constraint(OctagonConstraint::LowerBound { var, bound: value })
             .ok()?;
         work.add_constraint(OctagonConstraint::UpperBound { var, bound: value })
@@ -279,25 +207,7 @@ pub fn extract_integer_model(
     Some(model)
 }
 
-fn pick_witness_integer(lo: Option<i128>, hi: Option<i128>) -> Option<i128> {
-    match (lo, hi) {
-        (Some(l), Some(h)) if l > h => None,
-        (Some(l), Some(h)) if l <= 0 && h >= 0 => Some(0),
-        (Some(l), Some(_)) if l > 0 => Some(l),
-        (Some(_), Some(h)) => Some(h),
-        (Some(l), None) => Some(l.max(0)),
-        (None, Some(h)) => Some(h.min(0)),
-        (None, None) => Some(0),
-    }
-}
-
-/// Automatically extracts a concrete integer model from a closed
-/// [`OctagonDomain`] over `var_names` and cross-checks it against the real
-/// [`norn_expr::evaluate_core_metered`] runtime evaluator.
-///
-/// If the octagon is unsatisfiable or yields no extractable integer model,
-/// records an explicit [`AgreementVerdict::Unconfirmed`] entry with
-/// `uncompared_paths == 1` so coverage gaps stay visible.
+/// Extracts an integer model from `domain` and cross-checks it against the runtime evaluator.
 #[must_use]
 pub fn verify_octagon_witness(
     witness_id: &str,
@@ -319,52 +229,29 @@ pub fn verify_octagon_witness(
             misreads: Vec::new(),
         };
     };
-    let witness = SymbolicWitness {
-        witness_id: witness_id.to_owned(),
-        assignments,
-        symbolic_outcome,
-    };
-    verify_symbolic_agreement(expression, &[witness])
+    verify_symbolic_agreement(
+        expression,
+        &[SymbolicWitness {
+            witness_id: witness_id.to_owned(),
+            assignments,
+            symbolic_outcome,
+        }],
+    )
 }
 
-/// Cross-checks a candidate law-weakening counterexample against the real
-/// runtime evaluator: `old_expr` must refuse it (`Violated`), while `new_expr`
-/// and every constraint in `context_constraints` must accept it (`Agreed`).
 pub(super) fn confirm_law_counterexample(
     old_expr: &str,
     new_expr: &str,
     context_constraints: &[&str],
     counterexample: &BTreeMap<String, i128>,
 ) -> bool {
-    confirm_single_expr(old_expr, "law_lock.old_refused", counterexample, false)
-        && confirm_single_expr(new_expr, "law_lock.new_admitted", counterexample, true)
-        && context_constraints
-            .iter()
-            .all(|ctx| confirm_single_expr(ctx, "law_lock.context_holds", counterexample, true))
-}
-
-fn confirm_single_expr(
-    expr: &str,
-    witness_id: &str,
-    assignments: &BTreeMap<String, i128>,
-    expected: bool,
-) -> bool {
-    let witness = SymbolicWitness {
-        witness_id: witness_id.to_owned(),
-        assignments: assignments.clone(),
-        symbolic_outcome: expected,
+    let check = |expr: &str, expected: bool| {
+        compile_agreement_program(expr).and_then(|c| evaluate_witness_bool(&c, counterexample))
+            == Ok(expected)
     };
-    let report = verify_symbolic_agreement(expr, &[witness]);
-    if !report.is_sound_agreement() || report.compared_paths != 1 {
-        return false;
-    }
-    match report.verdicts.first() {
-        Some(AgreementVerdict::Agreed) => expected,
-        Some(AgreementVerdict::Violated { .. }) => !expected,
-        Some(AgreementVerdict::Unconfirmed { .. } | AgreementVerdict::Misread { .. }) | None => {
-            false
-        }
-    }
+    check(old_expr, false)
+        && check(new_expr, true)
+        && context_constraints.iter().all(|ctx| check(ctx, true))
 }
 
 struct CompiledAgreement {
@@ -372,23 +259,17 @@ struct CompiledAgreement {
     vars: BTreeSet<String>,
 }
 
-struct AgreementBuilder {
+struct Builder {
     lets: Vec<Let>,
     var_ids: BTreeMap<String, ValueId>,
 }
 
-impl AgreementBuilder {
-    fn new() -> Self {
-        Self {
-            lets: Vec::new(),
-            var_ids: BTreeMap::new(),
-        }
-    }
-
+impl Builder {
     fn emit(&mut self, ty: CoreType, op: Op) -> Result<ValueId, String> {
-        let index = u32::try_from(self.lets.len())
-            .map_err(|_err| "agreement program binding budget exceeded".to_owned())?;
-        let id = ValueId::from_raw(index);
+        let idx = u32::try_from(self.lets.len())
+            .ok()
+            .ok_or("agreement program binding budget exceeded")?;
+        let id = ValueId::from_raw(idx);
         self.lets.push(Let { id, ty, op });
         Ok(id)
     }
@@ -400,91 +281,62 @@ impl AgreementBuilder {
         })
     }
 
+    fn int_const(&mut self, val: i64) -> Result<ValueId, String> {
+        self.emit(
+            CoreType::Int(IntRange { lo: val, hi: val }),
+            Op::Const {
+                value: Literal::Int(val),
+            },
+        )
+    }
+
     fn var(&mut self, name: &str) -> Result<ValueId, String> {
         if let Some(id) = self.var_ids.get(name).copied() {
             return Ok(id);
         }
-        let id = self.emit(
-            Self::int_ty(),
-            Op::Read {
-                path: ReadPath {
-                    alias: WITNESS_ALIAS.to_owned(),
-                    hops: Vec::new(),
-                    property: PropertyId(name.to_owned()),
-                },
-            },
-        )?;
+        let path = ReadPath {
+            alias: WITNESS_ALIAS.to_owned(),
+            hops: Vec::new(),
+            property: PropertyId(name.to_owned()),
+        };
+        let id = self.emit(Self::int_ty(), Op::Read { path })?;
         self.var_ids.insert(name.to_owned(), id);
         Ok(id)
     }
 
-    fn signed_var(&mut self, name: &str, positive: bool) -> Result<ValueId, String> {
-        let base = self.var(name)?;
-        if positive {
-            Ok(base)
+    fn signed(&mut self, name: &str, coeff: i8) -> Result<ValueId, String> {
+        let arg = self.var(name)?;
+        if coeff >= 0 {
+            Ok(arg)
         } else {
             self.emit(
                 Self::int_ty(),
                 Op::Un {
                     fun: UnOp::Neg,
-                    arg: base,
+                    arg,
                 },
             )
         }
     }
 
-    fn lower_term(&mut self, term: &OctTerm) -> Result<ValueId, String> {
-        match term {
-            OctTerm::Zero => self.emit(
-                CoreType::Int(IntRange { lo: 0, hi: 0 }),
-                Op::Const {
-                    value: Literal::Int(0),
-                },
-            ),
-            OctTerm::Unary(name, positive) => self.signed_var(name, *positive),
-            OctTerm::Binary(left, left_pos, right, right_pos) => match (*left_pos, *right_pos) {
-                (true, false) => {
-                    let lhs = self.var(left)?;
-                    let rhs = self.var(right)?;
-                    self.emit(
-                        Self::int_ty(),
-                        Op::Bin {
-                            fun: BinOp::Sub,
-                            lhs,
-                            rhs,
-                        },
-                    )
-                }
-                (false, true) => {
-                    let lhs = self.var(right)?;
-                    let rhs = self.var(left)?;
-                    self.emit(
-                        Self::int_ty(),
-                        Op::Bin {
-                            fun: BinOp::Sub,
-                            lhs,
-                            rhs,
-                        },
-                    )
-                }
-                (true, true) | (false, false) => {
-                    let lhs = self.signed_var(left, *left_pos)?;
-                    let rhs = self.signed_var(right, *right_pos)?;
-                    self.emit(
-                        Self::int_ty(),
-                        Op::Bin {
-                            fun: BinOp::Add,
-                            lhs,
-                            rhs,
-                        },
-                    )
-                }
-            },
+    fn term(&mut self, term: &OctTerm) -> Result<ValueId, String> {
+        match term.0.as_slice() {
+            [] => self.int_const(0),
+            [(name, c)] => self.signed(name, *c),
+            [(l, cl), (r, cr)] => {
+                let (fun, lhs, rhs) = match (cl, cr) {
+                    (1, -1) => (BinOp::Sub, self.var(l)?, self.var(r)?),
+                    (-1, 1) => (BinOp::Sub, self.var(r)?, self.var(l)?),
+                    _ => (BinOp::Add, self.signed(l, *cl)?, self.signed(r, *cr)?),
+                };
+                self.emit(Self::int_ty(), Op::Bin { fun, lhs, rhs })
+            }
+            _ => Err("comparison outside 2-variable unit-coefficient octagon".to_owned()),
         }
     }
 
-    fn lower_formula(&mut self, formula: &BoolFormula) -> Result<ValueId, String> {
-        match formula {
+    fn formula(&mut self, f: &BoolFormula) -> Result<ValueId, String> {
+        match f {
             BoolFormula::Bool(flag) => self.emit(
                 CoreType::Bool,
                 Op::Const {
@@ -492,18 +344,11 @@ impl AgreementBuilder {
                 },
             ),
             BoolFormula::Atom(term, op, rhs) => {
-                let lhs_id = self.lower_term(term)?;
-                let rhs_val = i64::try_from(*rhs)
-                    .map_err(|_err| format!("constant `{rhs}` outside Core i64 range"))?;
-                let rhs_id = self.emit(
-                    CoreType::Int(IntRange {
-                        lo: rhs_val,
-                        hi: rhs_val,
-                    }),
-                    Op::Const {
-                        value: Literal::Int(rhs_val),
-                    },
-                )?;
+                let lhs = self.term(term)?;
+                let v = i64::try_from(*rhs)
+                    .ok()
+                    .ok_or_else(|| format!("constant `{rhs}` outside Core i64 range"))?;
+                let rhs = self.int_const(v)?;
                 let fun = match op {
                     CmpOp::Le => BinOp::Le,
                     CmpOp::Lt => BinOp::Lt,
@@ -512,17 +357,10 @@ impl AgreementBuilder {
                     CmpOp::Eq => BinOp::Eq,
                     CmpOp::Ne => BinOp::Ne,
                 };
-                self.emit(
-                    CoreType::Bool,
-                    Op::Bin {
-                        fun,
-                        lhs: lhs_id,
-                        rhs: rhs_id,
-                    },
-                )
+                self.emit(CoreType::Bool, Op::Bin { fun, lhs, rhs })
             }
             BoolFormula::Not(inner) => {
-                let arg = self.lower_formula(inner)?;
+                let arg = self.formula(inner)?;
                 self.emit(
                     CoreType::Bool,
                     Op::Un {
@@ -531,29 +369,14 @@ impl AgreementBuilder {
                     },
                 )
             }
-            BoolFormula::And(left, right) => {
-                let lhs = self.lower_formula(left)?;
-                let rhs = self.lower_formula(right)?;
-                self.emit(
-                    CoreType::Bool,
-                    Op::Bin {
-                        fun: BinOp::And,
-                        lhs,
-                        rhs,
-                    },
-                )
-            }
-            BoolFormula::Or(left, right) => {
-                let lhs = self.lower_formula(left)?;
-                let rhs = self.lower_formula(right)?;
-                self.emit(
-                    CoreType::Bool,
-                    Op::Bin {
-                        fun: BinOp::Or,
-                        lhs,
-                        rhs,
-                    },
-                )
+            BoolFormula::And(l, r) | BoolFormula::Or(l, r) => {
+                let (lhs, rhs) = (self.formula(l)?, self.formula(r)?);
+                let fun = if matches!(f, BoolFormula::And(..)) {
+                    BinOp::And
+                } else {
+                    BinOp::Or
+                };
+                self.emit(CoreType::Bool, Op::Bin { fun, lhs, rhs })
             }
         }
     }
@@ -562,13 +385,16 @@ impl AgreementBuilder {
 fn compile_agreement_program(expression: &str) -> Result<CompiledAgreement, String> {
     let mut vars = BTreeSet::new();
     let formula = parse_formula(expression, &mut vars)?;
-    let mut builder = AgreementBuilder::new();
-    let result = builder.lower_formula(&formula)?;
+    let mut b = Builder {
+        lets: Vec::new(),
+        var_ids: BTreeMap::new(),
+    };
+    let result = b.formula(&formula)?;
     let program = CoreProgram {
         params: IdxVec::new(),
         tables: IdxVec::new(),
         body: Block {
-            lets: builder.lets,
+            lets: b.lets,
             result,
         },
     };
@@ -576,8 +402,10 @@ fn compile_agreement_program(expression: &str) -> Result<CompiledAgreement, Stri
         aliases: BTreeMap::from([(WITNESS_ALIAS.to_owned(), ReadSource::Snapshot)]),
         budget: 1_000_000,
     };
-    let admitted = admit_core(program, &env).map_err(|error| error.to_string())?;
-    Ok(CompiledAgreement { admitted, vars })
+    Ok(CompiledAgreement {
+        admitted: admit_core(program, &env).map_err(|e| e.to_string())?,
+        vars,
+    })
 }
 
 fn evaluate_witness_bool(
@@ -586,32 +414,31 @@ fn evaluate_witness_bool(
 ) -> Result<bool, String> {
     let mut reads = BTreeMap::new();
     for var in &compiled.vars {
-        let Some(value) = assignments.get(var) else {
-            return Err(format!("missing assignment for `{var}`"));
-        };
-        let int_val = i64::try_from(*value)
-            .map_err(|_err| format!("unrepresentable integer `{value}` for `{var}`"))?;
+        let val = assignments
+            .get(var)
+            .ok_or_else(|| format!("missing assignment for `{var}`"))?;
+        let iv = i64::try_from(*val)
+            .ok()
+            .ok_or_else(|| format!("unrepresentable integer `{val}` for `{var}`"))?;
         reads.insert(
             ReadPath {
                 alias: WITNESS_ALIAS.to_owned(),
                 hops: Vec::new(),
                 property: PropertyId(var.clone()),
             },
-            CoreValue::Int(int_val),
+            CoreValue::Int(iv),
         );
     }
     let validated = ValidatedInputs::new(&compiled.admitted, Vec::new(), reads)
-        .map_err(|error| format!("runtime input error: {error}"))?;
-    let attempt =
-        evaluate_core_metered(&compiled.admitted, &validated, EvaluationBudget::default());
-    let evaluation = attempt
+        .map_err(|e| format!("runtime input error: {e}"))?;
+    let eval = evaluate_core_metered(&compiled.admitted, &validated, EvaluationBudget::default())
         .result
-        .map_err(|error| format!("runtime error: {error}"))?;
-    match evaluation.value() {
+        .map_err(|e| format!("runtime error: {e}"))?;
+    match eval.value() {
         Value::Bool(flag) => Ok(*flag),
         Value::Null => Err("non-boolean runtime result: null".to_owned()),
-        Value::Number(num) => Err(format!("non-boolean runtime result: {num}")),
-        Value::String(text) => Err(format!("non-boolean runtime result: {text:?}")),
+        Value::Number(n) => Err(format!("non-boolean runtime result: {n}")),
+        Value::String(s) => Err(format!("non-boolean runtime result: {s:?}")),
         Value::Array(_) => Err("non-boolean runtime result: array".to_owned()),
         Value::Object(_) => Err("non-boolean runtime result: object".to_owned()),
     }

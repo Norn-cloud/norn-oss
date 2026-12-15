@@ -1,28 +1,31 @@
 //! Project admitted predicates into the structural algebra without parsing source text.
 
-use super::{CanonicalNormalizer, NormExpr as N, NormalizedExpr, RawAst as A};
-use crate::lifecycle_guard::{Predicate as P, admit, predicate};
-use norn_ir::v2::core::CoreProgram;
 use std::collections::BTreeMap;
 
+use norn_ir::v2::core::CoreProgram;
+
+use super::{
+    Bin, CanonicalNormalizer, NormExpr as N, NormalizedExpr, RawAst as A, raw_bin, raw_not,
+};
+use crate::lifecycle_guard::{Predicate as P, admit, predicate};
+
 fn ast(term: P) -> Option<A> {
-    let child = |value| ast(value).map(Box::new);
     Some(match term {
         P::Read(path) => A::Ident(format!("self.{}", path.property.as_str())),
-        P::Bool(value) => A::Bool(value),
-        P::Int(value) => A::Int(i128::from(value)),
-        P::Enum(value) | P::Text(value) => A::Str(value),
+        P::Bool(v) => A::Bool(v),
+        P::Int(v) => A::Int(i128::from(v)),
+        P::Enum(v) | P::Text(v) => A::Str(v),
         P::None => A::Null,
-        P::Decimal(_) | P::Add(_, _) | P::Sub(_, _) => return None,
-        P::Not(a) => A::Not(child(*a)?),
-        P::And(a, b) => A::And(child(*a)?, child(*b)?),
-        P::Or(a, b) => A::Or(child(*a)?, child(*b)?),
-        P::Eq(a, b) => A::Eq(child(*a)?, child(*b)?),
-        P::Ne(a, b) => A::Ne(child(*a)?, child(*b)?),
-        P::Lt(a, b) => A::Lt(child(*a)?, child(*b)?),
-        P::Le(a, b) => A::Le(child(*a)?, child(*b)?),
-        P::Gt(a, b) => A::Gt(child(*a)?, child(*b)?),
-        P::Ge(a, b) => A::Ge(child(*a)?, child(*b)?),
+        P::Decimal(_) | P::Add(..) | P::Sub(..) => return None,
+        P::Not(a) => raw_not(ast(*a)?, 0),
+        P::And(a, b) => raw_bin(Bin::And, ast(*a)?, ast(*b)?),
+        P::Or(a, b) => raw_bin(Bin::Or, ast(*a)?, ast(*b)?),
+        P::Eq(a, b) => raw_bin(Bin::Eq, ast(*a)?, ast(*b)?),
+        P::Ne(a, b) => raw_bin(Bin::Ne, ast(*a)?, ast(*b)?),
+        P::Lt(a, b) => raw_bin(Bin::Lt, ast(*a)?, ast(*b)?),
+        P::Le(a, b) => raw_bin(Bin::Le, ast(*a)?, ast(*b)?),
+        P::Gt(a, b) => raw_bin(Bin::Lt, ast(*b)?, ast(*a)?),
+        P::Ge(a, b) => raw_bin(Bin::Le, ast(*b)?, ast(*a)?),
     })
 }
 
@@ -46,14 +49,13 @@ impl CanonicalNormalizer {
     }
 
     pub(crate) fn implies(condition: &CoreProgram, response: &CoreProgram) -> NormalizedExpr {
-        let cond = Self::program(condition);
-        let resp = Self::program(response);
         let mut shared = BTreeMap::new();
-        let cond = cond.aligned(&mut shared);
-        let resp = resp.aligned(&mut shared);
-        let source = format!("(!({})) || ({})", cond.source, resp.source);
+        let (cond, resp) = (
+            Self::program(condition).aligned(&mut shared),
+            Self::program(response).aligned(&mut shared),
+        );
         Self::finish(
-            &source,
+            &format!("(!({})) || ({})", cond.source, resp.source),
             N::Or(vec![N::Not(Box::new(cond.expr)), resp.expr]),
             &shared,
         )
@@ -62,26 +64,29 @@ impl CanonicalNormalizer {
 
 impl NormalizedExpr {
     pub(crate) fn aligned(&self, shared: &mut BTreeMap<String, usize>) -> Self {
-        let mut slots = BTreeMap::new();
-        for (name, old) in &self.var_map {
-            let next = shared.len();
-            slots.insert(*old, *shared.entry(name.clone()).or_insert(next));
-        }
+        let slots: BTreeMap<usize, usize> = self
+            .var_map
+            .iter()
+            .map(|(name, &old)| {
+                let next = shared.len();
+                (old, *shared.entry(name.clone()).or_insert(next))
+            })
+            .collect();
         let mut expr = self.expr.clone();
         let mut pending = vec![&mut expr];
         while let Some(node) = pending.pop() {
             match node {
                 N::Var(id) => {
-                    if let Some(new) = slots.get(id) {
-                        *id = *new;
+                    if let Some(&new) = slots.get(id) {
+                        *id = new;
                     }
                 }
                 N::Not(a) | N::Neg(a) => pending.push(a.as_mut()),
                 N::Eq(a, b) | N::Ne(a, b) | N::Lt(a, b) | N::Le(a, b) => {
                     pending.extend([a.as_mut(), b.as_mut()]);
                 }
-                N::And(args) | N::Or(args) | N::Add(args) | N::Mul(args) | N::Call(_, args) => {
-                    pending.extend(args.iter_mut());
+                N::And(xs) | N::Or(xs) | N::Add(xs) | N::Mul(xs) | N::Call(_, xs) => {
+                    pending.extend(xs.iter_mut());
                 }
                 N::Bool(_) | N::Int(_) | N::Str(_) | N::Null | N::Raw(_) => {}
             }

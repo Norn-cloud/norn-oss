@@ -23,7 +23,7 @@ impl Feature {
     fn detail(&self) -> String {
         match self {
             Self::Node(label) | Self::Contract(label) => label.clone(),
-            Self::Edge(source, role, target) => format!("{source} -[{role}]-> {target}"),
+            Self::Edge(s, r, t) => format!("{s} -[{r}]-> {t}"),
         }
     }
 }
@@ -41,13 +41,11 @@ impl FeatureBag {
             bag.add(Feature::Node(node.label.clone()));
         }
         for edge in &graph.edges {
-            if let (Some(source), Some(target)) =
-                (graph.nodes.get(edge.from), graph.nodes.get(edge.to))
-            {
+            if let (Some(s), Some(d)) = (graph.nodes.get(edge.from), graph.nodes.get(edge.to)) {
                 bag.add(Feature::Edge(
-                    source.label.clone(),
+                    s.label.clone(),
                     edge.label.clone(),
-                    target.label.clone(),
+                    d.label.clone(),
                 ));
             }
         }
@@ -77,7 +75,7 @@ impl FeatureBag {
         small
             .counts
             .iter()
-            .map(|(key, count)| (*count).min(large.count(key)))
+            .map(|(k, &c)| c.min(large.count(k)))
             .sum()
     }
 
@@ -87,56 +85,46 @@ impl FeatureBag {
 
     fn diff(&self, other: &Self) -> FeatureDiff {
         let mut diff = FeatureDiff::default();
-        for (feature, &reference_count) in &self.counts {
-            let comparison_count = other.count(feature);
+        for (f, &rc) in &self.counts {
+            let cc = other.count(f);
             FeatureDiff::record(
                 &mut diff.shared_features,
                 &mut diff.shared_omitted,
-                feature,
-                reference_count.min(comparison_count),
+                f,
+                rc.min(cc),
             );
             FeatureDiff::record(
                 &mut diff.missing_features,
                 &mut diff.missing_omitted,
-                feature,
-                reference_count.saturating_sub(comparison_count),
+                f,
+                rc.saturating_sub(cc),
             );
         }
-        for (feature, &comparison_count) in &other.counts {
+        for (f, &cc) in &other.counts {
             FeatureDiff::record(
                 &mut diff.extra_features,
                 &mut diff.extra_omitted,
-                feature,
-                comparison_count.saturating_sub(self.count(feature)),
+                f,
+                cc.saturating_sub(self.count(f)),
             );
         }
         diff
     }
 }
 
-/// One feature and its multiplicity in a structural diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureCount {
-    /// Node label or directed edge with both endpoint labels.
     pub feature: String,
-    /// Number of occurrences.
     pub count: usize,
 }
 
-/// Counted differences, relative to the left peer or installed base.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeatureDiff {
-    /// Occurrences shared by both units.
     pub shared_features: Vec<FeatureCount>,
-    /// Occurrences found only in the right peer or candidate.
     pub extra_features: Vec<FeatureCount>,
-    /// Occurrences found only in the left peer or base.
     pub missing_features: Vec<FeatureCount>,
-    /// Distinct shared entries omitted from the preview.
     pub shared_omitted: usize,
-    /// Distinct extra entries omitted from the preview.
     pub extra_omitted: usize,
-    /// Distinct missing entries omitted from the preview.
     pub missing_omitted: usize,
 }
 
@@ -155,100 +143,22 @@ impl FeatureDiff {
         } else {
             let detail = feature.detail();
             let mut chars = detail.chars();
-            let mut feature: String = chars.by_ref().take(512).collect();
+            let mut text: String = chars.by_ref().take(512).collect();
             if chars.next().is_some() {
-                feature.push('…');
+                text.push('…');
             }
-            entries.push(FeatureCount { feature, count });
+            entries.push(FeatureCount {
+                feature: text,
+                count,
+            });
         }
     }
-}
 
-/// Work and result counts for structural comparison.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MatchStats {
-    /// Number of pairs submitted to the scorer or exact checker.
-    pub compared: usize,
-    /// Number of pairs left unscored (including index filtering), or undecided exact checks.
-    pub omitted: usize,
-    /// Number of scored matches dropped by the result cap.
-    pub truncated: usize,
-    /// A comparison, posting, or exact proof budget prevented further work.
-    pub budget_exhausted: bool,
-}
-
-/// An advisory Jaccard match between two candidate units.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NearDuplicateMatch {
-    /// Shared IR surface.
-    pub surface: IrSurface,
-    /// Reference unit identifier.
-    pub left_id: String,
-    /// Comparison unit identifier.
-    pub right_id: String,
-    /// Weighted Jaccard in basis points, with 10,000 reserved for verified identity.
-    pub similarity_bps: u32,
-    /// Total shared feature weight.
-    pub shared_features: usize,
-    /// Total feature weight in the union.
-    pub union_features: usize,
-    /// Bounded previews of the shared and differing features.
-    pub diff: FeatureDiff,
-}
-
-/// An advisory containment match against an explicitly supplied base layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BaseMatch {
-    /// Shared IR surface.
-    pub surface: IrSurface,
-    /// Candidate unit identifier.
-    pub candidate_id: String,
-    /// Base unit identifier.
-    pub base_id: String,
-    /// Weighted Jaccard in basis points, with 10,000 reserved for verified identity.
-    pub similarity_bps: u32,
-    /// Directional coverage in basis points.
-    pub base_coverage_bps: u32,
-    /// Total weight in the base feature bag.
-    pub base_weight: usize,
-    /// Total shared feature weight.
-    pub shared_weight: usize,
-    /// Which features were compared: the full graph or the declared interface contract.
-    pub feature_basis: &'static str,
-    /// Bounded previews relative to the base.
-    pub diff: FeatureDiff,
-    /// A checked reuse suggestion or a neutral explanation of the overlap.
-    pub suggestion: String,
-}
-
-impl BaseMatch {
-    /// Fraction of the reference feature weight carried by the candidate.
-    #[must_use]
-    pub fn base_coverage(&self) -> f64 {
-        let shared = u32::try_from(self.shared_weight).unwrap_or(u32::MAX);
-        let base = u32::try_from(self.base_weight).unwrap_or(u32::MAX).max(1);
-        f64::from(shared) / f64::from(base)
-    }
-}
-
-impl MatchStats {
-    pub(super) fn to_json(&self) -> Value {
-        json!({
-            "compared": self.compared,
-            "omitted": self.omitted,
-            "truncated": self.truncated,
-            "budgetExhausted": self.budget_exhausted,
-        })
-    }
-}
-
-impl FeatureDiff {
     fn append_to(&self, value: &mut Value) {
-        let preview = |features: &[FeatureCount]| {
+        let preview = |fs: &[FeatureCount]| {
             Value::Array(
-                features
-                    .iter()
-                    .map(|row| json!({"feature": row.feature, "count": row.count}))
+                fs.iter()
+                    .map(|r| json!({"feature": r.feature, "count": r.count}))
                     .collect(),
             )
         };
@@ -268,6 +178,31 @@ impl FeatureDiff {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatchStats {
+    pub compared: usize,
+    pub omitted: usize,
+    pub truncated: usize,
+    pub budget_exhausted: bool,
+}
+
+impl MatchStats {
+    pub(super) fn to_json(&self) -> Value {
+        json!({"compared": self.compared, "omitted": self.omitted, "truncated": self.truncated, "budgetExhausted": self.budget_exhausted})
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearDuplicateMatch {
+    pub surface: IrSurface,
+    pub left_id: String,
+    pub right_id: String,
+    pub similarity_bps: u32,
+    pub shared_features: usize,
+    pub union_features: usize,
+    pub diff: FeatureDiff,
+}
+
 impl NearDuplicateMatch {
     pub(super) fn to_json(&self) -> Value {
         let mut value = json!({
@@ -283,7 +218,28 @@ impl NearDuplicateMatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseMatch {
+    pub surface: IrSurface,
+    pub candidate_id: String,
+    pub base_id: String,
+    pub similarity_bps: u32,
+    pub base_coverage_bps: u32,
+    pub base_weight: usize,
+    pub shared_weight: usize,
+    pub feature_basis: &'static str,
+    pub diff: FeatureDiff,
+    pub suggestion: String,
+}
+
 impl BaseMatch {
+    #[must_use]
+    pub fn base_coverage(&self) -> f64 {
+        let shared = u32::try_from(self.shared_weight).unwrap_or(u32::MAX);
+        let base = u32::try_from(self.base_weight).unwrap_or(u32::MAX).max(1);
+        f64::from(shared) / f64::from(base)
+    }
+
     pub(super) fn to_json(&self) -> Value {
         let mut value = json!({
             "surface": self.surface.as_str(),
@@ -313,7 +269,7 @@ impl Mode {
     fn bag(self, unit: &IndexedUnit) -> Option<&FeatureBag> {
         match self {
             Self::Peer | Self::Base => Some(&unit.features),
-            Self::InterfaceContract => unit.contract.as_ref().map(|contract| &contract.features),
+            Self::InterfaceContract => unit.contract.as_ref().map(|c| &c.features),
         }
     }
 }
@@ -350,6 +306,50 @@ impl Query<'_, '_> {
     }
 }
 
+fn build_query<'a, 'p>(
+    rank: usize,
+    key: &'a UnitKey,
+    features: &'a FeatureBag,
+    postings: &'p BTreeMap<(IrSurface, &'a Feature), Vec<usize>>,
+    mode: Mode,
+    minimum: u32,
+) -> Option<Query<'a, 'p>> {
+    let mut ordered: Vec<_> = features
+        .counts
+        .iter()
+        .filter_map(|(feature, &count)| {
+            let p = postings
+                .get(&(key.surface, feature))
+                .map_or(&[][..], Vec::as_slice);
+            let start = if mode == Mode::Peer {
+                p.partition_point(|&other| other <= rank)
+            } else {
+                0
+            };
+            Some((p.get(start..)?, count))
+        })
+        .collect();
+    ordered.sort_by_key(|(p, _)| p.len());
+    let (mut remaining, mut prefix) = (features.weight, Vec::new());
+    for (p, count) in ordered {
+        if remaining == 0 || ratio_bps(remaining, features.weight) < minimum {
+            break;
+        }
+        remaining = remaining.saturating_sub(count);
+        if !p.is_empty() {
+            prefix.push(p);
+        }
+    }
+    (!prefix.is_empty()).then(|| Query {
+        rank,
+        reference: key,
+        features,
+        postings: prefix,
+        cursor: 0,
+        seen: BTreeSet::new(),
+    })
+}
+
 #[derive(Default)]
 struct Search<'a> {
     ranked: BTreeSet<RankedPair<'a>>,
@@ -375,67 +375,22 @@ impl<'a> Search<'a> {
             if mode == Mode::InterfaceContract && !super::entity::is_object(unit) {
                 continue;
             }
-            if let Some(bag) = mode.bag(unit) {
-                for feature in bag.counts.keys() {
-                    postings
-                        .entry((key.surface, feature))
-                        .or_default()
-                        .push(rank);
-                }
+            for f in mode.bag(unit).into_iter().flat_map(|b| b.counts.keys()) {
+                postings.entry((key.surface, f)).or_default().push(rank);
             }
         }
-        let mut queries = Vec::new();
-        for (rank, (key, unit)) in references.units.iter().enumerate() {
-            if mode == Mode::InterfaceContract && !super::entity::is_interface(unit) {
-                continue;
-            }
-            let Some(features) = mode.bag(unit) else {
-                continue;
-            };
-            let mut ordered: Vec<_> = features
-                .counts
-                .iter()
-                .filter_map(|(feature, &count)| {
-                    let posting = postings
-                        .get(&(key.surface, feature))
-                        .map_or(&[][..], Vec::as_slice);
-                    let start = if mode == Mode::Peer {
-                        posting.partition_point(|&other| other <= rank)
-                    } else {
-                        0
-                    };
-                    Some((posting.get(start..)?, count))
-                })
-                .collect();
-            ordered.sort_by_key(|(posting, _)| posting.len());
-            let mut remaining = features.weight;
-            let mut prefix = Vec::new();
-            for (posting, count) in ordered {
-                if remaining == 0 || ratio_bps(remaining, features.weight) < minimum {
-                    break;
+        let mut queries: Vec<_> = references
+            .units
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, (key, unit))| {
+                if mode == Mode::InterfaceContract && !super::entity::is_interface(unit) {
+                    return None;
                 }
-                remaining = remaining.saturating_sub(count);
-                if !posting.is_empty() {
-                    prefix.push(posting);
-                }
-            }
-            if !prefix.is_empty() {
-                queries.push(Query {
-                    rank,
-                    reference: key,
-                    features,
-                    postings: prefix,
-                    cursor: 0,
-                    seen: BTreeSet::new(),
-                });
-            }
-        }
-        queries.sort_by_key(|query| {
-            (
-                query.postings.first().map_or(0, |list| list.len()),
-                query.rank,
-            )
-        });
+                build_query(rank, key, mode.bag(unit)?, &postings, mode, minimum)
+            })
+            .collect();
+        queries.sort_by_key(|q| (q.postings.first().map_or(0, |l| l.len()), q.rank));
         let mut pending = VecDeque::from(queries);
         while let Some(mut query) = pending.pop_front() {
             let Some(other_rank) = query.next_posting() else {
@@ -455,9 +410,9 @@ impl<'a> Search<'a> {
                         .get(query.reference)
                         .is_some_and(super::entity::is_interface))
                 && !same_cluster(query.reference, other)
-                && let Some(comparison) = mode.bag(unit)
+                && let Some(comp) = mode.bag(unit)
             {
-                self.score(&query, other, comparison, mode, minimum);
+                self.score(&query, other, comp, mode, minimum);
             }
             pending.push_back(query);
         }
@@ -471,14 +426,13 @@ impl<'a> Search<'a> {
         mode: Mode,
         minimum: u32,
     ) {
-        let left = query.features.weight;
-        let right = comparison.weight;
-        let upper_bound = if mode == Mode::Peer {
+        let (left, right) = (query.features.weight, comparison.weight);
+        let upper = if mode == Mode::Peer {
             left.max(right)
         } else {
             left
         };
-        if ratio_bps(left.min(right), upper_bound) < minimum {
+        if ratio_bps(left.min(right), upper) < minimum {
             return;
         }
         self.stats.compared = self.stats.compared.saturating_add(1);
@@ -509,11 +463,10 @@ impl<'a> Search<'a> {
 }
 
 fn ratio_bps(numerator: usize, denominator: usize) -> u32 {
-    let numerator = u128::try_from(numerator).unwrap_or_default();
-    let denominator = u128::try_from(denominator).unwrap_or_default();
-    let score = numerator
+    let score = u128::try_from(numerator)
+        .unwrap_or_default()
         .saturating_mul(u128::from(BPS))
-        .checked_div(denominator)
+        .checked_div(u128::try_from(denominator).unwrap_or_default())
         .unwrap_or_default();
     u32::try_from(score).unwrap_or(BPS)
 }
@@ -521,18 +474,18 @@ fn ratio_bps(numerator: usize, denominator: usize) -> u32 {
 fn count_pairs(reference: &StructuralIndex, comparison: &StructuralIndex, mode: Mode) -> usize {
     let mut counts: BTreeMap<_, usize> = BTreeMap::new();
     for key in comparison.units.keys() {
-        let count = counts.entry(key.surface).or_default();
-        *count = count.saturating_add(1);
+        let c = counts.entry(key.surface).or_default();
+        *c = c.saturating_add(1);
     }
     reference
         .units
         .keys()
-        .map(|key| {
-            let count = counts.get(&key.surface).copied().unwrap_or_default();
+        .map(|k| {
+            let c = counts.get(&k.surface).copied().unwrap_or_default();
             if mode == Mode::Peer {
-                count.saturating_sub(1)
+                c.saturating_sub(1)
             } else {
-                count
+                c
             }
         })
         .sum::<usize>()
@@ -548,35 +501,30 @@ pub(super) fn peer_matches(
     let clusters: BTreeMap<_, _> = exact
         .iter()
         .enumerate()
-        .flat_map(|(cluster, group)| {
-            group
-                .members
-                .iter()
-                .map(move |member| ((group.surface, member.as_str()), cluster))
-        })
+        .flat_map(|(c, g)| g.members.iter().map(move |m| ((g.surface, m.as_str()), c)))
         .collect();
     let mut search = Search::default();
-    search.run(index, index, Mode::Peer, minimum, |left, right| {
+    search.run(index, index, Mode::Peer, minimum, |l, r| {
         clusters
-            .get(&(left.surface, left.id.as_str()))
-            .is_some_and(|cluster| {
-                clusters.get(&(right.surface, right.id.as_str())) == Some(cluster)
-            })
+            .get(&(l.surface, l.id.as_str()))
+            .is_some_and(|c| clusters.get(&(r.surface, r.id.as_str())) == Some(c))
     });
     let matches = search
         .ranked
         .into_iter()
-        .filter_map(|pair| {
-            let left = &index.units.get(pair.reference)?.features;
-            let right = &index.units.get(pair.comparison)?.features;
+        .filter_map(|p| {
+            let (l, r) = (
+                &index.units.get(p.reference)?.features,
+                &index.units.get(p.comparison)?.features,
+            );
             Some(NearDuplicateMatch {
-                surface: pair.reference.surface,
-                left_id: pair.reference.id.clone(),
-                right_id: pair.comparison.id.clone(),
-                similarity_bps: pair.similarity.0,
-                shared_features: pair.shared,
-                union_features: pair.union,
-                diff: left.diff(right),
+                surface: p.reference.surface,
+                left_id: p.reference.id.clone(),
+                right_id: p.comparison.id.clone(),
+                similarity_bps: p.similarity.0,
+                shared_features: p.shared,
+                union_features: p.union,
+                diff: l.diff(r),
             })
         })
         .collect();
@@ -598,39 +546,40 @@ pub(super) fn base_matches(
     let matches = search
         .ranked
         .into_iter()
-        .filter_map(|pair| {
-            let reference = base.units.get(pair.reference)?;
-            let comparison = candidate.units.get(pair.comparison)?;
+        .filter_map(|p| {
+            let (reference, comparison) = (
+                base.units.get(p.reference)?,
+                candidate.units.get(p.comparison)?,
+            );
             let mode =
                 if super::entity::is_interface(reference) && super::entity::is_object(comparison) {
                     Mode::InterfaceContract
                 } else {
                     Mode::Base
                 };
-            let left = mode.bag(reference)?;
-            let right = mode.bag(comparison)?;
+            let (left, right) = (mode.bag(reference)?, mode.bag(comparison)?);
             Some(BaseMatch {
-                surface: pair.reference.surface,
-                candidate_id: pair.comparison.id.clone(),
-                base_id: pair.reference.id.clone(),
-                similarity_bps: if pair.similarity.0 == BPS.saturating_sub(1)
+                surface: p.reference.surface,
+                candidate_id: p.comparison.id.clone(),
+                base_id: p.reference.id.clone(),
+                similarity_bps: if p.similarity.0 == BPS.saturating_sub(1)
                     && mode == Mode::Base
-                    && base.verified_match(pair.reference, candidate, pair.comparison)
+                    && base.verified_match(p.reference, candidate, p.comparison)
                 {
                     BPS
                 } else {
-                    pair.similarity.0
+                    p.similarity.0
                 },
-                base_coverage_bps: pair.priority.0,
+                base_coverage_bps: p.priority.0,
                 base_weight: left.weight,
-                shared_weight: pair.shared,
+                shared_weight: p.shared,
                 feature_basis: if mode == Mode::InterfaceContract {
                     "declaredInterfaceContract"
                 } else {
                     "structuralGraph"
                 },
                 diff: left.diff(right),
-                suggestion: super::entity::suggestion(reference, comparison, &pair.reference.id),
+                suggestion: super::entity::suggestion(reference, comparison, &p.reference.id),
             })
         })
         .collect();

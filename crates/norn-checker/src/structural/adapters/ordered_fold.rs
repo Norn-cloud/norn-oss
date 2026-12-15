@@ -65,17 +65,12 @@ impl<'a> FoldFingerprints<'a> {
         let edges: Vec<_> = json_arr(graph, "edges")
             .iter()
             .map(|edge| {
-                let source = positions.get(json_str(edge, "sourceId", ""));
-                let target = positions.get(json_str(edge, "targetId", ""));
+                let source = positions.get(json_str(edge, "sourceId", "")).copied();
+                let target = positions.get(json_str(edge, "targetId", "")).copied();
                 let branch = edge
                     .get("sourceHandle")
                     .and_then(Value::as_str)
-                    .and_then(|handle| {
-                        let node = nodes.get(*source?)?;
-                        json_arr(node.get("content")?, "statements")
-                            .iter()
-                            .position(|stmt| json_str(stmt, "id", "") == handle)
-                    });
+                    .and_then(|h| branch_index(nodes.get(source?)?, h));
                 json!([source, target, branch])
             })
             .collect();
@@ -92,8 +87,8 @@ impl<'a> FoldFingerprints<'a> {
                         }
                     }
                     "decisionTableNode" => project_table(&mut content),
-                    "expressionNode" => drop_members(&mut content, "expressions", &["id"]),
-                    "switchNode" => drop_members(&mut content, "statements", &["id"]),
+                    "expressionNode" => drop_id(&mut content, "expressions"),
+                    "switchNode" => drop_id(&mut content, "statements"),
                     _ => {}
                 }
                 json!([kind, content])
@@ -103,19 +98,25 @@ impl<'a> FoldFingerprints<'a> {
     }
 }
 
+fn branch_index(node: &Value, handle: &str) -> Option<usize> {
+    json_arr(node.get("content")?, "statements")
+        .iter()
+        .position(|stmt| json_str(stmt, "id", "") == handle)
+}
+
 fn project_table(content: &mut Value) {
     let mut columns = BTreeMap::new();
     for member in ["inputs", "outputs"] {
         if let Some(entries) = content.get_mut(member).and_then(Value::as_array_mut) {
-            for (index, column) in entries
+            for (index, col) in entries
                 .iter_mut()
                 .filter_map(Value::as_object_mut)
                 .enumerate()
             {
-                if let Some(Value::String(id)) = column.remove("id") {
+                if let Some(Value::String(id)) = col.remove("id") {
                     columns.insert(id, format!("{member}:{index}"));
                 }
-                column.remove("name");
+                col.remove("name");
             }
         }
     }
@@ -123,20 +124,18 @@ fn project_table(content: &mut Value) {
         for row in rows.iter_mut().filter_map(Value::as_object_mut) {
             let cells = std::mem::take(row);
             row.extend(
-                cells.into_iter().filter_map(|(column, cell)| {
-                    columns.get(&column).map(|key| (key.clone(), cell))
-                }),
+                cells
+                    .into_iter()
+                    .filter_map(|(c, cell)| columns.get(&c).map(|k| (k.clone(), cell))),
             );
         }
     }
 }
 
-fn drop_members(content: &mut Value, array: &str, members: &[&str]) {
+fn drop_id(content: &mut Value, array: &str) {
     if let Some(items) = content.get_mut(array).and_then(Value::as_array_mut) {
         for item in items.iter_mut().filter_map(Value::as_object_mut) {
-            for member in members {
-                item.remove(*member);
-            }
+            item.remove("id");
         }
     }
 }

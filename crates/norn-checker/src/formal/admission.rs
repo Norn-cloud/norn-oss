@@ -1,35 +1,92 @@
-//! Declaration-level verification. Only co-enabled transitions compete. Named
-//! action transitions and ordered decision rows can legitimately be disjoint or overlap.
+//! Declaration-level verification. Only co-enabled transitions compete.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::{
+    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, PropertyType,
+    RuleRoot,
+};
+
 use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
-    check_size_change_termination, finding, octagon::scaled,
+    check_size_change_termination, finding, has_in, octagon::scaled,
+};
+use crate::structural::{
+    CanonicalNormalizer, NormalizedExpr, RelationProver, SemanticRelation, StructuralEvidenceLevel,
 };
 use crate::{Diagnostic, DiagnosticSeverity};
-use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
-use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, RuleRoot,
-};
 
 const DEAD: &str = "verification.guard.unsatisfiable";
 const OVERLAP: &str = "verification.guard.ambiguous";
 const ADVISORY: &str = "verification.analysis.advisory";
+const REFUSED: &str = "verification.analysis.refused";
 
-fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
-    expressions
-        .into_iter()
-        .map(|s| format!("({s})"))
-        .collect::<Vec<_>>()
-        .join(" and ")
+fn shares_state(left: &[String], right: &[String]) -> bool {
+    left.iter().any(|s| right.contains(s))
+}
+
+fn fair_liveness_graph(machine: &Lifecycle) -> LivenessGraph {
+    let mut graph = LivenessGraph::from_lifecycle(machine);
+    graph.edges.retain(|edge| edge.is_fair);
+    graph
+}
+
+fn disjoint_equalities(left: &[RuleConditionV1], right: &[RuleConditionV1]) -> bool {
+    left.iter().any(|c| {
+        let RuleConditionV1::Eq { field, value } = c else {
+            return false;
+        };
+        right.iter().any(
+            |o| matches!(o, RuleConditionV1::Eq { field: r, value: l } if field == r && value != l),
+        )
+    })
+}
+
+fn condition(c: &RuleConditionV1) -> Option<String> {
+    use RuleConditionV1 as C;
+    let (field, op, value) = match c {
+        C::Eq { field, value } => (field, "==", value),
+        C::Neq { field, value } => (field, "!=", value),
+        C::Lt { field, value } => (field, "<", value),
+        C::Lte { field, value } => (field, "<=", value),
+        C::Gt { field, value } => (field, ">", value),
+        C::Gte { field, value } => (field, ">=", value),
+        C::Exists { .. } | C::In { .. } | C::Between { .. } => return None,
+    };
+    let norn_ir::JsonValue::Number(n) = value else {
+        return None;
+    };
+    field
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        .then(|| format!("input.{field} {op} {n}"))
+}
+
+fn typed_always_false(program: &CoreProgram) -> bool {
+    use crate::lifecycle_guard::Predicate as P;
+    fn false_fact(p: &P) -> bool {
+        if let P::Bool(false) = p {
+            true
+        } else if let P::And(a, b) = p {
+            false_fact(a) || false_fact(b)
+        } else if let P::Or(a, b) = p {
+            false_fact(a) && false_fact(b)
+        } else if let P::Not(inner) = p {
+            matches!(inner.as_ref(), P::Bool(true))
+        } else {
+            false
+        }
+    }
+    crate::lifecycle_guard::predicate(program).is_some_and(|p| false_fact(&p))
 }
 
 struct Checks<'a> {
     id: &'a str,
-    integer_fields: BTreeSet<String>,
-    decimal_fields: BTreeSet<String>,
-    boolean_fields: BTreeSet<String>,
+    integers: BTreeSet<String>,
+    decimals: BTreeSet<String>,
+    booleans: BTreeSet<String>,
     overlaps: BTreeMap<(String, String), bool>,
     out: Vec<Diagnostic>,
 }
@@ -39,7 +96,7 @@ impl Checks<'_> {
         if self.out.len() >= 256 {
             if self.out.len() == 256 {
                 self.out.push(finding(
-                    "verification.analysis.refused",
+                    REFUSED,
                     DiagnosticSeverity::Error,
                     self.id,
                     at,
@@ -48,12 +105,12 @@ impl Checks<'_> {
             }
             return;
         }
-        let severity = if code == ADVISORY || code == OVERLAP {
+        let sev = if code == ADVISORY || code == OVERLAP {
             DiagnosticSeverity::Warning
         } else {
             DiagnosticSeverity::Error
         };
-        self.out.push(finding(code, severity, self.id, at, message));
+        self.out.push(finding(code, sev, self.id, at, message));
     }
 
     fn overlap(&mut self, left: &str, right: &str, at: &str) -> bool {
@@ -61,13 +118,13 @@ impl Checks<'_> {
             return false;
         }
         let pair = (left.to_owned(), right.to_owned());
-        if let Some(result) = self.overlaps.get(&pair) {
-            return *result;
+        if let Some(&res) = self.overlaps.get(&pair) {
+            return res;
         }
         if self.overlaps.len() >= 512 {
             if self.overlaps.len() == 512 {
                 self.emit(
-                    "verification.analysis.refused",
+                    REFUSED,
                     at,
                     "guard-pair analysis exceeds 512 distinct queries".into(),
                 );
@@ -75,106 +132,85 @@ impl Checks<'_> {
             }
             return false;
         }
-        let overlapping = !left.contains('/')
+        let res = !left.contains('/')
             && !right.contains('/')
             && scaled::check_guards_overlap(left, right) == Ok(true);
-        self.overlaps.insert(pair, overlapping);
-        overlapping
+        self.overlaps.insert(pair, res);
+        res
     }
 
-    fn dead(&mut self, guard: &str, at: &str) {
-        use crate::structural::{
-            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
-        };
-        if guard.is_empty() || guard.len() > 4096 {
-            return;
+    fn is_bool_contradiction(&self, expr: &NormalizedExpr, falsum: &NormalizedExpr) -> bool {
+        if !expr.var_map.keys().all(|v| has_in(&self.booleans, v)) {
+            return false;
         }
-        let decimal = (!guard.contains('/')).then(|| {
-            super::law_lock::declared_guard_satisfiable(
-                guard,
-                &self.integer_fields,
-                &self.decimal_fields,
-            )
-        });
-        let contradiction = if let Some(Ok(sat)) = decimal {
-            !sat
-        } else {
-            let expr = CanonicalNormalizer::normalize(guard);
-            if !expr.var_map.keys().all(|v| self.boolean_fields.contains(v)) {
-                return;
-            }
-            let proof =
-                RelationProver::prove_aligned(&expr, &CanonicalNormalizer::normalize("false"));
-            proof.relation == SemanticRelation::Equivalent
-                && matches!(
-                    proof.evidence,
-                    StructuralEvidenceLevel::ExhaustiveFinite | StructuralEvidenceLevel::Structural
-                )
-        };
-        if contradiction {
-            self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
-        }
-    }
-
-    fn typed_dead(&mut self, program: &norn_ir::v2::core::CoreProgram, at: &str) {
-        use crate::structural::{
-            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
-        };
-        if Self::typed_guard_always_false(program) {
-            self.emit(DEAD, at, "no valuation satisfies Core guard".to_owned());
-            return;
-        }
-        let expr = CanonicalNormalizer::program(program);
-        if !expr.var_map.keys().all(|v| self.boolean_fields.contains(v)) {
-            return;
-        }
-        let proof = RelationProver::prove_aligned(
-            &expr,
-            &CanonicalNormalizer::program(&crate::core_expr::core_bool_const(false)),
-        );
-        if proof.relation == SemanticRelation::Equivalent
+        let proof = RelationProver::prove_aligned(expr, falsum);
+        proof.relation == SemanticRelation::Equivalent
             && matches!(
                 proof.evidence,
                 StructuralEvidenceLevel::ExhaustiveFinite | StructuralEvidenceLevel::Structural
             )
-        {
+    }
+
+    fn dead(&mut self, guard: &str, at: &str) {
+        if guard.is_empty() || guard.len() > 4096 {
+            return;
+        }
+        let dec = (!guard.contains('/')).then(|| {
+            super::law_lock::declared_guard_satisfiable(guard, &self.integers, &self.decimals)
+        });
+        let unsat = if let Some(Ok(sat)) = dec {
+            !sat
+        } else {
+            self.is_bool_contradiction(
+                &CanonicalNormalizer::normalize(guard),
+                &CanonicalNormalizer::normalize("false"),
+            )
+        };
+        if unsat {
+            self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
+        }
+    }
+
+    fn typed_dead(&mut self, program: &CoreProgram, at: &str) {
+        if typed_always_false(program) {
+            self.emit(DEAD, at, "no valuation satisfies Core guard".to_owned());
+            return;
+        }
+        let expr = CanonicalNormalizer::program(program);
+        let falsum = CanonicalNormalizer::program(&crate::core_expr::core_bool_const(false));
+        if self.is_bool_contradiction(&expr, &falsum) {
             self.emit(DEAD, at, format!("no valuation satisfies {}", expr.source));
         }
     }
 
-    fn pair_domain_flags(
-        &self,
-        p: &crate::structural::NormalizedExpr,
-        q: &crate::structural::NormalizedExpr,
-    ) -> (bool, bool) {
-        let names = p.var_map.keys().chain(q.var_map.keys());
-        let boolean = names.clone().all(|v| self.boolean_fields.contains(v));
-        let integer = names.clone().all(|v| self.integer_fields.contains(v));
-        (boolean, integer)
-    }
-
-    fn typed_required_guards(&mut self, programs: &[norn_ir::v2::core::CoreProgram], at: &str) {
-        use crate::structural::{
-            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
-        };
+    fn typed_required_guards(&mut self, programs: &[CoreProgram], at: &str) {
         let before = self.out.len();
-        for program in programs {
-            self.typed_dead(program, at);
+        for p in programs {
+            self.typed_dead(p, at);
         }
         if self.out.len() != before || programs.len() > 16 {
             return;
         }
-        let predicates: Vec<_> = programs.iter().map(CanonicalNormalizer::program).collect();
-        for (i, p) in predicates.iter().enumerate() {
-            for q in predicates.iter().take(i) {
-                let (boolean, integer) = self.pair_domain_flags(p, q);
-                if !boolean && !integer {
+        let preds: Vec<_> = programs.iter().map(CanonicalNormalizer::program).collect();
+        for (i, p) in preds.iter().enumerate() {
+            for q in preds.iter().take(i) {
+                let bool_dom = p
+                    .var_map
+                    .keys()
+                    .chain(q.var_map.keys())
+                    .all(|v| has_in(&self.booleans, v));
+                let int_dom = p
+                    .var_map
+                    .keys()
+                    .chain(q.var_map.keys())
+                    .all(|v| has_in(&self.integers, v));
+                if !bool_dom && !int_dom {
                     continue;
                 }
                 let proof = RelationProver::prove_aligned(p, q);
                 if proof.relation == SemanticRelation::Contradictory
-                    && ((boolean && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
-                        || (integer && proof.evidence == StructuralEvidenceLevel::CheckedProof))
+                    && ((bool_dom && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
+                        || (int_dom && proof.evidence == StructuralEvidenceLevel::CheckedProof))
                 {
                     self.emit(
                         DEAD,
@@ -190,68 +226,27 @@ impl Checks<'_> {
         }
     }
 
-    fn typed_guard_always_false(program: &norn_ir::v2::core::CoreProgram) -> bool {
-        use crate::lifecycle_guard::Predicate as P;
-        fn false_fact(predicate: &P) -> bool {
-            match predicate {
-                P::Bool(false) => true,
-                P::And(a, b) => false_fact(a) || false_fact(b),
-                P::Or(a, b) => false_fact(a) && false_fact(b),
-                P::Not(inner) => matches!(inner.as_ref(), P::Bool(true)),
-                P::Bool(true)
-                | P::Read(_)
-                | P::Add(..)
-                | P::Sub(..)
-                | P::Eq(..)
-                | P::Ne(..)
-                | P::Lt(..)
-                | P::Le(..)
-                | P::Gt(..)
-                | P::Ge(..)
-                | P::Int(_)
-                | P::Decimal(_)
-                | P::Text(_)
-                | P::Enum(_)
-                | P::None => false,
-            }
-        }
-        crate::lifecycle_guard::predicate(program).is_some_and(|p| false_fact(&p))
-    }
-
-    /// Exhaustively check typed transition guards whose complete read set is
-    /// at most eight Boolean object fields. Other domains remain unclassified
-    /// until a typed relational solver handles them.
-    fn typed_guard_overlap(
-        &self,
-        left: &[norn_ir::v2::core::CoreProgram],
-        right: &[norn_ir::v2::core::CoreProgram],
-    ) -> Option<bool> {
+    fn typed_guard_overlap(&self, left: &[CoreProgram], right: &[CoreProgram]) -> Option<bool> {
         let fields: BTreeSet<String> = left
             .iter()
             .chain(right)
-            .flat_map(norn_ir::v2::core::CoreProgram::read_paths)
-            .map(|path| path.property.as_str().to_owned())
+            .flat_map(CoreProgram::read_paths)
+            .map(|p| p.property.as_str().to_owned())
             .collect();
-        if fields.len() > 8
-            || fields
-                .iter()
-                .any(|field| !self.boolean_fields.contains(field))
-        {
+        if fields.len() > 8 || fields.iter().any(|f| !has_in(&self.booleans, f)) {
             return None;
         }
         let fields: Vec<_> = fields.into_iter().collect();
         for mask in 0..(1_usize << fields.len()) {
-            let mut row = serde_json::Map::new();
-            for (index, field) in fields.iter().enumerate() {
-                row.insert(
-                    field.clone(),
-                    serde_json::Value::Bool(mask & (1 << index) != 0),
-                );
-            }
+            let row: serde_json::Map<_, _> = fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.clone(), serde_json::Value::Bool(mask & (1 << i) != 0)))
+                .collect();
             let mut work = 100_000;
-            let matches = |guards: &[norn_ir::v2::core::CoreProgram], work: &mut u64| {
-                for guard in guards {
-                    match crate::lifecycle_guard::evaluate_json_row(guard, &row, work) {
+            let eval = |gs: &[CoreProgram], w: &mut u64| {
+                for g in gs {
+                    match crate::lifecycle_guard::evaluate_json_row(g, &row, w) {
                         Ok(true) => {}
                         Ok(false) => return Some(false),
                         Err(_) => return None,
@@ -259,11 +254,7 @@ impl Checks<'_> {
                 }
                 Some(true)
             };
-            let left_matches = matches(left, &mut work)?;
-            if !left_matches {
-                continue;
-            }
-            if matches(right, &mut work)? {
+            if eval(left, &mut work)? && eval(right, &mut work)? {
                 return Some(true);
             }
         }
@@ -271,78 +262,69 @@ impl Checks<'_> {
     }
 
     fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
-        for (index, invariant) in invariants
-            .iter()
-            .enumerate()
-            .filter(|(_, invariant)| invariant.classification.is_integrity())
-        {
-            if Self::typed_guard_always_false(&invariant.rule.program) {
+        for (idx, inv) in invariants.iter().enumerate() {
+            if inv.classification.is_integrity() && typed_always_false(&inv.rule.program) {
                 self.emit(
                     DEAD,
-                    &format!("{at}/invariants/{index}"),
-                    "typed integrity invariant has no satisfying valuation".to_owned(),
+                    &format!("{at}/invariants/{idx}"),
+                    "typed integrity invariant has no satisfying valuation".into(),
                 );
             }
         }
-        for (i, machine) in machines.iter().enumerate() {
-            let at = format!("{at}/lifecycles/{i}");
-            if machine
-                .transitions
+        for (i, m) in machines.iter().enumerate() {
+            let pat = format!("{at}/lifecycles/{i}");
+            if m.transitions
                 .iter()
                 .map(|t| t.from.len().max(1))
                 .sum::<usize>()
                 > 512
             {
                 self.emit(
-                    "verification.analysis.refused",
-                    &at,
+                    REFUSED,
+                    &pat,
                     "lifecycle verification exceeds 512 transition edges".into(),
                 );
                 continue;
             }
-            let mut graph = LivenessGraph::from_lifecycle(machine);
-            graph.edges.retain(|edge| edge.is_fair);
+            let graph = fair_liveness_graph(m);
             if !graph.terminal.is_empty()
                 && let LivenessVerdict::Livelock { lassos, .. } = check_fair_liveness(&graph)
                 && let Some(lasso) = lassos.first()
             {
                 self.emit(
                     ADVISORY,
-                    &at,
+                    &pat,
                     format!(
                         "a fair execution can remain in states {:?}",
                         lasso.scc_states
                     ),
                 );
             }
-            for (j, t) in machine.transitions.iter().enumerate() {
-                for (index, guard) in t.guards.iter().enumerate() {
-                    if Self::typed_guard_always_false(guard) {
+            for (j, t) in m.transitions.iter().enumerate() {
+                for (k, g) in t.guards.iter().enumerate() {
+                    if typed_always_false(g) {
                         self.emit(
                             DEAD,
-                            &format!("{at}/transitions/{j}/guards/{index}"),
-                            "typed guard has no satisfying valuation".to_owned(),
+                            &format!("{pat}/transitions/{j}/guards/{k}"),
+                            "typed guard has no satisfying valuation".into(),
                         );
                     }
                 }
                 if t.trigger.is_none() {
                     continue;
                 }
-                for u in machine.transitions.iter().take(j) {
+                for u in m.transitions.iter().take(j) {
                     if t.trigger == u.trigger
                         && t.to != u.to
-                        && t.from.iter().any(|s| u.from.contains(s))
+                        && shares_state(&t.from, &u.from)
                         && self.typed_guard_overlap(&t.guards, &u.guards) == Some(true)
                     {
-                        self.emit(
-                            OVERLAP,
-                            &format!("{at}/transitions/{j}"),
-                            format!(
-                                "{} and {} have potentially overlapping guards for the same trigger",
-                                t.id.as_str(),
-                                u.id.as_str()
-                            ),
+                        let msg = format!(
+                            "{} and {} have potentially overlapping guards for the same trigger",
+                            t.id.as_str(),
+                            u.id.as_str()
                         );
+                        self.emit(OVERLAP, &format!("{pat}/transitions/{j}"), msg);
                     }
                 }
             }
@@ -355,7 +337,7 @@ impl Checks<'_> {
             .get("properties")
             .and_then(norn_ir::JsonValue::as_object)
         {
-            let required: BTreeSet<_> = action
+            let req: BTreeSet<_> = action
                 .input_schema
                 .get("required")
                 .and_then(norn_ir::JsonValue::as_array)
@@ -363,10 +345,7 @@ impl Checks<'_> {
                 .flatten()
                 .filter_map(norn_ir::JsonValue::as_string)
                 .collect();
-            for (name, schema) in props
-                .iter()
-                .filter(|(name, _)| required.contains(name.as_str()))
-            {
+            for (name, schema) in props.iter().filter(|(n, _)| has_in(&req, n.as_str())) {
                 let field = format!("input.{name}");
                 match schema
                     .as_object()
@@ -374,13 +353,13 @@ impl Checks<'_> {
                     .and_then(norn_ir::JsonValue::as_string)
                 {
                     Some("integer") => {
-                        self.integer_fields.insert(field);
+                        self.integers.insert(field);
                     }
                     Some("number") => {
-                        self.decimal_fields.insert(field);
+                        self.decimals.insert(field);
                     }
                     Some("boolean") => {
-                        self.boolean_fields.insert(field);
+                        self.booleans.insert(field);
                     }
                     _ => {}
                 }
@@ -396,14 +375,14 @@ impl Checks<'_> {
         {
             if *hit_policy == RuleHitPolicyV1::Unique && rows.len() > 256 {
                 self.emit(
-                    "verification.analysis.refused",
+                    REFUSED,
                     "/payload/decision/rows",
                     "unique-table comparison exceeds 256 rows".into(),
                 );
                 return;
             }
             let mut earlier: Vec<(&String, String, &[RuleConditionV1])> = Vec::new();
-            let mut previous: Option<(&str, String)> = None;
+            let mut prev: Option<(&str, String)> = None;
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
                 let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
@@ -412,15 +391,18 @@ impl Checks<'_> {
                 let guard = if atoms.is_empty() {
                     "true".into()
                 } else {
-                    conjunction(atoms.iter().map(String::as_str))
+                    atoms
+                        .iter()
+                        .map(|s| format!("({s})"))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 };
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
-                    for &(id, ref other, conditions) in &earlier {
-                        if disjoint_equalities(&row.when, conditions) {
-                            continue;
-                        }
-                        if self.overlap(&guard, other, &at) {
+                    for &(id, ref other, conds) in &earlier {
+                        if !disjoint_equalities(&row.when, conds)
+                            && self.overlap(&guard, other, &at)
+                        {
                             self.emit(
                                 OVERLAP,
                                 &at,
@@ -431,7 +413,7 @@ impl Checks<'_> {
                     }
                     earlier.push((&row.row_id, guard, row.when.as_slice()));
                 } else {
-                    if let Some((id, prior)) = &previous
+                    if let Some((id, prior)) = &prev
                         && scaled::check_guard_entailment(&guard, prior) == Ok(true)
                     {
                         self.emit(
@@ -440,27 +422,31 @@ impl Checks<'_> {
                             format!("first-hit row {} is shadowed by row {id}", row.row_id),
                         );
                     }
-                    previous = Some((&row.row_id, guard));
+                    prev = Some((&row.row_id, guard));
                 }
             }
         }
-        let Some(graph) = &rule.graph else { return };
+        if let Some(graph) = &rule.graph {
+            self.rule_graph(graph);
+        }
+    }
+
+    fn rule_graph(&mut self, graph: &norn_ir::JdmGraph) {
         for (i, node) in graph.nodes.iter().enumerate() {
             if let JdmNode::SwitchNode { content, .. } = node {
-                for (j, branch) in content.statements.iter().enumerate() {
-                    if branch.is_default == Some(true) {
-                        continue;
+                for (j, br) in content.statements.iter().enumerate() {
+                    if br.is_default != Some(true) {
+                        self.typed_dead(
+                            &br.condition,
+                            &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"),
+                        );
                     }
-                    self.typed_dead(
-                        &branch.condition,
-                        &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"),
-                    );
                 }
             }
         }
         if graph.edges.len() > 256 {
             self.emit(
-                "verification.analysis.refused",
+                REFUSED,
                 "/payload/graph/edges",
                 "flow termination analysis exceeds 256 edges".into(),
             );
@@ -473,122 +459,81 @@ impl Checks<'_> {
             .collect();
         match check_size_change_termination(&edges) {
             TerminationVerdict::Terminating { .. } => {}
-            TerminationVerdict::BudgetExceeded { limit } => self.emit(
-                "verification.analysis.refused",
-                "/payload/graph/edges",
-                format!("flow termination closure exceeds {limit} graphs"),
-            ),
-            TerminationVerdict::NonTerminating { witness_cycle, .. } => self.emit(
-                ADVISORY,
-                "/payload/graph/edges",
-                format!("flow cycle has no decreasing measure: {witness_cycle:?}"),
-            ),
+            TerminationVerdict::BudgetExceeded { limit } => {
+                self.emit(
+                    REFUSED,
+                    "/payload/graph/edges",
+                    format!("flow termination closure exceeds {limit} graphs"),
+                );
+            }
+            TerminationVerdict::NonTerminating { witness_cycle, .. } => {
+                self.emit(
+                    ADVISORY,
+                    "/payload/graph/edges",
+                    format!("flow cycle has no decreasing measure: {witness_cycle:?}"),
+                );
+            }
         }
     }
-}
-
-fn disjoint_equalities(left: &[RuleConditionV1], right: &[RuleConditionV1]) -> bool {
-    left.iter().any(|condition| {
-        let RuleConditionV1::Eq { field, value } = condition else { return false };
-        right.iter().any(|other| matches!(other, RuleConditionV1::Eq { field: rhs, value: literal } if field == rhs && value != literal))
-    })
-}
-
-fn condition(c: &RuleConditionV1) -> Option<String> {
-    use RuleConditionV1 as C;
-    let (field, op, value) = match c {
-        C::Eq { field, value } => (field, "==", value),
-        C::Neq { field, value } => (field, "!=", value),
-        C::Lt { field, value } => (field, "<", value),
-        C::Lte { field, value } => (field, "<=", value),
-        C::Gt { field, value } => (field, ">", value),
-        C::Gte { field, value } => (field, ">=", value),
-        C::Exists { .. } | C::In { .. } | C::Between { .. } => return None,
-    };
-    let norn_ir::JsonValue::Number(number) = value else {
-        return None;
-    };
-    if !field
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        return None;
-    }
-    Some(format!("input.{field} {op} {number}"))
 }
 
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
-    let mut checks = Checks {
+    let mut c = Checks {
         id: &artifact.artifact_id,
-        integer_fields: BTreeSet::new(),
-        decimal_fields: BTreeSet::new(),
-        boolean_fields: BTreeSet::new(),
+        integers: BTreeSet::new(),
+        decimals: BTreeSet::new(),
+        booleans: BTreeSet::new(),
         overlaps: BTreeMap::new(),
         out: Vec::new(),
     };
-    match &artifact.payload {
-        ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => {
-            match p.to_json_value().decode::<EntityRoot>() {
-                Ok(EntityRoot::V2(r)) => {
-                    let object = &r.object_type;
-                    for p in object.properties.iter().filter(|p| !p.constraints.nullable) {
-                        let name = format!("self.{}", p.id.as_str());
-                        if matches!(p.property_type, norn_ir::PropertyType::Integer { .. }) {
-                            checks.integer_fields.insert(name);
-                        } else if matches!(p.property_type, norn_ir::PropertyType::Decimal { .. }) {
-                            checks.decimal_fields.insert(name);
-                        } else if matches!(p.property_type, norn_ir::PropertyType::Boolean { .. }) {
-                            checks.boolean_fields.insert(name);
-                        }
+    if let ArtifactPayload::Entity(p) = &artifact.payload
+        && p.is_entity_ir_v2()
+    {
+        match p.to_json_value().decode::<EntityRoot>() {
+            Ok(EntityRoot::V2(r)) => {
+                let obj = &r.object_type;
+                for prop in obj.properties.iter().filter(|p| !p.constraints.nullable) {
+                    let name = format!("self.{}", prop.id.as_str());
+                    if matches!(prop.property_type, PropertyType::Integer { .. }) {
+                        c.integers.insert(name);
+                    } else if matches!(prop.property_type, PropertyType::Decimal { .. }) {
+                        c.decimals.insert(name);
+                    } else if matches!(prop.property_type, PropertyType::Boolean { .. }) {
+                        c.booleans.insert(name);
                     }
-                    checks.declarations(
-                        "/payload/objectType",
-                        &object.invariants,
-                        &object.lifecycles,
-                    );
-                    for (i, machine) in object.lifecycles.iter().enumerate() {
-                        if let Some(blocked) =
-                            super::lifecycle_ranges::unreachable(machine, &object.properties)
-                        {
-                            for index in blocked {
-                                checks.emit(DEAD,&format!("/payload/objectType/lifecycles/{i}/transitions/{index}/guards"),"no reachable source state satisfies the immutable integer guards".into());
-                            }
+                }
+                c.declarations("/payload/objectType", &obj.invariants, &obj.lifecycles);
+                for (i, m) in obj.lifecycles.iter().enumerate() {
+                    if let Some(blocked) = super::lifecycle_ranges::unreachable(m, &obj.properties)
+                    {
+                        for idx in blocked {
+                            c.emit(
+                                DEAD,
+                                &format!(
+                                    "/payload/objectType/lifecycles/{i}/transitions/{idx}/guards"
+                                ),
+                                "no reachable source state satisfies the immutable integer guards"
+                                    .into(),
+                            );
                         }
                     }
                 }
-                Ok(EntityRoot::V2Interface(r)) => checks.declarations(
-                    "/payload/interface",
-                    &r.interface.invariants,
-                    &r.interface.lifecycles,
-                ),
-                _ => {}
             }
+            Ok(EntityRoot::V2Interface(r)) => c.declarations(
+                "/payload/interface",
+                &r.interface.invariants,
+                &r.interface.lifecycles,
+            ),
+            _ => {}
         }
-        ArtifactPayload::Action(_) => {
-            if let Some(action) = crate::core_preservation::decode_action(artifact) {
-                checks.action(&action);
-            }
+    } else if let ArtifactPayload::Action(_) = &artifact.payload {
+        if let Some(action) = crate::core_preservation::decode_action(artifact) {
+            c.action(&action);
         }
-        ArtifactPayload::Rule(p) => {
-            if let Ok(rule) = p.to_json_value().decode::<RuleRoot>() {
-                checks.rule(&rule);
-            }
-        }
-        ArtifactPayload::Entity(_)
-        | ArtifactPayload::Relation(_)
-        | ArtifactPayload::Connector(_)
-        | ArtifactPayload::Widget(_)
-        | ArtifactPayload::Customization(_)
-        | ArtifactPayload::Setting(_)
-        | ArtifactPayload::BusinessPack(_)
-        | ArtifactPayload::Policy(_)
-        | ArtifactPayload::Derived(_)
-        | ArtifactPayload::SourceSchema(_)
-        | ArtifactPayload::Mapping(_)
-        | ArtifactPayload::Law(_)
-        | ArtifactPayload::DefinedConcept(_)
-        | ArtifactPayload::Labels(_)
-        | ArtifactPayload::Model(_) => {}
+    } else if let ArtifactPayload::Rule(p) = &artifact.payload
+        && let Ok(rule) = p.to_json_value().decode::<RuleRoot>()
+    {
+        c.rule(&rule);
     }
-    checks.out
+    c.out
 }

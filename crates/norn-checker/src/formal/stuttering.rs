@@ -1,86 +1,38 @@
 //! Stuttering simulation verification for safe live lifecycle and flow upgrades.
-//!
-//! Decides whether a candidate definition `v2` stutter-simulates an installed
-//! definition `v1` (Lamport / Browne-Clarke-Grümberg): every reachable
-//! in-flight state of `v1` remains valid in `v2`, preserves terminal
-//! reachability, and every observable transition `s1 --a--> s1'` in `v1` is
-//! matched by a finite weak path `s2 --tau*--> u --a--> w --tau*--> s2'` in
-//! `v2` with `(s1', s2')` remaining in the greatest stuttering simulation
-//! relation.
-//!
-//! Turns live definition upgrades into an exact structural gate:
-//! [`UpgradeVerdict::HotUpgradeable`] vs [`UpgradeVerdict::MigrationRequired`]
-//! with concrete counterexample traces.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{Lifecycle, LifecycleOutcome};
 
-/// One transition edge of an [`UpgradeLts`].
-///
-/// `label: None` denotes a silent (`tau`) internal refinement step; `Some(obs)`
-/// denotes an observable transition or external effect.
+use super::{bfs_reachable, has_in, lifecycle_states};
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UpgradeTransition {
-    /// Source state.
     pub from: String,
-    /// Observable label (`None` for silent internal refinement steps).
     pub label: Option<String>,
-    /// Destination state.
     pub to: String,
 }
 
-/// Labeled transition system with silent (`tau`) steps used to verify live
-/// upgrade safety via stuttering simulation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UpgradeLts {
-    /// All declared states.
     pub states: BTreeSet<String>,
-    /// Initial states.
     pub initial: BTreeSet<String>,
-    /// Terminal / accepting states.
     pub terminal: BTreeSet<String>,
-    /// Optional observable outcome or classification tag per state.
     pub state_labels: BTreeMap<String, String>,
-    /// Directed transitions (observable or silent).
     pub transitions: Vec<UpgradeTransition>,
 }
 
 impl UpgradeLts {
-    /// Lowers a [`norn_ir::Lifecycle`] into an [`UpgradeLts`], treating any
-    /// transition whose id appears in `silent_transitions` as a silent `tau`
-    /// internal refinement step.
     #[must_use]
     pub fn from_lifecycle(lifecycle: &Lifecycle, silent_transitions: &BTreeSet<String>) -> Self {
-        let mut states = BTreeSet::new();
-        states.extend(lifecycle.initial.iter().cloned());
-        states.extend(lifecycle.terminal.iter().cloned());
-        for ending in &lifecycle.endings {
-            states.insert(ending.state.clone());
-        }
-        for tr in &lifecycle.transitions {
-            states.extend(tr.from.iter().cloned());
-            states.insert(tr.to.clone());
-        }
-
         let state_labels = lifecycle
             .endings
             .iter()
-            .map(|ending| {
-                (
-                    ending.state.clone(),
-                    outcome_label(ending.outcome).to_owned(),
-                )
-            })
+            .map(|e| (e.state.clone(), outcome_label(e.outcome).to_owned()))
             .collect();
-
         let mut transitions = Vec::new();
         for tr in &lifecycle.transitions {
-            let label = if silent_transitions.contains(tr.id.as_str()) {
-                None
-            } else {
-                Some(tr.id.0.clone())
-            };
+            let label = (!has_in(silent_transitions, tr.id.as_str())).then(|| tr.id.0.clone());
             for from in &tr.from {
                 transitions.push(UpgradeTransition {
                     from: from.clone(),
@@ -89,9 +41,8 @@ impl UpgradeLts {
                 });
             }
         }
-
         Self {
-            states,
+            states: lifecycle_states(lifecycle, &[]),
             initial: lifecycle.initial.iter().cloned().collect(),
             terminal: lifecycle.terminal.iter().cloned().collect(),
             state_labels,
@@ -110,149 +61,138 @@ const fn outcome_label(outcome: LifecycleOutcome) -> &'static str {
     }
 }
 
-/// One step in a counterexample execution trace from an initial state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceStep {
-    /// Source state of the step.
     pub from: String,
-    /// Transition label (`None` if silent).
     pub label: Option<String>,
-    /// Target state of the step.
     pub to: String,
 }
 
-/// Why an in-flight state from `v1` would be stranded by installing `v2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrandedReason {
-    /// State no longer exists in `v2`.
     RemovedState,
-    /// State was terminal in `v1` but is no longer terminal in `v2`.
     TerminalStatusLost,
-    /// Observable state classification/outcome changed between `v1` and `v2`.
     StateLabelChanged,
-    /// State could reach a terminal state in `v1` but can no longer reach any
-    /// terminal state in `v2`.
     TerminalReachabilityLost,
 }
 
-/// An in-flight state of `v1` stranded by `v2`, paired with a witness path
-/// proving reachability from an initial state of `v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrandedState {
-    /// Stranded state identifier.
     pub state: String,
-    /// Exact structural reason the state is stranded.
     pub reason: StrandedReason,
-    /// Shortest path from an initial state of `v1` reaching `state`.
     pub reach_trace: Vec<TraceStep>,
 }
 
-/// An observable (or silent) transition of `v1` that `v2` fails to
-/// stutter-simulate from the matching in-flight state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenTransition {
-    /// Source state in `v1`.
     pub from: String,
-    /// Transition label in `v1` (`None` if silent).
     pub label: Option<String>,
-    /// Target state in `v1`.
     pub to: String,
-    /// Shortest path in `v1` from an initial state to `from`.
     pub reach_trace: Vec<TraceStep>,
 }
 
-/// Structural verdict for installing candidate definition `v2` over `v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeVerdict {
-    /// `v2` stutter-simulates every reachable in-flight state and observable
-    /// transition of `v1` while preserving terminal reachability.
     HotUpgradeable {
-        /// Greatest stuttering simulation relation restricted to reachable `v1`
-        /// states: maps each `s1` to the set of `v2` states that simulate it.
         simulation_relation: BTreeMap<String, BTreeSet<String>>,
     },
-    /// Installing `v2` without migrating in-flight instances can strand runs or
-    /// break observable behavior.
     MigrationRequired {
-        /// In-flight states removed or losing terminal compatibility/reachability.
         stranded_states: Vec<StrandedState>,
-        /// Observable transitions lacking a matching stuttering path in `v2`.
         broken_transitions: Vec<BrokenTransition>,
     },
 }
 
-/// Checks whether candidate [`Lifecycle`] `v2` safely stutter-simulates
-/// installed [`Lifecycle`] `v1`, where `silent_v2_transitions` identifies new
-/// internal refinement steps in `v2`.
 #[must_use]
 pub fn check_lifecycle_upgrade(
     v1: &Lifecycle,
     v2: &Lifecycle,
     silent_v2_transitions: &BTreeSet<String>,
 ) -> UpgradeVerdict {
-    let empty_silent = BTreeSet::new();
-    let lts1 = UpgradeLts::from_lifecycle(v1, &empty_silent);
-    let lts2 = UpgradeLts::from_lifecycle(v2, silent_v2_transitions);
-    check_stuttering_simulation(&lts1, &lts2)
+    check_stuttering_simulation(
+        &UpgradeLts::from_lifecycle(v1, &BTreeSet::new()),
+        &UpgradeLts::from_lifecycle(v2, silent_v2_transitions),
+    )
 }
 
-/// Computes the greatest stuttering simulation relation between `v1` and `v2`
-/// and checks in-flight hot-upgrade safety.
 #[must_use]
 pub fn check_stuttering_simulation(v1: &UpgradeLts, v2: &UpgradeLts) -> UpgradeVerdict {
-    let reach_traces = compute_reach_traces(v1);
-    let reachable_v1: BTreeSet<String> = reach_traces.keys().cloned().collect();
-
-    let can_term_v1 = states_reaching_terminal(v1);
-    let can_term_v2 = states_reaching_terminal(v2);
-
-    let tau_v2 = compute_tau_closure(v2);
-    let weak_v2 = compute_weak_steps(v2, &tau_v2);
-    let v1_outgoing = group_outgoing(v1);
-
-    let tables = SimulationTables {
+    let mut v1_out: BTreeMap<&str, BTreeSet<&UpgradeTransition>> = BTreeMap::new();
+    for edge in &v1.transitions {
+        v1_out.entry(edge.from.as_str()).or_default().insert(edge);
+    }
+    let reach_traces = compute_reach_traces(v1, &v1_out);
+    let v1_states: Vec<&str> = reach_traces.keys().map(String::as_str).collect();
+    let v1_idx: BTreeMap<_, _> = v1_states.iter().enumerate().map(|(i, &s)| (s, i)).collect();
+    let v2_states: Vec<&str> = v2.states.iter().map(String::as_str).collect();
+    let v2_idx: BTreeMap<_, _> = v2_states.iter().enumerate().map(|(i, &s)| (s, i)).collect();
+    let (can_v1, can_v2) = (states_reaching_terminal(v1), states_reaching_terminal(v2));
+    let tau_v2 = compute_tau_closure(v2, &v2_idx);
+    let weak_v2 = compute_weak_steps(v2, &v2_idx, &tau_v2);
+    let v1_edges: Vec<Vec<_>> = v1_states
+        .iter()
+        .map(|&s| {
+            v1_out
+                .get(s)
+                .into_iter()
+                .flatten()
+                .map(|&e| (e, v1_idx.get(e.to.as_str()).copied()))
+                .collect()
+        })
+        .collect();
+    let rel = compute_greatest_simulation(
         v1,
         v2,
-        reachable_v1: &reachable_v1,
-        can_term_v1: &can_term_v1,
-        can_term_v2: &can_term_v2,
-        v1_outgoing: &v1_outgoing,
-        tau_v2: &tau_v2,
-        weak_v2: &weak_v2,
-    };
-    let relation = compute_greatest_simulation(&tables);
+        (&v1_states, &v2_states),
+        (&can_v1, &can_v2),
+        (&v1_edges, &tau_v2, &weak_v2),
+    );
 
-    let mut stranded_states = Vec::new();
-    let mut broken_transitions = Vec::new();
-
-    for state in &reachable_v1 {
+    let (mut stranded_states, mut broken_transitions) = (Vec::new(), Vec::new());
+    for (i, &state) in v1_states.iter().enumerate() {
         let trace = reach_traces.get(state).cloned().unwrap_or_default();
-        if let Some(reason) = stranded_reason(v1, v2, state, &can_term_v1, &can_term_v2) {
+        if let Some(reason) = stranded_reason(v1, v2, state, &can_v1, &can_v2) {
             stranded_states.push(StrandedState {
-                state: state.clone(),
+                state: state.to_owned(),
                 reason,
                 reach_trace: trace.clone(),
             });
         }
-        let anchored = relation
-            .get(state)
-            .is_some_and(|targets| targets.contains(state));
-        if !anchored && v2.states.contains(state) {
-            collect_broken_transitions(
-                state,
-                &trace,
-                &v1_outgoing,
-                &tau_v2,
-                &weak_v2,
-                &relation,
-                &mut broken_transitions,
-            );
+        if let Some(&j) = v2_idx.get(state)
+            && !rel.get(i).and_then(|r| r.get(j)).copied().unwrap_or(false)
+            && let Some(edges) = v1_edges.get(i)
+        {
+            for &(e, target) in edges {
+                if !edge_matched(j, e.label.as_deref(), target, &tau_v2, &weak_v2, &rel) {
+                    broken_transitions.push(BrokenTransition {
+                        from: e.from.clone(),
+                        label: e.label.clone(),
+                        to: e.to.clone(),
+                        reach_trace: trace.clone(),
+                    });
+                }
+            }
         }
     }
-
     if stranded_states.is_empty() && broken_transitions.is_empty() {
+        let simulation_relation = v1_states
+            .iter()
+            .enumerate()
+            .map(|(i, &s1)| {
+                let targets = rel
+                    .get(i)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(j, &ok)| {
+                        ok.then(|| v2_states.get(j).map(|&s| s.to_owned()))
+                            .flatten()
+                    })
+                    .collect();
+                (s1.to_owned(), targets)
+            })
+            .collect();
         UpgradeVerdict::HotUpgradeable {
-            simulation_relation: relation,
+            simulation_relation,
         }
     } else {
         UpgradeVerdict::MigrationRequired {
@@ -265,170 +205,116 @@ pub fn check_stuttering_simulation(v1: &UpgradeLts, v2: &UpgradeLts) -> UpgradeV
 fn stranded_reason(
     v1: &UpgradeLts,
     v2: &UpgradeLts,
-    state: &str,
-    can_term_v1: &BTreeSet<String>,
-    can_term_v2: &BTreeSet<String>,
+    s: &str,
+    can_v1: &BTreeSet<String>,
+    can_v2: &BTreeSet<String>,
 ) -> Option<StrandedReason> {
-    if !v2.states.contains(state) {
-        return Some(StrandedReason::RemovedState);
-    }
-    if v1.terminal.contains(state) && !v2.terminal.contains(state) {
-        return Some(StrandedReason::TerminalStatusLost);
-    }
-    if let Some(label_v1) = v1.state_labels.get(state)
-        && v2.state_labels.get(state) != Some(label_v1)
+    if !has_in(&v2.states, s) {
+        Some(StrandedReason::RemovedState)
+    } else if has_in(&v1.terminal, s) && !has_in(&v2.terminal, s) {
+        Some(StrandedReason::TerminalStatusLost)
+    } else if let Some(lbl) = v1.state_labels.get(s)
+        && v2.state_labels.get(s) != Some(lbl)
     {
-        return Some(StrandedReason::StateLabelChanged);
-    }
-    if can_term_v1.contains(state) && !can_term_v2.contains(state) {
-        return Some(StrandedReason::TerminalReachabilityLost);
-    }
-    None
-}
-
-fn collect_broken_transitions(
-    state: &str,
-    trace: &[TraceStep],
-    v1_outgoing: &BTreeMap<String, Vec<UpgradeTransition>>,
-    tau_v2: &BTreeMap<String, BTreeSet<String>>,
-    weak_v2: &BTreeMap<(String, String), BTreeSet<String>>,
-    relation: &BTreeMap<String, BTreeSet<String>>,
-    out: &mut Vec<BrokenTransition>,
-) {
-    let Some(edges) = v1_outgoing.get(state) else {
-        return;
-    };
-    for edge in edges {
-        let matched = transition_is_matched(state, edge, tau_v2, weak_v2, relation);
-        if !matched {
-            out.push(BrokenTransition {
-                from: edge.from.clone(),
-                label: edge.label.clone(),
-                to: edge.to.clone(),
-                reach_trace: trace.to_vec(),
-            });
-        }
+        Some(StrandedReason::StateLabelChanged)
+    } else if has_in(can_v1, s) && !has_in(can_v2, s) {
+        Some(StrandedReason::TerminalReachabilityLost)
+    } else {
+        None
     }
 }
 
-fn transition_is_matched(
-    v2_state: &str,
-    edge: &UpgradeTransition,
-    tau_v2: &BTreeMap<String, BTreeSet<String>>,
-    weak_v2: &BTreeMap<(String, String), BTreeSet<String>>,
-    relation: &BTreeMap<String, BTreeSet<String>>,
+fn edge_matched(
+    v2_state: usize,
+    label: Option<&str>,
+    target_v1: Option<usize>,
+    tau_v2: &[Vec<usize>],
+    weak_v2: &BTreeMap<(usize, &str), Vec<usize>>,
+    rel: &[Vec<bool>],
 ) -> bool {
-    let Some(valid_targets) = relation.get(&edge.to) else {
+    let Some(row) = target_v1.and_then(|t| rel.get(t)) else {
         return false;
     };
-    match &edge.label {
-        None => tau_v2
-            .get(v2_state)
-            .is_some_and(|reached| reached.iter().any(|q| valid_targets.contains(q))),
-        Some(obs) => weak_v2
-            .get(&(v2_state.to_owned(), obs.clone()))
-            .is_some_and(|reached| reached.iter().any(|q| valid_targets.contains(q))),
-    }
+    let reached: &[usize] = match label {
+        None => tau_v2.get(v2_state).map_or(&[], Vec::as_slice),
+        Some(obs) => weak_v2.get(&(v2_state, obs)).map_or(&[], Vec::as_slice),
+    };
+    reached
+        .iter()
+        .any(|&q| row.get(q).copied().unwrap_or(false))
 }
 
-struct SimulationTables<'a> {
-    v1: &'a UpgradeLts,
-    v2: &'a UpgradeLts,
-    reachable_v1: &'a BTreeSet<String>,
-    can_term_v1: &'a BTreeSet<String>,
-    can_term_v2: &'a BTreeSet<String>,
-    v1_outgoing: &'a BTreeMap<String, Vec<UpgradeTransition>>,
-    tau_v2: &'a BTreeMap<String, BTreeSet<String>>,
-    weak_v2: &'a BTreeMap<(String, String), BTreeSet<String>>,
-}
+type SimEdges<'a> = (
+    &'a [Vec<(&'a UpgradeTransition, Option<usize>)>],
+    &'a [Vec<usize>],
+    &'a BTreeMap<(usize, &'a str), Vec<usize>>,
+);
 
 fn compute_greatest_simulation(
-    tables: &SimulationTables<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut relation: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for s1 in tables.reachable_v1 {
-        let mut compatible = BTreeSet::new();
-        for s2 in &tables.v2.states {
-            if locally_compatible(
-                tables.v1,
-                tables.v2,
-                s1,
-                s2,
-                tables.can_term_v1,
-                tables.can_term_v2,
-            ) {
-                compatible.insert(s2.clone());
-            }
-        }
-        relation.insert(s1.clone(), compatible);
-    }
-
-    loop {
-        let mut changed = false;
-        let snapshot = relation.clone();
-        for (s1, candidates) in &mut relation {
-            let edges = tables.v1_outgoing.get(s1).map_or_default(Vec::as_slice);
-            let before = candidates.len();
-            candidates.retain(|s2| {
-                edges.iter().all(|edge| {
-                    transition_is_matched(s2, edge, tables.tau_v2, tables.weak_v2, &snapshot)
+    v1: &UpgradeLts,
+    v2: &UpgradeLts,
+    (v1_s, v2_s): (&[&str], &[&str]),
+    (can_v1, can_v2): (&BTreeSet<String>, &BTreeSet<String>),
+    (v1_edges, tau_v2, weak_v2): SimEdges<'_>,
+) -> Vec<Vec<bool>> {
+    let mut rel: Vec<Vec<bool>> = v1_s
+        .iter()
+        .map(|&s1| {
+            v2_s.iter()
+                .map(|&s2| {
+                    (!has_in(&v1.terminal, s1) || has_in(&v2.terminal, s2))
+                        && v1
+                            .state_labels
+                            .get(s1)
+                            .is_none_or(|lbl| v2.state_labels.get(s2) == Some(lbl))
+                        && (!has_in(can_v1, s1) || has_in(can_v2, s2))
                 })
-            });
-            if candidates.len() != before {
-                changed = true;
+                .collect()
+        })
+        .collect();
+    loop {
+        let (prev, mut changed) = (rel.clone(), false);
+        for (row, edges) in rel.iter_mut().zip(v1_edges) {
+            for (j, ok) in row.iter_mut().enumerate() {
+                if *ok
+                    && !edges.iter().all(|&(e, t)| {
+                        edge_matched(j, e.label.as_deref(), t, tau_v2, weak_v2, &prev)
+                    })
+                {
+                    *ok = false;
+                    changed = true;
+                }
             }
         }
         if !changed {
-            break;
+            return rel;
         }
     }
-
-    relation
 }
 
-fn locally_compatible(
-    v1: &UpgradeLts,
-    v2: &UpgradeLts,
-    s1: &str,
-    s2: &str,
-    can_term_v1: &BTreeSet<String>,
-    can_term_v2: &BTreeSet<String>,
-) -> bool {
-    if v1.terminal.contains(s1) && !v2.terminal.contains(s2) {
-        return false;
-    }
-    if let Some(lbl) = v1.state_labels.get(s1)
-        && v2.state_labels.get(s2) != Some(lbl)
-    {
-        return false;
-    }
-    !can_term_v1.contains(s1) || can_term_v2.contains(s2)
-}
-
-fn compute_reach_traces(lts: &UpgradeLts) -> BTreeMap<String, Vec<TraceStep>> {
-    let outgoing = group_outgoing(lts);
-    let mut traces: BTreeMap<String, Vec<TraceStep>> = BTreeMap::new();
-    let mut queue = VecDeque::new();
+fn compute_reach_traces<'a>(
+    lts: &'a UpgradeLts,
+    outgoing: &BTreeMap<&'a str, BTreeSet<&'a UpgradeTransition>>,
+) -> BTreeMap<String, Vec<TraceStep>> {
+    let (mut traces, mut queue) = (BTreeMap::new(), VecDeque::new());
     for init in &lts.initial {
-        if lts.states.contains(init) && !traces.contains_key(init) {
+        if has_in(&lts.states, init) && !traces.contains_key(init) {
             traces.insert(init.clone(), Vec::new());
-            queue.push_back(init.clone());
+            queue.push_back(init.as_str());
         }
     }
     while let Some(state) = queue.pop_front() {
-        let prefix = traces.get(&state).cloned().unwrap_or_default();
-        if let Some(edges) = outgoing.get(&state) {
-            for edge in edges {
-                if lts.states.contains(&edge.to) && !traces.contains_key(&edge.to) {
-                    let mut next_trace = prefix.clone();
-                    next_trace.push(TraceStep {
-                        from: edge.from.clone(),
-                        label: edge.label.clone(),
-                        to: edge.to.clone(),
-                    });
-                    traces.insert(edge.to.clone(), next_trace);
-                    queue.push_back(edge.to.clone());
-                }
+        let prefix = traces.get(state).cloned().unwrap_or_default();
+        for &e in outgoing.get(state).into_iter().flatten() {
+            if has_in(&lts.states, &e.to) && !traces.contains_key(&e.to) {
+                let mut next = prefix.clone();
+                next.push(TraceStep {
+                    from: e.from.clone(),
+                    label: e.label.clone(),
+                    to: e.to.clone(),
+                });
+                traces.insert(e.to.clone(), next);
+                queue.push_back(e.to.as_str());
             }
         }
     }
@@ -436,106 +322,80 @@ fn compute_reach_traces(lts: &UpgradeLts) -> BTreeMap<String, Vec<TraceStep>> {
 }
 
 fn states_reaching_terminal(lts: &UpgradeLts) -> BTreeSet<String> {
-    let mut reverse: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut rev: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for edge in &lts.transitions {
-        reverse
-            .entry(edge.to.as_str())
+        rev.entry(edge.to.as_str())
             .or_default()
             .push(edge.from.as_str());
     }
-    let mut can_reach = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    for term in &lts.terminal {
-        if lts.states.contains(term) && can_reach.insert(term.clone()) {
-            queue.push_back(term.clone());
+    bfs_reachable(
+        &lts.states,
+        lts.terminal.iter().map(String::as_str),
+        |dst| rev.get(dst).cloned().unwrap_or_default(),
+    )
+}
+
+fn compute_tau_closure(lts: &UpgradeLts, idx: &BTreeMap<&str, usize>) -> Vec<Vec<usize>> {
+    let n = idx.len();
+    let mut adj = vec![Vec::new(); n];
+    for e in &lts.transitions {
+        if e.label.is_none()
+            && let (Some(&u), Some(&v)) = (idx.get(e.from.as_str()), idx.get(e.to.as_str()))
+            && let Some(list) = adj.get_mut(u)
+        {
+            list.push(v);
         }
     }
-    while let Some(dst) = queue.pop_front() {
-        if let Some(preds) = reverse.get(dst.as_str()) {
-            for &src in preds {
-                if lts.states.contains(src) && can_reach.insert(src.to_owned()) {
-                    queue.push_back(src.to_owned());
-                }
+    (0..n)
+        .map(|start| {
+            let (mut seen, mut out, mut q) = (vec![false; n], vec![start], VecDeque::from([start]));
+            if let Some(s) = seen.get_mut(start) {
+                *s = true;
             }
-        }
-    }
-    can_reach
-}
-
-fn group_outgoing(lts: &UpgradeLts) -> BTreeMap<String, Vec<UpgradeTransition>> {
-    let mut map: BTreeMap<String, Vec<UpgradeTransition>> = BTreeMap::new();
-    for edge in &lts.transitions {
-        map.entry(edge.from.clone()).or_default().push(edge.clone());
-    }
-    for edges in map.values_mut() {
-        edges.sort();
-        edges.dedup();
-    }
-    map
-}
-
-/// Computes reflexive-transitive silent (`tau*`) reachability for every state.
-fn compute_tau_closure(lts: &UpgradeLts) -> BTreeMap<String, BTreeSet<String>> {
-    let mut silent_adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in &lts.transitions {
-        if edge.label.is_none() {
-            silent_adj
-                .entry(edge.from.as_str())
-                .or_default()
-                .push(edge.to.as_str());
-        }
-    }
-    let mut closure = BTreeMap::new();
-    for state in &lts.states {
-        let mut visited = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        visited.insert(state.clone());
-        queue.push_back(state.as_str());
-        while let Some(cur) = queue.pop_front() {
-            if let Some(nexts) = silent_adj.get(cur) {
-                for &nxt in nexts {
-                    if lts.states.contains(nxt) && visited.insert(nxt.to_owned()) {
-                        queue.push_back(nxt);
+            while let Some(cur) = q.pop_front() {
+                for &nxt in adj.get(cur).into_iter().flatten() {
+                    if let Some(s) = seen.get_mut(nxt)
+                        && !*s
+                    {
+                        *s = true;
+                        out.push(nxt);
+                        q.push_back(nxt);
                     }
                 }
             }
-        }
-        closure.insert(state.clone(), visited);
-    }
-    closure
+            out
+        })
+        .collect()
 }
 
-/// Computes weak observable reachability `q --tau*--> u --a--> w --tau*--> q'`
-/// for every state `q` and observable label `a`.
-fn compute_weak_steps(
-    lts: &UpgradeLts,
-    tau_closure: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeMap<(String, String), BTreeSet<String>> {
-    let mut obs_adj: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-    for edge in &lts.transitions {
-        if let Some(label) = edge.label.as_deref() {
-            obs_adj
-                .entry(edge.from.as_str())
-                .or_default()
-                .push((label, edge.to.as_str()));
+fn compute_weak_steps<'a>(
+    lts: &'a UpgradeLts,
+    idx: &BTreeMap<&str, usize>,
+    tau: &[Vec<usize>],
+) -> BTreeMap<(usize, &'a str), Vec<usize>> {
+    let mut obs_adj = vec![Vec::new(); idx.len()];
+    for e in &lts.transitions {
+        if let Some(lbl) = e.label.as_deref()
+            && let (Some(&u), Some(&v)) = (idx.get(e.from.as_str()), idx.get(e.to.as_str()))
+            && let Some(list) = obs_adj.get_mut(u)
+        {
+            list.push((lbl, v));
         }
     }
-
-    let mut weak: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    for (start, pre_tau) in tau_closure {
-        for u in pre_tau {
-            let Some(edges) = obs_adj.get(u.as_str()) else {
-                continue;
-            };
-            for &(label, w) in edges {
-                let entry = weak.entry((start.clone(), label.to_owned())).or_default();
-                if let Some(post_tau) = tau_closure.get(w) {
-                    entry.extend(post_tau.iter().cloned());
+    let mut weak: BTreeMap<(usize, &'a str), BTreeSet<usize>> = BTreeMap::new();
+    for (start, pre) in tau.iter().enumerate() {
+        for &u in pre {
+            for &(lbl, w) in obs_adj.get(u).into_iter().flatten() {
+                let entry = weak.entry((start, lbl)).or_default();
+                if let Some(post) = tau.get(w) {
+                    entry.extend(post.iter().copied());
                 } else {
-                    entry.insert(w.to_owned());
+                    entry.insert(w);
                 }
             }
         }
     }
-    weak
+    weak.into_iter()
+        .map(|(k, s)| (k, s.into_iter().collect()))
+        .collect()
 }
