@@ -2,20 +2,23 @@
 //! and [`ComposeReceipt`] assembly) for governed multi-view SQL post-processing (#76).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Float32Array, Float64Array, Int8Array,
-    Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray, StringViewArray, UInt8Array,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, BooleanBuilder, Float64Builder, Int64Builder, StringBuilder,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::catalog::{
+    CatalogProvider as _, CatalogProviderList, MemoryCatalogProvider, MemoryCatalogProviderList,
+    MemorySchemaProvider,
+};
 use datafusion::datasource::MemTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion::sql::parser::{DFParser, Statement as DfStatement};
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
@@ -24,6 +27,7 @@ use serde::Serialize as _;
 use serde_json::{Number, Value};
 
 use super::plan_check::check_compose_plan;
+use crate::arrow_conv::TypedArray;
 use norn_cell::compose::{
     COMPOSE_INVALID_INPUT, COMPOSE_LIMITS_EXCEEDED, COMPOSE_SNAPSHOT_SKEW,
     COMPOSE_SQL_NOT_READ_ONLY, ComposeColumnMeta, ComposeInputView, ComposeLimits, ComposeReceipt,
@@ -31,6 +35,7 @@ use norn_cell::compose::{
 };
 
 const PLAN_HASH_DOMAIN: &[u8] = b"norn.compose.plan.v1\0";
+const MAX_PLAN_CACHE_ENTRIES: usize = 128;
 
 /// Execute a governed read-only SQL query across multiple pinned
 /// [`ComposeInputView`]s synchronously inside an ephemeral sandboxed `DataFusion`
@@ -83,16 +88,124 @@ fn compose_views_blocking(
     sql: &str,
     limits: ComposeLimits,
 ) -> Result<ComposeReceipt, ComposeRefusal> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
+    thread_local! {
+        static RUNTIME: std::cell::OnceCell<Result<tokio::runtime::Runtime, String>> =
+            const { std::cell::OnceCell::new() };
+    }
+    RUNTIME.with(|cell| {
+        let runtime = cell
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|err| {
+                ComposeRefusal::new(
+                    norn_cell::compose::COMPOSE_INTERNAL,
+                    format!("failed to initialize compose runtime: {err}"),
+                    "Retry the compose request or call `compose_views_async` inside an existing runtime.",
+                )
+            })?;
+        runtime.block_on(compose_views_async(inputs, sql, limits))
+    })
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct PlanCacheKey {
+    sql: String,
+    tables: Vec<TableSig>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct TableSig {
+    name: String,
+    columns: Vec<ColumnSig>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct ColumnSig {
+    name: String,
+    kind: InferredType,
+    currency: Option<String>,
+    unit: Option<String>,
+    additivity: &'static str,
+    is_key: bool,
+}
+
+#[derive(Clone)]
+struct CachedPlanCheck {
+    statement: DfStatement,
+    plan_sha256: String,
+}
+
+fn plan_cache() -> &'static Mutex<HashMap<PlanCacheKey, CachedPlanCheck>> {
+    static CACHE: OnceLock<Mutex<HashMap<PlanCacheKey, CachedPlanCheck>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lookup_plan_cache(key: &PlanCacheKey) -> Option<CachedPlanCheck> {
+    plan_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(key).cloned())
+}
+
+fn store_plan_cache(key: PlanCacheKey, entry: CachedPlanCheck) {
+    if let Ok(mut guard) = plan_cache().lock() {
+        if guard.len() >= MAX_PLAN_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, entry);
+    }
+}
+
+async fn build_and_check_plan(
+    ctx: &SessionContext,
+    sql: &str,
+    catalog: &BTreeMap<String, Vec<ComposeColumnMeta>>,
+    table_sigs: Vec<TableSig>,
+) -> Result<(datafusion::logical_expr::LogicalPlan, String), ComposeRefusal> {
+    let cache_key = PlanCacheKey {
+        sql: sql.to_owned(),
+        tables: table_sigs,
+    };
+    let cached = lookup_plan_cache(&cache_key);
+    let statement = match &cached {
+        Some(entry) => entry.statement.clone(),
+        None => parse_read_only_statement(sql)?,
+    };
+    let plan = ctx
+        .state()
+        .statement_to_plan(statement.clone())
+        .await
+        .map_err(|err| map_df_error(&err))?;
+    let plan_sha256 = if let Some(entry) = cached {
+        entry.plan_sha256
+    } else {
+        check_compose_plan(&plan, catalog)?;
+        let plan_text = plan.display_indent_schema().to_string();
+        let sha = norn_ir::canonical::domain_hash_hex(
+            PLAN_HASH_DOMAIN,
+            &norn_ir::JsonValue::String(plan_text),
+        )
         .map_err(|err| {
             ComposeRefusal::new(
-                norn_cell::compose::COMPOSE_INTERNAL,
-                format!("failed to initialize compose runtime: {err}"),
-                "Retry the compose request or call `compose_views_async` inside an existing runtime.",
+                COMPOSE_INVALID_INPUT,
+                format!("failed to digest logical plan: {err}"),
+                "Simplify the SQL query and retry.",
             )
         })?;
-    runtime.block_on(compose_views_async(inputs, sql, limits))
+        store_plan_cache(
+            cache_key,
+            CachedPlanCheck {
+                statement,
+                plan_sha256: sha.clone(),
+            },
+        );
+        sha
+    };
+    Ok((plan, plan_sha256))
 }
 
 /// Execute a governed read-only SQL query across multiple pinned
@@ -107,30 +220,12 @@ pub async fn compose_views_async(
         snapshot_seq,
         digests,
         catalog,
-    } = validate_inputs(inputs, limits)?;
-    let statement = parse_read_only_statement(sql)?;
-    let ctx = build_sandboxed_context(inputs, limits)?;
+        tables,
+        table_sigs,
+    } = validate_and_load_inputs(inputs, limits)?;
 
-    let plan = ctx
-        .state()
-        .statement_to_plan(statement)
-        .await
-        .map_err(|err| map_df_error(&err))?;
-
-    check_compose_plan(&plan, &catalog)?;
-
-    let plan_text = plan.display_indent_schema().to_string();
-    let plan_sha256 = norn_ir::canonical::domain_hash_hex(
-        PLAN_HASH_DOMAIN,
-        &norn_ir::JsonValue::String(plan_text),
-    )
-    .map_err(|err| {
-        ComposeRefusal::new(
-            COMPOSE_INVALID_INPUT,
-            format!("failed to digest logical plan: {err}"),
-            "Simplify the SQL query and retry.",
-        )
-    })?;
+    let ctx = build_sandboxed_context(tables, limits)?;
+    let (plan, plan_sha256) = build_and_check_plan(&ctx, sql, &catalog, table_sigs).await?;
 
     let frame = ctx
         .execute_logical_plan(plan)
@@ -183,9 +278,11 @@ struct ValidatedInputs {
     snapshot_seq: u64,
     digests: BTreeMap<String, String>,
     catalog: BTreeMap<String, Vec<ComposeColumnMeta>>,
+    tables: Vec<(String, MemTable)>,
+    table_sigs: Vec<TableSig>,
 }
 
-fn validate_inputs(
+fn validate_and_load_inputs(
     inputs: &[ComposeInputView],
     limits: ComposeLimits,
 ) -> Result<ValidatedInputs, ComposeRefusal> {
@@ -206,7 +303,6 @@ fn validate_inputs(
     let mut digests = BTreeMap::new();
     let mut catalog = BTreeMap::new();
     let mut total_rows: usize = 0;
-    let mut remaining_bytes = limits.max_memory_bytes;
 
     for view in inputs {
         if view.snapshot_seq != pinned_seq {
@@ -261,67 +357,43 @@ fn validate_inputs(
                 limits.max_input_rows
             )));
         }
-        account_arrow_input(view, &mut remaining_bytes)?;
         digests.insert(trimmed.to_owned(), view.read_receipt_sha256.clone());
         catalog.insert(key, view.columns.clone());
+    }
+
+    let mut remaining_bytes = limits.max_memory_bytes;
+    let mut tables = Vec::with_capacity(inputs.len());
+    let mut table_sigs = Vec::with_capacity(inputs.len());
+    for view in inputs {
+        let (table, sig) = build_mem_table_and_account(view, &mut remaining_bytes)?;
+        tables.push((view.view_name.trim().to_owned(), table));
+        table_sigs.push(sig);
     }
 
     Ok(ValidatedInputs {
         snapshot_seq: pinned_seq,
         digests,
         catalog,
+        tables,
+        table_sigs,
     })
 }
 
-fn account_arrow_input(
-    view: &ComposeInputView,
-    remaining: &mut usize,
-) -> Result<(), ComposeRefusal> {
-    let exceeded = || limits_exceeded("input Arrow tables exceed max_memory_bytes");
-    let overhead = view
-        .columns
-        .len()
-        .checked_mul(
-            view.rows
-                .len()
-                .checked_mul(64)
-                .ok_or_else(exceeded)?
-                .checked_add(256)
-                .ok_or_else(exceeded)?,
-        )
-        .ok_or_else(exceeded)?;
-    *remaining = remaining.checked_sub(overhead).ok_or_else(exceeded)?;
-    for column in &view.columns {
-        for value in view.rows.iter().filter_map(|row| row.get(&column.name)) {
-            match value {
-                Value::Null | Value::Bool(_) | Value::Number(_) => {}
-                Value::String(value) => {
-                    *remaining = remaining
-                        .checked_sub(value.len().saturating_mul(2))
-                        .ok_or_else(exceeded)?;
-                }
-                Value::Array(_) | Value::Object(_) => {
-                    value
-                        .serialize(&mut serde_json::Serializer::new(ArrowInputBudget(
-                            remaining,
-                        )))
-                        .map_err(|_exhausted| exceeded())?;
-                }
-            }
-        }
-    }
-    Ok(())
+/// Serialize a composite JSON value into `buf` while charging both text and
+/// Arrow copy bytes against `remaining` so oversize values fail before
+/// allocating past the budget.
+struct BoundedJsonWriter<'a> {
+    buf: &'a mut Vec<u8>,
+    remaining: &'a mut usize,
 }
 
-/// Count the serialized text and its Arrow copy without allocating either.
-struct ArrowInputBudget<'a>(&'a mut usize);
-
-impl std::io::Write for ArrowInputBudget<'_> {
+impl std::io::Write for BoundedJsonWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        *self.0 = self
-            .0
+        *self.remaining = self
+            .remaining
             .checked_sub(bytes.len().saturating_mul(2))
             .ok_or_else(|| std::io::Error::other("compose input byte budget exceeded"))?;
+        self.buf.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -385,8 +457,28 @@ fn parse_read_only_statement(sql: &str) -> Result<DfStatement, ComposeRefusal> {
     Ok(stmt)
 }
 
+fn session_state_template() -> &'static SessionState {
+    static TEMPLATE: OnceLock<SessionState> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let config = SessionConfig::new()
+            .with_target_partitions(1)
+            .with_information_schema(false);
+        SessionContext::new_with_config(config).state()
+    })
+}
+
+fn fresh_catalog_list(template: &SessionState) -> Arc<dyn CatalogProviderList> {
+    let opts = &template.config().options().catalog;
+    let schema = Arc::new(MemorySchemaProvider::new());
+    let catalog = Arc::new(MemoryCatalogProvider::new());
+    let _registered = catalog.register_schema(&opts.default_schema, schema);
+    let list = Arc::new(MemoryCatalogProviderList::new());
+    let _catalog = list.register_catalog(opts.default_catalog.clone(), catalog);
+    list
+}
+
 fn build_sandboxed_context(
-    inputs: &[ComposeInputView],
+    tables: Vec<(String, MemTable)>,
     limits: ComposeLimits,
 ) -> Result<SessionContext, ComposeRefusal> {
     let disk = DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled);
@@ -396,20 +488,21 @@ fn build_sandboxed_context(
         .build_arc()
         .map_err(|err| map_df_error(&err))?;
 
-    let config = SessionConfig::new()
-        .with_target_partitions(1)
-        .with_information_schema(false);
-    let ctx = SessionContext::new_with_config_rt(config, runtime);
+    let template = session_state_template();
+    let state = SessionStateBuilder::new_from_existing(template.clone())
+        .with_runtime_env(runtime)
+        .with_catalog_list(fresh_catalog_list(template))
+        .build();
+    let ctx = SessionContext::new_with_state(state);
 
-    for view in inputs {
-        let table = build_mem_table(view)?;
-        ctx.register_table(view.view_name.trim(), Arc::new(table))
+    for (name, table) in tables {
+        ctx.register_table(name, Arc::new(table))
             .map_err(|err| map_df_error(&err))?;
     }
     Ok(ctx)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum InferredType {
     Int64,
     Float64,
@@ -417,118 +510,262 @@ enum InferredType {
     Utf8,
 }
 
-fn infer_column_type(rows: &[BTreeMap<String, Value>], col_name: &str) -> InferredType {
-    let mut seen_int = false;
-    let mut seen_float = false;
-    let mut seen_bool = false;
-    let mut seen_other = false;
+enum ColumnBuilder {
+    Empty(usize),
+    Int64(Int64Builder),
+    Float64(Float64Builder),
+    Boolean(BooleanBuilder),
+    Utf8(StringBuilder),
+}
 
-    for row in rows {
-        match row.get(col_name) {
-            None | Some(Value::Null) => {}
-            Some(Value::Bool(_)) => seen_bool = true,
-            Some(Value::Number(num)) => {
-                if num.is_i64() {
-                    seen_int = true;
-                } else {
-                    seen_float = true;
+impl ColumnBuilder {
+    fn promote_to_utf8(rows: &[BTreeMap<String, Value>], col_name: &str, count: usize) -> Self {
+        let mut builder = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(8));
+        for row in rows.iter().take(count) {
+            match row.get(col_name) {
+                None | Some(Value::Null) => builder.append_null(),
+                Some(Value::String(text)) => builder.append_value(text),
+                Some(other) => builder.append_value(other.to_string()),
+            }
+        }
+        Self::Utf8(builder)
+    }
+
+    fn append_str(
+        &mut self,
+        text: &str,
+        row_idx: usize,
+        rows: &[BTreeMap<String, Value>],
+        col_name: &str,
+    ) {
+        match self {
+            Self::Empty(nulls) => {
+                let mut builder =
+                    StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(8));
+                for _ in 0..*nulls {
+                    builder.append_null();
+                }
+                builder.append_value(text);
+                *self = Self::Utf8(builder);
+            }
+            Self::Utf8(builder) => builder.append_value(text),
+            Self::Int64(_) | Self::Float64(_) | Self::Boolean(_) => {
+                *self = Self::promote_to_utf8(rows, col_name, row_idx);
+                if let Self::Utf8(builder) = self {
+                    builder.append_value(text);
                 }
             }
-            Some(Value::String(_) | Value::Array(_) | Value::Object(_)) => seen_other = true,
         }
     }
 
-    if seen_other {
-        InferredType::Utf8
-    } else if (seen_int || seen_float) && !seen_bool {
-        if seen_float {
-            InferredType::Float64
-        } else {
-            InferredType::Int64
+    fn push_value(
+        &mut self,
+        value: Option<&Value>,
+        row_idx: usize,
+        rows: &[BTreeMap<String, Value>],
+        col_name: &str,
+        remaining: &mut usize,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), ComposeRefusal> {
+        let exceeded = || limits_exceeded("input Arrow tables exceed max_memory_bytes");
+        match value {
+            None | Some(Value::Null) => match self {
+                Self::Empty(nulls) => *nulls = nulls.saturating_add(1),
+                Self::Int64(b) => b.append_null(),
+                Self::Float64(b) => b.append_null(),
+                Self::Boolean(b) => b.append_null(),
+                Self::Utf8(b) => b.append_null(),
+            },
+            Some(Value::Bool(flag)) => match self {
+                Self::Empty(nulls) => {
+                    let mut b = BooleanBuilder::with_capacity(rows.len());
+                    b.append_nulls(*nulls);
+                    b.append_value(*flag);
+                    *self = Self::Boolean(b);
+                }
+                Self::Boolean(b) => b.append_value(*flag),
+                Self::Int64(_) | Self::Float64(_) | Self::Utf8(_) => {
+                    self.append_str(
+                        if *flag { "true" } else { "false" },
+                        row_idx,
+                        rows,
+                        col_name,
+                    );
+                }
+            },
+            Some(Value::Number(num)) => match (num.as_i64(), &mut *self) {
+                (Some(v), Self::Empty(nulls)) => {
+                    let nulls = *nulls;
+                    let mut b = Int64Builder::with_capacity(rows.len());
+                    b.append_nulls(nulls);
+                    b.append_value(v);
+                    *self = Self::Int64(b);
+                }
+                (Some(v), Self::Int64(b)) => b.append_value(v),
+                (None, Self::Empty(nulls)) => {
+                    let nulls = *nulls;
+                    let mut b = Float64Builder::with_capacity(rows.len());
+                    b.append_nulls(nulls);
+                    b.append_option(num.as_f64());
+                    *self = Self::Float64(b);
+                }
+                (None, Self::Int64(b)) => {
+                    let prev = b.finish();
+                    let mut fb = Float64Builder::with_capacity(rows.len());
+                    for idx in 0..prev.len() {
+                        if prev.is_null(idx) {
+                            fb.append_null();
+                        } else {
+                            fb.append_option(Number::from(prev.value(idx)).as_f64());
+                        }
+                    }
+                    fb.append_option(num.as_f64());
+                    *self = Self::Float64(fb);
+                }
+                (_, Self::Float64(b)) => b.append_option(num.as_f64()),
+                (_, this @ (Self::Boolean(_) | Self::Utf8(_))) => {
+                    this.append_str(&num.to_string(), row_idx, rows, col_name);
+                }
+            },
+            Some(Value::String(text)) => {
+                *remaining = remaining
+                    .checked_sub(text.len().saturating_mul(2))
+                    .ok_or_else(exceeded)?;
+                self.append_str(text, row_idx, rows, col_name);
+            }
+            Some(other @ (Value::Array(_) | Value::Object(_))) => {
+                scratch.clear();
+                other
+                    .serialize(&mut serde_json::Serializer::new(BoundedJsonWriter {
+                        buf: scratch,
+                        remaining,
+                    }))
+                    .map_err(|_exhausted| exceeded())?;
+                let encoded = std::str::from_utf8(scratch).map_err(|_utf8| exceeded())?;
+                self.append_str(encoded, row_idx, rows, col_name);
+            }
         }
-    } else if seen_bool && !seen_int && !seen_float {
-        InferredType::Boolean
-    } else {
-        InferredType::Utf8
+        Ok(())
+    }
+
+    fn finish(self) -> (InferredType, DataType, ArrayRef) {
+        match self {
+            Self::Empty(nulls) => {
+                let mut b = StringBuilder::with_capacity(nulls, 0);
+                for _ in 0..nulls {
+                    b.append_null();
+                }
+                (InferredType::Utf8, DataType::Utf8, Arc::new(b.finish()))
+            }
+            Self::Int64(mut b) => (InferredType::Int64, DataType::Int64, Arc::new(b.finish())),
+            Self::Float64(mut b) => (
+                InferredType::Float64,
+                DataType::Float64,
+                Arc::new(b.finish()),
+            ),
+            Self::Boolean(mut b) => (
+                InferredType::Boolean,
+                DataType::Boolean,
+                Arc::new(b.finish()),
+            ),
+            Self::Utf8(mut b) => (InferredType::Utf8, DataType::Utf8, Arc::new(b.finish())),
+        }
     }
 }
 
-fn build_mem_table(view: &ComposeInputView) -> Result<MemTable, ComposeRefusal> {
-    let mut fields = Vec::with_capacity(view.columns.len());
-    let mut inferred_types = Vec::with_capacity(view.columns.len());
+fn column_field(col: &ComposeColumnMeta, arrow_type: DataType) -> Field {
+    let mut meta = HashMap::new();
+    meta.insert(
+        "norn.additivity".to_owned(),
+        col.additivity.as_str().to_owned(),
+    );
+    meta.insert("norn.is_key".to_owned(), col.is_key.to_string());
+    if let Some(currency) = &col.currency {
+        meta.insert("norn.currency".to_owned(), currency.clone());
+    }
+    if let Some(unit) = &col.unit {
+        meta.insert("norn.unit".to_owned(), unit.clone());
+    }
+    Field::new(&col.name, arrow_type, true).with_metadata(meta)
+}
 
-    for col in &view.columns {
-        let kind = infer_column_type(&view.rows, &col.name);
-        inferred_types.push(kind);
-        let arrow_type = match kind {
-            InferredType::Int64 => DataType::Int64,
-            InferredType::Float64 => DataType::Float64,
-            InferredType::Boolean => DataType::Boolean,
-            InferredType::Utf8 => DataType::Utf8,
-        };
-        let mut meta = HashMap::new();
-        meta.insert(
-            "norn.additivity".to_owned(),
-            col.additivity.as_str().to_owned(),
-        );
-        meta.insert("norn.is_key".to_owned(), col.is_key.to_string());
-        if let Some(currency) = &col.currency {
-            meta.insert("norn.currency".to_owned(), currency.clone());
+fn column_sig(col: &ComposeColumnMeta, kind: InferredType) -> ColumnSig {
+    ColumnSig {
+        name: col.name.clone(),
+        kind,
+        currency: col.currency.clone(),
+        unit: col.unit.clone(),
+        additivity: col.additivity.as_str(),
+        is_key: col.is_key,
+    }
+}
+
+fn build_mem_table_and_account(
+    view: &ComposeInputView,
+    remaining: &mut usize,
+) -> Result<(MemTable, TableSig), ComposeRefusal> {
+    let exceeded = || limits_exceeded("input Arrow tables exceed max_memory_bytes");
+    let overhead = view
+        .columns
+        .len()
+        .checked_mul(
+            view.rows
+                .len()
+                .checked_mul(64)
+                .ok_or_else(exceeded)?
+                .checked_add(256)
+                .ok_or_else(exceeded)?,
+        )
+        .ok_or_else(exceeded)?;
+    *remaining = remaining.checked_sub(overhead).ok_or_else(exceeded)?;
+
+    if view.rows.is_empty() {
+        let mut fields = Vec::with_capacity(view.columns.len());
+        let mut col_sigs = Vec::with_capacity(view.columns.len());
+        for col in &view.columns {
+            fields.push(column_field(col, DataType::Utf8));
+            col_sigs.push(column_sig(col, InferredType::Utf8));
         }
-        if let Some(unit) = &col.unit {
-            meta.insert("norn.unit".to_owned(), unit.clone());
+        let schema = Arc::new(Schema::new(fields));
+        let table =
+            MemTable::try_new(schema, vec![Vec::new()]).map_err(|err| map_df_error(&err))?;
+        return Ok((
+            table,
+            TableSig {
+                name: view.view_name.trim().to_owned(),
+                columns: col_sigs,
+            },
+        ));
+    }
+
+    let mut builders: Vec<ColumnBuilder> = (0..view.columns.len())
+        .map(|_| ColumnBuilder::Empty(0))
+        .collect();
+    let mut scratch = Vec::new();
+    for (row_idx, row) in view.rows.iter().enumerate() {
+        for (col, builder) in view.columns.iter().zip(&mut builders) {
+            builder.push_value(
+                row.get(&col.name),
+                row_idx,
+                &view.rows,
+                &col.name,
+                remaining,
+                &mut scratch,
+            )?;
         }
-        fields.push(Field::new(&col.name, arrow_type, true).with_metadata(meta));
+    }
+
+    let mut fields = Vec::with_capacity(view.columns.len());
+    let mut arrays = Vec::with_capacity(view.columns.len());
+    let mut col_sigs = Vec::with_capacity(view.columns.len());
+    for (col, builder) in view.columns.iter().zip(builders) {
+        let (kind, arrow_type, array) = builder.finish();
+        fields.push(column_field(col, arrow_type));
+        col_sigs.push(column_sig(col, kind));
+        arrays.push(array);
     }
 
     let schema = Arc::new(Schema::new(fields));
-    if view.rows.is_empty() {
-        return MemTable::try_new(schema, vec![Vec::new()]).map_err(|err| map_df_error(&err));
-    }
-
-    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(view.columns.len());
-    for (col, kind) in view.columns.iter().zip(inferred_types.iter()) {
-        let arr: ArrayRef = match kind {
-            InferredType::Int64 => {
-                let vals: Vec<Option<i64>> = view
-                    .rows
-                    .iter()
-                    .map(|r| r.get(&col.name).and_then(Value::as_i64))
-                    .collect();
-                Arc::new(Int64Array::from(vals))
-            }
-            InferredType::Float64 => {
-                let vals: Vec<Option<f64>> = view
-                    .rows
-                    .iter()
-                    .map(|r| r.get(&col.name).and_then(Value::as_f64))
-                    .collect();
-                Arc::new(Float64Array::from(vals))
-            }
-            InferredType::Boolean => {
-                let vals: Vec<Option<bool>> = view
-                    .rows
-                    .iter()
-                    .map(|r| r.get(&col.name).and_then(Value::as_bool))
-                    .collect();
-                Arc::new(BooleanArray::from(vals))
-            }
-            InferredType::Utf8 => {
-                let vals: Vec<Option<String>> = view
-                    .rows
-                    .iter()
-                    .map(|r| match r.get(&col.name) {
-                        None | Some(Value::Null) => None,
-                        Some(Value::String(s)) => Some(s.clone()),
-                        Some(other) => Some(other.to_string()),
-                    })
-                    .collect();
-                Arc::new(StringArray::from(vals))
-            }
-        };
-        arrays.push(arr);
-    }
-
     let batch = RecordBatch::try_new(Arc::clone(&schema), arrays).map_err(|err| {
         ComposeRefusal::new(
             COMPOSE_INVALID_INPUT,
@@ -539,97 +776,73 @@ fn build_mem_table(view: &ComposeInputView) -> Result<MemTable, ComposeRefusal> 
             "Verify that all column values match consistent types across rows.",
         )
     })?;
-    MemTable::try_new(schema, vec![vec![batch]]).map_err(|err| map_df_error(&err))
+    let table = MemTable::try_new(schema, vec![vec![batch]]).map_err(|err| map_df_error(&err))?;
+    Ok((
+        table,
+        TableSig {
+            name: view.view_name.trim().to_owned(),
+            columns: col_sigs,
+        },
+    ))
 }
 
 fn append_batch_rows(
     batch: &RecordBatch,
     out: &mut Vec<BTreeMap<String, Value>>,
 ) -> Result<(), ComposeRefusal> {
+    let num_rows = batch.num_rows();
+    if num_rows == 0 {
+        return Ok(());
+    }
     let schema = batch.schema();
-    for row_idx in 0..batch.num_rows() {
+    let mut readers = Vec::with_capacity(schema.fields().len());
+    for (col_idx, field) in schema.fields().iter().enumerate() {
+        let Some(array) = batch.columns().get(col_idx) else {
+            continue;
+        };
+        let reader = if array.null_count() == num_rows {
+            None
+        } else {
+            let typed = TypedArray::from_array(array.as_ref())
+                .filter(|t| !matches!(t, TypedArray::Date32(_)))
+                .ok_or_else(|| {
+                    ComposeRefusal::new(
+                        COMPOSE_INVALID_INPUT,
+                        format!("unsupported Arrow output type `{}`", array.data_type()),
+                        "CAST complex output columns to INT64, DOUBLE, BOOLEAN, or VARCHAR.",
+                    )
+                })?;
+            Some(typed)
+        };
+        readers.push((field.name(), reader));
+    }
+    out.reserve(num_rows);
+    for row_idx in 0..num_rows {
         let mut row_map = BTreeMap::new();
-        for (col_idx, field) in schema.fields().iter().enumerate() {
-            let Some(array) = batch.columns().get(col_idx) else {
-                continue;
+        for (name, reader) in &readers {
+            let value = match reader {
+                Some(r) => r.json_value(row_idx).map_err(|is_f64| {
+                    if is_f64 == Some(true) {
+                        ComposeRefusal::new(
+                            COMPOSE_INVALID_INPUT,
+                            "compose query produced non-finite floating-point value (NaN or Infinity)",
+                            "Guard division by zero with NULLIF(..., 0) so results remain finite JSON numbers.",
+                        )
+                    } else {
+                        ComposeRefusal::new(
+                            COMPOSE_INVALID_INPUT,
+                            "compose query produced non-finite floating-point value",
+                            "Guard division by zero with NULLIF(..., 0).",
+                        )
+                    }
+                })?,
+                None => Value::Null,
             };
-            let value = array_value_to_json(array.as_ref(), row_idx)?;
-            row_map.insert(field.name().clone(), value);
+            row_map.insert((*name).clone(), value);
         }
         out.push(row_map);
     }
     Ok(())
-}
-
-fn array_value_to_json(array: &dyn Array, row: usize) -> Result<Value, ComposeRefusal> {
-    if array.is_null(row) {
-        return Ok(Value::Null);
-    }
-    let any = array.as_any();
-    if let Some(a) = any.downcast_ref::<Int64Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<Int32Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<Int16Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<Int8Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<UInt64Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<UInt32Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<UInt16Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<UInt8Array>() {
-        return Ok(Value::Number(Number::from(a.value(row))));
-    }
-    if let Some(a) = any.downcast_ref::<Float64Array>() {
-        return Number::from_f64(a.value(row)).map(Value::Number).ok_or_else(|| {
-            ComposeRefusal::new(
-                COMPOSE_INVALID_INPUT,
-                "compose query produced non-finite floating-point value (NaN or Infinity)",
-                "Guard division by zero with NULLIF(..., 0) so results remain finite JSON numbers.",
-            )
-        });
-    }
-    if let Some(a) = any.downcast_ref::<Float32Array>() {
-        return Number::from_f64(f64::from(a.value(row)))
-            .map(Value::Number)
-            .ok_or_else(|| {
-                ComposeRefusal::new(
-                    COMPOSE_INVALID_INPUT,
-                    "compose query produced non-finite floating-point value",
-                    "Guard division by zero with NULLIF(..., 0).",
-                )
-            });
-    }
-    if let Some(a) = any.downcast_ref::<BooleanArray>() {
-        return Ok(Value::Bool(a.value(row)));
-    }
-    if let Some(a) = any.downcast_ref::<StringArray>() {
-        return Ok(Value::String(a.value(row).to_owned()));
-    }
-    if let Some(a) = any.downcast_ref::<LargeStringArray>() {
-        return Ok(Value::String(a.value(row).to_owned()));
-    }
-    if let Some(a) = any.downcast_ref::<StringViewArray>() {
-        return Ok(Value::String(a.value(row).to_owned()));
-    }
-    if let Some(a) = any.downcast_ref::<Decimal128Array>() {
-        return Ok(Value::String(a.value_as_string(row)));
-    }
-    Err(ComposeRefusal::new(
-        COMPOSE_INVALID_INPUT,
-        format!("unsupported Arrow output type `{}`", array.data_type()),
-        "CAST complex output columns to INT64, DOUBLE, BOOLEAN, or VARCHAR.",
-    ))
 }
 
 fn limits_exceeded(message: impl Into<String>) -> ComposeRefusal {

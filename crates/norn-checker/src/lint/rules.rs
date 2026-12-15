@@ -7,46 +7,35 @@ use super::smells::{
 use super::{duplicates, gaps, mapping, naming, provenance, smells};
 use crate::codes;
 
-/// The lint tier a rule belongs to.
+/// Lint tier of a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintTier {
-    /// Naming, exact duplicates, provenance presence, mapping coverage.
     One,
-    /// Structural fingerprints and smells with deterministic thresholds.
     Two,
 }
 
-/// A named, documented threshold of a rule.
+/// Named deterministic threshold of a lint rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Threshold {
-    /// The threshold's field name in [`super::LintThresholds`].
     pub name: &'static str,
-    /// The default value.
     pub default: usize,
-    /// What the value bounds, and in which direction a finding fires.
     pub meaning: &'static str,
 }
 
-/// One registered lint rule.
+/// One registered ontology lint rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LintRule {
-    /// The stable rule id (`NORN-NAME-001`).
     pub id: &'static str,
-    /// The diagnostic code every finding of the rule carries.
     pub code: &'static str,
-    /// The tier.
     pub tier: LintTier,
-    /// One-line statement of the rule.
     pub summary: &'static str,
-    /// The rule's deterministic thresholds (empty when it has none).
     pub thresholds: &'static [Threshold],
 }
 
 impl LintRule {
-    /// The severity of the rule's findings: its code's registered severity.
     #[must_use]
     pub fn severity(&self) -> Option<DiagnosticSeverity> {
-        codes::lookup(self.code).map(|entry| entry.severity.clone())
+        codes::lookup(self.code).map(|e| e.severity.clone())
     }
 }
 
@@ -55,15 +44,39 @@ const fn rule(
     code: &'static str,
     tier: LintTier,
     summary: &'static str,
+    thresholds: &'static [Threshold],
 ) -> LintRule {
     LintRule {
         id,
         code,
         tier,
         summary,
-        thresholds: &[],
+        thresholds,
     }
 }
+
+const MEGA_T: &[Threshold] = &[Threshold {
+    name: "mega_object_max_members",
+    default: MEGA_OBJECT_MAX_MEMBERS,
+    meaning: "fires when own properties plus own links exceed this",
+}];
+const DEEP_T: &[Threshold] = &[Threshold {
+    name: "deep_hierarchy_max_depth",
+    default: DEEP_HIERARCHY_MAX_DEPTH,
+    meaning: "fires when the number of supertypes above a type exceeds this",
+}];
+const MIRROR_T: &[Threshold] = &[
+    Threshold {
+        name: "source_mirror_min_shared",
+        default: SOURCE_MIRROR_MIN_SHARED,
+        meaning: "fires only when at least this many normalized member names equal source field names",
+    },
+    Threshold {
+        name: "source_mirror_min_percent",
+        default: SOURCE_MIRROR_MIN_PERCENT,
+        meaning: "fires only when the shared names reach this percentage of both the type's members and the source entity's fields",
+    },
+];
 
 /// Every lint rule, ordered by rule id.
 pub static RULES: &[LintRule] = &[
@@ -72,141 +85,130 @@ pub static RULES: &[LintRule] = &[
         gaps::codes::UNATTACHED_STATE_ENUM,
         LintTier::Two,
         "state-like enum properties attach a lifecycle state machine",
+        &[],
     ),
     rule(
         "NORN-GAP-002",
         gaps::codes::MISSING_UPPER_LIFECYCLE,
         LintTier::Two,
         "object types linking to stateful upper-ontology types declare or inherit a lifecycle",
+        &[],
     ),
     rule(
         "NORN-GAP-003",
         gaps::codes::UNWIRED_LIFECYCLE_TRANSITION,
         LintTier::Two,
         "manual lifecycle transitions are wired to at least one action or rule",
+        &[],
     ),
     rule(
         "NORN-GAP-004",
         gaps::codes::LAW_MAGIC_CONSTANT,
         LintTier::Two,
         "laws bind policy thresholds through effective-dated settings rather than numeric literals",
+        &[],
     ),
     rule(
         "NORN-MAP-001",
         mapping::codes::UNKNOWN_MAPPING_TARGET,
         LintTier::One,
         "a mapping targets an object type or member the ontology does not declare",
+        &[],
     ),
     rule(
         "NORN-MAP-002",
         mapping::codes::UNMAPPED_REQUIRED_MEMBER,
         LintTier::One,
         "every required property and link of a mapping's target is mapped or an explicit gap",
+        &[],
     ),
     rule(
         "NORN-MAP-003",
         mapping::codes::UNMAPPED_SOURCE_FIELD,
         LintTier::One,
         "every source field a mapping reads from is mapped or explicitly ignored",
+        &[],
     ),
     rule(
         "NORN-NAME-001",
         naming::codes::PLURAL_TYPE_NAME,
         LintTier::One,
         "object type and interface local names are singular",
+        &[],
     ),
     rule(
         "NORN-NAME-002",
         naming::codes::REDUNDANT_MEMBER_PREFIX,
         LintTier::One,
         "member ids do not repeat their type's name as a prefix",
+        &[],
     ),
     rule(
         "NORN-NAME-003",
         naming::codes::VERSIONED_NAME,
         LintTier::One,
         "type and member names carry no version or copy marker",
+        &[],
     ),
     rule(
         "NORN-OBJ-001",
         duplicates::codes::DUPLICATE_DEFINITION,
         LintTier::One,
         "no two differently named definitions have exactly the same structure",
+        &[],
     ),
-    LintRule {
-        thresholds: &[Threshold {
-            name: "mega_object_max_members",
-            default: MEGA_OBJECT_MAX_MEMBERS,
-            meaning: "fires when own properties plus own links exceed this",
-        }],
-        ..rule(
-            "NORN-OBJ-002",
-            smells::codes::MEGA_OBJECT,
-            LintTier::Two,
-            "an object type does not combine several concepts in one oversized member list",
-        )
-    },
-    LintRule {
-        thresholds: &[Threshold {
-            name: "deep_hierarchy_max_depth",
-            default: DEEP_HIERARCHY_MAX_DEPTH,
-            meaning: "fires when the number of supertypes above a type exceeds this",
-        }],
-        ..rule(
-            "NORN-OBJ-003",
-            smells::codes::DEEP_HIERARCHY,
-            LintTier::Two,
-            "inheritance chains stay shallow",
-        )
-    },
+    rule(
+        "NORN-OBJ-002",
+        smells::codes::MEGA_OBJECT,
+        LintTier::Two,
+        "an object type does not combine several concepts in one oversized member list",
+        MEGA_T,
+    ),
+    rule(
+        "NORN-OBJ-003",
+        smells::codes::DEEP_HIERARCHY,
+        LintTier::Two,
+        "inheritance chains stay shallow",
+        DEEP_T,
+    ),
     rule(
         "NORN-REL-001",
         smells::codes::WEAK_RELATIONSHIP,
         LintTier::Two,
         "relationships between object types are links, not scalar <type>_id properties",
+        &[],
     ),
     rule(
         "NORN-SRC-001",
         provenance::codes::UNTRACEABLE_PROVENANCE,
         LintTier::One,
         "imported and migrated artifacts name their source path; agent artifacts name their actor",
+        &[],
     ),
     rule(
         "NORN-SRC-002",
         provenance::codes::INCOMPLETE_PROVENANCE,
         LintTier::One,
         "artifact provenance records its actor and creation time",
+        &[],
     ),
-    LintRule {
-        thresholds: &[
-            Threshold {
-                name: "source_mirror_min_shared",
-                default: SOURCE_MIRROR_MIN_SHARED,
-                meaning: "fires only when at least this many normalized member names equal source field names",
-            },
-            Threshold {
-                name: "source_mirror_min_percent",
-                default: SOURCE_MIRROR_MIN_PERCENT,
-                meaning: "fires only when the shared names reach this percentage of both the type's members and the source entity's fields",
-            },
-        ],
-        ..rule(
-            "NORN-SRC-003",
-            smells::codes::SOURCE_MIRRORING,
-            LintTier::Two,
-            "object types model business concepts rather than copying a source entity's columns",
-        )
-    },
+    rule(
+        "NORN-SRC-003",
+        smells::codes::SOURCE_MIRRORING,
+        LintTier::Two,
+        "object types model business concepts rather than copying a source entity's columns",
+        MIRROR_T,
+    ),
 ];
 
-/// The rule with stable id `id`.
+/// Look up a lint rule by stable id.
 #[must_use]
 pub fn rule_by_id(id: &str) -> Option<&'static LintRule> {
-    RULES.iter().find(|rule| rule.id == id)
+    RULES.iter().find(|r| r.id == id)
 }
 
-/// The rule that emits diagnostic code `code`.
+/// Look up a lint rule by diagnostic code.
 #[must_use]
 pub fn rule_by_code(code: &str) -> Option<&'static LintRule> {
-    RULES.iter().find(|rule| rule.code == code)
+    RULES.iter().find(|r| r.code == code)
 }

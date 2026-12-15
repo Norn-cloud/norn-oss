@@ -10,8 +10,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, LargeStringArray,
-    StringArray, StringViewArray, UInt64Array,
+    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, StringArray,
+    UInt64Array,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
@@ -24,6 +24,7 @@ use datafusion::prelude::SessionContext;
 use transparency_sha2::{Digest as _, Sha256};
 
 use super::range_scan::{self, ManifestObject, RangeScan};
+use crate::arrow_conv::TypedArray;
 use norn_cell::analytics::vortex_format::{
     VORTEX_FORMAT_VERSION, VortexColumnData, VortexColumnType, VortexError, VortexFieldMeta,
     VortexFooter, decode_vortex_container, encode_footer, encode_segment, header,
@@ -469,69 +470,38 @@ fn batch_to_vortex_segment(batch: &RecordBatch) -> Result<Vec<VortexColumnData>,
 
 fn arrow_array_to_vortex(array: &dyn Array, name: &str) -> Result<VortexColumnData, VortexError> {
     let len = array.len();
-    let any = array.as_any();
-    if let Some(arr) = any.downcast_ref::<StringArray>() {
-        return Ok(VortexColumnData::Utf8(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i).to_owned()))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<LargeStringArray>() {
-        return Ok(VortexColumnData::Utf8(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i).to_owned()))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<StringViewArray>() {
-        return Ok(VortexColumnData::Utf8(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i).to_owned()))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<Decimal128Array>() {
-        return Ok(VortexColumnData::Decimal128 {
+    match TypedArray::from_array(array) {
+        Some(t @ (TypedArray::Utf8(_) | TypedArray::LargeUtf8(_) | TypedArray::Utf8View(_))) => {
+            Ok(VortexColumnData::Utf8(
+                (0..len)
+                    .map(|i| t.str_value(i).map(str::to_owned))
+                    .collect(),
+            ))
+        }
+        Some(TypedArray::Decimal128(arr)) => Ok(VortexColumnData::Decimal128 {
             precision: arr.precision(),
             scale: arr.scale(),
-            values: (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
-                .collect(),
-        });
+            values: arr.iter().collect(),
+        }),
+        Some(TypedArray::Bool(arr)) => Ok(VortexColumnData::Boolean(arr.iter().collect())),
+        Some(TypedArray::Int64(arr)) => Ok(VortexColumnData::Int64(arr.iter().collect())),
+        Some(TypedArray::UInt64(arr)) => Ok(VortexColumnData::UInt64(arr.iter().collect())),
+        Some(TypedArray::Int32(arr)) => Ok(VortexColumnData::Int32(arr.iter().collect())),
+        None
+        | Some(
+            TypedArray::Int8(_)
+            | TypedArray::Int16(_)
+            | TypedArray::UInt8(_)
+            | TypedArray::UInt16(_)
+            | TypedArray::UInt32(_)
+            | TypedArray::Float32(_)
+            | TypedArray::Float64(_)
+            | TypedArray::Date32(_),
+        ) => Err(VortexError::UnsupportedType(format!(
+            "column {name} has unsupported Arrow type {:?}",
+            array.data_type()
+        ))),
     }
-    if let Some(arr) = any.downcast_ref::<BooleanArray>() {
-        return Ok(VortexColumnData::Boolean(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<Int64Array>() {
-        return Ok(VortexColumnData::Int64(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<UInt64Array>() {
-        return Ok(VortexColumnData::UInt64(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
-                .collect(),
-        ));
-    }
-    if let Some(arr) = any.downcast_ref::<Int32Array>() {
-        return Ok(VortexColumnData::Int32(
-            (0..len)
-                .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
-                .collect(),
-        ));
-    }
-    Err(VortexError::UnsupportedType(format!(
-        "column {name} has unsupported Arrow type {:?}",
-        array.data_type()
-    )))
 }
 
 pub(super) fn vortex_column_to_arrow(col: VortexColumnData) -> Result<ArrayRef, VortexError> {

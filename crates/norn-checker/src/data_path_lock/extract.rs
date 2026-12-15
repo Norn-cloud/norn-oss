@@ -1,8 +1,7 @@
 //! Data paths read from the same extracted IR the `RED-TEAM-1` analyses use.
 
 pub(super) mod access;
-mod integer;
-mod zen;
+mod expr;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,8 +11,7 @@ use norn_ir::{
 use sha2::{Digest as _, Sha256};
 
 use self::access::{Policy, ReadGrants};
-use self::integer::{core_integer_require, integer_refusal};
-use self::zen::{core_facts, zen_facts};
+use self::expr::{core_facts, core_integer_require, integer_refusal, zen_facts};
 use super::{DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK};
 use crate::red_team::{
     self, ExtractedSet, RedTeamReport, json_usize, v2_json_array, v2_json_get, v2_json_str,
@@ -31,12 +29,13 @@ struct Index<'a> {
     readers: BTreeMap<String, Vec<&'a str>>,
     generic: BTreeSet<String>,
     markings: BTreeMap<String, BTreeSet<String>>,
+    stored: BTreeMap<&'a str, BTreeSet<String>>,
     laws: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl<'a> Index<'a> {
     fn build(set: &'a ExtractedSet, paths: &mut Paths) -> Self {
-        let mut index = Self {
+        let mut idx = Self {
             set,
             policies: BTreeMap::new(),
             reads: BTreeMap::new(),
@@ -44,6 +43,7 @@ impl<'a> Index<'a> {
             readers: BTreeMap::new(),
             generic: BTreeSet::new(),
             markings: BTreeMap::new(),
+            stored: BTreeMap::new(),
             laws: BTreeMap::new(),
         };
         for policy in &set.policies {
@@ -53,11 +53,11 @@ impl<'a> Index<'a> {
                 for action in &rule.actions {
                     actions.entry(action).or_default().extend(grant.clone());
                 }
-                index.add_read(rule, grant.as_ref());
+                idx.add_read(rule, grant.as_ref());
             }
             let generic = access::generic_edge(policy, paths);
-            index.generic.extend(generic.iter().cloned());
-            if index
+            idx.generic.extend(generic.iter().cloned());
+            if idx
                 .policies
                 .insert(policy.policy_id.as_str(), Policy { actions, generic })
                 .is_some()
@@ -68,46 +68,42 @@ impl<'a> Index<'a> {
             }
         }
         for (name, def) in &set.object_types {
-            index.add_markings(def);
+            let mut sources = BTreeSet::new();
+            for prop in red_team::effective_object_properties(set, def) {
+                let field = format!("{}.{}", def.name.as_str(), prop.id.as_str());
+                let mut labels: BTreeSet<String> = prop
+                    .markings
+                    .iter()
+                    .map(|m| m.as_str().to_owned())
+                    .collect();
+                if prop.protected {
+                    labels.insert(PROTECTED_LABEL.to_owned());
+                }
+                if !labels.is_empty() {
+                    idx.markings.insert(field.clone(), labels);
+                }
+                sources.insert(field);
+            }
+            idx.stored.insert(name.as_str(), sources);
             let lineage = red_team::type_governed_subjects(set, def);
             for subject in &lineage {
-                index.readers.entry(subject.clone()).or_default().push(name);
+                idx.readers.entry(subject.clone()).or_default().push(name);
             }
-            index.lineages.insert(name, lineage);
+            idx.lineages.insert(name, lineage);
         }
         for (_, law) in &set.laws {
-            index
-                .laws
+            idx.laws
                 .entry(law.subject.clone())
                 .or_default()
                 .insert(law.id.clone());
         }
-        index
+        idx
     }
 
-    fn add_markings(&mut self, def: &ObjectTypeDef) {
-        for property in red_team::effective_object_properties(self.set, def) {
-            let mut labels: BTreeSet<String> = property
-                .markings
-                .iter()
-                .map(|marking| marking.as_str().to_owned())
-                .collect();
-            if property.protected {
-                labels.insert(PROTECTED_LABEL.to_owned());
-            }
-            if !labels.is_empty() {
-                self.markings.insert(
-                    format!("{}.{}", def.name.as_str(), property.id.as_str()),
-                    labels,
-                );
-            }
-        }
-    }
-
-    fn governing_laws(&self, def: &ObjectTypeDef) -> BTreeSet<String> {
+    fn governing_laws(&self, ty: &str) -> BTreeSet<String> {
         let mut laws = BTreeSet::new();
-        for subject in red_team::type_governed_subjects(self.set, def) {
-            if let Some(ids) = self.laws.get(&subject) {
+        for subject in self.lineages.get(ty).into_iter().flatten() {
+            if let Some(ids) = self.laws.get(subject) {
                 laws.extend(ids.iter().cloned());
             }
         }
@@ -123,13 +119,21 @@ struct Paths {
 
 impl Paths {
     fn add(&mut self, entry: DataPathEntry) {
-        let transform = entry.transform.clone();
-        if let Some((existing, transforms)) = self.entries.get_mut(&entry.id) {
-            merge(existing, entry);
-            transforms.insert(transform);
+        let tf = entry.transform.clone();
+        if let Some((existing, tfs)) = self.entries.get_mut(&entry.id) {
+            existing.sources.extend(entry.sources);
+            existing.control.extend(entry.control);
+            existing.guards.extend(entry.guards);
+            existing.grants.extend(entry.grants);
+            existing.laws.extend(entry.laws);
+            existing.markings.extend(entry.markings);
+            existing.declassifications.extend(entry.declassifications);
+            existing.transitions.extend(entry.transitions);
+            existing.opaque.extend(entry.opaque);
+            tfs.insert(tf);
         } else {
             self.entries
-                .insert(entry.id.clone(), (entry, BTreeSet::from([transform])));
+                .insert(entry.id.clone(), (entry, BTreeSet::from([tf])));
         }
     }
 
@@ -137,9 +141,9 @@ impl Paths {
         let paths = self
             .entries
             .into_values()
-            .map(|(mut entry, transforms)| {
-                if transforms.len() > 1 {
-                    let parts: Vec<&str> = transforms.iter().map(String::as_str).collect();
+            .map(|(mut entry, tfs)| {
+                if tfs.len() > 1 {
+                    let parts: Vec<&str> = tfs.iter().map(String::as_str).collect();
                     entry.transform = sha256_hex(&parts.join("|"));
                 }
                 entry
@@ -147,18 +151,6 @@ impl Paths {
             .collect();
         (paths, self.incomplete.into_iter().collect())
     }
-}
-
-fn merge(into: &mut DataPathEntry, from: DataPathEntry) {
-    into.sources.extend(from.sources);
-    into.control.extend(from.control);
-    into.guards.extend(from.guards);
-    into.grants.extend(from.grants);
-    into.laws.extend(from.laws);
-    into.markings.extend(from.markings);
-    into.declassifications.extend(from.declassifications);
-    into.transitions.extend(from.transitions);
-    into.opaque.extend(from.opaque);
 }
 
 struct Scope<'a> {
@@ -193,13 +185,13 @@ struct Common {
 
 impl Common {
     fn entry(&self, kind: PathKind, origin: &str, sink: &str) -> DataPathEntry {
-        let mut entry = DataPathEntry::new(kind, origin, sink);
-        entry.grants.clone_from(&self.grants);
-        entry.guards.clone_from(&self.guards);
-        entry.control.clone_from(&self.control);
-        entry.declassifications.clone_from(&self.declassifications);
-        entry.opaque.clone_from(&self.opaque);
-        entry
+        let mut e = DataPathEntry::new(kind, origin, sink);
+        e.grants.clone_from(&self.grants);
+        e.guards.clone_from(&self.guards);
+        e.control.clone_from(&self.control);
+        e.declassifications.clone_from(&self.declassifications);
+        e.opaque.clone_from(&self.opaque);
+        e
     }
 }
 
@@ -209,18 +201,18 @@ pub(super) fn derive(artifacts: &[ArtifactEnvelope]) -> DataPathLockfile {
     paths.incomplete.extend(
         set.decode_errors
             .iter()
-            .map(|error| format!("undecodable artifact {error}")),
+            .map(|e| format!("undecodable artifact {e}")),
     );
     let index = Index::build(&set, &mut paths);
     let mut actions: Vec<&ActionRoot> = set.actions.iter().collect();
-    actions.sort_by(|left, right| left.action_id.cmp(&right.action_id));
+    actions.sort_by(|l, r| l.action_id.cmp(&r.action_id));
     for pair in actions.windows(2) {
-        if let [left, right] = pair
-            && left.action_id == right.action_id
+        if let [l, r] = pair
+            && l.action_id == r.action_id
         {
             paths
                 .incomplete
-                .insert(format!("duplicate action `{}`", left.action_id));
+                .insert(format!("duplicate action `{}`", l.action_id));
         }
     }
     for action in actions {
@@ -231,75 +223,71 @@ pub(super) fn derive(artifacts: &[ArtifactEnvelope]) -> DataPathLockfile {
             view_paths(&index, view, &mut paths);
         }
     }
-    read_paths(&index, &mut paths);
+    for name in set.object_types.keys() {
+        let mut entry = DataPathEntry::new(PathKind::Read, name, &format!("read:{name}"));
+        entry.grants = index.direct_gate(name);
+        entry.opaque.clone_from(&index.generic);
+        index.stored_sources(name, &mut entry);
+        "stored".clone_into(&mut entry.transform);
+        emit(&index, name, entry, &mut paths);
+    }
     let report = red_team::analyze_red_team(artifacts);
     paths.incomplete.extend(
         report
             .evaluation_errors
             .iter()
-            .map(|error| format!("red-team evaluation refused: {error}")),
+            .map(|e| format!("red-team evaluation refused: {e}")),
     );
     let (entries, incomplete) = paths.finish();
+    let mut laws: Vec<LawIR> = set.laws.iter().map(|(_, l)| l.clone()).collect();
+    laws.sort_by_cached_key(|l| (l.id.clone(), serde_json::to_string(l).unwrap_or_default()));
     DataPathLockfile {
         paths: entries,
-        laws: sorted_laws(&set.laws),
+        laws,
         advisories: advisories(&report),
         incomplete,
     }
 }
 
-fn sorted_laws(laws: &[(String, LawIR)]) -> Vec<LawIR> {
-    let mut sorted: Vec<LawIR> = laws.iter().map(|(_, law)| law.clone()).collect();
-    sorted.sort_by_cached_key(|law| {
-        (
-            law.id.clone(),
-            serde_json::to_string(law).unwrap_or_default(),
-        )
-    });
-    sorted
-}
-
 fn advisories(report: &RedTeamReport) -> Vec<String> {
     let mut out = BTreeSet::new();
-    let value = report.to_json_value();
-    for (category, findings) in value.as_object().into_iter().flatten() {
+    for (cat, findings) in report.to_json_value().as_object().into_iter().flatten() {
         if matches!(
-            category.as_str(),
+            cat.as_str(),
             "rogueBlastRadius" | "evaluationErrors" | "decodeErrors"
         ) {
             continue;
         }
-        for finding in findings.as_array().map_or(&[][..], Vec::as_slice) {
-            out.insert(format!("red-team {category}: {}", describe(finding)));
+        for f in findings.as_array().map_or(&[][..], Vec::as_slice) {
+            let desc = f.as_object().map_or_else(
+                || f.to_string(),
+                |obj| {
+                    let fields: BTreeMap<&str, String> = obj
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str(),
+                                v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+                            )
+                        })
+                        .collect();
+                    fields
+                        .iter()
+                        .map(|(k, v)| format!("{k} = {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            );
+            out.insert(format!("red-team {cat}: {desc}"));
         }
     }
     out.into_iter().collect()
 }
 
-fn describe(finding: &serde_json::Value) -> String {
-    let Some(object) = finding.as_object() else {
-        return finding.to_string();
-    };
-    let fields: BTreeMap<&str, String> = object
-        .iter()
-        .map(|(key, value)| {
-            let shown = value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned);
-            (key.as_str(), shown)
-        })
-        .collect();
-    let parts: Vec<String> = fields
-        .iter()
-        .map(|(key, value)| format!("{key} = {value}"))
-        .collect();
-    parts.join(", ")
-}
-
 fn canonical_text(
     bytes: Result<Vec<u8>, norn_canonical::CanonicalJsonError>,
 ) -> Result<String, String> {
-    String::from_utf8(bytes.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
+    String::from_utf8(bytes.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -312,9 +300,10 @@ fn transform_hash(value: &JsonValue) -> String {
         map.remove("ruleId");
         map.remove("ruleVersion");
     }
-    let text = serde_json::to_string(&normalized)
-        .unwrap_or_else(|error| format!("unserializable transform: {error}"));
-    sha256_hex(&text)
+    sha256_hex(
+        &serde_json::to_string(&normalized)
+            .unwrap_or_else(|e| format!("unserializable transform: {e}")),
+    )
 }
 
 fn input_source(name: &str) -> String {
@@ -328,8 +317,8 @@ fn input_source(name: &str) -> String {
 fn action_paths(index: &Index<'_>, action: &ActionRoot, paths: &mut Paths) {
     let decl = red_team::action_v2_decl(action);
     let bindings = decl
-        .and_then(|decl| v2_json_get(decl, "contract"))
-        .map_or(&[][..], |contract| v2_json_array(contract, "bindings"));
+        .and_then(|d| v2_json_get(d, "contract"))
+        .map_or(&[][..], |c| v2_json_array(c, "bindings"));
     let scope = action_scope(index.set, action, bindings);
     let common = action_common(index, &scope, action, decl);
     index.action_reads(action, &common, paths);
@@ -338,11 +327,11 @@ fn action_paths(index: &Index<'_>, action: &ActionRoot, paths: &mut Paths) {
         Some(decl) => v2_writes(index, &scope, action, decl, &common, paths),
         None => v1_writes(index, &scope, action, &common, paths),
     }
-    for command in &action.commands {
-        v1_command(index, &scope, action, command, &common, paths);
+    for cmd in &action.commands {
+        v1_command(index, &scope, action, cmd, &common, paths);
     }
-    for command in red_team::action_v2_commands(action) {
-        v2_command(index, &scope, action, command, &common, paths);
+    for cmd in red_team::action_v2_commands(action) {
+        v2_command(index, &scope, action, cmd, &common, paths);
     }
 }
 
@@ -351,23 +340,21 @@ fn action_scope<'a>(
     action: &ActionRoot,
     bindings: &[JsonValue],
 ) -> Scope<'a> {
-    let mut aliases = BTreeMap::new();
-    for slice in &action.slice {
-        aliases.insert(slice.name.clone(), slice.object_type.as_str().to_owned());
-    }
-    for binding in bindings {
-        if let (Some(name), Some(ty)) = (
-            v2_json_str(binding, "name"),
-            v2_json_str(binding, "objectType"),
-        ) {
-            aliases.insert(name.to_owned(), ty.to_owned());
+    let mut aliases: BTreeMap<String, String> = action
+        .slice
+        .iter()
+        .map(|s| (s.name.clone(), s.object_type.as_str().to_owned()))
+        .collect();
+    for b in bindings {
+        if let (Some(n), Some(ty)) = (v2_json_str(b, "name"), v2_json_str(b, "objectType")) {
+            aliases.insert(n.to_owned(), ty.to_owned());
         }
     }
     let inputs = action
         .input_schema
         .get("properties")
         .and_then(JsonValue::as_object)
-        .map_or_default(|properties| properties.keys().cloned().collect());
+        .map_or_default(|p| p.keys().cloned().collect());
     Scope {
         set,
         aliases,
@@ -383,21 +370,22 @@ fn action_common(
 ) -> Common {
     let mut common = Common::default();
     index.action_grants(action, &mut common);
-    for expression in &action.preconditions {
+    for expr in &action.preconditions {
         common
             .guards
-            .insert(core_integer_require(expression).unwrap_or_else(|| {
-                let text = serde_json::to_string(expression).unwrap_or_default();
-                format!("require#{}", sha256_hex(&text))
+            .insert(core_integer_require(expr).unwrap_or_else(|| {
+                format!(
+                    "require#{}",
+                    sha256_hex(&serde_json::to_string(expr).unwrap_or_default())
+                )
             }));
         let mut facts = Facts::default();
-        core_facts(scope, expression, &mut facts);
+        core_facts(scope, expr, &mut facts);
         common.control.extend(facts.sources);
         common.opaque.extend(facts.opaque);
     }
-    let preconditions = decl.map_or(&[][..], |decl| v2_json_array(decl, "preconditions"));
-    for precondition in preconditions {
-        let Some(rule) = v2_json_get(precondition, "rule") else {
+    for pre in decl.map_or(&[][..], |d| v2_json_array(d, "preconditions")) {
+        let Some(rule) = v2_json_get(pre, "rule") else {
             common
                 .opaque
                 .insert("a precondition carries no rule".to_owned());
@@ -411,51 +399,41 @@ fn action_common(
         common.declassifications.extend(facts.declassify);
         common.opaque.extend(facts.opaque);
     }
-    if let Some(receipt) = receipt_contract(action, decl) {
+    let receipt = [decl, red_team::action_v2_ext(action)]
+        .into_iter()
+        .flatten()
+        .filter_map(|c| v2_json_get(c, "acceptReceipt"))
+        .find(|v| !matches!(v, JsonValue::Null));
+    if let Some(r) = receipt {
         common
             .guards
-            .insert(format!("acceptReceipt#{}", transform_hash(receipt)));
+            .insert(format!("acceptReceipt#{}", transform_hash(r)));
     }
-    for property in &action.independent_of {
+    for p in &action.independent_of {
         common
             .guards
-            .insert(format!("independentOf:{}", property.as_str()));
+            .insert(format!("independentOf:{}", p.as_str()));
     }
     let contract = action
         .extensions
         .as_ref()
-        .and_then(|extensions| extensions.get(crate::ifc::DECLASSIFICATION_SLOT));
-    for rule in contract.map_or(&[][..], |contract| v2_json_array(contract, "rules")) {
-        common.declassifications.insert(declassification_rule(rule));
+        .and_then(|e| e.get(crate::ifc::DECLASSIFICATION_SLOT));
+    for rule in contract.map_or(&[][..], |c| v2_json_array(c, "rules")) {
+        let list = |k: &str| -> String {
+            let names: Vec<&str> = v2_json_array(rule, k)
+                .iter()
+                .filter_map(JsonValue::as_string)
+                .collect();
+            format!("[{}]", names.join(", "))
+        };
+        common.declassifications.insert(format!(
+            "{}: {} -> {}",
+            v2_json_str(rule, "sink").unwrap_or("?"),
+            list("fromMarkings"),
+            list("toMarkings")
+        ));
     }
     common
-}
-
-fn receipt_contract<'a>(
-    action: &'a ActionRoot,
-    decl: Option<&'a JsonValue>,
-) -> Option<&'a JsonValue> {
-    [decl, red_team::action_v2_ext(action)]
-        .into_iter()
-        .flatten()
-        .filter_map(|container| v2_json_get(container, "acceptReceipt"))
-        .find(|value| !matches!(value, JsonValue::Null))
-}
-
-fn declassification_rule(rule: &JsonValue) -> String {
-    let markings = |key: &str| -> String {
-        let names: Vec<&str> = v2_json_array(rule, key)
-            .iter()
-            .filter_map(JsonValue::as_string)
-            .collect();
-        format!("[{}]", names.join(", "))
-    };
-    format!(
-        "{}: {} -> {}",
-        v2_json_str(rule, "sink").unwrap_or("?"),
-        markings("fromMarkings"),
-        markings("toMarkings")
-    )
 }
 
 fn v2_writes(
@@ -466,9 +444,11 @@ fn v2_writes(
     common: &Common,
     paths: &mut Paths,
 ) {
-    let fired = red_team::v2_action_transitions(index.set, action);
+    let fired: BTreeSet<_> = red_team::v2_action_transitions(index.set, action)
+        .into_iter()
+        .collect();
     for write in v2_json_array(decl, "writes") {
-        let (Some(ty), Some(property)) = (
+        let (Some(ty), Some(prop)) = (
             v2_json_str(write, "objectType"),
             v2_json_str(write, "property"),
         ) else {
@@ -478,7 +458,7 @@ fn v2_writes(
             ));
             continue;
         };
-        let sink = format!("{ty}.{property}");
+        let sink = format!("{ty}.{prop}");
         let mut entry = common.entry(PathKind::Write, &action.action_id, &sink);
         if let Some(rule) = v2_json_get(write, "rule") {
             rule_facts(scope, rule).absorb(&mut entry);
@@ -488,7 +468,7 @@ fn v2_writes(
                 .opaque
                 .insert(format!("the write to `{sink}` carries no rule"));
         }
-        entry.transitions = write_transitions(index.set, &fired, ty, property);
+        entry.transitions = write_transitions(index.set, &fired, ty, prop);
         emit(index, ty, entry, paths);
     }
 }
@@ -500,14 +480,27 @@ fn v1_writes(
     common: &Common,
     paths: &mut Paths,
 ) {
-    let transform = action_transform(action);
-    let synchronous = action
+    let transform = match serde_json::to_value(action) {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                for k in ["actionId", "title", "description", "extensions"] {
+                    obj.remove(k);
+                }
+            }
+            sha256_hex(&v.to_string())
+        }
+        Err(e) => format!("unserializable action: {e}"),
+    };
+    let sync = action
         .synchronous_rule
         .as_ref()
-        .map(|rule| serde_json::to_string(rule).unwrap_or_default());
+        .map(|r| serde_json::to_string(r).unwrap_or_default());
     for write in &action.writes {
-        let sink = format!("{}.*", write.entity_kind);
-        let mut entry = common.entry(PathKind::Write, &action.action_id, &sink);
+        let mut entry = common.entry(
+            PathKind::Write,
+            &action.action_id,
+            &format!("{}.*", write.entity_kind),
+        );
         entry.sources = scope
             .inputs
             .iter()
@@ -515,7 +508,7 @@ fn v1_writes(
             .map(input_source)
             .collect();
         entry.transform.clone_from(&transform);
-        if let Some(rule) = &synchronous {
+        if let Some(rule) = &sync {
             entry
                 .opaque
                 .insert(format!("synchronous rule writer {rule}"));
@@ -524,49 +517,36 @@ fn v1_writes(
     }
 }
 
-fn action_transform(action: &ActionRoot) -> String {
-    let mut value = match serde_json::to_value(action) {
-        Ok(value) => value,
-        Err(error) => return format!("unserializable action: {error}"),
-    };
-    if let Some(object) = value.as_object_mut() {
-        for key in ["actionId", "title", "description", "extensions"] {
-            object.remove(key);
-        }
-    }
-    sha256_hex(&value.to_string())
-}
-
 fn v1_command(
     index: &Index<'_>,
     scope: &Scope<'_>,
     action: &ActionRoot,
-    command: &ActionCommand,
+    cmd: &ActionCommand,
     common: &Common,
     paths: &mut Paths,
 ) {
-    let operation = serde_json::to_string(&command.operation).unwrap_or_default();
+    let op = serde_json::to_string(&cmd.operation).unwrap_or_default();
     let sink = format!(
         "connector:{}/{}#{}",
-        command.connector,
-        command.doctype,
-        operation.trim_matches('"')
+        cmd.connector,
+        cmd.doctype,
+        op.trim_matches('"')
     );
     let mut entry = common.entry(PathKind::Command, &action.action_id, &sink);
     let mut facts = Facts::default();
-    let expressions = command
+    for expr in cmd
         .name
         .iter()
-        .chain(command.fields.values())
-        .chain(command.expected_modified.iter());
-    for expression in expressions {
-        core_facts(scope, expression, &mut facts);
+        .chain(cmd.fields.values())
+        .chain(cmd.expected_modified.iter())
+    {
+        core_facts(scope, expr, &mut facts);
     }
     facts.absorb(&mut entry);
-    entry.transform = sha256_hex(&serde_json::to_string(command).unwrap_or_default());
+    entry.transform = sha256_hex(&serde_json::to_string(cmd).unwrap_or_default());
     entry
         .opaque
-        .insert(format!("external connector `{}`", command.connector));
+        .insert(format!("external connector `{}`", cmd.connector));
     emit(index, "", entry, paths);
 }
 
@@ -574,80 +554,72 @@ fn v2_command(
     index: &Index<'_>,
     scope: &Scope<'_>,
     action: &ActionRoot,
-    command: &JsonValue,
+    cmd: &JsonValue,
     common: &Common,
     paths: &mut Paths,
 ) {
-    let field = |key: &str| v2_json_str(command, key).unwrap_or("?");
+    let f = |k: &str| v2_json_str(cmd, k).unwrap_or("?");
     let sink = format!(
         "connector:{}/{}#{}",
-        field("connector"),
-        field("doctype"),
-        field("operation")
+        f("connector"),
+        f("doctype"),
+        f("operation")
     );
     let mut entry = common.entry(PathKind::Command, &action.action_id, &sink);
     let mut facts = Facts::default();
-    walk(scope, &[], command, &mut facts);
-    let fields = v2_json_get(command, "fields").and_then(JsonValue::as_object);
-    for expression in fields.into_iter().flat_map(|fields| fields.values()) {
-        if let Some(text) = expression.as_string() {
+    walk(scope, &[], cmd, &mut facts);
+    for expr in v2_json_get(cmd, "fields")
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        if let Some(text) = expr.as_string() {
             zen_facts(scope, text, &mut facts);
         }
     }
     facts.absorb(&mut entry);
-    entry.transform = transform_hash(command);
+    entry.transform = transform_hash(cmd);
     entry
         .opaque
-        .insert(format!("external connector `{}`", field("connector")));
+        .insert(format!("external connector `{}`", f("connector")));
     emit(index, "", entry, paths);
 }
 
 fn write_transitions(
     set: &ExtractedSet,
-    fired: &[(String, String, String)],
+    fired: &BTreeSet<(String, String, String)>,
     ty: &str,
-    property: &str,
+    prop: &str,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let Some(def) = set.object_types.get(ty) else {
         return out;
     };
-    for lifecycle in red_team::effective_object_lifecycles(set, def) {
-        if lifecycle.property.as_str() != property {
+    for lc in red_team::effective_object_lifecycles(set, def) {
+        if lc.property.as_str() != prop {
             continue;
         }
-        for transition in &lifecycle.transitions {
-            let id = transition.id.as_str();
-            if transition_fired(fired, ty, property, id) {
-                let terminal = if leaves_terminal(lifecycle, &transition.from) {
+        for tr in &lc.transitions {
+            let id = tr.id.as_str();
+            if has_fired(fired, ty, prop, id) {
+                let term = if leaves_terminal(lc, &tr.from) {
                     TERMINAL_MARK
                 } else {
                     ""
                 };
-                out.insert(format!(
-                    "{id}:{}->{}{terminal}",
-                    transition.from.join("|"),
-                    transition.to
-                ));
+                out.insert(format!("{id}:{}->{}{term}", tr.from.join("|"), tr.to));
             }
         }
     }
     out
 }
 
-fn transition_fired(
-    fired: &[(String, String, String)],
-    ty: &str,
-    property: &str,
-    id: &str,
-) -> bool {
-    fired
-        .iter()
-        .any(|(object, prop, transition)| object == ty && prop == property && transition == id)
+fn has_fired(fired: &BTreeSet<(String, String, String)>, ty: &str, prop: &str, id: &str) -> bool {
+    fired.contains(&(ty.to_owned(), prop.to_owned(), id.to_owned()))
 }
 
-fn leaves_terminal(lifecycle: &Lifecycle, from: &[String]) -> bool {
-    from.iter().any(|state| lifecycle.terminal.contains(state))
+fn leaves_terminal(lc: &Lifecycle, from: &[String]) -> bool {
+    from.iter().any(|s| lc.terminal.contains(s))
 }
 
 fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
@@ -665,15 +637,15 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
     };
     let grants = index.direct_gate(from);
     let filter = v2_json_get(view, "filter");
-    let mut control = filter.map_or_else(Facts::default, |rule| rule_facts(&scope, rule));
+    let mut control = filter.map_or_else(Facts::default, |r| rule_facts(&scope, r));
     for key in v2_json_array(view, "groupBy") {
-        if let Some(property) = key.as_string() {
-            control.sources.insert(format!("{from}.{property}"));
+        if let Some(p) = key.as_string() {
+            control.sources.insert(format!("{from}.{p}"));
         }
     }
     let filter_hash = filter.map_or_default(transform_hash);
-    for column in v2_json_array(view, "select") {
-        let name = v2_json_str(column, "name").unwrap_or("?");
+    for col in v2_json_array(view, "select") {
+        let name = v2_json_str(col, "name").unwrap_or("?");
         let mut entry =
             DataPathEntry::new(PathKind::View, view_id, &format!("view:{view_id}.{name}"));
         entry.grants.clone_from(&grants);
@@ -681,12 +653,14 @@ fn view_paths(index: &Index<'_>, view: &JsonValue, paths: &mut Paths) {
         entry.declassifications.clone_from(&control.declassify);
         entry.opaque.clone_from(&control.opaque);
         entry.opaque.extend(index.generic.iter().cloned());
-        let value = v2_json_get(column, "value");
-        if let Some(value) = value {
-            column_facts(&scope, value, from).absorb(&mut entry);
+        let val = v2_json_get(col, "value");
+        if let Some(v) = val {
+            column_facts(&scope, v, from).absorb(&mut entry);
         }
-        let column_hash = value.map_or_default(transform_hash);
-        entry.transform = sha256_hex(&format!("{column_hash}|{filter_hash}"));
+        entry.transform = sha256_hex(&format!(
+            "{}|{filter_hash}",
+            val.map_or_default(transform_hash)
+        ));
         emit(index, from, entry, paths);
     }
 }
@@ -700,7 +674,7 @@ fn column_facts(scope: &Scope<'_>, value: &JsonValue, from: &str) -> Facts {
             }
         }
         Some("field" | "aggregate") => {
-            match v2_json_get(value, "path").map(|path| resolve_path(scope, path)) {
+            match v2_json_get(value, "path").map(|p| resolve_path(scope, p)) {
                 Some(Ok(field)) => {
                     facts.sources.insert(field);
                 }
@@ -721,42 +695,27 @@ fn column_facts(scope: &Scope<'_>, value: &JsonValue, from: &str) -> Facts {
     facts
 }
 
-fn read_paths(index: &Index<'_>, paths: &mut Paths) {
-    for name in index.set.object_types.keys() {
-        let mut entry = DataPathEntry::new(PathKind::Read, name, &format!("read:{name}"));
-        entry.grants = index.direct_gate(name);
-        entry.opaque.clone_from(&index.generic);
-        index.stored_sources(name, &mut entry);
-        "stored".clone_into(&mut entry.transform);
-        emit(index, name, entry, paths);
-    }
-}
-
 fn emit(index: &Index<'_>, ty: &str, mut entry: DataPathEntry, paths: &mut Paths) {
-    if let Some(def) = index.set.object_types.get(ty) {
-        entry.laws.extend(index.governing_laws(def));
+    if !ty.is_empty() {
+        entry.laws.extend(index.governing_laws(ty));
     }
     let mut labels = BTreeSet::new();
     for field in entry.sources.iter().chain(std::iter::once(&entry.sink)) {
-        field_labels(index, field, &mut labels);
+        if let Some(entity) = field.strip_suffix(".*") {
+            let prefix = format!("{entity}.");
+            for (k, ls) in index
+                .markings
+                .range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix))
+            {
+                labels.extend(ls.iter().map(|l| format!("{k}:{l}")));
+            }
+        } else if let Some(ls) = index.markings.get(field) {
+            labels.extend(ls.iter().map(|l| format!("{field}:{l}")));
+        }
     }
     entry.markings.extend(labels);
     paths.add(entry);
-}
-
-fn field_labels(index: &Index<'_>, field: &str, out: &mut BTreeSet<String>) {
-    if let Some(entity) = field.strip_suffix(".*") {
-        let prefix = format!("{entity}.");
-        let marked = index
-            .markings
-            .range(prefix.clone()..)
-            .take_while(|(key, _)| key.starts_with(&prefix));
-        for (key, labels) in marked {
-            out.extend(labels.iter().map(|label| format!("{key}:{label}")));
-        }
-    } else if let Some(labels) = index.markings.get(field) {
-        out.extend(labels.iter().map(|label| format!("{field}:{label}")));
-    }
 }
 
 fn rule_facts(scope: &Scope<'_>, rule: &JsonValue) -> Facts {
@@ -766,21 +725,20 @@ fn rule_facts(scope: &Scope<'_>, rule: &JsonValue) -> Facts {
         inputs: scope.inputs.clone(),
     };
     for decl in v2_json_array(rule, "slice") {
-        if let (Some(name), Some(ty)) = (v2_json_str(decl, "name"), v2_json_str(decl, "objectType"))
-        {
-            local.aliases.insert(name.to_owned(), ty.to_owned());
+        if let (Some(n), Some(ty)) = (v2_json_str(decl, "name"), v2_json_str(decl, "objectType")) {
+            local.aliases.insert(n.to_owned(), ty.to_owned());
         }
     }
     if let Some(params) = v2_json_get(rule, "params").and_then(JsonValue::as_object) {
         local.inputs.extend(params.keys().cloned());
     }
     let mut facts = Facts::default();
-    if let Some(program) = v2_json_get(rule, "program") {
-        let params: Vec<&str> = v2_json_array(program, "params")
+    if let Some(prog) = v2_json_get(rule, "program") {
+        let params: Vec<&str> = v2_json_array(prog, "params")
             .iter()
-            .filter_map(|param| v2_json_str(param, "name"))
+            .filter_map(|p| v2_json_str(p, "name"))
             .collect();
-        walk(&local, &params, program, &mut facts);
+        walk(&local, &params, prog, &mut facts);
     } else {
         facts.opaque.insert(format!(
             "rule `{}` has no typed program",
@@ -794,7 +752,45 @@ fn walk(scope: &Scope<'_>, params: &[&str], value: &JsonValue, facts: &mut Facts
     match value {
         JsonValue::Object(map) => {
             if let Some(kind) = map.get("kind").and_then(JsonValue::as_string) {
-                op_facts(scope, params, kind, value, facts);
+                match kind {
+                    "read" | "exists" => {
+                        match v2_json_get(value, "path").map(|p| resolve_path(scope, p)) {
+                            Some(Ok(f)) => {
+                                facts.sources.insert(f);
+                            }
+                            Some(Err(e)) => {
+                                facts.opaque.insert(e);
+                            }
+                            None => {}
+                        }
+                    }
+                    "param" => match v2_json_get(value, "param")
+                        .and_then(json_usize)
+                        .and_then(|i| params.get(i))
+                    {
+                        Some(n) => {
+                            facts.sources.insert(input_source(n));
+                        }
+                        None => {
+                            facts
+                                .opaque
+                                .insert("a program reads an undeclared parameter".to_owned());
+                        }
+                    },
+                    "declassify" => {
+                        facts.declassify.insert(format!(
+                            "program rule {}",
+                            v2_json_str(value, "rule").unwrap_or("?")
+                        ));
+                    }
+                    "read-setting" => {
+                        facts.sources.insert(format!(
+                            "setting:{}",
+                            v2_json_str(value, "key").unwrap_or("?")
+                        ));
+                    }
+                    _ => {}
+                }
             }
             for child in map.values() {
                 walk(scope, params, child, facts);
@@ -809,47 +805,9 @@ fn walk(scope: &Scope<'_>, params: &[&str], value: &JsonValue, facts: &mut Facts
     }
 }
 
-fn op_facts(scope: &Scope<'_>, params: &[&str], kind: &str, op: &JsonValue, facts: &mut Facts) {
-    match kind {
-        "read" | "exists" => match v2_json_get(op, "path").map(|path| resolve_path(scope, path)) {
-            Some(Ok(field)) => {
-                facts.sources.insert(field);
-            }
-            Some(Err(edge)) => {
-                facts.opaque.insert(edge);
-            }
-            None => {}
-        },
-        "param" => {
-            let name = v2_json_get(op, "param")
-                .and_then(json_usize)
-                .and_then(|index| params.get(index));
-            if let Some(name) = name {
-                facts.sources.insert(input_source(name));
-            } else {
-                facts
-                    .opaque
-                    .insert("a program reads an undeclared parameter".to_owned());
-            }
-        }
-        "declassify" => {
-            facts.declassify.insert(format!(
-                "program rule {}",
-                v2_json_str(op, "rule").unwrap_or("?")
-            ));
-        }
-        "read-setting" => {
-            facts
-                .sources
-                .insert(format!("setting:{}", v2_json_str(op, "key").unwrap_or("?")));
-        }
-        _ => {}
-    }
-}
-
 fn resolve_path(scope: &Scope<'_>, path: &JsonValue) -> Result<String, String> {
     let alias = v2_json_str(path, "alias").unwrap_or(ROW_ALIAS);
-    let property = v2_json_str(path, "property").ok_or("a read path names no property")?;
+    let prop = v2_json_str(path, "property").ok_or("a read path names no property")?;
     let mut ty = scope
         .aliases
         .get(alias)
@@ -860,23 +818,23 @@ fn resolve_path(scope: &Scope<'_>, path: &JsonValue) -> Result<String, String> {
         ty = link_target(scope.set, &ty, hop)
             .ok_or_else(|| format!("unresolved link hop `{hop}` from `{ty}`"))?;
     }
-    Ok(format!("{ty}.{property}"))
+    Ok(format!("{ty}.{prop}"))
 }
 
 fn link_target(set: &ExtractedSet, ty: &str, hop: &str) -> Option<String> {
     let mut visited = BTreeSet::new();
-    let mut current = set.object_types.get(ty);
-    while let Some(def) = current {
+    let mut cur = set.object_types.get(ty);
+    while let Some(def) = cur {
         if !visited.insert(def.name.as_str()) {
             break;
         }
-        if let Some(target) = own_link_target(def, hop) {
-            return Some(target);
+        if let Some(t) = own_link_target(def, hop) {
+            return Some(t);
         }
-        current = def
+        cur = def
             .extends
             .as_ref()
-            .and_then(|parent| set.object_types.get(parent.as_str()));
+            .and_then(|p| set.object_types.get(p.as_str()));
     }
     None
 }
@@ -884,6 +842,6 @@ fn link_target(set: &ExtractedSet, ty: &str, hop: &str) -> Option<String> {
 fn own_link_target(def: &ObjectTypeDef, hop: &str) -> Option<String> {
     def.links
         .iter()
-        .find(|link| link.id.as_str() == hop)
-        .map(|link| link.target.as_str().to_owned())
+        .find(|l| l.id.as_str() == hop)
+        .map(|l| l.target.as_str().to_owned())
 }

@@ -93,6 +93,9 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, String> {
+    if !artifacts_json.contains(norn_authoring::v2::EXTENSION_KEY) {
+        return Ok(artifacts_json.to_owned());
+    }
     let Ok(context) = serde_json::from_str::<Value>(context_json) else {
         return Ok(artifacts_json.to_owned());
     };
@@ -123,7 +126,12 @@ pub(crate) fn strip_shadowed_v2_stubs_raw(
     mut app_artifacts: Vec<Box<RawValue>>,
     base_artifacts: &[Box<RawValue>],
 ) -> Vec<Box<RawValue>> {
-    if app_artifacts.is_empty() || base_artifacts.is_empty() {
+    if app_artifacts.is_empty()
+        || base_artifacts.is_empty()
+        || !app_artifacts
+            .iter()
+            .any(|raw| raw.get().contains(norn_authoring::v2::EXTENSION_KEY))
+    {
         return app_artifacts;
     }
     let parsed_base: Vec<Value> = base_artifacts
@@ -705,56 +713,6 @@ fn open_rel_source_target(app_root: &TrustedDir, rel: &Path) -> Result<PinnedSou
     open_rel_source_target_impl(app_root, &parent_rel, final_seg, display_path)
 }
 
-#[cfg(unix)]
-fn open_rel_source_target_impl(
-    app_root: &TrustedDir,
-    parent_rel: &Path,
-    final_seg: &std::ffi::OsStr,
-    display_path: PathBuf,
-) -> Result<PinnedSourceTarget, String> {
-    use super::fs_io::{final_dir_flags, open_entry_no_follow};
-    use rustix::fs::{Mode, openat};
-    use std::os::fd::OwnedFd;
-
-    let parent_dir = if parent_rel.as_os_str().is_empty() {
-        let dup = openat(app_root.as_fd(), ".", final_dir_flags(), Mode::empty())
-            .map_err(|err| format!("{}: {err}", app_root.display_path().display()))?;
-        TrustedDir::from_fd(dup, app_root.display_path().to_path_buf())
-    } else {
-        app_root.open_subdir_rel(parent_rel)?
-    };
-    let opened = open_entry_no_follow(parent_dir.as_fd(), final_seg, &display_path)?;
-    let kind = opened
-        .metadata()
-        .map_err(|err| format!("{}: {err}", display_path.display()))?
-        .file_type();
-    if kind.is_dir() {
-        return Ok(PinnedSourceTarget::Directory(TrustedDir::from_fd(
-            OwnedFd::from(opened),
-            display_path,
-        )));
-    }
-    if kind.is_file() {
-        let file_name = final_seg.to_str().ok_or_else(|| {
-            format!(
-                "{}: path must end with a UTF-8 file name",
-                display_path.display()
-            )
-        })?;
-        return Ok(PinnedSourceTarget::File {
-            parent_dir,
-            file_name: file_name.to_owned(),
-            display_path,
-            opened,
-        });
-    }
-    Err(format!(
-        "{}: not a regular file or directory",
-        display_path.display()
-    ))
-}
-
-#[cfg(not(unix))]
 fn open_rel_source_target_impl(
     app_root: &TrustedDir,
     parent_rel: &Path,
@@ -762,40 +720,22 @@ fn open_rel_source_target_impl(
     display_path: PathBuf,
 ) -> Result<PinnedSourceTarget, String> {
     let parent_dir = if parent_rel.as_os_str().is_empty() {
-        TrustedDir::open(app_root.display_path())?
+        #[cfg(unix)]
+        {
+            use super::fs_io::final_dir_flags;
+            use rustix::fs::{Mode, openat};
+            let dup = openat(app_root.as_fd(), ".", final_dir_flags(), Mode::empty())
+                .map_err(|err| format!("{}: {err}", app_root.display_path().display()))?;
+            TrustedDir::from_fd(dup, app_root.display_path().to_path_buf())
+        }
+        #[cfg(not(unix))]
+        {
+            TrustedDir::open(app_root.display_path())?
+        }
     } else {
         app_root.open_subdir_rel(parent_rel)?
     };
-    let meta = std::fs::symlink_metadata(&display_path)
-        .map_err(|err| format!("{}: {err}", display_path.display()))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!("{}: symlinks are refused", display_path.display()));
-    }
-    if meta.is_dir() {
-        return Ok(PinnedSourceTarget::Directory(TrustedDir::open(
-            &display_path,
-        )?));
-    }
-    if meta.is_file() {
-        let file_name = final_seg.to_str().ok_or_else(|| {
-            format!(
-                "{}: path must end with a UTF-8 file name",
-                display_path.display()
-            )
-        })?;
-        let opened = std::fs::File::open(&display_path)
-            .map_err(|err| format!("{}: {err}", display_path.display()))?;
-        return Ok(PinnedSourceTarget::File {
-            parent_dir,
-            file_name: file_name.to_owned(),
-            display_path,
-            opened,
-        });
-    }
-    Err(format!(
-        "{}: not a regular file or directory",
-        display_path.display()
-    ))
+    super::trusted_dir::open_child_target_pinned(parent_dir, final_seg, display_path, false)
 }
 
 #[cfg(test)]

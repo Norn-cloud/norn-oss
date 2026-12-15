@@ -1,5 +1,5 @@
 {
-  "$comment": "vendor/zen was imported from the pinned fork tag via a squashed Git subtree. import_tree identifies the original tag tree. The guard checks the vendored crate paths and feature profiles, and scripts/zen-dependency-tree.sh checks the consumers for forbidden transitive dependencies.",
+  "$comment": "vendor/zen was imported from the pinned fork tag via a squashed Git subtree. import_tree identifies the original tag tree. The guard checks the vendored crate paths and feature profiles, and `norn-gate zen-dependency-tree` checks the consumers for forbidden transitive dependencies.",
   "tag": "norn-v2.0.1-12",
   "vendor": {
     "path": "vendor/zen",

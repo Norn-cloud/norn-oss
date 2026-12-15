@@ -45,6 +45,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_types)]
 
+mod bitset;
 mod explore;
 mod liveness;
 mod model;

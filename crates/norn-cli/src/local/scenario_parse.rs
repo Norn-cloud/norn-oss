@@ -16,7 +16,7 @@ use fixtures::{
 use norn_ir::{RuntimeObject, RuntimeValue};
 use reveal::parse_reveal_step;
 
-use super::pack::{MAX_PACK_BYTES, PackInput};
+use super::pack::PackInput;
 use super::scenario::{
     ActionStep, ApplyStep, AssertQuarantineStep, ConnectorFaultExpect, ConnectorFaultStep,
     DefsStep, GetObjectStep, ListObjectsStep, PlanStep, RetainReceiptStep, Scenario,
@@ -25,7 +25,6 @@ use super::scenario::{
 };
 use super::scenario_assert::StepExpect;
 
-const MAX_SCENARIO_BYTES: &str = "16 MiB scenario file limit";
 const SCENARIO_HINT: &str = "Run 'norn test --schema' or 'norn test --help' for an example.";
 const PACK_EXAMPLE: &str = "Example: \"pack\": { \"source\": \"src/app.ts\" }.";
 const VALID_STEP_OPS: &[&str] = &[
@@ -49,14 +48,17 @@ const VALID_STEP_OPS: &[&str] = &[
 ];
 const DEFAULT_RECEIPT_DEADLINE_MS: u64 = 3_600_000;
 
-/// Load and strictly validate one scenario JSON file.
-pub(super) fn load_scenario(path: &Path, args: &TestArgs) -> Result<Scenario, String> {
-    let text = crate::cell::read_regular_file_bounded(path, MAX_PACK_BYTES, MAX_SCENARIO_BYTES)?;
-    let raw = RuntimeValue::from_json_text(&text)
+/// Strictly validate one already-read scenario JSON file and record its cache digest.
+pub(super) fn parse_loaded_scenario(
+    path: &Path,
+    text: &str,
+    args: &TestArgs,
+) -> Result<Scenario, String> {
+    let raw = RuntimeValue::from_json_text(text)
         .map_err(|err| format!("{}: invalid JSON: {err}", path.display()))?;
     let mut scenario = parse_scenario(path, &raw, args)?;
     if crate::cache::active() {
-        scenario.source.digest = crate::cache::json_key(&text);
+        scenario.source.digest = crate::cache::json_key(text);
     }
     Ok(scenario)
 }

@@ -23,14 +23,15 @@
 //!
 //! Object ids are never permuted: no symmetry reduction is applied.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::PropertyId;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::v2::core::ReadPath;
 
+use crate::bitset::BitSet;
 use crate::explore::Step;
-use crate::model::{ActionModel, LawSpec, McError, McModel, binding, holds};
+use crate::model::{ActionModel, LawSpec, McError, McModel, binding};
 
 /// What part of an object a location is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,23 +65,32 @@ pub(crate) struct GroundFrame {
     pub(crate) claims: BTreeSet<ClaimRef>,
 }
 
-impl GroundFrame {
-    fn objects(&self) -> BTreeSet<&ClaimRef> {
-        self.reads
-            .iter()
-            .chain(&self.writes)
-            .map(|loc| &loc.object)
-            .chain(&self.claims)
-            .collect()
-    }
+/// Compact bitset encoding of a [`GroundFrame`] for allocation-free conflict tests.
+#[derive(Debug, Default)]
+struct BitFrame {
+    reads_or_writes: BitSet,
+    writes: BitSet,
+    objects: BitSet,
+    claims: BitSet,
+    laws: BitSet,
+}
 
-    fn touches(&self, law: &BTreeSet<Loc>) -> bool {
-        self.reads
-            .iter()
-            .chain(&self.writes)
-            .any(|loc| law.contains(loc))
-            || law.iter().any(|loc| self.claims.contains(&loc.object))
+impl BitFrame {
+    fn dependent(&self, other: &Self) -> bool {
+        self.writes.intersects(&other.reads_or_writes)
+            || other.writes.intersects(&self.reads_or_writes)
+            || self.claims.intersects(&other.objects)
+            || other.claims.intersects(&self.objects)
+            || self.laws.intersects(&other.laws)
     }
+}
+
+/// Per-component aggregation bucket reused across ample-set checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompBucket {
+    Empty,
+    Reducible(usize),
+    Blocked(usize),
 }
 
 fn ground_action(model: &McModel, action: &ActionModel) -> Result<GroundFrame, McError> {
@@ -131,9 +141,9 @@ fn ground_timer(model: &McModel, object: &ClaimRef, fires: bool) -> Result<Groun
 
 pub(crate) fn ground(model: &McModel, step: &Step<'_>) -> Result<GroundFrame, McError> {
     match step {
-        Step::Action(action) => ground_action(model, action),
-        Step::Tick(object) => ground_timer(model, object, false),
-        Step::Timer(object, _) => ground_timer(model, object, true),
+        Step::Action(compiled) => ground_action(model, compiled.action),
+        Step::Tick(tick) => ground_timer(model, &tick.object, false),
+        Step::Timer(timer) => ground_timer(model, &timer.object, true),
     }
 }
 
@@ -167,37 +177,73 @@ pub(crate) fn law_locs(law: &LawSpec) -> BTreeSet<Loc> {
     }
 }
 
-fn conflicts(a: &GroundFrame, b: &GroundFrame) -> bool {
-    let objects = b.objects();
-    a.writes
-        .iter()
-        .any(|loc| b.reads.contains(loc) || b.writes.contains(loc))
-        || a.claims.iter().any(|claim| objects.contains(claim))
+fn intern<'a, T: Ord>(table: &mut BTreeMap<&'a T, usize>, key: &'a T) -> usize {
+    let next = table.len();
+    *table.entry(key).or_insert(next)
 }
 
-fn dependent(a: &GroundFrame, b: &GroundFrame, laws: &[BTreeSet<Loc>]) -> bool {
-    conflicts(a, b) || conflicts(b, a) || laws.iter().any(|law| a.touches(law) && b.touches(law))
+fn encode_frames(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> Vec<BitFrame> {
+    let mut loc_ids: BTreeMap<&Loc, usize> = BTreeMap::new();
+    let mut obj_ids: BTreeMap<&ClaimRef, usize> = BTreeMap::new();
+    let mut law_bits: Vec<(BitSet, BitSet)> = Vec::with_capacity(laws.len());
+    for law in laws {
+        let mut locs = BitSet::empty();
+        let mut objs = BitSet::empty();
+        for loc in law {
+            locs.insert(intern(&mut loc_ids, loc));
+            objs.insert(intern(&mut obj_ids, &loc.object));
+        }
+        law_bits.push((locs, objs));
+    }
+    let mut encoded = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let mut bits = BitFrame::default();
+        for loc in &frame.reads {
+            bits.reads_or_writes.insert(intern(&mut loc_ids, loc));
+            bits.objects.insert(intern(&mut obj_ids, &loc.object));
+        }
+        for loc in &frame.writes {
+            let loc_id = intern(&mut loc_ids, loc);
+            bits.reads_or_writes.insert(loc_id);
+            bits.writes.insert(loc_id);
+            bits.objects.insert(intern(&mut obj_ids, &loc.object));
+        }
+        for claim in &frame.claims {
+            let obj_id = intern(&mut obj_ids, claim);
+            bits.claims.insert(obj_id);
+            bits.objects.insert(obj_id);
+        }
+        for (law_idx, (locs, objs)) in law_bits.iter().enumerate() {
+            if bits.reads_or_writes.intersects(locs) || bits.claims.intersects(objs) {
+                bits.laws.insert(law_idx);
+            }
+        }
+        encoded.push(bits);
+    }
+    encoded
 }
 
-/// The dependence component of every step.
-pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> Vec<usize> {
-    let mut component: Vec<Option<usize>> = vec![None; frames.len()];
+/// The dependence component of every step and the total number of components.
+pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec<usize>, usize) {
+    let encoded = encode_frames(frames, laws);
+    let mut component: Vec<Option<usize>> = vec![None; encoded.len()];
     let mut next = 0_usize;
-    for start in 0..frames.len() {
+    let mut stack = Vec::new();
+    for start in 0..encoded.len() {
         if component.get(start).copied().flatten().is_some() {
             continue;
         }
         if let Some(slot) = component.get_mut(start) {
             *slot = Some(next);
         }
-        let mut stack = vec![start];
+        stack.push(start);
         while let Some(at) = stack.pop() {
-            let Some(frame) = frames.get(at) else {
+            let Some(frame) = encoded.get(at) else {
                 continue;
             };
-            for (other, candidate) in frames.iter().enumerate() {
+            for (other, candidate) in encoded.iter().enumerate() {
                 let open = component.get(other).copied().flatten().is_none();
-                if open && dependent(frame, candidate, laws) {
+                if open && frame.dependent(candidate) {
                     if let Some(slot) = component.get_mut(other) {
                         *slot = Some(next);
                     }
@@ -207,41 +253,54 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> Vec<
         }
         next = next.saturating_add(1);
     }
-    component
+    let map = component
         .into_iter()
         .map(Option::unwrap_or_default)
-        .collect()
+        .collect();
+    (map, next)
 }
 
-/// The positions of the successors to explore, or `None` to explore all.
-/// `successors` pairs each enabled step with whether its successor is new.
-pub(crate) fn ample(
+/// The component to explore, or `None` to explore all enabled successors.
+/// `candidates` pairs each enabled step with whether its successor is new.
+pub(crate) fn ample_component(
     components: &[usize],
-    visible: &[bool],
-    successors: &[(usize, bool)],
-) -> Option<BTreeSet<usize>> {
-    let component = |step: usize| components.get(step).copied();
-    let groups: BTreeSet<Option<usize>> = successors
-        .iter()
-        .map(|(step, _)| component(*step))
-        .collect();
-    for group in groups.into_iter().flatten() {
-        let picked: BTreeSet<usize> = successors
-            .iter()
-            .enumerate()
-            .filter(|(_, (step, _))| component(*step) == Some(group))
-            .map(|(position, _)| position)
-            .collect();
-        if picked.len() == successors.len() {
-            return None;
-        }
-        let reducible = successors
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| holds(&picked, position))
-            .all(|(_, (step, fresh))| *fresh && visible.get(*step) == Some(&false));
-        if reducible {
-            return Some(picked);
+    visible: &BitSet,
+    buckets: &mut [CompBucket],
+    candidates: &[(usize, bool)],
+) -> Option<usize> {
+    buckets.fill(CompBucket::Empty);
+    for &(step, fresh) in candidates {
+        let group = *components.get(step)?;
+        let slot = buckets.get_mut(group)?;
+        let ok = fresh && !visible.has(step);
+        *slot = match *slot {
+            CompBucket::Empty => {
+                if ok {
+                    CompBucket::Reducible(1)
+                } else {
+                    CompBucket::Blocked(1)
+                }
+            }
+            CompBucket::Reducible(count) => {
+                let next = count.saturating_add(1);
+                if ok {
+                    CompBucket::Reducible(next)
+                } else {
+                    CompBucket::Blocked(next)
+                }
+            }
+            CompBucket::Blocked(count) => CompBucket::Blocked(count.saturating_add(1)),
+        };
+    }
+    for (group, bucket) in buckets.iter().enumerate() {
+        match *bucket {
+            CompBucket::Reducible(count) | CompBucket::Blocked(count)
+                if count == candidates.len() =>
+            {
+                return None;
+            }
+            CompBucket::Reducible(_) => return Some(group),
+            CompBucket::Empty | CompBucket::Blocked(_) => {}
         }
     }
     None
@@ -256,5 +315,9 @@ pub fn independent(model: &McModel, a: &str, b: &str) -> Result<bool, McError> {
     let laws: Vec<_> = model.laws.iter().map(law_locs).collect();
     let left = ground_action(model, model.action(a)?)?;
     let right = ground_action(model, model.action(b)?)?;
-    Ok(!dependent(&left, &right, &laws))
+    let encoded = encode_frames(&[left, right], &laws);
+    match (encoded.first(), encoded.get(1)) {
+        (Some(first), Some(second)) => Ok(!first.dependent(second)),
+        _ => Ok(true),
+    }
 }

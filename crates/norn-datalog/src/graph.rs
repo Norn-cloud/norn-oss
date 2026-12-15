@@ -1,11 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use crate::{
-    Atom, Code, ExecBudget, Facts, Literal, Mode, Predicate, Program, RelationKind, Rule, Term,
-    Tuple, Value, Version, evaluate,
-};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub max_nodes: usize,
@@ -390,100 +385,6 @@ impl<'a, N: Ord + Clone> Components<'a, N> {
     }
 }
 
-fn step_program() -> Program {
-    let variable = |name: &str| Term::Variable(name.to_owned());
-    let atom = |predicate: &str, terms: Vec<Term>| Atom {
-        predicate: predicate.to_owned(),
-        terms,
-    };
-    let predicate = |name: &str, arity, kind| Predicate {
-        name: name.to_owned(),
-        arity,
-        kind,
-    };
-    Program {
-        version: Version::V1,
-        predicates: vec![
-            predicate("edge", 2, RelationKind::Input),
-            predicate("frontier", 1, RelationKind::Input),
-            predicate("next", 1, RelationKind::Derived),
-        ],
-        rules: vec![Rule {
-            id: "reach.step".to_owned(),
-            mode: Mode::Entailment,
-            head: atom("next", vec![variable("Y")]),
-            body: vec![
-                Literal::Positive(atom("frontier", vec![variable("X")])),
-                Literal::Positive(atom("edge", vec![variable("X"), variable("Y")])),
-            ],
-        }],
-    }
-}
-
-fn key(index: usize) -> Value {
-    Value::Text(format!("n{index}"))
-}
-
-fn engine_error<N>(code: Code, meter: &Meter) -> Error<N> {
-    match code {
-        Code::BudgetExhausted => meter.exceeded(),
-        Code::InvalidSymbol
-        | Code::NoncanonicalConstant
-        | Code::DuplicateRuleId
-        | Code::DuplicatePredicate
-        | Code::UndefinedPredicate
-        | Code::ArityMismatch
-        | Code::InputInHead
-        | Code::UnsafeHeadVariable
-        | Code::UnsafeNegativeVariable
-        | Code::AggregateNotAdmitted
-        | Code::RecursionThroughNegation
-        | Code::GraphRefused
-        | Code::DerivedInInput
-        | Code::UnencodableValue
-        | Code::ExecutorInvariant => Error::Invariant,
-    }
-}
-
-fn successors<N>(
-    program: &Program,
-    edges: Vec<Tuple>,
-    frontier: &BTreeSet<usize>,
-    nodes: usize,
-    meter: &Meter,
-) -> Result<(BTreeSet<usize>, usize), Error<N>> {
-    let size = edges.len().saturating_add(frontier.len());
-    let facts: Facts = BTreeMap::from([
-        ("edge".to_owned(), edges),
-        (
-            "frontier".to_owned(),
-            frontier.iter().map(|node| vec![key(*node)]).collect(),
-        ),
-    ]);
-    let engine = ExecBudget {
-        max_input_facts: size.saturating_add(1),
-        max_text_bytes: size.saturating_mul(48).saturating_add(1024),
-        max_derived_facts: nodes.saturating_add(1),
-        max_derived_values: nodes.saturating_add(1),
-        max_result_bytes: nodes.saturating_mul(64).saturating_add(1024),
-        max_work: size.saturating_mul(16).saturating_add(4096),
-    };
-    let evaluation = evaluate(program, &facts, crate::Budget::default(), engine)
-        .map_err(|diagnostic| engine_error(diagnostic.code, meter))?;
-    let mut next = BTreeSet::new();
-    for tuple in evaluation.tuples("next") {
-        let Some(Value::Text(text)) = tuple.first() else {
-            return Err(Error::Invariant);
-        };
-        next.insert(
-            text.strip_prefix('n')
-                .and_then(|digits| digits.parse().ok())
-                .ok_or(Error::Invariant)?,
-        );
-    }
-    Ok((next, evaluation.usage.work))
-}
-
 pub fn reachability<N: Ord + Clone>(
     graph: &Graph<N>,
     seeds: &[N],
@@ -500,61 +401,64 @@ pub fn reachability_with_work<N: Ord + Clone>(
     budget: Budget,
 ) -> Result<(BTreeSet<N>, usize), Error<N>> {
     let mut meter = Meter::new(budget, graph.nodes.len(), graph.edges.len())?;
-    let prepared = Prepared::new(graph, &mut meter)?;
-    let nodes: Vec<&N> = prepared.nodes.keys().collect();
-    let index: BTreeMap<&N, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(position, node)| (*node, position))
-        .collect();
-    let id = |node: &N| {
+    let mut index: BTreeMap<&N, u32> = BTreeMap::new();
+    let mut nodes: Vec<&N> = Vec::with_capacity(graph.nodes.len());
+    for node in &graph.nodes {
+        meter.step()?;
+        let id = u32::try_from(nodes.len()).map_err(|_ovf| Error::Invariant)?;
+        if index.insert(node, id).is_some() {
+            return Err(Error::DuplicateNode(node.clone()));
+        }
+        nodes.push(node);
+    }
+    let id_of = |node: &N| {
         index
             .get(node)
             .copied()
             .ok_or_else(|| Error::UnknownNode(node.clone()))
     };
-    let mut found = BTreeSet::new();
+    let mut outgoing: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+    for (from, to) in &graph.edges {
+        meter.step()?;
+        let from_id = id_of(from)?;
+        let to_id = id_of(to)?;
+        let (src, dst) = match direction {
+            Direction::Downstream => (from_id, to_id),
+            Direction::Upstream => (to_id, from_id),
+        };
+        let src_idx = usize::try_from(src).map_err(|_ovf| Error::Invariant)?;
+        outgoing.get_mut(src_idx).ok_or(Error::Invariant)?.push(dst);
+    }
+    let mut visited = vec![false; nodes.len()];
+    let mut queue = VecDeque::new();
     for seed in seeds {
         meter.step()?;
-        found.insert(id(seed)?);
-    }
-    let mut outgoing: Vec<Vec<Tuple>> = vec![Vec::new(); nodes.len()];
-    for (from, to) in &graph.edges {
-        let (from, to) = match direction {
-            Direction::Downstream => (id(from)?, id(to)?),
-            Direction::Upstream => (id(to)?, id(from)?),
-        };
-        outgoing
-            .get_mut(from)
-            .ok_or(Error::Invariant)?
-            .push(vec![key(from), key(to)]);
-    }
-    let program = step_program();
-    let mut frontier = found.clone();
-    let mut work = 0_usize;
-    while !frontier.is_empty() {
-        let mut active = Vec::new();
-        for node in &frontier {
-            meter.step()?;
-            let edges = outgoing.get(*node).ok_or(Error::Invariant)?;
-            meter.charge(edges.len())?;
-            active.extend(edges.iter().cloned());
+        let node_id = id_of(seed)?;
+        let idx = usize::try_from(node_id).map_err(|_ovf| Error::Invariant)?;
+        let slot = visited.get_mut(idx).ok_or(Error::Invariant)?;
+        if !*slot {
+            *slot = true;
+            queue.push_back(node_id);
         }
-        let (next, spent) = successors(&program, active, &frontier, nodes.len(), &meter)?;
-        work = work.saturating_add(spent);
-        frontier = next.difference(&found).copied().collect();
-        found.extend(frontier.iter().copied());
     }
-    let found = found
-        .into_iter()
-        .map(|position| {
-            nodes
-                .get(position)
-                .map(|node| (*node).clone())
-                .ok_or(Error::Invariant)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok((found, work))
+    let mut found = BTreeSet::new();
+    while let Some(node_id) = queue.pop_front() {
+        meter.step()?;
+        let idx = usize::try_from(node_id).map_err(|_ovf| Error::Invariant)?;
+        let edges = outgoing.get(idx).ok_or(Error::Invariant)?;
+        meter.charge(edges.len())?;
+        let node = *nodes.get(idx).ok_or(Error::Invariant)?;
+        found.insert(node.clone());
+        for &next in edges {
+            let next_idx = usize::try_from(next).map_err(|_ovf| Error::Invariant)?;
+            let slot = visited.get_mut(next_idx).ok_or(Error::Invariant)?;
+            if !*slot {
+                *slot = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    Ok((found, meter.steps()))
 }
 
 pub type ExplanationPaths = (

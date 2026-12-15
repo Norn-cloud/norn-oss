@@ -59,7 +59,6 @@
     "crates/norn-checker/src/typed_roots.rs": 2993,
     "crates/norn-checker/src/verification.rs": 1675,
     "crates/norn-expr/src/check.rs": 3393,
-    "crates/norn-expr/src/check/cost.rs": 1187,
     "crates/norn-expr/src/env.rs": 1913,
     "crates/norn-formats/src/owl_lower.rs": 1559,
     "crates/norn-ir/src/function.rs": 1040,

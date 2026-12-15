@@ -12,6 +12,7 @@ use cedar_policy::{
 };
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
 use crate::lower::string_literal;
@@ -61,10 +62,15 @@ const ACTION_TYPE: &str = "NornCap::Action";
 const ACTION_ID: &str = "use";
 const REQUEST_ID: &str = "request";
 
+static SUBJECT_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
+static REQUEST_UID: OnceLock<Option<EntityUid>> = OnceLock::new();
+static REQUEST_ENTITY: OnceLock<Option<Entity>> = OnceLock::new();
+static ACTION_UID: OnceLock<Option<EntityUid>> = OnceLock::new();
+
 /// A validated, compiled grant set.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledGrants {
-    schema: Schema,
+    schema: &'static Schema,
     policies: PolicySet,
 }
 
@@ -73,35 +79,71 @@ pub(crate) struct CapabilityQuery<'a> {
     pub(crate) subject_id: &'a str,
     pub(crate) actor_kind: &'a str,
     pub(crate) agent_session_id: Option<&'a str>,
-    pub(crate) scope: &'a ScopeKey,
     pub(crate) capability: &'a str,
     pub(crate) binding: Option<&'a CommitBinding>,
 }
 
 /// ADMIT-CACHE-1: the constant [`CAPABILITY_SCHEMA`], parsed once
 /// per process instead of once per compiled grant set.
-fn capability_schema() -> Result<Schema, AuthzError> {
-    static PARSED: std::sync::OnceLock<Result<Schema, (AuthzCode, String)>> =
-        std::sync::OnceLock::new();
+fn capability_schema() -> Result<&'static Schema, AuthzError> {
+    static PARSED: OnceLock<Result<Schema, AuthzError>> = OnceLock::new();
     PARSED
         .get_or_init(|| {
             let (schema, warnings) =
                 Schema::from_cedarschema_str(CAPABILITY_SCHEMA).map_err(|error| {
-                    (
+                    AuthzError::one(
                         AuthzCode::SchemaParse,
                         format!("capability schema: {error}"),
                     )
                 })?;
             if warnings.count() != 0 {
-                return Err((
+                return Err(AuthzError::one(
                     AuthzCode::SchemaInvalid,
-                    "capability schema has warnings".to_owned(),
+                    "capability schema has warnings",
                 ));
             }
             Ok(schema)
         })
-        .clone()
-        .map_err(|(code, message)| AuthzError::one(code, message))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn capability_validator(schema: &Schema) -> &'static Validator {
+    static VALIDATOR: OnceLock<Validator> = OnceLock::new();
+    VALIDATOR.get_or_init(|| Validator::new(schema.clone()))
+}
+
+fn static_action_uid() -> Option<&'static EntityUid> {
+    ACTION_UID
+        .get_or_init(|| {
+            let type_name = EntityTypeName::from_str(ACTION_TYPE).ok()?;
+            Some(EntityUid::from_type_name_and_id(
+                type_name,
+                EntityId::new(ACTION_ID),
+            ))
+        })
+        .as_ref()
+}
+
+fn static_request_uid() -> Option<&'static EntityUid> {
+    REQUEST_UID
+        .get_or_init(|| {
+            let type_name = EntityTypeName::from_str(REQUEST_TYPE).ok()?;
+            Some(EntityUid::from_type_name_and_id(
+                type_name,
+                EntityId::new(REQUEST_ID),
+            ))
+        })
+        .as_ref()
+}
+
+fn static_request_entity() -> Option<&'static Entity> {
+    REQUEST_ENTITY
+        .get_or_init(|| {
+            let uid = static_request_uid()?.clone();
+            Some(Entity::new_no_attrs(uid, HashSet::new()))
+        })
+        .as_ref()
 }
 
 impl CompiledGrants {
@@ -139,8 +181,8 @@ impl CompiledGrants {
                     .map(|diagnostic| diagnostic.for_policy(id.as_str())),
             );
         }
-        if diagnostics.is_empty() {
-            let result = Validator::new(schema.clone()).validate(&policies, ValidationMode::Strict);
+        if diagnostics.is_empty() && !policies.is_empty() {
+            let result = capability_validator(schema).validate(&policies, ValidationMode::Strict);
             for error in result.validation_errors() {
                 diagnostics.push(
                     AuthzDiagnostic::new(AuthzCode::PolicyInvalid, error.to_string())
@@ -158,22 +200,32 @@ impl CompiledGrants {
 
     /// Whether some grant matches. Any construction or evaluation error is
     /// `false` (fail closed).
-    pub(crate) fn allows(&self, query: &CapabilityQuery<'_>) -> bool {
-        self.evaluate(query).unwrap_or(false)
+    pub(crate) fn allows(
+        &self,
+        query: &CapabilityQuery<'_>,
+        scope_expr: Option<&RestrictedExpression>,
+    ) -> bool {
+        if self.policies.is_empty() {
+            return false;
+        }
+        let Some(scope_expr) = scope_expr else {
+            return false;
+        };
+        self.evaluate(query, scope_expr).unwrap_or(false)
     }
 
-    fn evaluate(&self, query: &CapabilityQuery<'_>) -> Option<bool> {
-        static SUBJECT_NAME: std::sync::OnceLock<Option<EntityTypeName>> =
-            std::sync::OnceLock::new();
-        static REQUEST_NAME: std::sync::OnceLock<Option<EntityTypeName>> =
-            std::sync::OnceLock::new();
-        static ACTION_NAME: std::sync::OnceLock<Option<EntityTypeName>> =
-            std::sync::OnceLock::new();
+    fn evaluate(
+        &self,
+        query: &CapabilityQuery<'_>,
+        scope_expr: &RestrictedExpression,
+    ) -> Option<bool> {
         let subject = cached_uid(&SUBJECT_NAME, SUBJECT_TYPE, query.subject_id)?;
-        let mut attrs = HashMap::from([(
+        let attr_cap = 1_usize.saturating_add(usize::from(query.agent_session_id.is_some()));
+        let mut attrs = HashMap::with_capacity(attr_cap);
+        attrs.insert(
             "kind".to_owned(),
             RestrictedExpression::new_string(query.actor_kind.to_owned()),
-        )]);
+        );
         if let Some(session) = query.agent_session_id {
             attrs.insert(
                 "session".to_owned(),
@@ -181,30 +233,25 @@ impl CompiledGrants {
             );
         }
         let subject_entity = Entity::new(subject.clone(), attrs, HashSet::new()).ok()?;
-        let request_uid = cached_uid(&REQUEST_NAME, REQUEST_TYPE, REQUEST_ID)?;
-        let entities = Entities::from_entities(
-            [
-                subject_entity,
-                Entity::new_no_attrs(request_uid.clone(), HashSet::new()),
-            ],
-            Some(&self.schema),
-        )
-        .ok()?;
+        let request_uid = static_request_uid()?.clone();
+        let request_entity = static_request_entity()?.clone();
+        let entities =
+            Entities::from_entities([subject_entity, request_entity], Some(self.schema)).ok()?;
 
-        let mut pairs = vec![
-            ("scope".to_owned(), scope_record(query.scope)?),
-            (
-                "capability".to_owned(),
-                RestrictedExpression::new_string(query.capability.to_owned()),
-            ),
-        ];
+        let pair_cap = 2_usize.saturating_add(usize::from(query.binding.is_some()));
+        let mut pairs = Vec::with_capacity(pair_cap);
+        pairs.push(("scope".to_owned(), scope_expr.clone()));
+        pairs.push((
+            "capability".to_owned(),
+            RestrictedExpression::new_string(query.capability.to_owned()),
+        ));
         if let Some(binding) = query.binding {
             pairs.push(("binding".to_owned(), binding_record(binding)?));
         }
         let context = Context::from_pairs(pairs).ok()?;
-        let action = cached_uid(&ACTION_NAME, ACTION_TYPE, ACTION_ID)?;
+        let action = static_action_uid()?.clone();
         let request =
-            Request::new(subject, action, request_uid, context, Some(&self.schema)).ok()?;
+            Request::new(subject, action, request_uid, context, Some(self.schema)).ok()?;
         let response = Authorizer::new().is_authorized(&request, &self.policies, &entities);
         Some(
             response.decision() == Decision::Allow
@@ -214,7 +261,7 @@ impl CompiledGrants {
 }
 
 pub(crate) fn cached_uid(
-    cache: &std::sync::OnceLock<Option<EntityTypeName>>,
+    cache: &OnceLock<Option<EntityTypeName>>,
     entity_type: &str,
     id: &str,
 ) -> Option<EntityUid> {
@@ -227,17 +274,9 @@ pub(crate) fn cached_uid(
     ))
 }
 
-pub(crate) fn uid(entity_type: &str, id: &str) -> Option<EntityUid> {
-    let type_name = EntityTypeName::from_str(entity_type).ok()?;
-    Some(EntityUid::from_type_name_and_id(
-        type_name,
-        EntityId::new(id),
-    ))
-}
-
 /// A `Norn::Scope`-shaped record of the present dimensions.
 pub(crate) fn scope_record(scope: &ScopeKey) -> Option<RestrictedExpression> {
-    RestrictedExpression::new_record(scope.dimensions().into_iter().map(|(name, value)| {
+    RestrictedExpression::new_record(scope.dimensions().map(|(name, value)| {
         (
             name.to_owned(),
             RestrictedExpression::new_string(value.to_owned()),
@@ -247,16 +286,14 @@ pub(crate) fn scope_record(scope: &ScopeKey) -> Option<RestrictedExpression> {
 }
 
 fn binding_record(binding: &CommitBinding) -> Option<RestrictedExpression> {
-    let mut fields: Vec<(String, RestrictedExpression)> = binding
-        .required()
-        .into_iter()
-        .map(|(name, value)| {
-            (
-                name.to_owned(),
-                RestrictedExpression::new_string(value.to_owned()),
-            )
-        })
-        .collect();
+    let cap = 8_usize.saturating_add(usize::from(binding.artifact_version.is_some()));
+    let mut fields = Vec::with_capacity(cap);
+    for (name, value) in binding.required() {
+        fields.push((
+            name.to_owned(),
+            RestrictedExpression::new_string(value.to_owned()),
+        ));
+    }
     if let Some(version) = &binding.artifact_version {
         fields.push((
             "artifactVersion".to_owned(),
@@ -314,8 +351,8 @@ fn validate_grant(grant: &CapabilityGrant) -> Vec<AuthzDiagnostic> {
 /// One `permit` per grant; `None` for a scope-less grant (never matches).
 fn lower_grant(grant: &CapabilityGrant) -> Option<String> {
     let scope = grant.scope.as_ref()?;
-    let subject = uid(SUBJECT_TYPE, &grant.subject_id)?;
-    let action = uid(ACTION_TYPE, ACTION_ID)?;
+    let subject = cached_uid(&SUBJECT_NAME, SUBJECT_TYPE, &grant.subject_id)?;
+    let action = static_action_uid()?;
     let mut conjuncts = vec![format!(
         "principal.kind == {}",
         string_literal(grant.actor_kind.as_str())

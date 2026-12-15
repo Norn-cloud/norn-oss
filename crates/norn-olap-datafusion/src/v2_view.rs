@@ -15,9 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray, StringViewArray,
-};
+use datafusion::arrow::array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use norn_core::{AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
@@ -29,6 +27,7 @@ use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewPath, ViewValue};
 
+use crate::arrow_conv::TypedArray;
 use crate::snapshot_bus::{
     ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
 };
@@ -102,6 +101,30 @@ pub fn view_table(
     view_table_labelled(alias, Vec::new(), columns, rows)
 }
 
+fn unwrap_option(ty: &CoreType) -> (&CoreType, bool) {
+    if let CoreType::Option { inner } = ty {
+        (inner.as_ref(), true)
+    } else {
+        (ty, false)
+    }
+}
+
+fn pack_column<T>(
+    rows: &[RuntimeObject],
+    property: &str,
+    extract: impl Fn(&RuntimeValue) -> Option<T>,
+) -> Result<Vec<Option<T>>, ViewError> {
+    let wrong = || mismatch(property, "a stored value of another type");
+    rows.iter()
+        .map(|row| {
+            row.get(property)
+                .filter(|value| **value != RuntimeValue::Null)
+                .map(|value| extract(value).ok_or_else(wrong))
+                .transpose()
+        })
+        .collect()
+}
+
 /// Pack persisted [`RuntimeObject`] rows with per-row dynamic labels into a
 /// [`SnapshotTable`] for `alias`.
 ///
@@ -115,80 +138,34 @@ pub fn view_table_labelled(
     columns: &[(String, CoreType, LabelSet)],
     rows: &[RuntimeObject],
 ) -> Result<SnapshotTable, ViewError> {
-    fn present<'v>(row: &'v RuntimeObject, property: &str) -> Option<&'v RuntimeValue> {
-        row.get(property)
-            .filter(|value| **value != RuntimeValue::Null)
-    }
     let mut out = Vec::with_capacity(columns.len());
     for (property, ty, label) in columns {
-        let ty = match ty {
-            CoreType::Option { inner } => inner.as_ref(),
-            CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Text { .. }
-            | CoreType::Enum { .. }
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt => ty,
-        };
-        let wrong = || mismatch(property, "a stored value of another type");
+        let (ty, _) = unwrap_option(ty);
         let values = match ty {
-            CoreType::Bool => ColumnValues::Bool(
-                rows.iter()
-                    .map(|row| {
-                        present(row, property)
-                            .map(|value| value.as_bool().ok_or_else(wrong))
-                            .transpose()
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-            CoreType::Int(_) => ColumnValues::Int(
-                rows.iter()
-                    .map(|row| {
-                        present(row, property)
-                            .map(|value| value.as_i64().ok_or_else(wrong))
-                            .transpose()
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
+            CoreType::Bool => {
+                ColumnValues::Bool(pack_column(rows, property, RuntimeValue::as_bool)?)
+            }
+            CoreType::Int(_) => {
+                ColumnValues::Int(pack_column(rows, property, RuntimeValue::as_i64)?)
+            }
             CoreType::Decimal(_) | CoreType::Quantity(_) => {
                 let scale = decimal_of(ty).map_or(0, |decimal| decimal.scale);
-                let exact = |value: &RuntimeValue| {
-                    let dec = Dec::parse(&value.as_decimal()?.to_string())?;
-                    rescale(dec.mantissa(), dec.scale(), scale)
-                };
                 ColumnValues::Decimal {
                     precision: DECIMAL_PRECISION,
                     scale: i8::try_from(scale).map_err(|_big| mismatch(property, "scale"))?,
-                    values: rows
-                        .iter()
-                        .map(|row| {
-                            present(row, property)
-                                .map(|value| exact(value).ok_or_else(wrong))
-                                .transpose()
-                        })
-                        .collect::<Result<_, _>>()?,
+                    values: pack_column(rows, property, |value| {
+                        let dec = Dec::parse(&value.as_decimal()?.to_string())?;
+                        rescale(dec.mantissa(), dec.scale(), scale)
+                    })?,
                 }
             }
             CoreType::Text { .. }
             | CoreType::Enum { .. }
             | CoreType::Currency
             | CoreType::Date
-            | CoreType::Instant => ColumnValues::Text(
-                rows.iter()
-                    .map(|row| {
-                        present(row, property)
-                            .map(|value| value.as_str().map(str::to_owned).ok_or_else(wrong))
-                            .transpose()
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
+            | CoreType::Instant => ColumnValues::Text(pack_column(rows, property, |v| {
+                v.as_str().map(str::to_owned)
+            })?),
             CoreType::Duration
             | CoreType::Option { .. }
             | CoreType::List { .. }
@@ -558,24 +535,31 @@ fn cell(column: &str, array: &ArrayRef, index: usize) -> Result<Cell, ViewError>
     if array.is_null(index) {
         return Ok(Cell::Null);
     }
-    let any = array.as_any();
-    if let Some(values) = any.downcast_ref::<Int64Array>() {
-        return Ok(Cell::Int(values.value(index)));
+    match TypedArray::from_array(array.as_ref()) {
+        Some(TypedArray::Int64(values)) => Ok(Cell::Int(values.value(index))),
+        Some(TypedArray::Decimal128(values)) => {
+            let scale =
+                u8::try_from(values.scale()).map_err(|_negative| mismatch(column, "scale"))?;
+            Ok(Cell::Dec(values.value(index), scale))
+        }
+        Some(TypedArray::Utf8(values)) => Ok(Cell::Text(values.value(index).to_owned())),
+        Some(TypedArray::Utf8View(values)) => Ok(Cell::Text(values.value(index).to_owned())),
+        Some(TypedArray::Bool(values)) => Ok(Cell::Bool(values.value(index))),
+        None
+        | Some(
+            TypedArray::Int8(_)
+            | TypedArray::Int16(_)
+            | TypedArray::Int32(_)
+            | TypedArray::UInt8(_)
+            | TypedArray::UInt16(_)
+            | TypedArray::UInt32(_)
+            | TypedArray::UInt64(_)
+            | TypedArray::Float32(_)
+            | TypedArray::Float64(_)
+            | TypedArray::LargeUtf8(_)
+            | TypedArray::Date32(_),
+        ) => Err(mismatch(column, "an unsupported Arrow type")),
     }
-    if let Some(values) = any.downcast_ref::<Decimal128Array>() {
-        let scale = u8::try_from(values.scale()).map_err(|_negative| mismatch(column, "scale"))?;
-        return Ok(Cell::Dec(values.value(index), scale));
-    }
-    if let Some(values) = any.downcast_ref::<StringArray>() {
-        return Ok(Cell::Text(values.value(index).to_owned()));
-    }
-    if let Some(values) = any.downcast_ref::<StringViewArray>() {
-        return Ok(Cell::Text(values.value(index).to_owned()));
-    }
-    if let Some(values) = any.downcast_ref::<BooleanArray>() {
-        return Ok(Cell::Bool(values.value(index)));
-    }
-    Err(mismatch(column, "an unsupported Arrow type"))
 }
 
 fn mismatch(column: &str, detail: &str) -> ViewError {
@@ -787,22 +771,7 @@ fn arrow(view: &ViewIrV2, rows: &[Vec<Cell>]) -> Result<RecordBatch, ViewError> 
     let mut fields = Vec::with_capacity(view.select.len());
     let mut columns: Vec<ArrayRef> = Vec::with_capacity(view.select.len());
     for (index, column) in view.select.iter().enumerate() {
-        let (ty, nullable) = match &column.ty {
-            CoreType::Option { inner } => (inner.as_ref(), true),
-            other @ (CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Text { .. }
-            | CoreType::Enum { .. }
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt) => (other, false),
-        };
+        let (ty, nullable) = unwrap_option(&column.ty);
         let cells = rows.iter().map(|row| row.get(index).unwrap_or(&Cell::Null));
         let (data_type, array): (DataType, ArrayRef) = match ty {
             CoreType::Bool => (

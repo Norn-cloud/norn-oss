@@ -1,47 +1,18 @@
 //! Alignment of an imported OWL vocabulary to the REA core and the canon: a
-//! short, reviewed table of anchor classes (`cmns-pts:Agent` →
-//! `core.Agent`, canon term `norn.core.agent`) lowered to two packs.
-//!
-//! - **The ontology pack** has one `class` term per imported interface
-//!   (`norn.<namespace>.<kebab-name>`, an `exact_match` mapping to the class
-//!   IRI of the pinned release, ratified as generated identity), parented by
-//!   the interface's first `extends`, and one closed shape: the class IRI and
-//!   every single-valued member it declares or inherits.
-//! - **The link pack** joins it to the canon. A class whose lineage (itself
-//!   and every `extends` ancestor) meets exactly one anchor, after
-//!   precedence, is `subsumed_by` that anchor's canon term. A class that meets
-//!   none is a `canon_gap` residual. A class that still meets several after
-//!   precedence (an instrument that is both a resource and a claim) is
-//!   `non_conforming`: REA keeps those concepts disjoint, so it is never
-//!   mapped to one of them.
-//!
-//! Precedence is part of the reviewed table, never a heuristic: an anchor may
-//! name the anchors it `supersedes` (a debt is a commitment in FIBO, but its
-//! holder's view of it is a claim). When a lineage meets both, the
-//! superseded anchor is set aside and the finding names it.
-//!
-//! A `held` row keeps a lineage out of the canon on purpose: a class that is
-//! only partly one REA concept (a credit agreement binds both sides, and only
-//! the creditor's right is a claim) is reported `non_conforming` with the
-//! row's note until the part that conforms is modelled as its own class.
-//! Holding does not hide the rest of the lineage: the anchors each held
-//! class still reaches (after precedence) are on its finding and residual
-//! note, so a held descendant that also reaches disjoint concepts through
-//! another parent is reported as that conflict too. An anchor on a held
-//! class or below one is refused: it would be held without a word.
-//!
-//! The checker proves the link total (`norn_checker::validate_link_registry`):
-//! every active term of the imported pack is mapped or residual, with its
-//! reason. Alignment reads only the lowered interfaces' names and `extends`;
-//! it adds no member, drops no edge and changes no type. The type layer
-//! stays as the reader lowered it, because FIBO's lattice places classes
-//! under several REA concepts at once (a loan is a contract, a debt and an
-//! instrument), and inheriting several core interfaces would either refuse
-//! those types or pick one silently.
+//! reviewed table of anchor classes lowered to an ontology pack and a link pack.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use norn_ir::{ArtifactEnvelope, OntologySource};
+use norn_ir::business_pack::{
+    CorrespondenceRelation, LinkResidual, LinkedPack, MappingRelation, OntologyLinkKind,
+    OntologyLinkRoot, OntologyMapping, OntologyPackKind, OntologyPackRoot, OntologyShape,
+    OntologyShapeField, OntologyTerm, OntologyTermKind, OntologyTermStatus, ResidualReason,
+    SemanticAuthority, ShapeValueType, TermCorrespondence,
+};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, InterfaceDef, IrVersion01, Multiplicity,
+    OntologySource, PropertyType, ProvenanceSource, SUPPORTED_IR_VERSION, ScopeRef, WholeNumber,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -133,8 +104,7 @@ pub enum AlignmentFinding {
         interface: String,
         /// The held class it reaches.
         via: String,
-        /// The core interfaces its lineage still reaches after precedence:
-        /// more than one is also a conflict.
+        /// The core interfaces its lineage still reaches after precedence.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         anchors: Vec<String>,
     },
@@ -154,8 +124,8 @@ impl Aligned {
     #[must_use]
     pub fn summary(&self) -> Value {
         let mut by_anchor = BTreeMap::<&str, u64>::new();
-        let (mut aligned, mut gaps, mut conflicts, mut held) = (0_u64, 0_u64, 0_u64, 0_u64);
-        let mut held_conflicts = 0_u64;
+        let (mut aligned, mut gaps, mut conflicts, mut held, mut held_conflicts) =
+            (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for finding in &self.findings {
             match finding {
                 AlignmentFinding::Aligned { anchor, .. } => {
@@ -205,24 +175,30 @@ pub fn term_of(interface: &str) -> String {
     }
 }
 
-fn envelope(id: &str, name: &str, payload: &Value) -> Result<ArtifactEnvelope, String> {
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": id,
-        "kind": "business_pack",
-        "namespace": "norn.ontology",
-        "name": name,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "import", "sourcePath": id },
-        "payload": payload,
-    }))
-    .map_err(|error| format!("{id}: {error}"))
+fn envelope<T: Serialize>(id: &str, name: &str, payload: &T) -> Result<ArtifactEnvelope, String> {
+    let value = serde_json::to_value(payload).map_err(|error| format!("{id}: {error}"))?;
+    let json = norn_ir::json_tree_from_value(value).map_err(|error| format!("{id}: {error}"))?;
+    let payload = ArtifactPayload::from_kind_json(&norn_ir::ArtifactKind::BusinessPack, json)
+        .map_err(|error| format!("{id}: {error}"))?;
+    Ok(ArtifactEnvelope {
+        ir_version: SUPPORTED_IR_VERSION.to_owned(),
+        artifact_id: id.to_owned(),
+        namespace: "norn.ontology".to_owned(),
+        name: name.to_owned(),
+        version: "0.1.0".to_owned(),
+        lifecycle: ArtifactLifecycle::Draft,
+        scope: ScopeRef::default(),
+        dependencies: Vec::new(),
+        provenance: norn_ir::ArtifactProvenance {
+            source: ProvenanceSource::Import,
+            source_path: Some(id.to_owned()),
+            actor_id: None,
+            created_at: None,
+        },
+        payload,
+    })
 }
 
-/// An imported interface: its class IRI, parents and description.
 struct Class {
     iri: String,
     extends: Vec<String>,
@@ -230,101 +206,97 @@ struct Class {
     members: Vec<Member>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Multiplicity {
-    Many,
-    One,
-}
-
-/// One declared member of an imported interface, as its shape field sees it.
 struct Member {
     id: String,
-    /// The shape value type (`string`, `term_ref`, ...).
-    value_type: &'static str,
-    /// The link target's interface name.
+    value_type: ShapeValueType,
     target: Option<String>,
     required: bool,
     multiplicity: Multiplicity,
 }
 
-/// The members an interface declares: properties (one value each) and links.
-fn members_of(interface: &Value) -> Vec<Member> {
-    let list = |key: &str| {
-        interface
-            .get(key)
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-    };
-    let text = |value: &Value, pointer: &str| {
-        value
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    let mut members = Vec::new();
-    for property in list("properties") {
-        let Some(id) = text(property, "/id") else {
-            continue;
-        };
-        let value_type = match text(property, "/type/kind").as_deref() {
-            Some("boolean") => "boolean",
-            Some("date" | "timestamp") => "date_time",
-            _ => "string",
-        };
-        let nullable = property
-            .pointer("/constraints/nullable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        members.push(Member {
-            id,
-            value_type,
-            target: None,
-            required: !nullable,
-            multiplicity: Multiplicity::One,
-        });
+fn shape_value_type(ty: &PropertyType) -> ShapeValueType {
+    match ty {
+        PropertyType::Boolean {} => ShapeValueType::Boolean,
+        PropertyType::Date {} | PropertyType::Timestamp { .. } => ShapeValueType::DateTime,
+        PropertyType::Text { .. }
+        | PropertyType::Integer { .. }
+        | PropertyType::Decimal { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Duration {}
+        | PropertyType::Enum { .. }
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::Ref { .. } => ShapeValueType::String,
     }
-    for link in list("links") {
-        let (Some(id), Some(target)) = (text(link, "/id"), text(link, "/target")) else {
-            continue;
-        };
-        members.push(Member {
-            id,
-            value_type: "term_ref",
-            target: Some(target),
-            required: link
-                .pointer("/cardinality/required")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            multiplicity: if text(link, "/cardinality/to").as_deref() == Some("one") {
-                Multiplicity::One
-            } else {
-                Multiplicity::Many
-            },
-        });
-    }
-    members
 }
 
-/// The closed promotion shape of a class: its source IRI, then every
-/// single-valued member it declares or inherits (merging across ancestors so a
-/// narrowed single-valued declaration is kept even if another parent declared
-/// the member many-valued). A shape field's `maxCount` is a number, so
-/// many-valued members stay on the interface and out of the shape.
-fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
+fn classes(interfaces: &[ArtifactEnvelope]) -> Result<BTreeMap<String, Class>, String> {
+    let mut by_name = BTreeMap::new();
+    for artifact in interfaces {
+        let ArtifactPayload::Entity(entity) = &artifact.payload else {
+            return Err(format!("{}: not an interface", artifact.artifact_id));
+        };
+        let Some(raw) = entity.interface.as_value() else {
+            return Err(format!("{}: not an interface", artifact.artifact_id));
+        };
+        let def: InterfaceDef = raw
+            .decode()
+            .map_err(|_error| format!("{}: not an interface", artifact.artifact_id))?;
+        let name = def.name.0;
+        let iri = artifact
+            .provenance
+            .source_path
+            .clone()
+            .ok_or_else(|| format!("{name}: no class IRI in provenance.sourcePath"))?;
+        let members = def
+            .properties
+            .into_iter()
+            .map(|p| Member {
+                id: p.id.0,
+                value_type: shape_value_type(&p.property_type),
+                target: None,
+                required: !p.constraints.nullable,
+                multiplicity: Multiplicity::One,
+            })
+            .chain(def.links.into_iter().map(|l| Member {
+                id: l.id.0,
+                value_type: ShapeValueType::TermRef,
+                target: Some(l.target.0),
+                required: l.cardinality.required,
+                multiplicity: l.cardinality.to,
+            }))
+            .collect();
+        let class = Class {
+            iri,
+            extends: def.extends.into_iter().map(|e| e.0).collect(),
+            description: def.description.filter(|t| !t.trim().is_empty()),
+            members,
+        };
+        if by_name.insert(name.clone(), class).is_some() {
+            return Err(format!("{name} is imported twice"));
+        }
+    }
+    Ok(by_name)
+}
+
+fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> OntologyShape {
     struct Merged<'a> {
-        value_type: &'static str,
+        value_type: ShapeValueType,
         target: Option<&'a str>,
         required: bool,
         multiplicity: Multiplicity,
     }
-    let mut fields = vec![json!({
-        "fieldId": "source_iri", "valueType": "iri", "minCount": 1, "maxCount": 1,
-    })];
+    let mut fields = vec![OntologyShapeField {
+        field_id: "source_iri".to_owned(),
+        value_type: ShapeValueType::Iri,
+        target_term_id: None,
+        min_count: WholeNumber(1),
+        max_count: WholeNumber(1),
+    }];
     let mut order: Vec<&str> = Vec::new();
     let mut merged: BTreeMap<&str, Merged<'_>> = BTreeMap::new();
     let mut visited = BTreeSet::new();
-    let mut queue = std::collections::VecDeque::from([name]);
+    let mut queue = VecDeque::from([name]);
     while let Some(node) = queue.pop_front() {
         if !visited.insert(node) {
             continue;
@@ -369,74 +341,25 @@ fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
         if member.multiplicity != Multiplicity::One {
             continue;
         }
-        let mut field = json!({
-            "fieldId": id, "valueType": member.value_type,
-            "minCount": u8::from(member.required), "maxCount": 1,
+        fields.push(OntologyShapeField {
+            field_id: id.to_owned(),
+            value_type: member.value_type,
+            target_term_id: member.target.map(term_of),
+            min_count: WholeNumber(u64::from(member.required)),
+            max_count: WholeNumber(1),
         });
-        if let (Some(target), Some(object)) = (member.target, field.as_object_mut()) {
-            object.insert("targetTermId".into(), json!(term_of(target)));
-        }
-        fields.push(field);
     }
     let term = term_of(name);
-    json!({
-        "shapeId": format!("shape.{}", term.trim_start_matches("norn.")),
-        "termId": term, "closed": true, "fields": fields,
-    })
-}
-
-fn classes(interfaces: &[ArtifactEnvelope]) -> Result<BTreeMap<String, Class>, String> {
-    let mut by_name = BTreeMap::new();
-    for artifact in interfaces {
-        let value = serde_json::to_value(artifact).map_err(|error| error.to_string())?;
-        let interface = value.pointer("/payload/interface").unwrap_or(&Value::Null);
-        let name = interface
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{}: not an interface", artifact.artifact_id))?
-            .to_owned();
-        let iri = value
-            .pointer("/provenance/sourcePath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{name}: no class IRI in provenance.sourcePath"))?
-            .to_owned();
-        let extends = interface
-            .get("extends")
-            .and_then(Value::as_array)
-            .map_or_default(|parents| {
-                parents
-                    .iter()
-                    .filter_map(|parent| parent.as_str().map(str::to_owned))
-                    .collect()
-            });
-        let description = interface
-            .get("description")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned);
-        let members = members_of(interface);
-        if by_name
-            .insert(
-                name.clone(),
-                Class {
-                    iri,
-                    extends,
-                    description,
-                    members,
-                },
-            )
-            .is_some()
-        {
-            return Err(format!("{name} is imported twice"));
-        }
+    OntologyShape {
+        shape_id: format!("shape.{}", term.trim_start_matches("norn.")),
+        term_id: term,
+        closed: true,
+        fields,
     }
-    Ok(by_name)
 }
 
 type LineageMap<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-/// The anchor and held classes each class's lineage reaches, computed in one
-/// pass over the class graph.
 fn lineages<'a, A, H>(
     by_name: &'a BTreeMap<String, Class>,
     anchored: &BTreeMap<&'a str, A>,
@@ -447,8 +370,7 @@ fn lineages<'a, A, H>(
     for name in by_name.keys() {
         let mut seen = BTreeSet::new();
         let mut stack = vec![name.as_str()];
-        let mut found_anchors = BTreeSet::new();
-        let mut found_held = BTreeSet::new();
+        let (mut found_anchors, mut found_held) = (BTreeSet::new(), BTreeSet::new());
         while let Some(node) = stack.pop() {
             if !seen.insert(node) {
                 continue;
@@ -492,7 +414,7 @@ fn validate_supersedes(anchors: &[OwlAnchor]) -> Result<(), String> {
         if state.get(start).copied().unwrap_or(0) != 0 {
             continue;
         }
-        let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
+        let mut stack = vec![(start, 0_usize)];
         state.insert(start, 1);
         while let Some((node, next_idx)) = stack.last_mut() {
             let edges = by_class.get(*node).copied().unwrap_or(&[]);
@@ -528,7 +450,7 @@ fn validate_supersedes(anchors: &[OwlAnchor]) -> Result<(), String> {
 /// share a term id.
 #[allow(
     clippy::too_many_lines,
-    reason = "one pass builds the findings, terms and link together"
+    reason = "one pass builds findings, ontology pack and link pack"
 )]
 pub fn align(
     interfaces: &[ArtifactEnvelope],
@@ -583,7 +505,7 @@ pub fn align(
         let (kept, set_aside): (Vec<&OwlAnchor>, Vec<&OwlAnchor>) = rows.iter().partition(|row| {
             !rows
                 .iter()
-                .any(|other| other.supersedes.iter().any(|class| class == &row.class))
+                .any(|other| other.supersedes.iter().any(|c| c == &row.class))
         });
         let mut by_interface: BTreeMap<&str, &OwlAnchor> = BTreeMap::new();
         for row in &kept {
@@ -592,7 +514,7 @@ pub fn align(
         let superseded: Vec<String> = set_aside
             .iter()
             .map(|row| row.interface.clone())
-            .filter(|interface| !by_interface.contains_key(interface.as_str()))
+            .filter(|i| !by_interface.contains_key(i.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -601,7 +523,7 @@ pub fn align(
             .and_then(|set| set.first())
             .and_then(|via| held.get(via).copied())
         {
-            let anchors: Vec<String> = by_interface.keys().map(|key| (*key).to_owned()).collect();
+            let anchors: Vec<String> = by_interface.keys().map(|k| (*k).to_owned()).collect();
             held_out.insert(name, (row, anchors.clone()));
             findings.push(AlignmentFinding::Held {
                 interface: (*name).to_owned(),
@@ -631,57 +553,69 @@ pub fn align(
     findings.sort();
 
     let source = admission.source_id.as_str();
-    let mut terms = Vec::new();
-    let mut mappings = Vec::new();
-    let mut shapes = Vec::new();
+    let (mut terms, mut mappings, mut shapes) = (Vec::new(), Vec::new(), Vec::new());
     let mut term_ids = BTreeSet::new();
     for (name, class) in &by_name {
         let term = term_of(name);
         if !term_ids.insert(term.clone()) {
             return Err(format!("two classes share term id {term}"));
         }
-        let local = name
-            .rsplit_once('.')
-            .map_or(name.as_str(), |(_, local)| local);
+        let local = name.rsplit_once('.').map_or(name.as_str(), |(_, l)| l);
         let definition = class.description.clone().unwrap_or_else(|| {
             format!(
                 "The class <{}> of {source}, which gives it no definition.",
                 class.iri
             )
         });
-        let mut entry = json!({
-            "termId": term, "label": local, "definition": definition,
-            "termKind": "class", "status": "active", "semanticAuthority": "semantic_only",
+        terms.push(OntologyTerm {
+            term_id: term.clone(),
+            label: local.to_owned(),
+            definition,
+            term_kind: OntologyTermKind::Class,
+            status: OntologyTermStatus::Active,
+            semantic_authority: SemanticAuthority::SemanticOnly,
+            parent_term_id: class.extends.first().map(|p| term_of(p)),
+            superseded_by: None,
+            domain_term_id: None,
         });
-        if let Some(parent) = class.extends.first()
-            && let Some(fields) = entry.as_object_mut()
-        {
-            fields.insert("parentTermId".into(), json!(term_of(parent)));
-        }
-        terms.push(entry);
         shapes.push(shape_of(name, &by_name));
-        mappings.push(json!({
-            "mappingId": format!("map.{}", term.trim_start_matches("norn.")),
-            "termId": term, "sourceId": source, "externalIri": class.iri,
-            "relation": "exact_match",
-            "justification": "The term is this class of the pinned release, imported by the OWL reader.",
-            "evidenceRefs": [source], "confidenceBasisPoints": 10000,
-            "reviewedBy": alignment.reviewed_by, "reviewedAt": alignment.reviewed_at,
-            "ratifiedBy": format!("{} (generated term: the class itself)", crate::owl::OWL_READER_ADAPTER),
-            "ratifiedAt": alignment.reviewed_at,
-        }));
+        mappings.push(OntologyMapping {
+            mapping_id: format!("map.{}", term.trim_start_matches("norn.")),
+            term_id: term,
+            source_id: source.to_owned(),
+            external_iri: class.iri.clone(),
+            relation: MappingRelation::ExactMatch,
+            justification:
+                "The term is this class of the pinned release, imported by the OWL reader."
+                    .to_owned(),
+            evidence_refs: vec![source.to_owned()],
+            confidence_basis_points: WholeNumber(10_000),
+            reviewed_by: alignment.reviewed_by.clone(),
+            reviewed_at: alignment.reviewed_at.clone(),
+            superseded_by_mapping_id: None,
+            ratified_by: Some(format!(
+                "{} (generated term: the class itself)",
+                crate::owl::OWL_READER_ADAPTER
+            )),
+            ratified_at: Some(alignment.reviewed_at.clone()),
+        });
     }
     let pack = envelope(
         &alignment.pack_id,
         &format!("{source} classes imported by the OWL reader"),
-        &json!({
-            "packId": alignment.pack_id, "packVersion": "0.1", "packKind": "ontology",
-            "sources": [admission], "terms": terms, "mappings": mappings, "shapes": shapes,
-        }),
+        &OntologyPackRoot {
+            pack_id: alignment.pack_id.clone(),
+            pack_version: IrVersion01::V0_1,
+            pack_kind: OntologyPackKind::Ontology,
+            sources: vec![admission.clone()],
+            terms,
+            mappings,
+            shapes,
+            extensions: None,
+        },
     )?;
 
-    let mut correspondences = Vec::new();
-    let mut residuals = Vec::new();
+    let (mut correspondences, mut residuals) = (Vec::new(), Vec::new());
     for (name, (row, anchors)) in &held_out {
         let via = by_iri.get(row.class.as_str()).copied().unwrap_or_default();
         let held_note = if via == *name {
@@ -697,18 +631,20 @@ pub fn align(
                 several.join(" and ")
             ),
         };
-        residuals.push(json!({
-            "termId": term_of(name), "reason": "non_conforming",
-            "note": format!("{held_note}{also}"),
-        }));
+        residuals.push(LinkResidual {
+            term_id: term_of(name),
+            reason: ResidualReason::NonConforming,
+            note: format!("{held_note}{also}"),
+        });
     }
     for (name, (rows, superseded)) in &outcome {
         let term = term_of(name);
         match rows.as_slice() {
-            [] => residuals.push(json!({
-                "termId": term, "reason": "canon_gap",
-                "note": "No anchor in its lineage: the alignment names it no agent, resource, economic event, commitment or claim.",
-            })),
+            [] => residuals.push(LinkResidual {
+                term_id: term,
+                reason: ResidualReason::CanonGap,
+                note: "No anchor in its lineage: the alignment names it no agent, resource, economic event, commitment or claim.".to_owned(),
+            }),
             [row] => {
                 let set_aside = if superseded.is_empty() {
                     String::new()
@@ -721,39 +657,57 @@ pub fn align(
                 } else {
                     format!("it specialises {via}. {}", row.justification)
                 };
-                correspondences.push(json!({
-                    "correspondenceId": format!("corr.{}", term.trim_start_matches("norn.")),
-                    "fromTermId": term, "relation": "subsumed_by", "toTermIds": [row.term],
-                    "justification": format!("Its lineage reaches {}{set_aside}: {reason}", row.interface),
-                    "evidenceRefs": [source], "confidenceBasisPoints": 7000,
-                    "reviewedBy": alignment.reviewed_by, "reviewedAt": alignment.reviewed_at,
-                }));
+                correspondences.push(TermCorrespondence {
+                    correspondence_id: format!("corr.{}", term.trim_start_matches("norn.")),
+                    from_term_id: term,
+                    relation: CorrespondenceRelation::SubsumedBy,
+                    to_term_ids: vec![row.term.clone()],
+                    justification: format!(
+                        "Its lineage reaches {}{set_aside}: {reason}",
+                        row.interface
+                    ),
+                    evidence_refs: vec![source.to_owned()],
+                    confidence_basis_points: WholeNumber(7_000),
+                    reviewed_by: alignment.reviewed_by.clone(),
+                    reviewed_at: alignment.reviewed_at.clone(),
+                    transform_ref: None,
+                    ruling_ref: None,
+                });
             }
-            several => residuals.push(json!({
-                "termId": term, "reason": "non_conforming",
-                "note": format!(
+            several => residuals.push(LinkResidual {
+                term_id: term,
+                reason: ResidualReason::NonConforming,
+                note: format!(
                     "Its lineage reaches {}, which REA keeps disjoint and no precedence orders; never mapped to one of them.",
-                    several.iter().map(|row| row.interface.as_str()).collect::<Vec<_>>().join(" and ")
+                    several
+                        .iter()
+                        .map(|r| r.interface.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 ),
-            })),
+            }),
         }
     }
-    residuals.sort_by(|a, b| a["termId"].as_str().cmp(&b["termId"].as_str()));
-    let mut link_payload = json!({
-        "packId": alignment.link_id, "packVersion": "0.1", "packKind": "link",
-        "fromPack": { "packId": alignment.pack_id, "version": "0.1.0" },
-        "toPack": { "packId": alignment.canon_pack, "version": alignment.canon_version },
-        "correspondences": correspondences,
-    });
-    if !residuals.is_empty()
-        && let Some(fields) = link_payload.as_object_mut()
-    {
-        fields.insert("residuals".into(), Value::Array(residuals));
-    }
+    residuals.sort_by(|a, b| a.term_id.cmp(&b.term_id));
     let link = envelope(
         &alignment.link_id,
         &format!("{} to the Norn canon", alignment.pack_id),
-        &link_payload,
+        &OntologyLinkRoot {
+            pack_id: alignment.link_id.clone(),
+            pack_version: IrVersion01::V0_1,
+            pack_kind: OntologyLinkKind::Link,
+            from_pack: LinkedPack {
+                pack_id: alignment.pack_id.clone(),
+                version: "0.1.0".to_owned(),
+            },
+            to_pack: LinkedPack {
+                pack_id: alignment.canon_pack.clone(),
+                version: alignment.canon_version.clone(),
+            },
+            correspondences,
+            residuals,
+            extensions: None,
+        },
     )?;
     Ok(Aligned {
         packs: vec![pack, link],

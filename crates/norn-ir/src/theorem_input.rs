@@ -4,7 +4,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::present_non_null;
 use crate::v2::core::CoreProgram;
 use crate::{LawIR, LawResponse, LawScope};
 
@@ -180,22 +179,18 @@ pub enum TheoremConclusionModality {
     Never,
 }
 
-/// Reference to an artifact and optional source-text span.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SourceRef {
-    /// Exact source artifact identity.
-    pub artifact_id: String,
-    /// JSON Pointer or source member pointer.
-    pub pointer: String,
-    /// Optional source-text coordinates.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "SourceSpan")]
-    pub span: Option<SourceSpan>,
+crate::members::ir_types! {
+    /// Reference to an artifact and optional source-text span.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct SourceRef {
+        /// Exact source artifact identity.
+        pub artifact_id: String,
+        /// JSON Pointer or source member pointer.
+        pub pointer: String,
+        /// Optional source-text coordinates.
+        opt pub span: SourceSpan,
+    }
 }
 
 /// One-based source-text span coordinates.

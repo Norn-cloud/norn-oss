@@ -9,37 +9,27 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, WholeNumber, present_non_null};
+use crate::members::{IrVersion01, WholeNumber};
 use crate::rule::JsonObject;
 
-/// Typed payload of a `customization` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CustomizationRoot {
-    pub customization_version: IrVersion01,
-    pub customization_id: String,
-    pub intent: CustomizationIntent,
-    pub target_artifact: CustomizationTarget,
-    pub overlay: CustomizationOverlay,
-    pub approval: CustomizationApproval,
-    /// Scope dimensions the caller must supply (fail closed).
-    pub scope_required: Vec<String>,
-    /// Required when the overlay contains a `custom_hook` operation.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CustomizationExecutable")]
-    pub executable: Option<CustomizationExecutable>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of a `customization` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct CustomizationRoot {
+        pub customization_version: IrVersion01,
+        pub customization_id: String,
+        pub intent: CustomizationIntent,
+        pub target_artifact: CustomizationTarget,
+        pub overlay: CustomizationOverlay,
+        pub approval: CustomizationApproval,
+        /// Scope dimensions the caller must supply (fail closed).
+        pub scope_required: Vec<String>,
+        /// Required when the overlay contains a `custom_hook` operation.
+        opt pub executable: CustomizationExecutable,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// Why the customization exists and who asked for it.
@@ -174,45 +164,29 @@ pub enum CustomizationApprovalState {
     Rejected,
 }
 
-/// The capability-scoped executable boundary of a customization.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomizationExecutable {
-    pub boundary: ExecutableBoundary,
-    pub input_schema: JsonObject,
-    pub output_schema: JsonObject,
-    pub error_schema: JsonObject,
-    /// Non-empty capability scope.
-    pub scope_capabilities: Vec<String>,
-    /// Services the code needs.
-    pub required_services: Vec<String>,
-    pub resource_limits: ResourceLimits,
-    /// Only `false` is admitted.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    pub ambient_credentials: Option<bool>,
-    /// Only `false` is admitted.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    pub direct_database_access: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub source_ref: Option<String>,
-    /// Members the validator does not check, kept verbatim.
-    #[serde(flatten)]
-    pub additional: JsonObject,
+crate::members::ir_types! {
+    /// The capability-scoped executable boundary of a customization.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CustomizationExecutable {
+        pub boundary: ExecutableBoundary,
+        pub input_schema: JsonObject,
+        pub output_schema: JsonObject,
+        pub error_schema: JsonObject,
+        /// Non-empty capability scope.
+        pub scope_capabilities: Vec<String>,
+        /// Services the code needs.
+        pub required_services: Vec<String>,
+        pub resource_limits: ResourceLimits,
+        /// Only `false` is admitted.
+        opt pub ambient_credentials: bool,
+        /// Only `false` is admitted.
+        opt pub direct_database_access: bool,
+        opt pub source_ref: String,
+        /// Members the validator does not check, kept verbatim.
+        #[serde(flatten)]
+        pub additional: JsonObject,
+    }
 }
 
 /// Where customization code runs.

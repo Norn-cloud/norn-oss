@@ -97,30 +97,26 @@ pub enum RequirementTiming {
     Within(WithinTiming),
 }
 
-/// Activation policy for `within`; the duration stays in `law.timing`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WithinTiming {
-    /// Lifecycle transition identity on the subject that opens an activation.
-    /// Admission (norn-checker) checks it is nonblank; resolving it against the
-    /// subject's lifecycle is catalog admission (TARGET).
-    pub trigger: String,
-    /// What a trigger does while an activation is already open.
-    pub retrigger: RetriggerPolicy,
-    /// A total Boolean program over the committed input snapshot bound as `self`.
-    /// When true it closes an open activation unpaid.
-    #[serde(
-        default,
-        deserialize_with = "crate::members::present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub cancel: Option<CoreProgram>,
-    /// Principal or role answerable for discharge; grants no authority.
-    pub accountable: String,
-    /// Business calendar for the deadline. No calendar is admitted yet: refuses.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub calendar: Option<CalendarPin>,
+crate::members::ir_types! {
+    /// Activation policy for `within`; the duration stays in `law.timing`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WithinTiming {
+        /// Lifecycle transition identity on the subject that opens an activation.
+        /// Admission (norn-checker) checks it is nonblank; resolving it against the
+        /// subject's lifecycle is catalog admission (TARGET).
+        pub trigger: String,
+        /// What a trigger does while an activation is already open.
+        pub retrigger: RetriggerPolicy,
+        /// A total Boolean program over the committed input snapshot bound as `self`.
+        /// When true it closes an open activation unpaid.
+        opt pub cancel: CoreProgram,
+        /// Principal or role answerable for discharge; grants no authority.
+        pub accountable: String,
+        /// Business calendar for the deadline. No calendar is admitted yet: refuses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub calendar: Option<CalendarPin>,
+    }
 }
 
 /// Exact pinned calendar identity.

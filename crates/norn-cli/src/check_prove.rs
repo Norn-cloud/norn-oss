@@ -38,6 +38,13 @@ fn attach_z3_status(grades: &mut Option<Value>, available: bool) {
     }
 }
 
+/// Whether the caller needs `LAW-HONESTY-1` output alongside `GRADE-1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HonestyOutput {
+    Include,
+    Skip,
+}
+
 /// Load the `GRADE-1` sidecar and `LAW-HONESTY-1` entries for a `norn check`
 /// report, applying full context (`base`, `registry`, `tenant`), Ring-0 proof
 /// discharge, and optional external Z3 `--prove` upgrades.
@@ -46,37 +53,44 @@ pub(crate) fn load_grades_and_honesty(
     context_json: &str,
     report_json: &str,
     prove: bool,
+    honesty_output: HonestyOutput,
 ) -> (Option<Value>, Option<Vec<LawHonestyEntry>>) {
+    let need_honesty = honesty_output == HonestyOutput::Include;
     let has_z3 = prove && crate::verify::z3_available();
+    let load_honesty = || {
+        need_honesty
+            .then(|| {
+                crate::explain_support::load_candidate_law_honesty_with_context(
+                    artifacts_json,
+                    context_json,
+                )
+            })
+            .flatten()
+    };
     if !has_z3 {
         let mut grades =
             crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
         if prove {
             attach_z3_status(&mut grades, false);
         }
-        let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
-            artifacts_json,
-            context_json,
-        );
-        return (grades, honesty);
+        return (grades, load_honesty());
     }
 
-    if let Some((mut grades, honesty)) = load_with_z3(artifacts_json, context_json, report_json) {
+    if let Some((mut grades, honesty)) =
+        load_with_z3(artifacts_json, context_json, report_json, need_honesty)
+    {
         attach_z3_status(&mut grades, true);
         return (grades, honesty);
     }
     let grades = crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
-    let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
-        artifacts_json,
-        context_json,
-    );
-    (grades, honesty)
+    (grades, load_honesty())
 }
 
 fn load_with_z3(
     artifacts_json: &str,
     context_json: &str,
     report_json: &str,
+    need_honesty: bool,
 ) -> Option<(Option<Value>, Option<Vec<LawHonestyEntry>>)> {
     let report: Value = serde_json::from_str(report_json).ok()?;
     let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
@@ -113,7 +127,7 @@ fn load_with_z3(
         );
     }
 
-    let honesty_entries: Vec<LawHonestyEntry> =
+    let honesty_entries = need_honesty.then(|| {
         proof::classify_law_honesty_with_evidence(&envelopes, &proof_report.laws)
             .into_iter()
             .map(|entry| {
@@ -135,7 +149,8 @@ fn load_with_z3(
                     grade: None,
                 }
             })
-            .collect();
+            .collect()
+    });
 
     let grades_sidecar = build_sidecar_with_solver(
         &report,
@@ -147,7 +162,7 @@ fn load_with_z3(
         &mut solver,
     );
 
-    Some((grades_sidecar, Some(honesty_entries)))
+    Some((grades_sidecar, honesty_entries))
 }
 
 #[derive(Debug, Deserialize)]

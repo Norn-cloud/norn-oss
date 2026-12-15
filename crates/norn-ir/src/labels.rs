@@ -195,31 +195,27 @@ pub struct LabelEntry {
     pub plural: BTreeMap<String, PluralForms>,
 }
 
-/// The strict payload of a `labels` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LabelCatalogRoot {
-    /// The form selector; always `0.1`.
-    pub labels_version: crate::IrVersion01,
-    /// One entry per target, each target at most once.
-    pub entries: Vec<LabelEntry>,
-    /// The locales this layer serves (a tenant's or a locale pack's): every
-    /// definition the artifact set and the installed base declare should
-    /// have a label in each. Missing ones are listed by a warning
-    /// (`labels.lint.missing_label`), never refused. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_locales: Vec<String>,
-    /// Locked glossary terms contributed by this layer.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub glossary: Vec<GlossaryLock>,
-    /// Reserved versioned extension slots, as on other artifact roots.
-    #[serde(
-        default,
-        deserialize_with = "crate::members::present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "crate::JsonObject")]
-    pub extensions: Option<crate::JsonObject>,
+crate::members::ir_types! {
+    /// The strict payload of a `labels` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LabelCatalogRoot {
+        /// The form selector; always `0.1`.
+        pub labels_version: crate::IrVersion01,
+        /// One entry per target, each target at most once.
+        pub entries: Vec<LabelEntry>,
+        /// The locales this layer serves (a tenant's or a locale pack's): every
+        /// definition the artifact set and the installed base declare should
+        /// have a label in each. Missing ones are listed by a warning
+        /// (`labels.lint.missing_label`), never refused. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub required_locales: Vec<String>,
+        /// Locked glossary terms contributed by this layer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub glossary: Vec<GlossaryLock>,
+        /// Reserved versioned extension slots, as on other artifact roots.
+        opt pub extensions: crate::JsonObject,
+    }
 }
 
 impl LabelCatalogRoot {
