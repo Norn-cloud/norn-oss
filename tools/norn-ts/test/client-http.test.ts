@@ -57,7 +57,7 @@ test("masked fields cannot become readable through a malformed projection", () =
   Arbitrary.all({
     mode: literals(["redacted", "null", "refuse", "pseudonym"]),
     projection: oneOf<string | null>(Arbitrary.map(between(-10_000, 10_000), value => (value < 0 ? "-" : "") + cents(Math.abs(value))),
-      matching(/^\[?[A-Za-z*]{1,12}\]?$/), Arbitrary.Constant(null)),
+      matching(/^\[?[a-z*]{1,12}\]?$/i), Arbitrary.Constant(null)),
   }),
   ({ mode, projection }) => Effect.gen(function* () {
     const record = {
@@ -69,7 +69,7 @@ test("masked fields cannot become readable through a malformed projection", () =
     assert(listed.ok)
     const state = listed.page.items[0]?.state
     assert(state?.status === "ready" && isMasked(state.row.variance))
-    if (projection === null || !/^-?[0-9]/.test(projection)) assert(!Count.decode(record.values).ok)
+    if (projection === null || !/^-?\d/.test(projection)) assert(!Count.decode(record.values).ok)
   }),
   { runs: 60 },
 )))

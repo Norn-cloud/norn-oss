@@ -1,10 +1,10 @@
 {
   "name": "@norn/authoring",
   "version": "0.1.0-alpha.0",
-  "types": "./profile/norn-authoring.d.ts",
+  "types": "./src/index.ts",
   "exports": {
     ".": {
-      "types": "./profile/norn-authoring.d.ts",
+      "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
     "./v2": {
@@ -19,19 +19,32 @@
       "types": "./src/client/effect.ts",
       "default": "./src/client/effect.ts"
     },
+    "./codegen": {
+      "types": "./src/codegen/v2.ts",
+      "default": "./src/codegen/v2.ts"
+    },
     "./tsconfig.authoring.json": "./tsconfig.authoring.json",
     "./schema/norn-project.schema.json": "./schema/norn-project.schema.json"
   },
+  "files": [
+    "src",
+    "schema",
+    "templates/agent-v2",
+    "tsconfig.authoring.json",
+    "README.md"
+  ],
   "bin": {
     "norn-ts": "./src/cli.ts"
   },
   "private": true,
-  "description": "norn-effect/2 authoring profile: pinned effect declarations, native Rust authoring CLI bridge, conformance/rejection corpus",
+  "description": "@norn/authoring/v2 typed Core authoring builders, runtime client, and v2 TypeScript codegen",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "check": "bun src/cli.ts",
+    "typecheck": "tsrs -p tsconfig.json --noEmit",
+    "lint": "../lint/node_modules/.bin/oxlint --config ../lint/oxlint.json --deny-warnings src test templates/agent-v2 test-policy.ts",
+    "codegen": "bun src/cli.ts codegen",
     "norn-ts": "bun src/cli.ts"
   },
   "dependencies": {

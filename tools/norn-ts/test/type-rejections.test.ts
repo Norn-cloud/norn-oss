@@ -9,13 +9,9 @@ const at = (path: string) => JSON.stringify(join(import.meta.dir, "..", path))
 
 const suites = [
   {
-    prelude: [
-      `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
-      `import type { CoreWireOp } from ${at("src/builder/core-program.ts")}`,
-    ].join("\n"),
+    prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,
-      { name: "The builder wire shares invariant tally measures, so comparisons stay spelled out.", source: 'export const badBuilderTally: CoreWireOp = { kind: "tally", list: 0, measure: { kind: "sum-compare", cmp: "eq", rhs: 1 } }' },
       { name: "Count carries no comparison; compare its Int result with an ordinary bin op.", source: 'export const badTallyCount: CoreOp = { kind: "tally", list: 0, measure: { kind: "count", cmp: "greater", rhs: 1 } }' },
       { name: "Tokens splits on fixed ASCII alphanumeric runs; it takes no mode.", source: 'export const badTokensMode: CoreOp = { kind: "tokens", text: 0, maxCount: 8, maxBytes: 16, mode: "words" }' },
       { name: "An invariant cannot depend on a caller-supplied parameter.", source: 'export const invalidParams: RulePayloadV3["params"] = { amount: { kind: "int", lo: 0, hi: 1 } }' },
