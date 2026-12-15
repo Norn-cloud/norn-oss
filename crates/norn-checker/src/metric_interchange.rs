@@ -231,6 +231,7 @@ pub fn ontology_projection(
     catalog: &EffectiveCatalog,
 ) -> Result<(Vec<Dataset>, Vec<Relationship>), Vec<Diagnostic>> {
     let mut datasets = Vec::new();
+    let mut dataset_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut relationships = Vec::new();
     let mut out = Vec::new();
     for name in catalog.object_type_names() {
@@ -264,6 +265,7 @@ pub fn ontology_projection(
             .filter(|key| key.match_policy.is_none())
             .map(|key| key.components.iter().map(|p| p.0.clone()).collect())
             .collect();
+        dataset_names.insert(name.to_owned());
         datasets.push(Dataset {
             name: name.into(),
             source: format!("norn://object/{name}"),
@@ -292,7 +294,7 @@ pub fn ontology_projection(
             }
             let target = link.target.as_str();
             if catalog.object_type_named(target).is_none()
-                && !datasets.iter().any(|d| d.name == target)
+                && dataset_names.insert(target.to_owned())
             {
                 datasets.push(Dataset {
                     name: target.into(),
@@ -404,7 +406,12 @@ pub fn generate_metric_ir(
             "OSI semantic models require at least one ontology dataset",
         )]);
     }
-    let mut metrics = Vec::new();
+    let dataset_index: BTreeMap<String, usize> = datasets
+        .iter()
+        .enumerate()
+        .map(|(idx, d)| (d.name.clone(), idx))
+        .collect();
+    let mut metrics = Vec::with_capacity(definitions.len());
     for definition in definitions {
         if let Some(agg) = &definition.type_params.metric_aggregation_params {
             for (index, filter) in definition.norn.default_filters.iter().enumerate() {
@@ -468,9 +475,9 @@ pub fn generate_metric_ir(
             ai_context: None,
         });
         if let Some(agg) = &definition.type_params.metric_aggregation_params {
-            let Some(dataset) = datasets
-                .iter_mut()
-                .find(|d| d.name == agg.semantic_model.as_str())
+            let Some(dataset) = dataset_index
+                .get(agg.semantic_model.as_str())
+                .and_then(|&idx| datasets.get_mut(idx))
             else {
                 return Err(vec![gap("/datasets", "Missing measure dataset")]);
             };
@@ -507,27 +514,17 @@ pub fn generate_metric_ir(
                         .collect::<Vec<_>>()
                         .join("."),
                 );
-                if dataset
-                    .fields
-                    .iter()
-                    .any(|f| f.name == name && f.expression != projected)
-                {
-                    return Err(vec![gap(
-                        "/semantic_model/0/datasets/fields",
-                        "Generated path field collides with an ontology field",
-                    )]);
-                }
-                if !dataset.fields.iter().any(|f| f.name == name) {
+                if let Some(existing) = dataset.fields.iter().find(|f| f.name == name) {
+                    if existing.expression != projected {
+                        return Err(vec![gap(
+                            "/semantic_model/0/datasets/fields",
+                            "Generated path field collides with an ontology field",
+                        )]);
+                    }
+                } else {
                     dataset.fields.push(Field {
                         name,
-                        expression: expression(
-                            path.links
-                                .iter()
-                                .map(|role| quoted(role.as_str()))
-                                .chain(std::iter::once(quoted(path.property.as_str())))
-                                .collect::<Vec<_>>()
-                                .join("."),
-                        ),
+                        expression: projected,
                         dimension: Some(Dimension { is_time: temporal }),
                         label: None,
                         description: None,
@@ -536,8 +533,10 @@ pub fn generate_metric_ir(
                     });
                 }
             }
-            dataset.fields.sort_by(|a, b| a.name.cmp(&b.name));
         }
+    }
+    for dataset in &mut datasets {
+        dataset.fields.sort_by(|a, b| a.name.cmp(&b.name));
     }
     Ok(MetricIR {
         version: OsiVersion::V011,

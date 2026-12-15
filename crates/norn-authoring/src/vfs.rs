@@ -1,13 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
-
-use tsrs_vfs::{Entries, FS, FileInfo, FileMode, bundled};
 
 use crate::AuthoringError;
-
-const BUNDLED_SCHEME: &str = "bundled:///";
 
 /// Hard resource ceilings enforced by [`BoundedVfs`] on caller-supplied files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,14 +124,9 @@ fn record_ancestor_dirs(path: &str, dirs: &mut BTreeSet<String>) {
     }
 }
 
-fn file_basename(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
-
-/// Read-only, symlink-free, quota-bounded in-memory [`tsrs_vfs::FS`].
+/// Read-only, symlink-free, quota-bounded in-memory virtual filesystem.
 ///
-/// Serves embedded TypeScript standard libraries (`bundled:///libs/lib.*.d.ts`)
-/// and caller-supplied files admitted under [`VfsLimits`]. Any quota breach
+/// Stores caller-supplied files admitted under [`VfsLimits`]. Any quota breach
 /// permanently marks the filesystem as breached and fails closed.
 #[derive(Debug)]
 pub struct BoundedVfs {
@@ -279,89 +269,46 @@ impl BoundedVfs {
         self.files.insert(normalized.clone(), text);
         Ok(normalized)
     }
-}
 
-impl Default for BoundedVfs {
-    fn default() -> Self {
-        Self::new(VfsLimits::default())
-    }
-}
-
-impl FS for BoundedVfs {
-    fn use_case_sensitive_file_names(&self) -> bool {
-        true
-    }
-
-    fn file_exists(&self, path: &str) -> bool {
+    /// Returns `true` if `path` exists as a caller-supplied file in this VFS.
+    #[must_use]
+    pub fn file_exists(&self, path: &str) -> bool {
         if self.quota_breached() {
             return false;
-        }
-        if bundled::is_bundled(path) {
-            return bundled::embedded_file(path).is_some();
         }
         normalize_lookup_path(path).is_some_and(|norm| self.files.contains_key(norm.as_ref()))
     }
 
-    fn read_file(&self, path: &str) -> Option<String> {
+    /// Reads the contents of `path` if it exists and the VFS is not quota-breached.
+    #[must_use]
+    pub fn read_file(&self, path: &str) -> Option<&str> {
         if self.quota_breached() {
             return None;
         }
-        if bundled::is_bundled(path) {
-            return bundled::embedded_file(path).map(str::to_owned);
-        }
         let norm = normalize_lookup_path(path)?;
-        self.files.get(norm.as_ref()).cloned()
+        self.files.get(norm.as_ref()).map(String::as_str)
     }
 
-    fn write_file(&self, _path: &str, _data: &str) -> Result<(), String> {
-        Err("BoundedVfs is read-only".to_owned())
-    }
-
-    fn append_file(&self, _path: &str, _data: &str) -> Result<(), String> {
-        Err("BoundedVfs is read-only".to_owned())
-    }
-
-    fn remove(&self, _path: &str) -> Result<(), String> {
-        Err("BoundedVfs is read-only".to_owned())
-    }
-
-    fn chtimes(&self, _path: &str, _a_time: SystemTime, _m_time: SystemTime) -> Result<(), String> {
-        Err("BoundedVfs is read-only".to_owned())
-    }
-
-    fn directory_exists(&self, path: &str) -> bool {
+    /// Returns `true` if `path` exists as a directory in this VFS.
+    #[must_use]
+    pub fn directory_exists(&self, path: &str) -> bool {
         if self.quota_breached() {
             return false;
-        }
-        if let Some(rest) = path.strip_prefix(BUNDLED_SCHEME) {
-            return rest.is_empty() || rest == "libs";
         }
         normalize_lookup_path(path).is_some_and(|norm| self.directories.contains(norm.as_ref()))
     }
 
-    fn get_accessible_entries(&self, path: &str) -> Entries {
+    /// Lists immediate child `(files, directories)` of `path` using O(log N + K) `BTreeMap::range`.
+    #[must_use]
+    pub fn list_directory(&self, path: &str) -> (Vec<String>, Vec<String>) {
         if self.quota_breached() {
-            return Entries::default();
+            return (Vec::new(), Vec::new());
         }
-        if let Some(rest) = path.strip_prefix(BUNDLED_SCHEME) {
-            let mut entries = Entries::default();
-            if rest.is_empty() {
-                entries.directories.push("libs".to_owned());
-            } else if rest == "libs" {
-                entries.files = bundled::LIB_NAMES
-                    .iter()
-                    .copied()
-                    .map(str::to_owned)
-                    .collect();
-            }
-            return entries;
-        }
-
         let Some(dir) = normalize_lookup_path(path) else {
-            return Entries::default();
+            return (Vec::new(), Vec::new());
         };
         if !self.directories.contains(dir.as_ref()) {
-            return Entries::default();
+            return (Vec::new(), Vec::new());
         }
 
         let prefix = if dir == "/" {
@@ -370,80 +317,37 @@ impl FS for BoundedVfs {
             format!("{dir}/")
         };
 
-        let mut files = BTreeSet::new();
-        let mut directories = BTreeSet::new();
-
-        for file_path in self.files.keys() {
-            if let Some(rest) = file_path.strip_prefix(&prefix)
-                && !rest.contains('/')
-            {
-                files.insert(rest.to_owned());
+        let mut files = Vec::new();
+        for (file_path, _) in self.files.range(prefix.clone()..) {
+            let Some(rest) = file_path.strip_prefix(&prefix) else {
+                break;
+            };
+            if !rest.contains('/') {
+                files.push(rest.to_owned());
             }
         }
 
-        for dir_path in &self.directories {
-            if let Some(rest) = dir_path.strip_prefix(&prefix)
-                && !rest.is_empty()
-                && !rest.contains('/')
-            {
-                directories.insert(rest.to_owned());
+        let mut directories = Vec::new();
+        for dir_path in self.directories.range(prefix.clone()..) {
+            let Some(rest) = dir_path.strip_prefix(&prefix) else {
+                break;
+            };
+            if !rest.is_empty() && !rest.contains('/') {
+                directories.push(rest.to_owned());
             }
         }
 
-        Entries {
-            files: files.into_iter().collect(),
-            directories: directories.into_iter().collect(),
-            symlinks: None,
-        }
+        (files, directories)
     }
 
-    fn stat(&self, path: &str) -> Option<FileInfo> {
-        if self.quota_breached() {
-            return None;
-        }
-        if let Some(rest) = path.strip_prefix(BUNDLED_SCHEME) {
-            if rest.is_empty() || rest == "libs" {
-                return Some(FileInfo {
-                    name: rest.to_owned(),
-                    size: 0,
-                    mode: FileMode::Dir,
-                    mod_time: None,
-                });
-            }
-            let lib = bundled::embedded_file(path)?;
-            let name = rest.strip_prefix("libs/").unwrap_or(rest).to_owned();
-            return Some(FileInfo {
-                name,
-                size: i64::try_from(lib.len()).unwrap_or(i64::MAX),
-                mode: FileMode::None,
-                mod_time: None,
-            });
-        }
-
-        let norm = normalize_lookup_path(path)?;
-        if let Some(content) = self.files.get(norm.as_ref()) {
-            return Some(FileInfo {
-                name: file_basename(&norm).to_owned(),
-                size: i64::try_from(content.len()).unwrap_or(i64::MAX),
-                mode: FileMode::None,
-                mod_time: None,
-            });
-        }
-        if self.directories.contains(norm.as_ref()) {
-            return Some(FileInfo {
-                name: file_basename(&norm).to_owned(),
-                size: 0,
-                mode: FileMode::Dir,
-                mod_time: None,
-            });
-        }
-        None
+    /// Consumes this VFS and yields its normalized `(path, content)` map.
+    pub(crate) fn into_files(self) -> BTreeMap<String, String> {
+        self.files
     }
+}
 
-    fn realpath(&self, path: &str) -> String {
-        if bundled::is_bundled(path) {
-            return path.to_owned();
-        }
-        normalize_lookup_path(path).map_or_else(|| path.to_owned(), Cow::into_owned)
+impl Default for BoundedVfs {
+    fn default() -> Self {
+        Self::new(VfsLimits::default())
     }
 }

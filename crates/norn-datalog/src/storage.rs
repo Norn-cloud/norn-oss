@@ -205,7 +205,12 @@ impl PackedRelation {
     }
 
     /// Merge unsorted staged tuples into `self`, returning strictly the newly inserted `delta`.
+    /// Fast-paths empty-delta rounds in `O(|incoming| log |self|)` without copying `self`.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "in-place sorted two-pointer merge with zero-copy small-delta fast path"
+    )]
     pub fn merge_staged(&mut self, staged_raw: Vec<u32>, staged_units: usize) -> Self {
         let incoming = Self::from_unsorted(self.arity, staged_raw, staged_units);
         if incoming.is_empty() {
@@ -220,6 +225,54 @@ impl PackedRelation {
         }
 
         let arity = self.arity;
+        // When incoming is small relative to `self`, filter out duplicates via binary search
+        // first so zero-delta rounds avoid allocating/copying `self.data`.
+        if incoming.row_count.saturating_mul(8) < self.row_count {
+            let mut delta_data = Vec::new();
+            let mut delta_rows = 0_usize;
+            for j in 0..incoming.row_count {
+                if let Some(right) = incoming.row(j)
+                    && !self.contains_row(right)
+                {
+                    delta_data.extend_from_slice(right);
+                    delta_rows = delta_rows.saturating_add(1);
+                }
+            }
+            if delta_rows == 0 {
+                return Self::empty(arity);
+            }
+            let delta = Self {
+                arity,
+                row_count: delta_rows,
+                data: delta_data,
+            };
+            let mut merged_data =
+                Vec::with_capacity(self.data.len().saturating_add(delta.data.len()));
+            let mut i = 0_usize;
+            let mut j = 0_usize;
+            while i < self.row_count && j < delta.row_count {
+                let (Some(left), Some(right)) = (self.row(i), delta.row(j)) else {
+                    break;
+                };
+                if left < right {
+                    merged_data.extend_from_slice(left);
+                    i = i.saturating_add(1);
+                } else {
+                    merged_data.extend_from_slice(right);
+                    j = j.saturating_add(1);
+                }
+            }
+            if let Some(tail) = self.data.get(i.saturating_mul(arity)..) {
+                merged_data.extend_from_slice(tail);
+            }
+            if let Some(tail) = delta.data.get(j.saturating_mul(arity)..) {
+                merged_data.extend_from_slice(tail);
+            }
+            self.data = merged_data;
+            self.row_count = self.row_count.saturating_add(delta_rows);
+            return delta;
+        }
+
         let mut merged_data =
             Vec::with_capacity(self.data.len().saturating_add(incoming.data.len()));
         let mut delta_data = Vec::with_capacity(incoming.data.len());
@@ -253,25 +306,22 @@ impl PackedRelation {
                 }
             }
         }
-        while i < self.row_count {
-            if let Some(left) = self.row(i) {
-                merged_data.extend_from_slice(left);
-                merged_rows = merged_rows.saturating_add(1);
-            }
-            i = i.saturating_add(1);
+        if let Some(tail) = self.data.get(i.saturating_mul(arity)..) {
+            merged_data.extend_from_slice(tail);
+            merged_rows = merged_rows.saturating_add(self.row_count.saturating_sub(i));
         }
-        while j < incoming.row_count {
-            if let Some(right) = incoming.row(j) {
-                merged_data.extend_from_slice(right);
-                delta_data.extend_from_slice(right);
-                merged_rows = merged_rows.saturating_add(1);
-                delta_rows = delta_rows.saturating_add(1);
-            }
-            j = j.saturating_add(1);
+        if let Some(tail) = incoming.data.get(j.saturating_mul(arity)..) {
+            merged_data.extend_from_slice(tail);
+            delta_data.extend_from_slice(tail);
+            let rem = incoming.row_count.saturating_sub(j);
+            merged_rows = merged_rows.saturating_add(rem);
+            delta_rows = delta_rows.saturating_add(rem);
         }
 
-        self.data = merged_data;
-        self.row_count = merged_rows;
+        if delta_rows > 0 {
+            self.data = merged_data;
+            self.row_count = merged_rows;
+        }
         Self {
             arity,
             row_count: delta_rows,
@@ -342,103 +392,201 @@ fn sort_dedup_generic(arity: usize, raw: &[u32], row_count: usize) -> PackedRela
     }
 }
 
-/// O(1) bitset for arity-1 relation membership checks.
+/// O(1) bitset for arity-1 relation membership checks, with incremental updates.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnaryBitset {
     words: Vec<u64>,
 }
 
 impl UnaryBitset {
-    pub(crate) fn from_relation(relation: &PackedRelation, universe: usize) -> Self {
-        let word_count = universe.saturating_add(63).checked_div(64).unwrap_or(0);
-        let mut words = vec![0_u64; word_count];
-        if relation.arity() == 1 {
-            for &id in &relation.data {
-                if let Ok(idx) = usize::try_from(id) {
-                    let word_idx = idx.checked_div(64).unwrap_or(0);
-                    let bit = u32::try_from(idx.checked_rem(64).unwrap_or(0)).unwrap_or(0);
-                    if let Some(word) = words.get_mut(word_idx) {
-                        *word |= 1_u64.wrapping_shl(bit);
-                    }
+    pub(crate) fn from_relation(relation: &PackedRelation, universe: usize) -> Option<Self> {
+        // Avoid allocating huge bitsets when a tiny unary relation lives inside a massive universe.
+        if universe > 4096 && universe > relation.len().saturating_mul(64) {
+            return None;
+        }
+        let word_count = universe.div_ceil(64);
+        let mut bitset = Self {
+            words: vec![0_u64; word_count],
+        };
+        bitset.insert_relation(relation);
+        Some(bitset)
+    }
+
+    pub(crate) fn insert_relation(&mut self, relation: &PackedRelation) {
+        if relation.arity() != 1 {
+            return;
+        }
+        for &id in &relation.data {
+            if let Ok(idx) = usize::try_from(id) {
+                let word_idx = idx >> 6;
+                if word_idx >= self.words.len() {
+                    self.words.resize(word_idx.saturating_add(1), 0);
+                }
+                let bit = u32::try_from(idx & 63).unwrap_or(0);
+                if let Some(word) = self.words.get_mut(word_idx) {
+                    *word |= 1_u64.wrapping_shl(bit);
                 }
             }
         }
-        Self { words }
     }
 
     pub(crate) fn contains_id(&self, id: u32) -> bool {
         let Ok(idx) = usize::try_from(id) else {
             return false;
         };
-        let word_idx = idx.checked_div(64).unwrap_or(0);
-        let bit = u32::try_from(idx.checked_rem(64).unwrap_or(0)).unwrap_or(0);
+        let word_idx = idx >> 6;
+        let bit = u32::try_from(idx & 63).unwrap_or(0);
         self.words
             .get(word_idx)
             .is_some_and(|word| (word & 1_u64.wrapping_shl(bit)) != 0)
     }
 }
 
-/// O(1) Compressed Sparse Row index over a single column of a [`PackedRelation`].
+/// Adaptive single-column index: dense `O(1)` CSR when key density is high,
+/// sparse sorted `(keys, offsets, row_ids)` (`O(|R|)` memory) when universe >> rows.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SingleColCsr {
-    offsets: Vec<u32>,
-    row_ids: Vec<u32>,
+pub(crate) enum SingleColCsr {
+    #[default]
+    Empty,
+    Dense {
+        offsets: Vec<u32>,
+        row_ids: Vec<u32>,
+    },
+    Sparse {
+        keys: Vec<u32>,
+        offsets: Vec<u32>,
+        row_ids: Vec<u32>,
+    },
 }
 
 impl SingleColCsr {
     pub(crate) fn build(relation: &PackedRelation, column: usize, universe: usize) -> Self {
         let num_rows = relation.len();
         if num_rows == 0 || column >= relation.arity() || universe == 0 {
-            return Self::default();
+            return Self::Empty;
         }
-        let mut counts = vec![0_u32; universe];
-        for row_idx in 0..num_rows {
-            if let Some(id) = relation.row(row_idx).and_then(|r| r.get(column)).copied()
-                && let Ok(key) = usize::try_from(id)
-                && let Some(count) = counts.get_mut(key)
-            {
-                *count = count.saturating_add(1);
+        // Use O(1) dense CSR only when universe is small relative to relation size;
+        // otherwise build O(|R|) sparse directory so memory never scales with global universe U.
+        if universe <= num_rows.saturating_mul(4).max(256) {
+            let mut counts = vec![0_u32; universe];
+            for row_idx in 0..num_rows {
+                if let Some(id) = relation.row(row_idx).and_then(|r| r.get(column)).copied()
+                    && let Ok(key) = usize::try_from(id)
+                    && let Some(count) = counts.get_mut(key)
+                {
+                    *count = count.saturating_add(1);
+                }
+            }
+            let mut offsets = Vec::with_capacity(universe.saturating_add(1));
+            let mut running = 0_u32;
+            offsets.push(0);
+            for count in counts {
+                running = running.saturating_add(count);
+                offsets.push(running);
+            }
+            let mut cursors = offsets.clone();
+            let total = usize::try_from(running).unwrap_or(0);
+            let mut row_ids = vec![0_u32; total];
+            for row_idx in 0..num_rows {
+                if let Some(id) = relation.row(row_idx).and_then(|r| r.get(column)).copied()
+                    && let Ok(key) = usize::try_from(id)
+                    && let Some(cursor) = cursors.get_mut(key)
+                    && let Ok(pos) = usize::try_from(*cursor)
+                    && let Some(slot) = row_ids.get_mut(pos)
+                    && let Ok(packed_idx) = u32::try_from(row_idx)
+                {
+                    *slot = packed_idx;
+                    *cursor = cursor.saturating_add(1);
+                }
+            }
+            Self::Dense { offsets, row_ids }
+        } else {
+            let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(num_rows);
+            for row_idx in 0..num_rows {
+                if let Some(id) = relation.row(row_idx).and_then(|r| r.get(column)).copied()
+                    && let Ok(packed_idx) = u32::try_from(row_idx)
+                {
+                    pairs.push((id, packed_idx));
+                }
+            }
+            pairs.sort_unstable();
+            let mut keys = Vec::new();
+            let mut offsets = Vec::new();
+            let mut row_ids = Vec::with_capacity(pairs.len());
+            for (key, row_idx) in pairs {
+                if keys.last().copied() != Some(key) {
+                    keys.push(key);
+                    offsets.push(u32::try_from(row_ids.len()).unwrap_or(u32::MAX));
+                }
+                row_ids.push(row_idx);
+            }
+            offsets.push(u32::try_from(row_ids.len()).unwrap_or(u32::MAX));
+            Self::Sparse {
+                keys,
+                offsets,
+                row_ids,
             }
         }
-        let mut offsets = Vec::with_capacity(universe.saturating_add(1));
-        let mut running = 0_u32;
-        offsets.push(0);
-        for count in counts {
-            running = running.saturating_add(count);
-            offsets.push(running);
-        }
-        let mut cursors = offsets.clone();
-        let total = usize::try_from(running).unwrap_or(0);
-        let mut row_ids = vec![0_u32; total];
-        for row_idx in 0..num_rows {
-            if let Some(id) = relation.row(row_idx).and_then(|r| r.get(column)).copied()
-                && let Ok(key) = usize::try_from(id)
-                && let Some(cursor) = cursors.get_mut(key)
-                && let Ok(pos) = usize::try_from(*cursor)
-                && let Some(slot) = row_ids.get_mut(pos)
-                && let Ok(packed_idx) = u32::try_from(row_idx)
-            {
-                *slot = packed_idx;
-                *cursor = cursor.saturating_add(1);
-            }
-        }
-        Self { offsets, row_ids }
     }
 
     pub(crate) fn lookup(&self, id: u32) -> &[u32] {
-        let Ok(key) = usize::try_from(id) else {
-            return &[];
-        };
-        let (Some(&start), Some(&end)) = (
-            self.offsets.get(key),
-            self.offsets.get(key.saturating_add(1)),
-        ) else {
-            return &[];
-        };
-        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-            return &[];
-        };
-        self.row_ids.get(start..end).unwrap_or(&[])
+        match self {
+            Self::Empty => &[],
+            Self::Dense { offsets, row_ids } => {
+                let Ok(key) = usize::try_from(id) else {
+                    return &[];
+                };
+                let (Some(&start), Some(&end)) = (
+                    offsets.get(key),
+                    offsets.get(key.saturating_add(1)),
+                ) else {
+                    return &[];
+                };
+                let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+                    return &[];
+                };
+                row_ids.get(start..end).unwrap_or(&[])
+            }
+            Self::Sparse {
+                keys,
+                offsets,
+                row_ids,
+            } => {
+                let Ok(pos) = keys.binary_search(&id) else {
+                    return &[];
+                };
+                let (Some(&start), Some(&end)) = (
+                    offsets.get(pos),
+                    offsets.get(pos.saturating_add(1)),
+                ) else {
+                    return &[];
+                };
+                let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+                    return &[];
+                };
+                row_ids.get(start..end).unwrap_or(&[])
+            }
+        }
+    }
+
+    /// Return all distinct sorted keys present in this index (used by Leapfrog Triejoin).
+    pub(crate) fn distinct_keys(&self) -> Vec<u32> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Sparse { keys, .. } => keys.clone(),
+            Self::Dense { offsets, .. } => {
+                let mut out = Vec::new();
+                for (key, pair) in offsets.windows(2).enumerate() {
+                    if let [start, end] = pair
+                        && start < end
+                        && let Ok(k) = u32::try_from(key)
+                    {
+                        out.push(k);
+                    }
+                }
+                out
+            }
+        }
     }
 }
 

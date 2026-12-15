@@ -3,8 +3,9 @@
 use super::programs::{env, list_of, number, program, root, rows, text, v};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::{
-    AdmittedCore, ContractError, Date, Dec, ErrorCode, EvalExit, SettingVersion, Settings,
-    Totality, ValidatedInputs, Value, add_months, admit_core, eval, eval_with_budget,
+    AdmittedCore, ContractError, Date, Dec, ErrorCode, EvalExit, EvalScratch, SettingVersion,
+    Settings, Totality, ValidatedInputs, Value, add_months, admit_core, eval, eval_batch,
+    eval_bound, eval_reference, eval_with_budget, eval_with_scratch,
 };
 use norn_ir::v2::core::{
     Block, CoreProgram, DateOverflowMode, Let, Op, Param, ReadPath, TrapKind, TrapSite,
@@ -148,6 +149,29 @@ fn assert_conformance(name: &str) {
         };
         let inputs = inputs.unwrap();
         let report = eval(&core, &inputs).unwrap();
+        assert_eq!(
+            eval_reference(&core, &inputs, u64::MAX).unwrap(),
+            report,
+            "{label}: flat vm vs reference"
+        );
+        let mut scratch = EvalScratch::new();
+        assert_eq!(
+            eval_with_scratch(&core, &inputs, &mut scratch).unwrap(),
+            report,
+            "{label}: scratch"
+        );
+        let bound_elision = core.bind_proven_elision();
+        assert_eq!(
+            eval_bound(&core, &inputs, &bound_elision).unwrap(),
+            report,
+            "{label}: bound elision"
+        );
+        assert_eq!(
+            eval_batch(&core, &[inputs.clone(), inputs.clone(), inputs.clone(), inputs.clone()])
+                .unwrap(),
+            vec![report.clone(); 4],
+            "{label}: batch"
+        );
         assert_exit(&report.exit, want, label);
         let bound = core.report().cost_bound;
         if case["exactFuel"] == true {

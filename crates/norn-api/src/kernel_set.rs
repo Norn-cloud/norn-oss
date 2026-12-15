@@ -520,6 +520,28 @@ impl Serving {
         matches!(self.naming_series_counters, NamingSeriesCounters::Served)
     }
 
+    /// Compact bitmask encoding of all serving flags for content-addressed
+    /// pack registry keys.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        let action_bits: u8 = match self.action_records {
+            ActionRecords::Absent => 0,
+            ActionRecords::Standard => 1,
+            ActionRecords::PrincipalInputs => 2,
+            ActionRecords::ClaimDeltas => 3,
+        };
+        let fn_bit: u8 = if self.function_commands { 1 << 2 } else { 0 };
+        let tomb_bit: u8 = match self.observed_tombstone {
+            ObservedTombstone::Absent => 0,
+            ObservedTombstone::Served => 1 << 3,
+        };
+        let series_bit: u8 = match self.naming_series_counters {
+            NamingSeriesCounters::Absent => 0,
+            NamingSeriesCounters::Served => 1 << 4,
+        };
+        action_bits | fn_bit | tomb_bit | series_bit
+    }
+
     /// What `model` serves.
     #[must_use]
     pub fn of(model: &Model) -> Self {

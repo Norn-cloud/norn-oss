@@ -438,7 +438,7 @@ pub(super) struct RefusalDecl {
 /// stood on before each hop.
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
-pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
+pub(super) type Guard = (String, Rule, Vec<(String, Rule)>);
 /// Each `(row, law)` a commit leaves unchanged ([`law_flow::framed`]).
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
 
@@ -839,7 +839,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     (catalog, outcome): (&LabelCatalog, Option<&LabelSet>),
     view: &View<'_, H>,
     writes: &[Rule],
-    guards: &[Guard<'_>],
+    guards: &[Guard],
     (governing, (rows, links), delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
     let policy = view.policy;

@@ -6,6 +6,7 @@ pub mod analytics;
 pub mod cell_identity;
 pub mod classification;
 mod codec;
+mod compression;
 pub mod compose;
 pub mod compute;
 pub mod dataset_manifest;

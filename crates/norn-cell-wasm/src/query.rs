@@ -92,22 +92,14 @@ pub(crate) fn answer(
                 object_type: query.object_type.clone(),
                 key: key.clone(),
             };
-            if let Some(row) = host.rows().get(&lookup)
+            if let Some(row) = host.get(&lookup)
                 && !push(row)
             {
                 break;
             }
         }
     } else {
-        let start = FactKey {
-            object_type: query.object_type.clone(),
-            key: String::new(),
-        };
-        for (key, row) in host.rows().range(start..) {
-            if key.object_type != query.object_type || !push(row) {
-                break;
-            }
-        }
+        host.for_each_of_type(&query.object_type, push);
     }
     Answer {
         scope_key: scope_key.to_owned(),
@@ -163,27 +155,25 @@ pub(crate) fn apply_overlay(
     patches: Vec<Patch>,
 ) {
     let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
-    let rows = host.rows_mut();
     for patch in patches {
         let fact_key = FactKey {
             object_type: patch.object_type.clone(),
             key: patch.key.clone(),
         };
-        let row = match rows.entry(fact_key) {
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                let row = entry.into_mut();
-                if !row_is_cleared(row, &clearance) {
-                    continue;
-                }
-                row
-            }
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Row {
-                object_type: patch.object_type.clone(),
-                key: patch.key,
+        let patch_type = patch.object_type.clone();
+        let patch_key = patch.key;
+        let Some(row) = host.entry_mut_cow(
+            fact_key,
+            |existing| row_is_cleared(existing, &clearance),
+            || Row {
+                object_type: patch_type.clone(),
+                key: patch_key,
                 version: 1,
                 values: None,
                 markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
-            }),
+            },
+        ) else {
+            continue;
         };
         for (name, value) in patch.values {
             if name.is_empty() {

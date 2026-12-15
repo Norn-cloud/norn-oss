@@ -16,7 +16,7 @@ use super::{TelemetryError, TelemetryRecord, TelemetryWorkspaceScope, write_reco
 /// Default bounded channel capacity for [`TelemetryParquetSink`].
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
 /// Default micro-batch row threshold before flushing a `Parquet` part file.
-pub const DEFAULT_BATCH_SIZE: usize = 256;
+pub const DEFAULT_BATCH_SIZE: usize = 65_536;
 
 /// Configuration for [`TelemetryParquetSink`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,20 +416,19 @@ impl TelemetryParquetWorker {
     /// Run the async micro-batch worker until all [`TelemetryParquetSink`] handles are dropped,
     /// flushing any buffered events before exiting.
     pub async fn run(mut self) {
-        let mut batch = Vec::with_capacity(self.max_batch_size);
+        let init_cap = self.max_batch_size.min(256);
+        let mut batch = Vec::with_capacity(init_cap);
         while let Some(cmd) = self.receiver.recv().await {
             match cmd {
                 SinkCommand::Event(record) => {
                     batch.push(record);
                     if batch.len() >= self.max_batch_size {
-                        let to_write =
-                            std::mem::replace(&mut batch, Vec::with_capacity(self.max_batch_size));
+                        let to_write = std::mem::replace(&mut batch, Vec::with_capacity(init_cap));
                         let _outcome = self.flush_async(to_write).await;
                     }
                 }
                 SinkCommand::Flush(reply) => {
-                    let to_write =
-                        std::mem::replace(&mut batch, Vec::with_capacity(self.max_batch_size));
+                    let to_write = std::mem::replace(&mut batch, Vec::with_capacity(init_cap));
                     let outcome = self.flush_async(to_write).await;
                     let _sent = reply.send(outcome);
                 }
@@ -447,7 +446,7 @@ impl TelemetryParquetWorker {
     /// # Errors
     /// Returns [`TelemetryError`] if writing a `Parquet` part file fails.
     pub fn drain_and_flush_sync(&mut self) -> Result<usize, TelemetryError> {
-        let mut batch = Vec::with_capacity(self.max_batch_size);
+        let mut batch = Vec::with_capacity(self.max_batch_size.min(256));
         let mut total = 0_usize;
         while let Ok(cmd) = self.receiver.try_recv() {
             match cmd {

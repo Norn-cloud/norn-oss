@@ -6,7 +6,6 @@
 //! compiler and Cedar PDP evaluation path with zero duplicated evaluator.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
 
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot, SLICE_READ_ACTION};
@@ -16,8 +15,8 @@ use norn_kernel::authz::cedar_projection::{
     project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
 };
 use norn_kernel::authz::{
-    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
-    ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
+    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
+    UnboundProfile, VerifiedPrincipal,
 };
 
 use crate::authz::ReadCapability;
@@ -48,8 +47,12 @@ const SUBJECT_ID: &str = "subject_id";
 /// The principal attribute the PDP fills from its entitlement snapshot.
 const ENTITLEMENT_KINDS: &str = "entitlement_kinds";
 
-/// The PDPs kept per compiled policy; past this many they are rebuilt.
-const KEPT_PDPS: usize = 256;
+/// All three read capabilities accepted by declared read policies.
+const READ_CAPABILITIES: [&str; 3] = [
+    read_capability_name(ReadCapability::Population),
+    read_capability_name(ReadCapability::Values),
+    read_capability_name(ReadCapability::Sources),
+];
 
 /// Capability name of a [`ReadCapability`].
 #[must_use]
@@ -298,21 +301,12 @@ struct Compiled {
     collection: Stage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum LayerId {
-    Explicit(usize),
-    Generic,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct TypeGovernance {
     depth: usize,
     own_layer: Option<usize>,
     generic: bool,
 }
-
-type CallerKey = (String, &'static str, ScopeKey);
-type StageKey = (bool, bool, LayerId);
 
 struct ExtractedRules {
     by_governor: BTreeMap<String, Vec<AccessIr>>,
@@ -534,7 +528,8 @@ fn build_governance_layers(
 }
 
 /// The compiled declared `norn.read` / `norn.read.slice` rules of one
-/// definitions revision.
+/// definitions revision. Stateless and immutable so one instance can be shared
+/// across all tenants running the same pack.
 pub struct DeclaredReads {
     governed: BTreeMap<String, TypeGovernance>,
     descendants: BTreeMap<String, Vec<String>>,
@@ -543,7 +538,6 @@ pub struct DeclaredReads {
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
     generic_slice_compiled: Option<Compiled>,
-    pdps: Mutex<BTreeMap<CallerKey, BTreeMap<StageKey, Arc<Pdp>>>>,
 }
 
 impl std::fmt::Debug for DeclaredReads {
@@ -566,7 +560,6 @@ impl DeclaredReads {
             slice_compiled: Vec::new(),
             generic_compiled: None,
             generic_slice_compiled: None,
-            pdps: Mutex::default(),
         }
     }
 
@@ -804,8 +797,8 @@ impl DeclaredReads {
         let generic_allows = || {
             gov.generic
                 && generic_compiled.is_some_and(|compiled| {
-                    self.permits_layer(
-                        (allow_slice, LayerId::Generic, compiled),
+                    Self::permits_layer(
+                        compiled,
                         caller,
                         scope,
                         (object_type, id, resource_scope),
@@ -820,8 +813,8 @@ impl DeclaredReads {
             .enumerate()
             .all(|(layer, compiled)| {
                 let allowed = compiled.as_ref().is_some_and(|compiled| {
-                    self.permits_layer(
-                        (allow_slice, LayerId::Explicit(layer), compiled),
+                    Self::permits_layer(
+                        compiled,
                         caller,
                         scope,
                         (object_type, id, resource_scope),
@@ -835,31 +828,21 @@ impl DeclaredReads {
     }
 
     fn permits_layer(
-        &self,
-        (allow_slice, layer, compiled): (bool, LayerId, &Compiled),
+        compiled: &Compiled,
         caller: &ReadCaller<'_>,
         scope: &ScopeKey,
         (object_type, id, resource_scope): (&str, &str, &ScopeKey),
         capability: &str,
         stage: ReadStage<'_>,
     ) -> bool {
-        let (rows, policy, values) = match stage {
-            ReadStage::Collection => (false, &compiled.collection, None),
-            ReadStage::Row(values) => (true, &compiled.rows, Some(values)),
+        let (policy, values) = match stage {
+            ReadStage::Collection => (&compiled.collection, None),
+            ReadStage::Row(values) => (&compiled.rows, Some(values)),
         };
         let actor_kind = match caller.actor_kind {
             "user" => ActorKind::User,
             "service" => ActorKind::Service,
             _ => return false,
-        };
-        let Some(pdp) = self.pdp(
-            (allow_slice, rows, layer),
-            policy,
-            caller.subject_id,
-            (caller.actor_kind, actor_kind),
-            scope,
-        ) else {
-            return false;
         };
         let principal = caller.projected_attributes(&policy.principal_attributes);
         let request = AccessRequest::new(
@@ -883,56 +866,16 @@ impl DeclaredReads {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
         );
-        authz::authorize(&pdp, &request).is_ok()
-    }
-
-    fn pdp(
-        &self,
-        stage_key: StageKey,
-        policy: &Stage,
-        subject: &str,
-        (actor_kind_tag, actor_kind): (&'static str, ActorKind),
-        scope: &ScopeKey,
-    ) -> Option<Arc<Pdp>> {
-        let caller_key: CallerKey = (subject.to_owned(), actor_kind_tag, scope.clone());
-        let mut kept = self
-            .pdps
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pdp) = kept
-            .get(&caller_key)
-            .and_then(|stages| stages.get(&stage_key))
-        {
-            return Some(Arc::clone(pdp));
-        }
-        let pdp = Arc::new(
-            Pdp::new(
-                policy.base.policy_set().clone(),
-                &[CapabilityGrant {
-                    subject_id: subject.to_owned(),
-                    actor_kind,
-                    agent_session_id: None,
-                    scope: Some(scope.clone()),
-                    capabilities: [
-                        ReadCapability::Population,
-                        ReadCapability::Values,
-                        ReadCapability::Sources,
-                    ]
-                    .into_iter()
-                    .map(|capability| read_capability_name(capability).to_owned())
-                    .collect(),
-                    binding: None,
-                }],
+        policy
+            .base
+            .decide_with_direct_grant(
+                &request,
+                caller.subject_id,
+                actor_kind,
+                scope,
+                &READ_CAPABILITIES,
             )
-            .ok()?,
-        );
-        if !kept.contains_key(&caller_key) && kept.len() >= KEPT_PDPS {
-            kept.clear();
-        }
-        kept.entry(caller_key)
-            .or_default()
-            .insert(stage_key, Arc::clone(&pdp));
-        Some(pdp)
+            .is_allow()
     }
 }
 

@@ -65,9 +65,12 @@ impl LedgerHead {
     }
 }
 
-fn decode_ledger_row(values: Vec<crate::engine::SqlValue>) -> Result<LedgerEntry, CellError> {
+fn decode_ledger_row(
+    conn: &impl SqlEngine,
+    values: Vec<crate::engine::SqlValue>,
+) -> Result<LedgerEntry, CellError> {
     let row = SqlRow(values);
-    let event_raw: String = row.get(3)?;
+    let event_raw = crate::compression::decode_payload(conn, row.get_ref(3)?)?;
     Ok(LedgerEntry {
         seq: to_u64(row.get(0)?, "seq")?,
         commit_seq: to_u64(row.get(1)?, "commit_seq")?,
@@ -258,7 +261,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" WHERE \"commit_seq\" = ?1 LIMIT 1"),
             params![to_i64(commit_seq, "commit_seq")?],
         )?;
-        let pin = decode_receipts(rows)?
+        let pin = decode_receipts(self.conn, rows)?
             .into_iter()
             .next()
             .and_then(|r| r.body.fork_pin);
@@ -266,23 +269,29 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(pin)
     }
 
-    fn ledger_entry_with_pin(
+    fn ledger_entries_span_with_pin(
         &self,
-        from: u64,
+        start_from: u64,
+        count: u64,
         pin: Option<&crate::fork::ForkPin>,
-    ) -> Result<Option<LedgerEntry>, CellError> {
-        let Some(values) = self.conn.query(
-            &format!("SELECT {LEDGER_COLS} FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT 1"),
-            params![to_i64(from, "seq")?],
-        )?.into_iter().next() else {
-            return Ok(None);
-        };
-        let mut entry = decode_ledger_row(values)?;
-        verify_entry_hash(&entry, pin)?;
-        entry.fork_pin = pin.cloned();
-        self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
-            .map_err(|e| unproven_at(&entry, e))?;
-        Ok(Some(entry))
+    ) -> Result<Vec<LedgerEntry>, CellError> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = self.conn.query_ref(
+            &format!("SELECT {LEDGER_COLS} FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2"),
+            crate::engine::params_ref![to_i64(start_from, "seq")?, to_i64(count, "event count")?],
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for values in rows {
+            let mut entry = decode_ledger_row(self.conn, values)?;
+            verify_entry_hash(&entry, pin)?;
+            entry.fork_pin = pin.cloned();
+            self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
+                .map_err(|e| unproven_at(&entry, e))?;
+            out.push(entry);
+        }
+        Ok(out)
     }
 
     fn ledger_range_with(
@@ -307,7 +316,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut pin_cache = None;
         let mut out = Vec::with_capacity(rows.len());
         for values in rows {
-            let mut entry = decode_ledger_row(values)?;
+            let mut entry = decode_ledger_row(self.conn, values)?;
             let expected_pin =
                 self.cached_receipt_fork_pin(store_pin.as_ref(), entry.commit_seq, &mut pin_cache)?;
             if verify || entry.event.get("type").and_then(Value::as_str) == Some("command.result") {
@@ -363,10 +372,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
     /// Every receipt, in commit order.
     pub fn receipts(&self) -> Result<Vec<Receipt>, CellError> {
         self.check_live()?;
-        decode_receipts(self.conn.query(
-            &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" ORDER BY \"commit_seq\""),
-            params![],
-        )?)
+        decode_receipts(
+            self.conn,
+            self.conn.query(
+                &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" ORDER BY \"commit_seq\""),
+                params![],
+            )?,
+        )
     }
 
     /// Find one commit receipt by its world-scoped idempotency key.
@@ -389,14 +401,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let limit = i64::try_from(limit)
             .unwrap_or(MAX_SAFE_INTEGER)
             .min(MAX_SAFE_INTEGER);
-        decode_receipts(self.conn.query(
-            &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" WHERE \"commit_seq\" > ?1 ORDER BY \"commit_seq\" LIMIT ?2"),
-            params![to_i64(after, "commit_seq")?, limit],
-        )?)
-    }
-
-    pub(crate) fn receipt_stream(&self) -> impl Iterator<Item = Result<Receipt, CellError>> + '_ {
-        self.receipt_stream_from(0)
+        decode_receipts(
+            self.conn,
+            self.conn.query(
+                &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" WHERE \"commit_seq\" > ?1 ORDER BY \"commit_seq\" LIMIT ?2"),
+                params![to_i64(after, "commit_seq")?, limit],
+            )?,
+        )
     }
 
     pub(crate) fn receipt_stream_from(
@@ -451,13 +462,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.verify_ledger_with_boundary(checkpoint).map(|(h, _)| h)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass: anchor, hash chain, receipt tiling and quantity boundary"
-    )]
     pub(crate) fn verify_ledger_with_boundary(
         &self,
         checkpoint: &LedgerHead,
+    ) -> Result<(LedgerHead, Option<crate::quantity::FormatBoundary>), CellError> {
+        self.verify_ledger_streaming(checkpoint, None)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one fused streaming pass: anchor, hash chain, batched events, transparency, quantity replay"
+    )]
+    pub(crate) fn verify_ledger_streaming(
+        &self,
+        checkpoint: &LedgerHead,
+        mut transparency: Option<&mut crate::transparency::ReceiptLog>,
     ) -> Result<(LedgerHead, Option<crate::quantity::FormatBoundary>), CellError> {
         let base = checkpoint.seq;
         let anchor_corrupt = || CellError::LedgerCorrupt {
@@ -498,6 +517,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if base > 0 && self.quantity_boundary.is_none() {
             boundary = crate::quantity::format_boundary(self.conn)?.filter(|b| b.seq <= base);
         }
+        let mut qty_replay = (base == 0).then(crate::quantity::QuantityReplay::default);
         let (mut expected_seq, mut expected_commit, mut prev) =
             (base, checkpoint.commits, checkpoint.hash.clone());
         for receipt in self.receipt_stream_from(checkpoint.commits) {
@@ -536,14 +556,20 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .first_event_seq
                 .checked_add(body.event_count)
                 .ok_or_else(|| corrupt("event span out of range"))?;
+            let start_from = if expected_seq == 0 {
+                0
+            } else {
+                next(expected_seq, "seq")?
+            };
+            let batch_entries = self.ledger_entries_span_with_pin(
+                start_from,
+                body.event_count,
+                body.fork_pin.as_ref(),
+            )?;
+            let mut entries_iter = batch_entries.into_iter();
             for seq in body.first_event_seq..end {
-                let start_from = if expected_seq == 0 {
-                    0
-                } else {
-                    next(expected_seq, "seq")?
-                };
-                let entry = self
-                    .ledger_entry_with_pin(start_from, body.fork_pin.as_ref())?
+                let entry = entries_iter
+                    .next()
                     .ok_or_else(|| corrupt("receipt names events past the ledger head"))?;
                 if entry.seq != seq {
                     return Err(CellError::LedgerCorrupt {
@@ -612,6 +638,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     }
                 }
             }
+            if let Some(replay) = qty_replay.as_mut() {
+                replay.step_receipt(&receipt)?;
+            }
+            if let Some(log) = transparency.as_deref_mut() {
+                log.push(&receipt.hash);
+            }
         }
         let trailing_from = if expected_seq == 0 {
             0
@@ -631,8 +663,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             });
         }
         crate::quantity::validate_boundary(self.conn, boundary)?;
-        if base == 0 {
-            crate::quantity::verify_projections(self.conn, self.receipt_stream())?;
+        if let Some(replay) = qty_replay {
+            replay.verify_tables(self.conn)?;
         }
         Ok((
             LedgerHead {

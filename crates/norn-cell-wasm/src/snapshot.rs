@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{ObjectTypeName, RuntimeObject};
@@ -59,24 +60,74 @@ impl Snapshot {
         consumed: BTreeSet<ClaimRef>,
         now_ms: u64,
     ) -> Result<Self, H::Error> {
+        Self::capture_with(
+            host,
+            principal,
+            keys,
+            consumed,
+            now_ms,
+            |key, version, properties| {
+                let Some(occurrence) = host.fact_property_markings(key, version, Some(&[]))? else {
+                    return Ok(None);
+                };
+                let mut markings = BTreeMap::from([(String::new(), occurrence.clone())]);
+                if properties.is_empty() {
+                    return Ok(Some(markings));
+                }
+                if let Some(all) = host.fact_property_markings(key, version, Some(properties))?
+                    && all == occurrence
+                {
+                    for &property in properties {
+                        markings.insert(property.to_owned(), occurrence.clone());
+                    }
+                    return Ok(Some(markings));
+                }
+                for &property in properties {
+                    let one = [property];
+                    if let Some(found) =
+                        host.fact_property_markings(key, version, Some(one.as_slice()))?
+                    {
+                        markings.insert(property.to_owned(), found);
+                    }
+                }
+                Ok(Some(markings))
+            },
+        )
+    }
+
+    pub fn capture_with<H: CellHost + ?Sized>(
+        host: &H,
+        principal: Principal,
+        keys: &[FactKey],
+        consumed: BTreeSet<ClaimRef>,
+        now_ms: u64,
+        mut load_markings: impl FnMut(
+            &FactKey,
+            FactVersion,
+            &[&str],
+        ) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, H::Error>,
+    ) -> Result<Self, H::Error> {
         let mut rows = Vec::with_capacity(keys.len());
         let clearance: BTreeSet<String> = principal.clearance.iter().map(|m| m.0.clone()).collect();
         for key in keys {
             let state = host.load(key)?;
-            let Some(occurrence) = host
-                .fact_property_markings(key, state.version, Some(&[]))?
-                .filter(|found| state.exists() && found.is_subset(&clearance))
-            else {
+            if !state.exists() {
+                continue;
+            }
+            let prop_names: Vec<&str> = state
+                .values
+                .iter()
+                .flat_map(BTreeMap::keys)
+                .map(String::as_str)
+                .collect();
+            let Some(markings) = load_markings(key, state.version, &prop_names)? else {
                 continue;
             };
-            let mut markings = BTreeMap::from([(String::new(), occurrence)]);
-            for property in state.values.iter().flat_map(BTreeMap::keys) {
-                let one = [property.as_str()];
-                if let Some(found) =
-                    host.fact_property_markings(key, state.version, Some(one.as_slice()))?
-                {
-                    markings.insert(property.clone(), found);
-                }
+            if !markings
+                .get("")
+                .is_some_and(|occurrence| occurrence.is_subset(&clearance))
+            {
+                continue;
             }
             let values = state
                 .values
@@ -145,12 +196,15 @@ impl Snapshot {
 
     #[must_use]
     pub fn host(&self) -> SnapshotHost {
-        let rows = self
+        let rows: BTreeMap<FactKey, Row> = self
             .rows
             .iter()
             .map(|row| (row.fact_key(), row.clone()))
             .collect();
-        SnapshotHost { rows }
+        SnapshotHost {
+            base: Arc::new(rows),
+            overlay: BTreeMap::new(),
+        }
     }
 }
 
@@ -263,26 +317,104 @@ impl std::error::Error for ReadOnly {}
 
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotHost {
-    rows: BTreeMap<FactKey, Row>,
+    base: Arc<BTreeMap<FactKey, Row>>,
+    overlay: BTreeMap<FactKey, Row>,
 }
 
 impl SnapshotHost {
     pub(crate) fn from_rows(rows: Vec<Row>) -> Self {
         Self {
-            rows: rows.into_iter().map(|row| (row.fact_key(), row)).collect(),
+            base: Arc::new(rows.into_iter().map(|row| (row.fact_key(), row)).collect()),
+            overlay: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn rows(&self) -> &BTreeMap<FactKey, Row> {
-        &self.rows
+    pub(crate) fn get(&self, key: &FactKey) -> Option<&Row> {
+        self.overlay.get(key).or_else(|| self.base.get(key))
     }
 
-    pub(crate) fn rows_mut(&mut self) -> &mut BTreeMap<FactKey, Row> {
-        &mut self.rows
+    pub(crate) fn for_each_of_type(
+        &self,
+        object_type: &ObjectTypeName,
+        mut visit: impl FnMut(&Row) -> bool,
+    ) {
+        let start = FactKey {
+            object_type: object_type.clone(),
+            key: String::new(),
+        };
+        if self.overlay.is_empty() {
+            for (key, row) in self.base.range(start..) {
+                if &key.object_type != object_type || !visit(row) {
+                    break;
+                }
+            }
+            return;
+        }
+        let mut base_iter = self
+            .base
+            .range(start.clone()..)
+            .take_while(|(key, _)| &key.object_type == object_type)
+            .peekable();
+        let mut over_iter = self
+            .overlay
+            .range(start..)
+            .take_while(|(key, _)| &key.object_type == object_type)
+            .peekable();
+        loop {
+            let next_row = match (base_iter.peek(), over_iter.peek()) {
+                (Some((bk, _)), Some((ok, _))) => match bk.cmp(ok) {
+                    std::cmp::Ordering::Less => base_iter.next().map(|(_, r)| r),
+                    std::cmp::Ordering::Equal => {
+                        let _shadowed = base_iter.next();
+                        over_iter.next().map(|(_, r)| r)
+                    }
+                    std::cmp::Ordering::Greater => over_iter.next().map(|(_, r)| r),
+                },
+                (Some(_), None) => base_iter.next().map(|(_, r)| r),
+                (None, Some(_)) => over_iter.next().map(|(_, r)| r),
+                (None, None) => None,
+            };
+            let Some(row) = next_row else {
+                break;
+            };
+            if !visit(row) {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn entry_mut_cow(
+        &mut self,
+        key: FactKey,
+        allow_existing: impl FnOnce(&Row) -> bool,
+        make_vacant: impl FnOnce() -> Row,
+    ) -> Option<&mut Row> {
+        if self.overlay.contains_key(&key) {
+            let existing = self.overlay.get(&key)?;
+            if !allow_existing(existing) {
+                return None;
+            }
+            return self.overlay.get_mut(&key);
+        }
+        if let Some(base_row) = self.base.get(&key) {
+            if !allow_existing(base_row) {
+                return None;
+            }
+            let cloned = base_row.clone();
+            return Some(self.overlay.entry(key).or_insert(cloned));
+        }
+        Some(self.overlay.entry(key).or_insert_with(make_vacant))
     }
 
     pub(crate) fn upsert(&mut self, row: Row) {
-        self.rows.insert(row.fact_key(), row);
+        let key = row.fact_key();
+        if self.overlay.is_empty()
+            && let Some(base) = Arc::get_mut(&mut self.base)
+        {
+            base.insert(key, row);
+        } else {
+            self.overlay.insert(key, row);
+        }
     }
 }
 
@@ -293,13 +425,10 @@ impl CellHost for SnapshotHost {
     type Error = ReadOnly;
 
     fn load(&self, key: &FactKey) -> Result<FactState, ReadOnly> {
-        Ok(self
-            .rows
-            .get(key)
-            .map_or_else(FactState::default, |row| FactState {
-                version: FactVersion(row.version),
-                values: row.values.clone(),
-            }))
+        Ok(self.get(key).map_or_else(FactState::default, |row| FactState {
+            version: FactVersion(row.version),
+            values: row.values.clone(),
+        }))
     }
 
     fn fact_property_markings(
@@ -309,7 +438,6 @@ impl CellHost for SnapshotHost {
         properties: Option<&[&str]>,
     ) -> Result<Option<BTreeSet<String>>, ReadOnly> {
         let Some(row) = self
-            .rows
             .get(key)
             .filter(|row| FactVersion(row.version) == version)
         else {
@@ -318,10 +446,19 @@ impl CellHost for SnapshotHost {
         let Some(mut found) = row.markings.get("").cloned() else {
             return Ok(None);
         };
-        for property in properties.unwrap_or_default() {
-            match row.markings.get(*property) {
-                Some(markings) => found.extend(markings.iter().cloned()),
-                None => return Ok(None),
+        match properties {
+            Some(props) => {
+                for property in props {
+                    match row.markings.get(*property) {
+                        Some(markings) => found.extend(markings.iter().cloned()),
+                        None => return Ok(None),
+                    }
+                }
+            }
+            None => {
+                for markings in row.markings.values() {
+                    found.extend(markings.iter().cloned());
+                }
             }
         }
         Ok(Some(found))

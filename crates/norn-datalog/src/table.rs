@@ -270,10 +270,54 @@ impl PackedTable {
         Ok(())
     }
 
+    /// Linear `O(|R| + |Δ|)` sorted merge of already-sorted `incoming` rows into `self`.
     pub(crate) fn merge(&mut self, incoming: &PackedRows) -> Result<(), Diagnostic> {
-        self.rows.data.extend_from_slice(&incoming.data);
-        self.rows.count = self.rows.count.saturating_add(incoming.count);
-        self.rows.sort_and_dedup();
+        if incoming.count == 0 {
+            return Ok(());
+        }
+        if self.rows.count == 0 {
+            self.rows = incoming.clone();
+            return self.rebuild_indexes();
+        }
+        let arity = self.rows.arity;
+        if arity == 0 {
+            return Ok(());
+        }
+        let mut merged = Vec::with_capacity(self.rows.data.len().saturating_add(incoming.data.len()));
+        let mut count = 0_usize;
+        let (mut i, mut j) = (0_usize, 0_usize);
+        while i < self.rows.count && j < incoming.count {
+            let left = self.rows.row(i);
+            let right = incoming.row(j);
+            match left.cmp(right) {
+                Ordering::Less => {
+                    merged.extend_from_slice(left);
+                    count = count.saturating_add(1);
+                    i = i.saturating_add(1);
+                }
+                Ordering::Equal => {
+                    merged.extend_from_slice(left);
+                    count = count.saturating_add(1);
+                    i = i.saturating_add(1);
+                    j = j.saturating_add(1);
+                }
+                Ordering::Greater => {
+                    merged.extend_from_slice(right);
+                    count = count.saturating_add(1);
+                    j = j.saturating_add(1);
+                }
+            }
+        }
+        if let Some(tail) = self.rows.data.get(i.saturating_mul(arity)..) {
+            merged.extend_from_slice(tail);
+            count = count.saturating_add(self.rows.count.saturating_sub(i));
+        }
+        if let Some(tail) = incoming.data.get(j.saturating_mul(arity)..) {
+            merged.extend_from_slice(tail);
+            count = count.saturating_add(incoming.count.saturating_sub(j));
+        }
+        self.rows.data = merged;
+        self.rows.count = count;
         self.rebuild_indexes()
     }
 }

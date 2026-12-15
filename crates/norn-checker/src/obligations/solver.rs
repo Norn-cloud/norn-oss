@@ -170,13 +170,6 @@ impl Affine {
     }
 }
 
-/// Feasibility verdict for a conjunction of linear constraints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Decision {
-    Infeasible,
-    Open,
-}
-
 /// Everything a certificate for one law site is bound to, except its obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoalContext {
@@ -449,18 +442,11 @@ pub fn certify_infeasible(
     norn_cert::verify(&goal, &bound, budget).map_err(FarkasFailure::Rejected)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HistoryMode {
-    Discard,
-    Capture,
-}
-
 type EliminationHistory = Vec<(usize, Vec<Affine>)>;
 
 fn eliminate_conjunction(
     constraints: &BTreeSet<Affine>,
     work: &mut u64,
-    mode: HistoryMode,
 ) -> Result<Option<EliminationHistory>, String> {
     spend(work, constraints.len())?;
     let mut current: BTreeSet<Affine> = BTreeSet::new();
@@ -498,15 +484,11 @@ fn eliminate_conjunction(
             let coeff = constraint.terms.get(&variable).copied().unwrap_or(0);
             match coeff.cmp(&0) {
                 Ordering::Greater => {
-                    if mode == HistoryMode::Capture {
-                        active.push(constraint.clone());
-                    }
+                    active.push(constraint.clone());
                     positive.push((coeff, constraint));
                 }
                 Ordering::Less => {
-                    if mode == HistoryMode::Capture {
-                        active.push(constraint.clone());
-                    }
+                    active.push(constraint.clone());
                     negative.push((coeff, constraint));
                 }
                 Ordering::Equal => {
@@ -514,9 +496,7 @@ fn eliminate_conjunction(
                 }
             }
         }
-        if mode == HistoryMode::Capture {
-            history.push((variable, active));
-        }
+        history.push((variable, active));
         for (p, upper) in &positive {
             for (n, lower) in &negative {
                 spend(work, upper.terms.len().saturating_add(lower.terms.len()))?;
@@ -537,17 +517,6 @@ fn eliminate_conjunction(
     }
 }
 
-/// Decide feasibility of one conjunction of `Affine` (`<= 0`) constraints.
-pub(crate) fn decide_conjunction(
-    constraints: &BTreeSet<Affine>,
-    work: &mut u64,
-) -> Result<Decision, String> {
-    match eliminate_conjunction(constraints, work, HistoryMode::Discard)? {
-        None => Ok(Decision::Infeasible),
-        Some(_) => Ok(Decision::Open),
-    }
-}
-
 fn choose_value_in_range(lo: i128, hi: i128) -> i128 {
     if (lo..=hi).contains(&0) {
         0
@@ -558,15 +527,11 @@ fn choose_value_in_range(lo: i128, hi: i128) -> i128 {
     }
 }
 
-/// Extract an integer assignment satisfying `disjunct` (all `Affine <= 0`)
-/// within `bounds` using elimination history and reverse back-substitution.
-pub(crate) fn extract_integer_witness(
-    disjunct: &BTreeSet<Affine>,
+fn back_substitute_integer_witness(
+    history: EliminationHistory,
     num_vars: usize,
     bounds: &[(i128, i128)],
-    work: &mut u64,
 ) -> Option<Vec<i128>> {
-    let history = eliminate_conjunction(disjunct, work, HistoryMode::Capture).ok()??;
     let mut values = vec![0_i128; num_vars];
     for (slot, (lo, hi)) in bounds.iter().enumerate() {
         if let Some(cell) = values.get_mut(slot) {
@@ -608,4 +573,36 @@ pub(crate) fn extract_integer_witness(
         }
     }
     Some(values)
+}
+
+pub(crate) enum WitnessOutcome {
+    Infeasible,
+    Open(Option<Vec<i128>>),
+}
+
+/// Single-pass feasibility decision + integer witness extraction.
+pub(crate) fn decide_and_extract_integer_witness(
+    disjunct: &BTreeSet<Affine>,
+    num_vars: usize,
+    bounds: &[(i128, i128)],
+    work: &mut u64,
+) -> Result<WitnessOutcome, String> {
+    match eliminate_conjunction(disjunct, work)? {
+        None => Ok(WitnessOutcome::Infeasible),
+        Some(history) => Ok(WitnessOutcome::Open(back_substitute_integer_witness(
+            history, num_vars, bounds,
+        ))),
+    }
+}
+
+/// Extract an integer assignment satisfying `disjunct` (all `Affine <= 0`)
+/// within `bounds` using elimination history and reverse back-substitution.
+pub(crate) fn extract_integer_witness(
+    disjunct: &BTreeSet<Affine>,
+    num_vars: usize,
+    bounds: &[(i128, i128)],
+    work: &mut u64,
+) -> Option<Vec<i128>> {
+    let history = eliminate_conjunction(disjunct, work).ok()??;
+    back_substitute_integer_witness(history, num_vars, bounds)
 }

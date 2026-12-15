@@ -1,6 +1,7 @@
 //! Runtime HTTP contract. Compiler tooling uses the standalone artifact schema.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 use utoipa::openapi::schema::{Object, ObjectBuilder, Schema, SchemaType, Type};
@@ -156,11 +157,30 @@ const SDK_ROOTS: &[&str] = &[
     "Refusal",
 ];
 
+/// Serialize the runtime HTTP contract and its SDK types, returning a cached
+/// process-wide shared string.
+///
+/// # Errors
+/// Returns a serialization failure.
+pub fn openapi_json_cached() -> Result<Arc<str>, serde_json::Error> {
+    static CACHED: OnceLock<Arc<str>> = OnceLock::new();
+    if let Some(doc) = CACHED.get() {
+        return Ok(Arc::clone(doc));
+    }
+    let built: Arc<str> = Arc::from(build_openapi_json()?);
+    let _set = CACHED.set(Arc::clone(&built));
+    Ok(CACHED.get().map_or(built, Arc::clone))
+}
+
 /// Serialize the runtime HTTP contract and its SDK types.
 ///
 /// # Errors
 /// Returns a serialization failure.
 pub fn openapi_json() -> Result<String, serde_json::Error> {
+    openapi_json_cached().map(|doc| doc.as_ref().to_owned())
+}
+
+fn build_openapi_json() -> Result<String, serde_json::Error> {
     let mut doc = ApiDoc::openapi();
     if let Some(components) = &mut doc.components {
         slim_artifact_envelope(components);

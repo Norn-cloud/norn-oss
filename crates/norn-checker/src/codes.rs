@@ -48,6 +48,19 @@ pub struct CodeEntry {
 
 include!(concat!(env!("OUT_DIR"), "/diagnostic_registry.rs"));
 
+/// The registered severity for `code`, if it is registered.
+///
+/// Reads [`SEVERITY_REGISTRY`] directly so internal `.severity` lookups do not
+/// retain full message templates and guidance strings in binary `.rodata`.
+#[must_use]
+pub fn severity_of(code: &str) -> Option<DiagnosticSeverity> {
+    SEVERITY_REGISTRY
+        .binary_search_by(|(entry_code, _)| entry_code.cmp(&code))
+        .ok()
+        .and_then(|index| SEVERITY_REGISTRY.get(index))
+        .map(|(_, severity)| severity.clone())
+}
+
 /// The registry entry for `code`, if it is registered.
 #[must_use]
 pub fn lookup(code: &str) -> Option<&'static CodeEntry> {

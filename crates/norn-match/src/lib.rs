@@ -68,7 +68,8 @@ pub use analyze::{
     MAX_MISSING_ROWS, analyze_match, check_exhaustiveness, find_overlaps, find_unreachable,
 };
 pub use compile::{
-    CompiledMatch, EvalStep, MatchCursor, compile_match, eval_match, eval_match_all, step_match,
+    CompiledMatch, EvalStep, MatchColumn, MatchCursor, compile_match, eval_match, eval_match_all,
+    step_match,
 };
 
 /// The default analysis step budget; one step is one row visit or one atom
@@ -77,6 +78,21 @@ pub const DEFAULT_BUDGET: u64 = 1_000_000;
 
 /// The default compile-time node budget.
 pub const DEFAULT_MAX_NODES: usize = 4096;
+
+/// Borrowed zero-allocation scrutinee value for hot-path matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchScrutinee<'a> {
+    Bool(bool),
+    Int(i64),
+    /// Exact decimal `(mantissa, scale)` representing `mantissa * 10^-scale`.
+    Dec(i128, u8),
+    Enum(&'a str),
+    Text(&'a str),
+    /// An absent optional value.
+    Absent,
+    /// A present optional value.
+    Present(&'a MatchScrutinee<'a>),
+}
 
 /// One scrutinee value.
 #[derive(Debug, Clone, PartialEq, Eq)]

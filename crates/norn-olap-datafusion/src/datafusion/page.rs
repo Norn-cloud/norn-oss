@@ -1,10 +1,13 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
-use datafusion::logical_expr::{Cast, Expr, Like, SortExpr, lit};
+use datafusion::functions_aggregate::expr_fn::sum;
+use datafusion::functions_window::expr_fn::row_number;
+use datafusion::logical_expr::{Cast, Expr, ExprFunctionExt as _, Like, SortExpr, lit, when};
 use datafusion::prelude::{DataFrame, SessionContext};
 use futures::StreamExt as _;
 
@@ -17,6 +20,7 @@ use super::{
     EXHAUSTED, EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, STALE, UNSUPPORTED, df,
     engine_error, refusal,
 };
+use crate::arrow_conv::TypedArray;
 use norn_cell::analytics::{
     Column, ColumnKind, ExportFormat, ExportRequest, PageClause, PageOp, PageOperand, PageRequest,
     PageResponse, PageRow, Source, TableSchema,
@@ -95,28 +99,27 @@ impl Input {
         }
     }
 
-    async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
+    /// Build the unvalidated population `DataFrame` plus optional `(scope, model, excluded)`
+    /// expressions so callers can validate & paginate in a single `MIRROR_INTERVALS` pass.
+    async fn population(&self, ctx: &SessionContext) -> Outcome<(DataFrame, bool)> {
         match &self.source {
             InputFiles::Dataset(files) => {
                 let data = storage::read_parquet(ctx, std::slice::from_ref(&files.data)).await?;
                 let held = storage::read_parquet(ctx, std::slice::from_ref(&files.held)).await?;
                 df(ctx.register_table("dataset_rows", data.into_view()))?;
                 df(ctx.register_table("dataset_held", held.into_view()))?;
-                df(ctx.sql(r#"SELECT d.*, CAST(d.":row" AS VARCHAR) AS ":id", CAST(1 AS BIGINT UNSIGNED) AS ":v" FROM dataset_rows d LEFT ANTI JOIN dataset_held h ON d.":row" = h.":row" AND h.":holds" AND h.":rule" IS NOT NULL"#).await)
+                let frame = df(ctx.sql(r#"SELECT d.*, CAST(d.":row" AS VARCHAR) AS ":id", CAST(1 AS BIGINT UNSIGNED) AS ":v" FROM dataset_rows d LEFT ANTI JOIN dataset_held h ON d.":row" = h.":row" AND h.":holds" AND h.":rule" IS NOT NULL"#).await)?;
+                Ok((frame, false))
             }
             InputFiles::Mirror {
-                files,
-                frontier,
-                scope,
-                model,
-                excluded,
+                files, frontier, ..
             } => {
                 if files.is_empty() {
                     df(ctx.register_batch(
                         "mirror_rows",
                         RecordBatch::new_empty(storage::segment_schema(&self.table)),
                     ))?;
-                    return df(ctx.table("mirror_rows").await);
+                    return Ok((df(ctx.table("mirror_rows").await)?, true));
                 }
                 let rows = storage::read_parquet(ctx, files).await?;
                 df(ctx.register_table("mirror_rows", rows.into_view()))?;
@@ -126,34 +129,66 @@ impl Input {
                         .and(col(":from").lt_eq(lit(*frontier)))
                         .and(col(":end").is_null().or(col(":end").gt(lit(*frontier)))),
                 ))?;
-                if df(df(pop
-                    .clone()
-                    .filter(col(":scope").not_eq(lit(scope.as_str()))))?
-                .count()
-                .await)?
-                    != 0
-                {
-                    return Err(refusal(STALE, "a row of another scope"));
-                }
-                if let Some(model) = model
-                    && df(df(pop
-                        .clone()
-                        .filter(col(":model").not_eq(lit(model.as_str()))))?
-                    .count()
-                    .await)?
-                        != 0
-                {
-                    return Err(refusal(UNSUPPORTED, "a version of another model"));
-                }
-                if excluded.is_empty() {
-                    Ok(pop)
-                } else {
-                    df(pop.filter(
-                        col(":id")
-                            .in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
-                    ))
-                }
+                Ok((pop, false))
             }
+        }
+    }
+
+    async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
+        let (pop, empty) = self.population(ctx).await?;
+        let InputFiles::Mirror {
+            scope,
+            model,
+            excluded,
+            ..
+        } = &self.source
+        else {
+            return Ok(pop);
+        };
+        if empty {
+            return Ok(pop);
+        }
+        // Single aggregate validation pass for export (replaces 2 separate scans).
+        let bad_scope_expr =
+            df(when(col(":scope").not_eq(lit(scope.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?;
+        let bad_model_expr = match model {
+            Some(m) => {
+                df(when(col(":model").not_eq(lit(m.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?
+            }
+            None => lit(0_i64),
+        };
+        let check = df(pop.clone().aggregate(
+            vec![],
+            vec![
+                sum(bad_scope_expr).alias(":bad_scope_cnt"),
+                sum(bad_model_expr).alias(":bad_model_cnt"),
+            ],
+        ))?;
+        let batches = df(check.collect().await)?;
+        if let Some(first) = batches.first()
+            && first.num_rows() > 0
+        {
+            let bad_scope =
+                TypedArray::from_array(storage::named(first, ":bad_scope_cnt")?.as_ref())
+                    .and_then(|a| a.i64_value(0))
+                    .unwrap_or(0);
+            if bad_scope > 0 {
+                return Err(refusal(STALE, "a row of another scope"));
+            }
+            let bad_model =
+                TypedArray::from_array(storage::named(first, ":bad_model_cnt")?.as_ref())
+                    .and_then(|a| a.i64_value(0))
+                    .unwrap_or(0);
+            if bad_model > 0 {
+                return Err(refusal(UNSUPPORTED, "a version of another model"));
+            }
+        }
+        if excluded.is_empty() {
+            Ok(pop)
+        } else {
+            df(pop.filter(
+                col(":id").in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
+            ))
         }
     }
 }
@@ -197,25 +232,50 @@ fn comparison(c: &Column, op: &PageOperand) -> Outcome<(Expr, Expr, Expr)> {
             let scale = u32::try_from(text.split_once('.').map_or(0, |(_, f)| f.len()))
                 .map_err(|_e| bad())?;
             let lit_dec = Dec::parse_at(&text, scale).map_err(|_e| bad())?;
-            let col_scale = match c.kind {
-                ColumnKind::Decimal { scale } => scale,
-                ColumnKind::Integer
-                | ColumnKind::Boolean
+            match c.kind {
+                ColumnKind::Integer => {
+                    if lit_dec.s == 0
+                        && let Ok(n) = i64::try_from(lit_dec.m)
+                    {
+                        // Compare directly at native Int64 to preserve Parquet min/max stats pruning.
+                        return Ok(sc(val, lit(n)));
+                    }
+                    let ls = i8::try_from(lit_dec.s).map_err(|_e| bad())?;
+                    let exact = DataType::Decimal256(76, ls);
+                    let cast = |e| Expr::Cast(Cast::new(Box::new(e), exact.clone()));
+                    sc(
+                        cast(val),
+                        cast(lit(ScalarValue::Decimal128(Some(lit_dec.m), 38, ls))),
+                    )
+                }
+                ColumnKind::Decimal { scale: col_scale } => {
+                    if lit_dec.s <= col_scale
+                        && let Some(rescaled) = lit_dec.rescale(col_scale)
+                        && let Ok(cs) = i8::try_from(col_scale)
+                    {
+                        // Compare directly at native Decimal128(38, col_scale) to preserve Parquet stats pruning.
+                        return Ok(sc(
+                            val,
+                            lit(ScalarValue::Decimal128(Some(rescaled.m), 38, cs)),
+                        ));
+                    }
+                    let exact = DataType::Decimal256(
+                        76,
+                        i8::try_from(col_scale.max(lit_dec.s)).map_err(|_e| bad())?,
+                    );
+                    let cast = |e| Expr::Cast(Cast::new(Box::new(e), exact.clone()));
+                    let ls = i8::try_from(lit_dec.s).map_err(|_e| bad())?;
+                    sc(
+                        cast(val),
+                        cast(lit(ScalarValue::Decimal128(Some(lit_dec.m), 38, ls))),
+                    )
+                }
+                ColumnKind::Boolean
                 | ColumnKind::Text
                 | ColumnKind::Opaque
                 | ColumnKind::Date
-                | ColumnKind::Timestamp => 0,
-            };
-            let exact = DataType::Decimal256(
-                76,
-                i8::try_from(col_scale.max(lit_dec.s)).map_err(|_e| bad())?,
-            );
-            let cast = |e| Expr::Cast(Cast::new(Box::new(e), exact.clone()));
-            let ls = i8::try_from(lit_dec.s).map_err(|_e| bad())?;
-            sc(
-                cast(val),
-                cast(lit(ScalarValue::Decimal128(Some(lit_dec.m), 38, ls))),
-            )
+                | ColumnKind::Timestamp => return Err(bad()),
+            }
         }
         (ColumnKind::Timestamp | ColumnKind::Date, PageOperand::Instant { secs, nanos }) => {
             let (teq, tlt, tgt) = sc(col(&format!("{}:t", c.id)), lit(*secs));
@@ -341,17 +401,18 @@ fn projection(columns: &[Column]) -> Vec<Expr> {
 }
 
 fn decode(batch: &RecordBatch, columns: &[Column]) -> Outcome<Vec<(String, u64, Vec<Cell>)>> {
-    let (ids, vers) = (storage::named(batch, ":id")?, storage::named(batch, ":v")?);
+    let miss = || engine_error("a record is missing its identity or version");
+    let ids = TypedArray::from_array(storage::named(batch, ":id")?.as_ref()).ok_or_else(miss)?;
+    let vers = TypedArray::from_array(storage::named(batch, ":v")?.as_ref()).ok_or_else(miss)?;
     let cols = columns
         .iter()
         .map(|c| storage::column_cells(batch, c))
         .collect::<Outcome<Vec<_>>>()?;
-    let miss = || engine_error("a record is missing its identity or version");
     (0..batch.num_rows())
         .map(|r| {
             Ok((
-                storage::text_at(ids.as_ref(), r).ok_or_else(miss)?,
-                storage::u64_at(vers.as_ref(), r).ok_or_else(miss)?,
+                ids.str_value(r).map(str::to_owned).ok_or_else(miss)?,
+                vers.u64_value(r).ok_or_else(miss)?,
                 cols.iter()
                     .map(|c| c.get(r).cloned().unwrap_or(Cell::Null))
                     .collect(),
@@ -360,6 +421,10 @@ fn decode(batch: &RecordBatch, columns: &[Column]) -> Outcome<Vec<(String, u64, 
         .collect()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass MIRROR_INTERVALS window/filter/pagination query"
+)]
 pub(super) fn page(
     engine: &Engine,
     tenant: &mut Tenant,
@@ -390,45 +455,166 @@ pub(super) fn page(
         );
     }
     ordering.push(col(":id").sort(true, false));
+    let admission = Arc::clone(&engine.admission);
+    let memory = engine.memory;
     storage::run(async {
-        let mut frame = input.frame(&ctx).await?;
+        let (pop, empty) = input.population(&ctx).await?;
+        if empty {
+            return Ok(PageResponse {
+                total: 0,
+                rows: Vec::new(),
+            });
+        }
+        let (bad_scope_expr, bad_model_expr, excluded_pred) = match &input.source {
+            InputFiles::Mirror {
+                scope,
+                model,
+                excluded,
+                ..
+            } => {
+                let bad_scope = df(when(col(":scope").not_eq(lit(scope.as_str())), lit(true))
+                    .otherwise(lit(false)))?;
+                let bad_model = match model {
+                    Some(m) => df(when(col(":model").not_eq(lit(m.as_str())), lit(true))
+                        .otherwise(lit(false)))?,
+                    None => lit(false),
+                };
+                let excl = if excluded.is_empty() {
+                    None
+                } else {
+                    Some(
+                        col(":id")
+                            .in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
+                    )
+                };
+                (bad_scope, bad_model, excl)
+            }
+            InputFiles::Dataset(_) => (lit(false), lit(false), None),
+        };
+
+        let mut match_preds: Vec<Expr> = Vec::new();
+        if let Some(excl) = excluded_pred {
+            match_preds.push(excl);
+        }
         if !req.ids.is_empty() {
-            frame = df(frame.filter(
+            match_preds.push(
                 col(":id").in_list(req.ids.iter().map(|id| lit(id.as_str())).collect(), false),
-            ))?;
-        }
-        if let Some(pred) = clauses.into_iter().reduce(Expr::and) {
-            frame = df(frame.filter(pred))?;
-        }
-        let total = u64::try_from(df(frame.clone().count().await)?).unwrap_or(u64::MAX);
-        let mut rows = Vec::new();
-        if total > req.offset && req.limit > 0 {
-            let (offset, limit) = (
-                usize::try_from(req.offset).unwrap_or(usize::MAX),
-                usize::try_from(req.limit.min(MAX_PAGE_ROWS)).unwrap_or(0),
             );
-            let frame = df(df(df(frame.sort(ordering))?.limit(offset, Some(limit)))?
-                .select(projection(columns)))?;
-            let mut stream = df(frame.execute_stream().await)?;
-            let mut retained = 0_usize;
-            while let Some(rec) = stream.next().await {
-                let rec = df(rec)?;
-                retained = retained.saturating_add(rec.get_array_memory_size());
-                if retained > engine.memory {
-                    return Err(refusal(EXHAUSTED, "a page exceeds the memory bound"));
+        }
+        match_preds.extend(clauses);
+        let match_expr = match match_preds.into_iter().reduce(Expr::and) {
+            Some(pred) => df(when(pred, lit(true)).otherwise(lit(false)))?,
+            None => lit(true),
+        };
+
+        // Single-pass plan over MIRROR_INTERVALS / Dataset:
+        // Filters to rows that match OR violate scope/model, then computes global
+        // validation counts + total + row_number in one pass.
+        let tagged = df(pop.with_column(":bad_scope", bad_scope_expr))?;
+        let tagged = df(tagged.with_column(":bad_model", bad_model_expr))?;
+        let tagged = df(tagged.with_column(":match", match_expr))?;
+        let survivors =
+            df(tagged.filter(col(":match").or(col(":bad_scope")).or(col(":bad_model"))))?;
+
+        let mut full_order = vec![
+            col(":bad_scope").sort(false, false),
+            col(":bad_model").sort(false, false),
+            col(":match").sort(false, false),
+        ];
+        full_order.extend(ordering);
+
+        let bad_scope_cnt = df(sum(df(
+            when(col(":bad_scope"), lit(1_i64)).otherwise(lit(0_i64))
+        )?)
+        .partition_by(vec![])
+        .build())?
+        .alias(":bad_scope_cnt");
+        let bad_model_cnt = df(sum(df(
+            when(col(":bad_model"), lit(1_i64)).otherwise(lit(0_i64))
+        )?)
+        .partition_by(vec![])
+        .build())?
+        .alias(":bad_model_cnt");
+        let total_cnt = df(
+            sum(df(when(col(":match"), lit(1_i64)).otherwise(lit(0_i64)))?)
+                .partition_by(vec![])
+                .build(),
+        )?
+        .alias(":total_cnt");
+        let rn = df(row_number().order_by(full_order).build())?.alias(":rn");
+
+        let mut select_exprs = projection(columns);
+        select_exprs.push(bad_scope_cnt);
+        select_exprs.push(bad_model_cnt);
+        select_exprs.push(total_cnt);
+        select_exprs.push(rn);
+        let windowed = df(survivors.select(select_exprs))?;
+
+        let limit = u64::from(req.limit.min(MAX_PAGE_ROWS));
+        let lo = req.offset;
+        let hi = lo.saturating_add(limit);
+        let page_filter = if limit > 0 {
+            col(":rn")
+                .eq(lit(1_u64))
+                .or(col(":rn").gt(lit(lo)).and(col(":rn").lt_eq(lit(hi))))
+        } else {
+            col(":rn").eq(lit(1_u64))
+        };
+        let planned =
+            df(df(windowed.filter(page_filter))?.sort(vec![col(":rn").sort(true, false)]))?;
+
+        let mut stream = df(planned.execute_stream().await)?;
+        let mut lease = admission
+            .try_reserve(0, Some(memory))
+            .map_err(|()| refusal(EXHAUSTED, "a page exceeds the memory bound"))?;
+        let mut total = 0_u64;
+        let mut rows = Vec::new();
+        while let Some(rec) = stream.next().await {
+            let rec = df(rec)?;
+            if rec.num_rows() == 0 {
+                continue;
+            }
+            if lease
+                .grow(rec.get_array_memory_size(), Some(memory))
+                .is_err()
+            {
+                return Err(refusal(EXHAUSTED, "a page exceeds the memory bound"));
+            }
+            let bad_scope_col =
+                TypedArray::from_array(storage::named(&rec, ":bad_scope_cnt")?.as_ref());
+            let bad_model_col =
+                TypedArray::from_array(storage::named(&rec, ":bad_model_cnt")?.as_ref());
+            let total_col = TypedArray::from_array(storage::named(&rec, ":total_cnt")?.as_ref());
+            let rn_col = TypedArray::from_array(storage::named(&rec, ":rn")?.as_ref());
+            if bad_scope_col.and_then(|c| c.i64_value(0)).unwrap_or(0) > 0 {
+                return Err(refusal(STALE, "a row of another scope"));
+            }
+            if bad_model_col.and_then(|c| c.i64_value(0)).unwrap_or(0) > 0 {
+                return Err(refusal(UNSUPPORTED, "a version of another model"));
+            }
+            total = total_col
+                .and_then(|c| c.i64_value(0))
+                .and_then(|v| u64::try_from(v).ok())
+                .unwrap_or(0);
+            if limit == 0 || total <= lo {
+                continue;
+            }
+            let decoded = decode(&rec, columns)?;
+            for (idx, (id, version, values)) in decoded.into_iter().enumerate() {
+                let row_num = rn_col.and_then(|c| c.u64_value(idx)).unwrap_or(0);
+                if row_num <= lo || row_num > hi {
+                    continue;
                 }
-                for (id, version, values) in decode(&rec, columns)? {
-                    let values = columns
-                        .iter()
-                        .zip(values)
-                        .filter_map(|(c, v)| v.present(c.kind).map(|p| (c.id.clone(), p)))
-                        .collect();
-                    rows.push(PageRow {
-                        id,
-                        version,
-                        values,
-                    });
-                }
+                let values = columns
+                    .iter()
+                    .zip(values)
+                    .filter_map(|(c, v)| v.present(c.kind).map(|p| (c.id.clone(), p)))
+                    .collect();
+                rows.push(PageRow {
+                    id,
+                    version,
+                    values,
+                });
             }
         }
         Ok(PageResponse { total, rows })

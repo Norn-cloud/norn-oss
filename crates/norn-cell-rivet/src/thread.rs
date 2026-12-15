@@ -1,23 +1,29 @@
-//! Dedicated FIFO worker pool owning each actor's [`CellRuntime<RivetEngine>`].
+//! Per-actor FIFO cell execution slot over bounded `spawn_blocking` workers
+//! plus global byte-weighted HTTP ingress admission control.
+//!
+//! Replacing the previous 8 static OS threads (`id % 8`) eliminates cross-actor
+//! head-of-line blocking and unlocks `sqlite-embedded`'s 256-thread worker pool
+//! while keeping every actor's own operations strictly serialized via its
+//! per-actor [`tokio::sync::Mutex<Slot>`].
 
-use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock};
 
 use norn_api::CellRuntime;
+use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
+use crate::config::{
+    DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR,
+};
 use crate::engine::RivetEngine;
 
-const WORKERS: usize = 8;
-const MAX_PENDING_JOBS: usize = 1024;
-
-/// Per-actor state owned on the cell worker thread.
+/// Per-actor state serialized by the actor's async FIFO mutex.
 pub struct Slot {
-    /// Opened cell runtime, lazily initialized on first scoped request.
+    /// Opened cell runtime, lazily initialized on first scoped request and
+    /// evicted on [`CellThread::evict_and_shrink`] (`Actor::on_sleep`).
     pub runtime: Option<CellRuntime<RivetEngine>>,
     db: SqliteDb,
     handle: Handle,
@@ -33,65 +39,58 @@ impl Slot {
     }
 }
 
-type WorkerJob = Box<dyn FnOnce(&mut BTreeMap<usize, Slot>) + Send>;
-
-struct Pool {
-    workers: Vec<mpsc::Sender<WorkerJob>>,
-    next: AtomicUsize,
+fn global_workers() -> &'static Arc<Semaphore> {
+    static WORKERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    WORKERS.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CELL_OPS)))
 }
 
-impl Pool {
-    fn new() -> std::io::Result<Self> {
-        let mut workers = Vec::with_capacity(WORKERS);
-        for index in 0..WORKERS {
-            let (send, receive) = mpsc::channel::<WorkerJob>();
-            std::thread::Builder::new()
-                .name(format!("norn-cell-{index}"))
-                .spawn(move || {
-                    let mut slots = BTreeMap::new();
-                    for job in receive {
-                        job(&mut slots);
-                    }
-                })?;
-            workers.push(send);
+/// Process-wide byte-weighted HTTP ingress budget guarding total buffered
+/// request body bytes across all concurrent actors on one runner.
+pub struct IngressBudget {
+    permits: Arc<Semaphore>,
+    capacity: usize,
+}
+
+/// Held reservation against [`IngressBudget`]; releases its byte permits on drop.
+pub struct IngressPermit {
+    _permit: OwnedSemaphorePermit,
+}
+
+impl IngressBudget {
+    /// Create a byte budget capped at `max_bytes`.
+    #[must_use]
+    pub fn new(max_bytes: usize) -> Self {
+        let capped = max_bytes.min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        Self {
+            permits: Arc::new(Semaphore::new(capped)),
+            capacity: capped,
         }
-        Ok(Self {
-            workers,
-            next: AtomicUsize::new(0),
-        })
     }
 
-    fn register(
-        &self,
-        init: impl FnOnce() -> Slot + Send + 'static,
-    ) -> std::io::Result<CellThread> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let worker = self
-            .workers
-            .get(id % WORKERS)
-            .ok_or_else(|| std::io::Error::other("missing Cell worker"))?
-            .clone();
-        worker
-            .send(Box::new(move |slots| {
-                slots.insert(id, init());
-            }))
-            .map_err(|_stopped| std::io::Error::other("the Cell worker stopped"))?;
-        Ok(CellThread {
-            id,
-            worker,
-            pending: Arc::new(Semaphore::new(MAX_PENDING_JOBS)),
-        })
+    /// Reserve `bytes` (minimum 1) without blocking, returning `None` when the
+    /// runner's global ingress byte budget is saturated.
+    #[must_use]
+    pub fn try_acquire(&self, bytes: usize) -> Option<IngressPermit> {
+        let want = bytes.clamp(1, self.capacity);
+        let count = u32::try_from(want).ok()?;
+        let permit = Arc::clone(&self.permits).try_acquire_many_owned(count).ok()?;
+        Some(IngressPermit { _permit: permit })
     }
 }
 
-static POOL: OnceLock<std::io::Result<Pool>> = OnceLock::new();
+/// Process-wide singleton HTTP ingress byte budget.
+#[must_use]
+pub fn global_ingress_budget() -> &'static IngressBudget {
+    static BUDGET: OnceLock<IngressBudget> = OnceLock::new();
+    BUDGET.get_or_init(|| IngressBudget::new(DEFAULT_GLOBAL_INGRESS_BYTES))
+}
 
 /// Why a cell call did not answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellGone {
     /// The call panicked; the runtime slot was reset.
     Panicked,
-    /// The worker thread stopped.
+    /// The worker task stopped or was cancelled.
     Stopped,
 }
 
@@ -106,72 +105,75 @@ impl std::fmt::Display for CellGone {
 
 impl std::error::Error for CellGone {}
 
-/// Actor handle to one FIFO slot on the cell worker pool.
+/// Per-actor handle serializing synchronous [`CellRuntime<RivetEngine>`] work
+/// onto Tokio's bounded blocking thread pool.
 pub struct CellThread {
-    id: usize,
-    worker: mpsc::Sender<WorkerJob>,
+    slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
 }
 
 impl CellThread {
-    /// Register a new cell slot on the shared worker pool.
+    /// Create a new per-actor cell slot.
     ///
     /// # Errors
-    /// Fails if the worker pool cannot spawn threads.
+    /// Infallible in the current implementation; keeps [`std::io::Result`] for
+    /// API compatibility.
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
         checkpoint_key: Option<norn_cell::CheckpointKey>,
     ) -> std::io::Result<Self> {
-        let pool = POOL
-            .get_or_init(Pool::new)
-            .as_ref()
-            .map_err(|err| std::io::Error::other(err.to_string()))?;
-        pool.register(move || Slot {
-            runtime: None,
-            db,
-            handle,
-            checkpoint_key,
+        Ok(Self {
+            slot: Arc::new(Mutex::new(Slot {
+                runtime: None,
+                db,
+                handle,
+                checkpoint_key,
+            })),
+            pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
         })
     }
 
-    /// Execute `f` synchronously on this actor's dedicated worker slot.
+    /// Execute `f` synchronously on Tokio's blocking pool while holding this
+    /// actor's FIFO slot mutex and one global concurrency permit.
     ///
     /// # Errors
-    /// Returns [`CellGone`] if the worker stopped or panicked.
+    /// Returns [`CellGone`] if the task stopped or panicked.
     pub async fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
     ) -> Result<T, CellGone> {
-        let permit = Arc::clone(&self.pending)
+        let _pending_permit = Arc::clone(&self.pending)
             .acquire_owned()
             .await
             .map_err(|_closed| CellGone::Stopped)?;
-        let (reply, answer) = oneshot::channel();
-        let id = self.id;
-        self.worker
-            .send(Box::new(move |slots| {
-                drop(permit);
-                let Some(slot) = slots.get_mut(&id) else {
-                    return;
-                };
-                let outcome =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| f(slot))).map_err(|_panic| {
-                        slot.runtime = None;
-                        CellGone::Panicked
-                    });
-                let _sent = reply.send(outcome);
-            }))
-            .map_err(|_stopped| CellGone::Stopped)?;
-        answer.await.map_err(|_dropped| CellGone::Stopped)?
+        let mut slot = Arc::clone(&self.slot).lock_owned().await;
+        let _worker_permit = Arc::clone(global_workers())
+            .acquire_owned()
+            .await
+            .map_err(|_closed| CellGone::Stopped)?;
+        tokio::task::spawn_blocking(move || {
+            std::panic::catch_unwind(AssertUnwindSafe(|| f(&mut slot))).map_err(|_panic| {
+                slot.runtime = None;
+                CellGone::Panicked
+            })
+        })
+        .await
+        .map_err(|_join| CellGone::Stopped)?
     }
-}
 
-impl Drop for CellThread {
-    fn drop(&mut self) {
-        let id = self.id;
-        let _sent = self.worker.send(Box::new(move |slots| {
-            slots.remove(&id);
-        }));
+    /// Evict this actor's resident [`CellRuntime`] and invoke
+    /// `PRAGMA shrink_memory` on its SQLite handle (called on `Actor::on_sleep`).
+    pub async fn evict_and_shrink(&self) {
+        let _ignored = self
+            .call(|slot| {
+                if let Some(runtime) = slot.runtime.take() {
+                    runtime.shrink_memory();
+                    drop(runtime);
+                }
+                let engine = slot.open_engine();
+                engine.shrink_memory();
+            })
+            .await;
     }
 }

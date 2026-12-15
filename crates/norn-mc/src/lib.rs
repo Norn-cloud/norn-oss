@@ -46,6 +46,7 @@
 #![deny(clippy::disallowed_types)]
 
 mod bitset;
+mod compact;
 mod explore;
 mod liveness;
 mod model;
@@ -53,7 +54,7 @@ mod por;
 mod state;
 mod trace;
 
-pub use explore::{McOutcome, McReport, McStats, check};
+pub use explore::{McOutcome, McReport, McStats, PreparedModel, check};
 pub use model::{
     ActionFrame, ActionModel, CORE_FUEL, ClaimFrame, FairnessMode, FieldDomain, FieldSpec,
     FieldValue, LawSpec, LifecycleModel, McConfig, McError, McModel, McProgram, ObjectTypeModel,

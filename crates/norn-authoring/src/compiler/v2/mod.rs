@@ -192,18 +192,46 @@ pub struct Output {
 }
 
 impl Output {
-    /// Every `RuleIR` v3 payload that has a structured core program, paired
-    /// with it, in declaration order.
+    /// Borrows every `RuleIR` v3 payload that has a structured core program,
+    /// paired with its [`CoreProgram`], in declaration order without cloning.
     #[must_use]
-    pub fn compiled_rules(&self) -> Vec<CompiledV2Rule> {
-        let mut rules: Vec<&RulePayloadV3> = Vec::new();
+    pub fn compiled_rule_refs(&self) -> Vec<(&RulePayloadV3, &CoreProgram)> {
+        let mut out = Vec::with_capacity(self.core_programs.len());
         for definition in &self.definitions {
             match &definition.payload {
-                Payload::Rule(rule) => rules.push(rule),
-                Payload::Object(object) => rules.extend(&object.invariants),
-                Payload::ActionDecl(action) => rules.extend(model::action_rules(action)),
-                Payload::Ledger(ledger) => rules.extend(&ledger.law),
-                Payload::View(view) => rules.extend(view.rules().into_iter().map(|(_, rule)| rule)),
+                Payload::Rule(rule) => {
+                    if let Some(core) = self.core_programs.get(&rule.rule_id) {
+                        out.push((rule, core));
+                    }
+                }
+                Payload::Object(object) => {
+                    for rule in &object.invariants {
+                        if let Some(core) = self.core_programs.get(&rule.rule_id) {
+                            out.push((rule, core));
+                        }
+                    }
+                }
+                Payload::ActionDecl(action) => {
+                    for rule in model::action_rules(action) {
+                        if let Some(core) = self.core_programs.get(&rule.rule_id) {
+                            out.push((rule, core));
+                        }
+                    }
+                }
+                Payload::Ledger(ledger) => {
+                    if let Some(rule) = &ledger.law
+                        && let Some(core) = self.core_programs.get(&rule.rule_id)
+                    {
+                        out.push((rule, core));
+                    }
+                }
+                Payload::View(view) => {
+                    for (_, rule) in view.rules() {
+                        if let Some(core) = self.core_programs.get(&rule.rule_id) {
+                            out.push((rule, core));
+                        }
+                    }
+                }
                 Payload::Action(_)
                 | Payload::Domain(_)
                 | Payload::Refusal(_)
@@ -213,15 +241,18 @@ impl Output {
                 | Payload::Lexicon(_) => {}
             }
         }
-        rules
+        out
+    }
+
+    /// Every `RuleIR` v3 payload that has a structured core program, paired
+    /// with it, in declaration order.
+    #[must_use]
+    pub fn compiled_rules(&self) -> Vec<CompiledV2Rule> {
+        self.compiled_rule_refs()
             .into_iter()
-            .filter_map(|payload| {
-                self.core_programs
-                    .get(&payload.rule_id)
-                    .map(|core| CompiledV2Rule {
-                        payload: payload.clone(),
-                        core: core.clone(),
-                    })
+            .map(|(payload, core)| CompiledV2Rule {
+                payload: payload.clone(),
+                core: core.clone(),
             })
             .collect()
     }

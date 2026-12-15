@@ -10,7 +10,7 @@ use crate::program::{
 #[derive(Debug, Clone)]
 pub(crate) enum CompiledSlot {
     Var(usize),
-    Const(SurfaceValue),
+    Const(usize),
     Wildcard,
 }
 
@@ -98,11 +98,39 @@ pub(crate) enum FilterClause {
 #[derive(Debug, Clone)]
 pub(crate) enum CompiledHeadTerm {
     Var(usize),
-    Const(SurfaceValue),
+    Const(usize),
     Aggregate {
         aggregate: HeadAggregate,
         var: usize,
     },
+}
+
+/// Worst-case optimal Leapfrog Triejoin plan for a 3-way cyclic binary join over `(var_x, var_y, var_z)`.
+#[derive(Debug, Clone)]
+pub(crate) struct TrianglePlan {
+    pub(crate) var_x: usize,
+    pub(crate) var_y: usize,
+    pub(crate) var_z: usize,
+    pub(crate) rel_xy: usize,
+    pub(crate) xy_col_x: usize,
+    pub(crate) xy_col_y: usize,
+    pub(crate) rel_xz: usize,
+    pub(crate) xz_col_x: usize,
+    pub(crate) xz_col_z: usize,
+    pub(crate) rel_yz: usize,
+    pub(crate) yz_col_y: usize,
+    pub(crate) yz_col_z: usize,
+}
+
+/// Ordered positive join plan with pushed-down per-step filters and anti-joins.
+#[derive(Debug, Clone)]
+pub(crate) struct JoinPlan {
+    pub(crate) atoms: Vec<CompiledAtom>,
+    pub(crate) step_filters: Vec<Vec<usize>>,
+    pub(crate) step_negatives: Vec<Vec<usize>>,
+    pub(crate) tail_filters: Vec<usize>,
+    pub(crate) tail_negatives: Vec<usize>,
+    pub(crate) triangle: Option<TrianglePlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -111,8 +139,8 @@ pub(crate) struct CompiledRule {
     pub(crate) head_terms: Vec<CompiledHeadTerm>,
     pub(crate) is_aggregate: bool,
     pub(crate) num_vars: usize,
-    pub(crate) positive: Vec<CompiledAtom>,
-    pub(crate) delta_plans: Vec<(usize, Vec<CompiledAtom>)>,
+    pub(crate) positive: JoinPlan,
+    pub(crate) delta_plans: Vec<(usize, JoinPlan)>,
     pub(crate) eq_bindings: Vec<EqBinding>,
     pub(crate) filters: Vec<FilterClause>,
     pub(crate) negative: Vec<CompiledAtom>,
@@ -136,9 +164,29 @@ pub(crate) struct InlineFact {
 pub struct PreparedProgram {
     pub(crate) predicates: Vec<String>,
     pub(crate) arities: Vec<usize>,
+    pub(crate) constants: Vec<SurfaceValue>,
     pub(crate) inline_facts: Vec<InlineFact>,
     pub(crate) strata: Vec<CompiledStratum>,
     pub(crate) program_snapshot: SurfaceProgram,
+}
+
+#[derive(Default)]
+struct ConstantPool {
+    ids: BTreeMap<SurfaceValue, usize>,
+    values: Vec<SurfaceValue>,
+}
+
+impl ConstantPool {
+    fn intern(&mut self, value: &SurfaceValue) -> usize {
+        if let Some(&id) = self.ids.get(value) {
+            id
+        } else {
+            let id = self.values.len();
+            self.ids.insert(value.clone(), id);
+            self.values.push(value.clone());
+            id
+        }
+    }
 }
 
 impl PreparedProgram {
@@ -185,6 +233,7 @@ impl PreparedProgram {
             }
         }
 
+        let mut const_pool = ConstantPool::default();
         let mut strata = Vec::with_capacity(strata_names.len());
         for group in strata_names {
             let mut pred_ids = Vec::with_capacity(group.len());
@@ -200,7 +249,8 @@ impl PreparedProgram {
             for &rel_id in &pred_ids {
                 if let Some(rules) = rules_by_head.get(&rel_id) {
                     for rule in rules {
-                        let compiled = compile_rule(rule, &predicate_ids, &pred_set)?;
+                        let compiled =
+                            compile_rule(rule, &predicate_ids, &pred_set, &mut const_pool)?;
                         if !compiled.delta_plans.is_empty() {
                             recursive = true;
                         }
@@ -218,6 +268,7 @@ impl PreparedProgram {
         Ok(Self {
             predicates,
             arities,
+            constants: const_pool.values,
             inline_facts,
             strata,
             program_snapshot: program.clone(),
@@ -231,10 +282,15 @@ impl PreparedProgram {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "single-pass rule compiler for positive/delta plans, pushdowns, filters, and heads"
+)]
 fn compile_rule(
     rule: &SurfaceRule,
     predicate_ids: &BTreeMap<String, usize>,
     stratum_preds: &BTreeSet<usize>,
+    const_pool: &mut ConstantPool,
 ) -> SurfaceResult<CompiledRule> {
     let head_rel = predicate_ids
         .get(&rule.head.predicate)
@@ -251,10 +307,20 @@ fn compile_rule(
     for clause in &rule.body {
         match clause {
             Clause::Atom(atom) => {
-                raw_positive.push(compile_atom_slots(atom, predicate_ids, &mut vars)?);
+                raw_positive.push(compile_atom_slots(
+                    atom,
+                    predicate_ids,
+                    &mut vars,
+                    const_pool,
+                )?);
             }
             Clause::Negated(atom) => {
-                raw_negative.push(compile_atom_slots(atom, predicate_ids, &mut vars)?);
+                raw_negative.push(compile_atom_slots(
+                    atom,
+                    predicate_ids,
+                    &mut vars,
+                    const_pool,
+                )?);
             }
             Clause::Compare { op, left, right } => raw_compares.push((*op, left, right)),
             Clause::Builtin { name, args } => raw_builtins.push((name.as_str(), args.as_slice())),
@@ -262,9 +328,9 @@ fn compile_rule(
     }
 
     let mut bound = BTreeSet::new();
-    let positive = plan_join_order(&raw_positive, &mut bound);
+    let positive_atoms = plan_join_order(&raw_positive, &mut bound, false);
 
-    let mut delta_plans = Vec::new();
+    let mut raw_delta_plans = Vec::new();
     for (pos, atom) in raw_positive.iter().enumerate() {
         if BTreeSet::contains(stratum_preds, &atom.rel_id) {
             let mut reordered = Vec::with_capacity(raw_positive.len());
@@ -275,8 +341,8 @@ fn compile_rule(
                 }
             }
             let mut delta_bound = BTreeSet::new();
-            let planned = plan_join_order(&reordered, &mut delta_bound);
-            delta_plans.push((atom.rel_id, planned));
+            let planned = plan_join_order(&reordered, &mut delta_bound, true);
+            raw_delta_plans.push((atom.rel_id, planned));
         }
     }
 
@@ -305,6 +371,12 @@ fn compile_rule(
         negative.push(atom);
     }
 
+    let positive = build_join_plan(positive_atoms, &filters, &negative, true);
+    let delta_plans = raw_delta_plans
+        .into_iter()
+        .map(|(rel_id, atoms)| (rel_id, build_join_plan(atoms, &filters, &negative, false)))
+        .collect();
+
     let mut head_terms = Vec::with_capacity(rule.head.args.len());
     for term in &rule.head.args {
         match term {
@@ -312,7 +384,7 @@ fn compile_rule(
                 head_terms.push(CompiledHeadTerm::Var(intern_var(&mut vars, name)));
             }
             HeadTerm::Term(SurfaceTerm::Const(value)) => {
-                head_terms.push(CompiledHeadTerm::Const(value.clone()));
+                head_terms.push(CompiledHeadTerm::Const(const_pool.intern(value)));
             }
             HeadTerm::Aggregate {
                 aggregate,
@@ -445,6 +517,7 @@ fn compile_atom_slots(
     atom: &SurfaceAtom,
     predicate_ids: &BTreeMap<String, usize>,
     vars: &mut BTreeMap<String, usize>,
+    const_pool: &mut ConstantPool,
 ) -> SurfaceResult<CompiledAtom> {
     let rel_id = predicate_ids.get(&atom.predicate).copied().ok_or_else(|| {
         SurfaceError::InvalidProgram {
@@ -455,7 +528,7 @@ fn compile_atom_slots(
     for arg in &atom.args {
         match arg {
             SurfaceTerm::Var(name) => slots.push(CompiledSlot::Var(intern_var(vars, name))),
-            SurfaceTerm::Const(value) => slots.push(CompiledSlot::Const(value.clone())),
+            SurfaceTerm::Const(value) => slots.push(CompiledSlot::Const(const_pool.intern(value))),
             SurfaceTerm::Wildcard => slots.push(CompiledSlot::Wildcard),
             SurfaceTerm::Binary { .. } => {
                 return Err(SurfaceError::InvalidProgram {
@@ -494,19 +567,244 @@ fn choose_probe(slots: &[CompiledSlot], bound: &BTreeSet<usize>) -> ProbeKind {
     }
 }
 
-fn plan_join_order(atoms: &[CompiledAtom], bound: &mut BTreeSet<usize>) -> Vec<CompiledAtom> {
-    let mut out = Vec::with_capacity(atoms.len());
-    for atom in atoms {
-        let mut planned = atom.clone();
-        planned.probe = choose_probe(&planned.slots, bound);
-        for slot in &planned.slots {
-            if let CompiledSlot::Var(id) = slot {
-                bound.insert(*id);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct JoinOrderKey {
+    rank: u8,
+    bound_cols: std::cmp::Reverse<usize>,
+    arity: usize,
+    idx: usize,
+}
+
+fn probe_priority(probe: &ProbeKind) -> (u8, usize) {
+    match probe {
+        ProbeKind::FullMatch => (0, usize::MAX),
+        ProbeKind::MultiCol { cols } => (1, cols.len()),
+        ProbeKind::SingleCol { .. } => (2, 1),
+        ProbeKind::FullScan => (3, 0),
+    }
+}
+
+/// Greedy boundness- and selectivity-aware join ordering.
+/// When `pin_first` is true (semi-naive delta plans), atom 0 stays pinned at position 0.
+fn plan_join_order(
+    atoms: &[CompiledAtom],
+    bound: &mut BTreeSet<usize>,
+    pin_first: bool,
+) -> Vec<CompiledAtom> {
+    let count = atoms.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut used = vec![false; count];
+    let mut out = Vec::with_capacity(count);
+
+    for step in 0..count {
+        let chosen_idx = if step == 0 && pin_first {
+            0
+        } else {
+            let mut best: Option<(usize, JoinOrderKey)> = None;
+            for (idx, atom) in atoms.iter().enumerate() {
+                if used.get(idx).copied().unwrap_or(true) {
+                    continue;
+                }
+                let probe = choose_probe(&atom.slots, bound);
+                let (rank, bound_cols) = probe_priority(&probe);
+                let key = JoinOrderKey {
+                    rank,
+                    bound_cols: std::cmp::Reverse(bound_cols),
+                    arity: atom.slots.len(),
+                    idx,
+                };
+                if best.as_ref().is_none_or(|(_, best_key)| key < *best_key) {
+                    best = Some((idx, key));
+                }
             }
+            best.map_or(0, |(idx, _)| idx)
+        };
+
+        if let Some(flag) = used.get_mut(chosen_idx) {
+            *flag = true;
         }
-        out.push(planned);
+        if let Some(atom) = atoms.get(chosen_idx) {
+            let mut planned = atom.clone();
+            planned.probe = choose_probe(&planned.slots, bound);
+            for slot in &planned.slots {
+                if let CompiledSlot::Var(id) = slot {
+                    bound.insert(*id);
+                }
+            }
+            out.push(planned);
+        }
     }
     out
+}
+
+fn collect_expr_vars(expr: &CompiledExpr, out: &mut BTreeSet<usize>) {
+    match expr {
+        CompiledExpr::Var(var) => {
+            out.insert(*var);
+        }
+        CompiledExpr::Const(_) => {}
+        CompiledExpr::Binary { left, right, .. } => {
+            collect_expr_vars(left, out);
+            collect_expr_vars(right, out);
+        }
+    }
+}
+
+fn collect_filter_vars(filter: &FilterClause) -> BTreeSet<usize> {
+    let mut vars = BTreeSet::new();
+    match filter {
+        FilterClause::Compare { left, right, .. } => {
+            collect_expr_vars(left, &mut vars);
+            collect_expr_vars(right, &mut vars);
+        }
+        FilterClause::StringOp {
+            haystack, needle, ..
+        } => {
+            collect_expr_vars(haystack, &mut vars);
+            collect_expr_vars(needle, &mut vars);
+        }
+    }
+    vars
+}
+
+fn collect_atom_vars(atom: &CompiledAtom) -> BTreeSet<usize> {
+    let mut vars = BTreeSet::new();
+    for slot in &atom.slots {
+        if let CompiledSlot::Var(var) = slot {
+            vars.insert(*var);
+        }
+    }
+    vars
+}
+
+fn build_join_plan(
+    atoms: Vec<CompiledAtom>,
+    filters: &[FilterClause],
+    negative: &[CompiledAtom],
+    allow_triangle: bool,
+) -> JoinPlan {
+    let mut bound_after = Vec::with_capacity(atoms.len());
+    let mut running = BTreeSet::new();
+    for atom in &atoms {
+        for slot in &atom.slots {
+            if let CompiledSlot::Var(var) = slot {
+                running.insert(*var);
+            }
+        }
+        bound_after.push(running.clone());
+    }
+
+    let mut step_filters = vec![Vec::new(); atoms.len()];
+    let mut tail_filters = Vec::new();
+    for (idx, filter) in filters.iter().enumerate() {
+        let needed = collect_filter_vars(filter);
+        if let Some(pos) = bound_after
+            .iter()
+            .position(|bound| needed.is_subset(bound))
+            && let Some(bucket) = step_filters.get_mut(pos)
+        {
+            bucket.push(idx);
+        } else {
+            tail_filters.push(idx);
+        }
+    }
+
+    let mut step_negatives = vec![Vec::new(); atoms.len()];
+    let mut tail_negatives = Vec::new();
+    for (idx, neg) in negative.iter().enumerate() {
+        let needed = collect_atom_vars(neg);
+        if let Some(pos) = bound_after
+            .iter()
+            .position(|bound| needed.is_subset(bound))
+            && let Some(bucket) = step_negatives.get_mut(pos)
+        {
+            bucket.push(idx);
+        } else {
+            tail_negatives.push(idx);
+        }
+    }
+
+    let triangle = if allow_triangle {
+        detect_triangle_plan(&atoms)
+    } else {
+        None
+    };
+
+    JoinPlan {
+        atoms,
+        step_filters,
+        step_negatives,
+        tail_filters,
+        tail_negatives,
+        triangle,
+    }
+}
+
+#[allow(
+    clippy::similar_names,
+    reason = "triangle edge decomposition uses standard xy/xz/yz orientation names"
+)]
+fn detect_triangle_plan(atoms: &[CompiledAtom]) -> Option<TrianglePlan> {
+    if atoms.len() != 3 {
+        return None;
+    }
+    let mut edges = Vec::with_capacity(3);
+    let mut var_set = BTreeSet::new();
+    for atom in atoms {
+        let [CompiledSlot::Var(v0), CompiledSlot::Var(v1)] = atom.slots.as_slice() else {
+            return None;
+        };
+        if v0 == v1 {
+            return None;
+        }
+        var_set.insert(*v0);
+        var_set.insert(*v1);
+        edges.push((atom.rel_id, *v0, *v1));
+    }
+    let vars: Vec<usize> = var_set.into_iter().collect();
+    let [var_x, var_y, var_z] = *vars.as_slice() else {
+        return None;
+    };
+
+    let mut xy: Option<(usize, usize, usize)> = None;
+    let mut xz: Option<(usize, usize, usize)> = None;
+    let mut yz: Option<(usize, usize, usize)> = None;
+    for (rel_id, v0, v1) in edges {
+        if v0 == var_x && v1 == var_y {
+            xy = Some((rel_id, 0, 1));
+        } else if v0 == var_y && v1 == var_x {
+            xy = Some((rel_id, 1, 0));
+        } else if v0 == var_x && v1 == var_z {
+            xz = Some((rel_id, 0, 1));
+        } else if v0 == var_z && v1 == var_x {
+            xz = Some((rel_id, 1, 0));
+        } else if v0 == var_y && v1 == var_z {
+            yz = Some((rel_id, 0, 1));
+        } else if v0 == var_z && v1 == var_y {
+            yz = Some((rel_id, 1, 0));
+        } else {
+            return None;
+        }
+    }
+    let (rel_xy, xy_col_x, xy_col_y) = xy?;
+    let (rel_xz, xz_col_x, xz_col_z) = xz?;
+    let (rel_yz, yz_col_y, yz_col_z) = yz?;
+    Some(TrianglePlan {
+        var_x,
+        var_y,
+        var_z,
+        rel_xy,
+        xy_col_x,
+        xy_col_y,
+        rel_xz,
+        xz_col_x,
+        xz_col_z,
+        rel_yz,
+        yz_col_y,
+        yz_col_z,
+    })
 }
 
 pub(crate) fn compute_strata(program: &SurfaceProgram) -> SurfaceResult<Vec<Vec<String>>> {

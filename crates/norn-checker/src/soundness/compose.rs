@@ -155,11 +155,22 @@ impl Product {
         &self,
         assumes: impl Fn(usize, usize) -> bool,
     ) -> Vec<(usize, Vec<usize>)> {
-        self.pairs
+        let violating: Vec<usize> = self
+            .pairs
             .iter()
             .enumerate()
             .filter(|(_, (ui, backend))| !assumes(*ui, *backend))
-            .filter_map(|(state, _)| super::witness(&self.net, state).map(|run| (state, run)))
+            .map(|(state, _)| state)
+            .collect();
+        if violating.is_empty() {
+            return Vec::new();
+        }
+        let parents = super::witness_parents(&self.net);
+        violating
+            .into_iter()
+            .filter_map(|state| {
+                super::reconstruct_witness(&self.net, &parents, state).map(|run| (state, run))
+            })
             .collect()
     }
 }
@@ -196,6 +207,25 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
         }
     }
     let synced: BTreeSet<usize> = together.values().copied().collect();
+    let mut ui_out: Vec<Vec<usize>> = vec![Vec::new(); ui.states];
+    for (index, edge) in ui.edges.iter().enumerate() {
+        if let Some(list) = ui_out.get_mut(edge.from) {
+            list.push(index);
+        }
+    }
+    let mut backend_synced: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut backend_unsynced: Vec<Vec<usize>> = vec![Vec::new(); backend.states];
+    for (other, step) in backend.edges.iter().enumerate() {
+        if synced.contains(&step.label) {
+            backend_synced
+                .entry((step.from, step.label))
+                .or_default()
+                .push(other);
+        } else if let Some(list) = backend_unsynced.get_mut(step.from) {
+            list.push(other);
+        }
+    }
+
     let mut product = Product {
         net: Net::default(),
         pairs: Vec::new(),
@@ -231,57 +261,61 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
         let Some(&(u, b)) = product.pairs.get(state) else {
             break;
         };
-        let mut moves: Vec<((usize, usize), Origin, Modality, bool)> = Vec::new();
-        for (index, edge) in ui.edges.iter().enumerate().filter(|(_, e)| e.from == u) {
-            if let Some(label) = together.get(&edge.label) {
-                for (other, step) in backend.edges.iter().enumerate() {
-                    if step.from == b && step.label == *label {
-                        moves.push((
-                            (edge.to, step.to),
-                            Origin {
-                                ui: Some(index),
-                                backend: Some(other),
-                            },
-                            combine(edge.modality(), step.modality()),
-                            edge.input || step.input,
-                        ));
-                    }
+        for &index in ui_out.get(u).into_iter().flatten() {
+            let Some(edge) = ui.edges.get(index) else {
+                continue;
+            };
+            if let Some(&label) = together.get(&edge.label) {
+                for &other in backend_synced.get(&(b, label)).into_iter().flatten() {
+                    let Some(step) = backend.edges.get(other) else {
+                        continue;
+                    };
+                    let to = intern(&mut product, (edge.to, step.to))?;
+                    let edge_label = product.origins.len();
+                    product.origins.push(Origin {
+                        ui: Some(index),
+                        backend: Some(other),
+                    });
+                    product.net.edges.push(NetEdge {
+                        from: state,
+                        to,
+                        label: edge_label,
+                        input: edge.input || step.input,
+                        modality: combine(edge.modality(), step.modality()),
+                    });
                 }
             } else {
-                moves.push((
-                    (edge.to, b),
-                    Origin {
-                        ui: Some(index),
-                        backend: None,
-                    },
-                    edge.modality(),
-                    edge.input,
-                ));
+                let to = intern(&mut product, (edge.to, b))?;
+                let edge_label = product.origins.len();
+                product.origins.push(Origin {
+                    ui: Some(index),
+                    backend: None,
+                });
+                product.net.edges.push(NetEdge {
+                    from: state,
+                    to,
+                    label: edge_label,
+                    input: edge.input,
+                    modality: edge.modality(),
+                });
             }
         }
-        for (other, step) in backend.edges.iter().enumerate() {
-            if step.from == b && !synced.contains(&step.label) {
-                moves.push((
-                    (u, step.to),
-                    Origin {
-                        ui: None,
-                        backend: Some(other),
-                    },
-                    step.modality(),
-                    step.input,
-                ));
-            }
-        }
-        for (pair, origin, modality, input) in moves {
-            let to = intern(&mut product, pair)?;
-            let label = product.origins.len();
-            product.origins.push(origin);
+        for &other in backend_unsynced.get(b).into_iter().flatten() {
+            let Some(step) = backend.edges.get(other) else {
+                continue;
+            };
+            let to = intern(&mut product, (u, step.to))?;
+            let edge_label = product.origins.len();
+            product.origins.push(Origin {
+                ui: None,
+                backend: Some(other),
+            });
             product.net.edges.push(NetEdge {
                 from: state,
                 to,
-                label,
-                input,
-                modality,
+                label: edge_label,
+                input: step.input,
+                modality: step.modality(),
             });
         }
     }

@@ -62,11 +62,29 @@ pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
 }
 ";
 
+/// Runtime-only Cedar schema retained after T2 policy admission completes.
+/// Drops admission-only `fragments`, `narrower`, and `validator` to cut
+/// resident Cedar RAM 3-4x.
+#[derive(Debug)]
+pub(crate) struct RuntimeAuthzSchema {
+    schema: Schema,
+    entity_types: HashMap<String, EntityTypeName>,
+}
+
+impl RuntimeAuthzSchema {
+    pub(crate) fn cedar(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
+        self.entity_types.get(object_type)
+    }
+}
+
 #[derive(Debug)]
 struct AuthzSchemaInner {
-    schema: Schema,
+    runtime: Arc<RuntimeAuthzSchema>,
     fragments: Vec<SchemaFragment>,
-    entity_types: HashMap<String, EntityTypeName>,
     narrower: OnceLock<Option<SchemaNarrower>>,
     validator: OnceLock<Validator>,
 }
@@ -171,21 +189,19 @@ impl AuthzSchema {
         }
         Ok(Self {
             inner: Arc::new(AuthzSchemaInner {
-                schema,
+                runtime: Arc::new(RuntimeAuthzSchema {
+                    schema,
+                    entity_types,
+                }),
                 fragments,
-                entity_types,
                 narrower: OnceLock::new(),
                 validator: OnceLock::new(),
             }),
         })
     }
 
-    pub(crate) fn cedar(&self) -> &Schema {
-        &self.inner.schema
-    }
-
-    pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
-        self.inner.entity_types.get(object_type)
+    pub(crate) fn runtime(&self) -> Arc<RuntimeAuthzSchema> {
+        Arc::clone(&self.inner.runtime)
     }
 
     pub(crate) fn narrower(&self) -> Option<&SchemaNarrower> {
@@ -198,7 +214,7 @@ impl AuthzSchema {
     pub(crate) fn validator(&self) -> &Validator {
         self.inner
             .validator
-            .get_or_init(|| Validator::new(self.inner.schema.clone()))
+            .get_or_init(|| Validator::new(self.inner.runtime.schema.clone()))
     }
 }
 

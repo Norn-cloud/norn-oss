@@ -308,7 +308,7 @@ fn check_writes(
                 .get(object_type)
                 .into_iter()
                 .flatten()
-                .any(|law| at(law, "/onUnknown").as_str() == Some("require_approval"))
+                .any(|law| law.on_unknown_require_approval)
         {
             site.push(
                 codes::IFC_FLOW,

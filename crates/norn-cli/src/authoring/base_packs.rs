@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -31,9 +33,23 @@ pub(crate) struct FoundationArgs {
     pub(crate) foundation: bool,
 }
 
-/// Embedded canonical foundation pack artifacts compiled from `registry/catalog.json`.
-pub(crate) const FOUNDATION_ARTIFACTS_JSON: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/foundation_artifacts.json"));
+const FOUNDATION_ARTIFACTS_ZST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/foundation_artifacts.json.zst"));
+
+/// Lazily decompresses the build-time zstd-compressed canonical foundation pack
+/// artifacts once per process.
+#[expect(
+    clippy::expect_used,
+    reason = "build.rs validates and compresses UTF-8 JSON bytes embedded at compile time"
+)]
+pub(crate) fn foundation_artifacts_json() -> &'static str {
+    static DECOMPRESSED: OnceLock<String> = OnceLock::new();
+    DECOMPRESSED.get_or_init(|| {
+        let bytes = zstd::stream::decode_all(FOUNDATION_ARTIFACTS_ZST)
+            .expect("embedded foundation_artifacts.json.zst is valid zstd");
+        String::from_utf8(bytes).expect("embedded foundation_artifacts.json.zst is valid UTF-8")
+    })
+}
 
 /// Returns `true` when `path` is the built-in foundation shorthand (`std` or `foundation`).
 pub(crate) fn is_foundation_alias(path: &Path) -> bool {
@@ -65,19 +81,42 @@ fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool 
             .is_some_and(|name| BTreeSet::contains(base_names, name))
 }
 
-fn collect_base_type_names<'a>(entries: impl IntoIterator<Item = &'a Value>) -> BTreeSet<String> {
+#[derive(Deserialize)]
+struct ContextBaseOnly {
+    #[serde(default)]
+    base: Vec<BaseEnvelopeNameOnly>,
+}
+
+#[derive(Deserialize)]
+struct BaseEnvelopeNameOnly {
+    #[serde(default)]
+    payload: Option<BasePayloadNameOnly>,
+}
+
+#[derive(Deserialize)]
+struct BasePayloadNameOnly {
+    #[serde(default)]
+    interface: Option<NamedField>,
+    #[serde(default, rename = "objectType")]
+    object_type: Option<NamedField>,
+}
+
+#[derive(Deserialize)]
+struct NamedField {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+fn collect_base_type_names_typed(entries: Vec<BaseEnvelopeNameOnly>) -> BTreeSet<String> {
     let mut base_names = BTreeSet::new();
     for entry in entries {
-        if let Some(name) = entry
-            .pointer("/payload/interface/name")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                entry
-                    .pointer("/payload/objectType/name")
-                    .and_then(Value::as_str)
-            })
+        if let Some(payload) = entry.payload
+            && let Some(name) = payload
+                .interface
+                .and_then(|i| i.name)
+                .or_else(|| payload.object_type.and_then(|o| o.name))
         {
-            base_names.insert(name.to_owned());
+            base_names.insert(name);
         }
     }
     base_names
@@ -90,16 +129,15 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, String> {
-    if !artifacts_json.contains(norn_authoring::v2::EXTENSION_KEY) {
+    if !artifacts_json.contains("synthesizedStub")
+        || !artifacts_json.contains(norn_authoring::v2::EXTENSION_KEY)
+    {
         return Ok(artifacts_json.to_owned());
     }
-    let Ok(context) = serde_json::from_str::<Value>(context_json) else {
+    let Ok(context) = serde_json::from_str::<ContextBaseOnly>(context_json) else {
         return Ok(artifacts_json.to_owned());
     };
-    let Some(base_entries) = context.get("base").and_then(Value::as_array) else {
-        return Ok(artifacts_json.to_owned());
-    };
-    let base_names = collect_base_type_names(base_entries);
+    let base_names = collect_base_type_names_typed(context.base);
     if base_names.is_empty() {
         return Ok(artifacts_json.to_owned());
     }
@@ -125,21 +163,25 @@ pub(crate) fn strip_shadowed_v2_stubs_raw(
 ) -> Vec<Box<RawValue>> {
     if app_artifacts.is_empty()
         || base_artifacts.is_empty()
-        || !app_artifacts
-            .iter()
-            .any(|raw| raw.get().contains(norn_authoring::v2::EXTENSION_KEY))
+        || !app_artifacts.iter().any(|raw| {
+            let text = raw.get();
+            text.contains("synthesizedStub") && text.contains(norn_authoring::v2::EXTENSION_KEY)
+        })
     {
         return app_artifacts;
     }
-    let parsed_base: Vec<Value> = base_artifacts
+    let parsed_base: Vec<BaseEnvelopeNameOnly> = base_artifacts
         .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .filter_map(|raw| serde_json::from_str::<BaseEnvelopeNameOnly>(raw.get()).ok())
         .collect();
-    let base_names = collect_base_type_names(&parsed_base);
+    let base_names = collect_base_type_names_typed(parsed_base);
     if base_names.is_empty() {
         return app_artifacts;
     }
     app_artifacts.retain(|raw| {
+        if !raw.get().contains("synthesizedStub") {
+            return true;
+        }
         serde_json::from_str::<Value>(raw.get())
             .ok()
             .is_none_or(|artifact| !is_shadowed_v2_stub(&artifact, &base_names))
@@ -293,7 +335,7 @@ pub(crate) fn merge_base_packs_into_context(
             return Ok(());
         }
         loaded_foundation = true;
-        push_json_artifacts(Path::new("<foundation>"), FOUNDATION_ARTIFACTS_JSON, out)
+        push_json_artifacts(Path::new("<foundation>"), foundation_artifacts_json(), out)
             .map_err(AuthoringFailure::Io)
     };
     for rel in manifest_base_packs {
@@ -494,7 +536,7 @@ impl JsonBasePack {
                 files: vec![LoadedFile {
                     display_path: PathBuf::from("<foundation>"),
                     rel_path: PathBuf::new(),
-                    content: FOUNDATION_ARTIFACTS_JSON.to_owned(),
+                    content: foundation_artifacts_json().to_owned(),
                 }],
             }));
         }
@@ -802,7 +844,7 @@ mod tests {
         crate::test_support::assert_hegel(4, |tc| {
             let (file, prop) = (rx(&tc, "read[a-z]{2,6}[.]ts"), rx(&tc, "p[a-z]{2,6}"));
             let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
-            assert!(!super::FOUNDATION_ARTIFACTS_JSON.contains("privacy.reveal.policy"));
+            assert!(!super::foundation_artifacts_json().contains("privacy.reveal.policy"));
             let scratch = TempWorkspace::new("foundation-shorthand")?;
             let single = scratch.write(&file, OBS_TS)?;
             let app_dir = scratch.path().join("app");

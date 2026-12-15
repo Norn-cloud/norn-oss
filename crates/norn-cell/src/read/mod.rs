@@ -43,7 +43,10 @@ pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, cla
 
 const DEF_COLS: &str = "\"version\",\"receipt_sha256\",\"canonical_set\",\"model_hash\",\"ddl_hash\",\"installed_at\",\"commit_seq\"";
 
-pub(crate) fn decode_receipts(rows: Vec<Vec<SqlValue>>) -> Result<Vec<Receipt>, CellError> {
+pub(crate) fn decode_receipts(
+    conn: &impl SqlEngine,
+    rows: Vec<Vec<SqlValue>>,
+) -> Result<Vec<Receipt>, CellError> {
     rows.into_iter()
         .map(|vals| {
             let r = SqlRow(vals);
@@ -53,7 +56,8 @@ pub(crate) fn decode_receipts(rows: Vec<Vec<SqlValue>>) -> Result<Vec<Receipt>, 
                 r.get(2)?,
                 r.get(3)?,
             );
-            let body: ReceiptBody = serde_json::from_str(&r.get::<String>(4)?)?;
+            let raw_receipt = crate::compression::decode_payload(conn, r.get_ref(4)?)?;
+            let body: ReceiptBody = serde_json::from_str(&raw_receipt)?;
             if body.commit_seq != seq
                 || body.world != world
                 || body.idempotency_key != key
@@ -271,7 +275,7 @@ pub(crate) fn receipt_by_key(
         &format!("SELECT \"commit_seq\",\"world\",\"idempotency_key\",\"request_hash\",\"receipt\",\"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"world\"=?1 AND \"idempotency_key\"=?2 LIMIT 2"),
         params![world, key],
     )?;
-    let mut iter = decode_receipts(rows)?.into_iter();
+    let mut iter = decode_receipts(conn, rows)?.into_iter();
     let receipt = iter.next();
     if iter.next().is_some()
         || receipt.as_ref().is_some_and(|r| {
@@ -400,7 +404,7 @@ fn hydrate_definition(
         version,
         receipt_sha256: row.get(1)?,
         admission_receipt,
-        canonical_set: row.get(2)?,
+        canonical_set: crate::compression::decode_payload(engine, row.get_ref(2)?)?,
         registry,
         model_hash: row.get(3)?,
         ddl_hash: row.get(4)?,

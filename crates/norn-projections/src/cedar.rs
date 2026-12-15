@@ -228,7 +228,7 @@ fn project_resource_actions(
         if kinds.is_empty() {
             continue;
         }
-        for (object_type, _) in types.projected_subtypes(|name| BTreeSet::contains(&kinds, name)) {
+        for (object_type, _) in types.projected_subtypes_for_kinds(&kinds) {
             pairs
                 .entry(ObjectTypeName(object_type.to_owned()))
                 .or_default()
@@ -247,20 +247,45 @@ struct CedarObjectTypes<'a> {
     cedar_names: BTreeMap<&'a str, String>,
     namespaces: BTreeMap<String, BTreeSet<String>>,
     lineages: BTreeMap<&'a str, Vec<&'a ObjectTypeDef>>,
+    descendants_by_ancestor: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
 impl<'a> CedarObjectTypes<'a> {
-    fn projected_subtypes<'s>(
+    fn projected_subtypes_for_kinds<'s>(
         &'s self,
-        matches: impl Fn(&str) -> bool + 's,
-    ) -> impl Iterator<Item = (&'a str, &'s str)> + 's {
-        self.lineages.iter().filter_map(move |(name, lineage)| {
-            let cedar_name = self.cedar_names.get(name)?;
-            lineage
-                .iter()
-                .any(|ancestor| matches(ancestor.name.as_str()))
-                .then_some((*name, cedar_name.as_str()))
-        })
+        kinds: &BTreeSet<&str>,
+    ) -> Vec<(&'a str, &'s str)> {
+        if kinds.len() == 1
+            && let Some(&kind) = kinds.iter().next()
+        {
+            return self
+                .descendants_by_ancestor
+                .get(kind)
+                .map_or_default(|descendants| {
+                    descendants
+                        .iter()
+                        .filter_map(|name| {
+                            self.cedar_names
+                                .get(name)
+                                .map(|cedar_name| (*name, cedar_name.as_str()))
+                        })
+                        .collect()
+                });
+        }
+        let mut matched: BTreeSet<&'a str> = BTreeSet::new();
+        for kind in kinds {
+            if let Some(descendants) = self.descendants_by_ancestor.get(kind) {
+                matched.extend(descendants.iter().copied());
+            }
+        }
+        matched
+            .into_iter()
+            .filter_map(|name| {
+                self.cedar_names
+                    .get(&name)
+                    .map(|cedar_name| (name, cedar_name.as_str()))
+            })
+            .collect()
     }
 }
 
@@ -327,10 +352,21 @@ fn object_type_index<'a>(
     }
 
     let mut lineages = BTreeMap::new();
+    let mut descendants_by_ancestor: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     for name in by_name.keys().copied() {
         let (lineage, issue) = object_lineage(name, &by_name);
         if let Some(issue) = issue {
             add_loss(losses, issue.subject, issue.reason);
+        }
+        if cedar_names.contains_key(&name) {
+            for ancestor in &lineage {
+                let entry = descendants_by_ancestor
+                    .entry(ancestor.name.as_str())
+                    .or_default();
+                if entry.last().copied() != Some(name) {
+                    entry.push(name);
+                }
+            }
         }
         lineages.insert(name, lineage);
     }
@@ -341,6 +377,7 @@ fn object_type_index<'a>(
         cedar_names,
         namespaces,
         lineages,
+        descendants_by_ancestor,
     }
 }
 

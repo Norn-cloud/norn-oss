@@ -11,8 +11,7 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
-
-const DEMO: (&str, &str) = ("org_demo", "dev");
+use crate::thread::global_ingress_budget;
 
 /// Thin router forwarding requests to Rivet [`CellActor`](crate::actor::CellActor)s.
 pub struct Router {
@@ -79,10 +78,31 @@ impl Router {
             return (StatusCode::OK, "ok").into_response();
         }
         let query = request.uri().query().unwrap_or_default().to_owned();
-        let scope = resolve_scope(&query);
+        let scope = match resolve_scope(&query) {
+            Ok(scope) => scope,
+            Err(message) => return json_refusal(StatusCode::BAD_REQUEST, "request.invalid", message),
+        };
         let limit = norn_api::route_table::max_body_bytes(request.method().as_str(), &path);
         let (parts, body) = request.into_parts();
-        let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
+        let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
+        let reserve_bytes = if has_body {
+            parts
+                .headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(limit, |declared| declared.min(limit).max(1))
+        } else {
+            1
+        };
+        let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve_bytes) else {
+            return json_refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "host.overloaded",
+                "runner ingress byte budget saturated",
+            );
+        };
+        let body = if has_body {
             match axum::body::to_bytes(body, limit).await {
                 Ok(bytes) => Some(bytes),
                 Err(_too_large) => {
@@ -178,17 +198,40 @@ fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     out
 }
 
-fn resolve_scope(query: &str) -> CellScope {
-    let params = norn_api::runtime::parse_query(query);
-    match (params.get("orgId"), params.get("environmentId")) {
-        (Some(org), Some(env)) if scope_part(org, 128) && scope_part(env, 64) => CellScope {
-            org_id: org.clone(),
-            environment_id: env.clone(),
-        },
-        _ => CellScope {
-            org_id: DEMO.0.to_owned(),
-            environment_id: DEMO.1.to_owned(),
-        },
+fn resolve_scope(query: &str) -> Result<CellScope, &'static str> {
+    let mut org: Option<String> = None;
+    let mut env: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = norn_api::runtime::percent_decode_query(k)
+            .map_err(|_err| "malformed query parameter")?;
+        if key == "orgId" {
+            let val = norn_api::runtime::percent_decode_query(v)
+                .map_err(|_err| "malformed orgId query parameter")?;
+            if org.replace(val).is_some() {
+                return Err("duplicate orgId query parameter");
+            }
+        } else if key == "environmentId" {
+            let val = norn_api::runtime::percent_decode_query(v)
+                .map_err(|_err| "malformed environmentId query parameter")?;
+            if env.replace(val).is_some() {
+                return Err("duplicate environmentId query parameter");
+            }
+        }
+    }
+    match (org, env) {
+        (Some(org_id), Some(environment_id))
+            if scope_part(&org_id, 128) && scope_part(&environment_id, 64) =>
+        {
+            Ok(CellScope {
+                org_id,
+                environment_id,
+            })
+        }
+        _ => Err("explicit, valid orgId and environmentId query parameters are required"),
     }
 }
 

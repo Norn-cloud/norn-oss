@@ -52,13 +52,25 @@ impl Settings {
             let empty = versions
                 .iter()
                 .any(|version| version.to.is_some_and(|to| to <= version.from));
-            let overlap = versions.iter().enumerate().any(|(index, version)| {
-                versions
-                    .iter()
-                    .skip(index.saturating_add(1))
-                    .any(|other| version.overlaps(other))
-            });
-            (empty || overlap).then_some(key.as_str())
+            if empty {
+                return Some(key.as_str());
+            }
+            let overlap = if versions.len() <= 8 {
+                versions.iter().enumerate().any(|(index, version)| {
+                    versions
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .any(|other| version.overlaps(other))
+                })
+            } else {
+                let mut intervals: Vec<(Date, Option<Date>)> =
+                    versions.iter().map(|v| (v.from, v.to)).collect();
+                intervals.sort_unstable_by_key(|&(from, _)| from);
+                intervals.windows(2).any(|pair| {
+                    matches!(pair, [prev, next] if prev.1.is_none_or(|to| to > next.0))
+                })
+            };
+            overlap.then_some(key.as_str())
         })
     }
 

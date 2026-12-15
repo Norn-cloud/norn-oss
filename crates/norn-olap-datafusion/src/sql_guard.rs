@@ -457,6 +457,7 @@ fn visit_all<N: Visit, V: Visitor<Break = ()>>(node: &N, visitor: &mut V) {
 pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOnlyViolation> {
     let mut visitor = ReadOnlyAstVisitor {
         violations: Vec::new(),
+        seen: BTreeSet::new(),
     };
     for statement in statements {
         visit_all(statement, &mut visitor);
@@ -466,15 +467,12 @@ pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOn
 
 struct ReadOnlyAstVisitor {
     violations: Vec<ReadOnlyViolation>,
+    seen: BTreeSet<(SqlGuardCode, String)>,
 }
 
 impl ReadOnlyAstVisitor {
     fn push_unique(&mut self, code: SqlGuardCode, message: String) {
-        if !self
-            .violations
-            .iter()
-            .any(|existing| existing.code == code && existing.message == message)
-        {
+        if self.seen.insert((code, message.clone())) {
             self.violations.push(ReadOnlyViolation { code, message });
         }
     }
@@ -567,6 +565,7 @@ pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardRe
     let mut state = ValidatorState {
         profile,
         findings: Vec::new(),
+        seen_findings: BTreeSet::new(),
         referenced_tables: BTreeSet::new(),
     };
 
@@ -623,6 +622,7 @@ pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardRe
 struct ValidatorState<'a> {
     profile: &'a CatalogKeyProfile,
     findings: Vec<SqlGuardFinding>,
+    seen_findings: BTreeSet<(SqlGuardCode, String)>,
     referenced_tables: BTreeSet<String>,
 }
 
@@ -634,11 +634,7 @@ impl ValidatorState<'_> {
         suggestion: Option<String>,
     ) {
         let message = message.into();
-        if self
-            .findings
-            .iter()
-            .any(|existing| existing.code == code && existing.message == message)
-        {
+        if !self.seen_findings.insert((code, message.clone())) {
             return;
         }
         self.findings.push(SqlGuardFinding {
@@ -666,23 +662,20 @@ impl ValidatorState<'_> {
             }
         }
 
-        match query.body.as_ref() {
-            SetExpr::Select(select) => {
-                self.check_select(
-                    select,
-                    &visible_ctes,
-                    query.order_by.as_ref(),
-                    query.limit_clause.as_ref(),
-                );
+        if let SetExpr::Select(select) = query.body.as_ref() {
+            self.check_select(
+                select,
+                &visible_ctes,
+                query.order_by.as_ref(),
+                query.limit_clause.as_ref(),
+            );
+        } else {
+            self.check_set_expr(query.body.as_ref(), &visible_ctes);
+            if let Some(order_by) = &query.order_by {
+                self.scan_subqueries_in_node(order_by, &visible_ctes);
             }
-            other => {
-                self.check_set_expr(other, &visible_ctes);
-                if let Some(order_by) = &query.order_by {
-                    self.scan_subqueries_in_node(order_by, &visible_ctes);
-                }
-                if let Some(limit_clause) = &query.limit_clause {
-                    self.scan_subqueries_in_node(limit_clause, &visible_ctes);
-                }
+            if let Some(limit_clause) = &query.limit_clause {
+                self.scan_subqueries_in_node(limit_clause, &visible_ctes);
             }
         }
     }
@@ -1448,15 +1441,19 @@ impl ValidatorState<'_> {
         pinned_columns: &AliasColumnSetMap,
         analysis: &mut JoinAnalysis,
     ) {
+        let left_set: BTreeSet<&str> = left_aliases.iter().map(String::as_str).collect();
+        let right_set: BTreeSet<&str> = right_aliases.iter().map(String::as_str).collect();
         let mut by_edge = JoinEdgeColumns::new();
         for ((lhs_alias, lhs_col), (rhs_alias, rhs_col)) in pairs {
-            if left_aliases.contains(lhs_alias) && right_aliases.contains(rhs_alias) {
+            if left_set.contains(lhs_alias.as_str()) && right_set.contains(rhs_alias.as_str()) {
                 let entry = by_edge
                     .entry((lhs_alias.clone(), rhs_alias.clone()))
                     .or_default();
                 entry.0.insert(lhs_col.clone());
                 entry.1.insert(rhs_col.clone());
-            } else if left_aliases.contains(rhs_alias) && right_aliases.contains(lhs_alias) {
+            } else if left_set.contains(rhs_alias.as_str())
+                && right_set.contains(lhs_alias.as_str())
+            {
                 let entry = by_edge
                     .entry((rhs_alias.clone(), lhs_alias.clone()))
                     .or_default();
@@ -1796,6 +1793,9 @@ impl ValidatorState<'_> {
             clause,
             grouped_columns,
             subquery_depth: 0,
+            active_pii_clause: None,
+            pii_overrides: BTreeMap::new(),
+            pii_stack: Vec::new(),
         };
         visit_all(expr, &mut visitor);
     }
@@ -2043,6 +2043,9 @@ struct ScopeExprVisitor<'v, 'p> {
     clause: ExprClause,
     grouped_columns: &'v mut AliasColumnSetMap,
     subquery_depth: usize,
+    active_pii_clause: Option<ExprClause>,
+    pii_overrides: BTreeMap<usize, ExprClause>,
+    pii_stack: Vec<(usize, Option<ExprClause>)>,
 }
 
 impl Visitor for ScopeExprVisitor<'_, '_> {
@@ -2065,15 +2068,25 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
         if self.subquery_depth > 0 {
             return ControlFlow::Continue(());
         }
+        let addr = std::ptr::from_ref(expr).addr();
+        if let Some(override_clause) = self.pii_overrides.remove(&addr) {
+            self.pii_stack.push((addr, self.active_pii_clause));
+            self.active_pii_clause = Some(override_clause);
+        }
         if let Expr::Identifier(ident) = expr {
+            let col_ref = ColumnRef::Unqualified(ident.value.clone());
             self.validator.check_column_ref(
-                &ColumnRef::Unqualified(ident.value.clone()),
+                &col_ref,
                 self.scope,
                 self.select_projections,
                 self.visible_ctes,
                 self.clause,
                 self.grouped_columns,
             );
+            if let Some(pii_clause) = self.active_pii_clause {
+                self.validator
+                    .check_pii_only_column_ref(&col_ref, self.scope, pii_clause);
+            }
         } else if let Expr::CompoundIdentifier(parts) = expr {
             if let Some(col_ref) = compound_to_column_ref(parts) {
                 self.validator.check_column_ref(
@@ -2084,6 +2097,10 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
                     self.clause,
                     self.grouped_columns,
                 );
+                if let Some(pii_clause) = self.active_pii_clause {
+                    self.validator
+                        .check_pii_only_column_ref(&col_ref, self.scope, pii_clause);
+                }
             }
         } else if let Expr::InSubquery {
             subquery,
@@ -2102,29 +2119,46 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
                 .check_negated_subquery_lcwa(subquery, "NOT EXISTS", self.visible_ctes);
         } else if let Expr::Function(func) = expr
             && !self.clause.blocks_pii()
+            && self.active_pii_clause.is_none()
         {
             // Even inside a `SELECT` projection, `FILTER (WHERE ...)`, `OVER (PARTITION BY ... ORDER BY ...)`,
             // and `WITHIN GROUP (ORDER BY ...)` must block PII side-channel leakage.
+            // Registering subtree overrides avoids O(depth) redundant nested PiiOnlyVisitor walks.
             if let Some(filter) = &func.filter {
-                self.validator
-                    .check_expr_pii_only(filter, self.scope, ExprClause::Where);
+                self.pii_overrides.insert(
+                    std::ptr::from_ref(filter.as_ref()).addr(),
+                    ExprClause::Where,
+                );
             }
             if let Some(WindowType::WindowSpec(spec)) = &func.over {
                 for part_expr in &spec.partition_by {
-                    self.validator
-                        .check_expr_pii_only(part_expr, self.scope, ExprClause::Window);
+                    self.pii_overrides
+                        .insert(std::ptr::from_ref(part_expr).addr(), ExprClause::Window);
                 }
                 for ord_expr in &spec.order_by {
-                    self.validator.check_expr_pii_only(
-                        &ord_expr.expr,
-                        self.scope,
+                    self.pii_overrides.insert(
+                        std::ptr::from_ref(&ord_expr.expr).addr(),
                         ExprClause::Window,
                     );
                 }
             }
             for ord_expr in &func.within_group {
-                self.validator
-                    .check_expr_pii_only(&ord_expr.expr, self.scope, ExprClause::OrderBy);
+                self.pii_overrides.insert(
+                    std::ptr::from_ref(&ord_expr.expr).addr(),
+                    ExprClause::OrderBy,
+                );
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if self.subquery_depth == 0 {
+            let addr = std::ptr::from_ref(expr).addr();
+            if self.pii_stack.last().is_some_and(|&(top, _)| top == addr)
+                && let Some((_, prev)) = self.pii_stack.pop()
+            {
+                self.active_pii_clause = prev;
             }
         }
         ControlFlow::Continue(())

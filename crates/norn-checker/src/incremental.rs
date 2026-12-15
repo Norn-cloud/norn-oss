@@ -81,7 +81,8 @@ impl AdmissionCache {
         artifacts: &[ArtifactEnvelope],
         context: &EntityArtifactSetContext<'_>,
     ) -> Admission {
-        let Ok((digest, context_digest)) = self.global_digest(artifacts, context) else {
+        let Ok((digest, context_digest, candidate_hashes)) = self.global_digest(artifacts, context)
+        else {
             self.local.clear();
             self.global = None;
             self.jobs.clear();
@@ -109,10 +110,16 @@ impl AdmissionCache {
                 evidence,
             };
         }
-        let mut evidence = Vec::new();
+        let mut evidence = Vec::with_capacity(artifacts.len().saturating_add(1));
         let mut next = BTreeMap::new();
+        let mut idx = 0usize;
         let mut local = |artifact: &ArtifactEnvelope| {
-            let key = admission_artifact_digest(artifact).and_then(|hash| {
+            let hash = candidate_hashes
+                .get(idx)
+                .cloned()
+                .map_or_else(|| admission_artifact_digest(artifact), Ok);
+            idx = idx.saturating_add(1);
+            let key = hash.and_then(|hash| {
                 exact_commitment(
                     b"local-admission",
                     &[context_digest.as_bytes(), hash.as_bytes()],
@@ -161,7 +168,7 @@ impl AdmissionCache {
         &self,
         artifacts: &[ArtifactEnvelope],
         context: &EntityArtifactSetContext<'_>,
-    ) -> Result<(String, String), ChallengeError> {
+    ) -> Result<(String, String, Vec<String>), ChallengeError> {
         let hashes = |pool: &[ArtifactEnvelope]| {
             pool.iter()
                 .map(admission_artifact_digest)
@@ -175,16 +182,19 @@ impl AdmissionCache {
         let identity_bytes = norn_canonical::canonical_json_exact_of(&identity)
             .map_err(|_error| ChallengeError::Closure)?;
         let context_digest = exact_commitment(b"admission-context", &[&identity_bytes])?;
+        let candidate_hashes = hashes(artifacts)?;
+        let base_hashes = hashes(context.base)?;
         let body = json!({
             "context": context_digest,
-            "candidate": hashes(artifacts)?,
-            "base": hashes(context.base)?,
+            "candidate": candidate_hashes,
+            "base": base_hashes,
         });
         let bytes = norn_canonical::canonical_json_exact_of(&body)
             .map_err(|_error| ChallengeError::Closure)?;
         Ok((
             exact_commitment(b"global-admission", &[&bytes])?,
             context_digest,
+            candidate_hashes,
         ))
     }
 }

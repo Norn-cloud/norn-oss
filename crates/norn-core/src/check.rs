@@ -97,6 +97,38 @@ pub enum Totality {
     },
 }
 
+/// A cryptographically verified elision capability handle bound to one
+/// [`AdmittedCore`].
+///
+/// Construct once via [`AdmittedCore::bind_elision`] (verifying the
+/// [`ElisionCertificate`] SHA-256 seal and subset check once) or
+/// [`AdmittedCore::bind_proven_elision`], then pass to [`crate::eval_bound`]
+/// with zero SHA-256 hashing or heap allocation per evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundElision {
+    core_digest: [u8; 32],
+    kind: BoundElisionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BoundElisionKind {
+    None,
+    AllProven,
+    Subset(BTreeSet<ValueId>),
+}
+
+impl BoundElision {
+    #[inline]
+    pub(crate) const fn core_digest(&self) -> &[u8; 32] {
+        &self.core_digest
+    }
+
+    #[inline]
+    pub(crate) const fn kind(&self) -> &BoundElisionKind {
+        &self.kind
+    }
+}
+
 /// A program that passed admission, with its analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCore {
@@ -108,7 +140,7 @@ pub struct AdmittedCore {
     footprints: Footprints,
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
-    read_abs: Vec<(ReadPath, Abs, bool)>,
+    read_abs: compiled::CompiledReadAbs,
     has_required_reads: bool,
     settings: BTreeMap<String, CoreType>,
     setting_abs: BTreeMap<String, Abs>,
@@ -226,11 +258,54 @@ impl AdmittedCore {
             && certificate.proven_elidable.is_subset(&self.elidable)
     }
 
+    /// Verify `certificate` once against this admitted program and return a
+    /// reusable [`BoundElision`] capability handle for [`crate::eval_bound`].
+    ///
+    /// # Errors
+    ///
+    /// [`crate::ContractError::ElisionCertificate`] unless [`Self::certifies`]
+    /// holds.
+    pub fn bind_elision(
+        &self,
+        certificate: &ElisionCertificate,
+    ) -> Result<BoundElision, crate::ContractError> {
+        if !self.certifies(certificate) {
+            return Err(crate::ContractError::ElisionCertificate);
+        }
+        let kind = if certificate.proven_elidable.is_empty() {
+            BoundElisionKind::None
+        } else if certificate.proven_elidable.len() == self.elidable.len() {
+            BoundElisionKind::AllProven
+        } else {
+            BoundElisionKind::Subset(certificate.proven_elidable.clone())
+        };
+        Ok(BoundElision {
+            core_digest: self.digest,
+            kind,
+        })
+    }
+
+    /// Directly bind this program's own [`Self::proven_elidable`] set into a
+    /// reusable [`BoundElision`] handle without constructing or re-hashing an
+    /// [`ElisionCertificate`].
+    #[must_use]
+    pub fn bind_proven_elision(&self) -> BoundElision {
+        let kind = if self.elidable.is_empty() {
+            BoundElisionKind::None
+        } else {
+            BoundElisionKind::AllProven
+        };
+        BoundElision {
+            core_digest: self.digest,
+            kind,
+        }
+    }
+
     pub(crate) fn compiled(&self) -> &CompiledProgram {
         &self.compiled
     }
 
-    pub(crate) fn read_abs(&self) -> &[(ReadPath, Abs, bool)] {
+    pub(crate) fn read_abs(&self) -> &[(Option<Abs>, bool)] {
         &self.read_abs
     }
 
@@ -250,8 +325,7 @@ impl AdmittedCore {
 /// The first scoping, typing or schema violation.
 pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
     let schema = |detail: String| err(None, ErrorCode::Schema, detail);
-    let digest = norn_canonical::canonical_json_of(&program)
-        .map(|bytes| norn_canonical::HashProfile::Norn1.digest_canonical_bytes(&bytes))
+    let digest = norn_canonical::digest_of(norn_canonical::HashProfile::Norn1, &program)
         .map_err(|error| schema(error.to_string()))?;
     let params = program
         .params
@@ -298,7 +372,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
     let footprints = footprint::infer(&program, &env.aliases, &trapping);
     let compiled = compiled::compile_program(&program, &costs, &elidable)?;
-    let (read_abs, has_required_reads) = compiled::compile_read_abs(&reads)?;
+    let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
         program,

@@ -47,9 +47,13 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
-use norn_canonical::{CanonicalJsonError, JsonValue as CanonicalJson};
+use norn_canonical::{
+    ByteCounter, CanonicalJsonError, CanonicalSink, JsonValue as CanonicalJson,
+    MAX_JSON_NESTING_DEPTH, is_nfc_str, nfc_cow, write_canonical_str, write_canonical_str_raw,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{DeserializeOwned, Error as _};
+use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
@@ -249,16 +253,31 @@ impl Decimal {
         };
         let value = rust_decimal::Decimal::from_str_exact(canonical).map_err(|_error| inexact())?;
         let value = value.normalize();
-        if value.to_string() != canonical {
+        let mut buf = [0_u8; 40];
+        if format_decimal_parts(value.mantissa(), value.scale(), &mut buf) != canonical {
             return Err(inexact());
         }
         Ok(Self(value))
     }
 
+    /// Format this decimal's canonical Norn1 text into a stack `[u8; 40]`
+    /// buffer with zero heap allocation.
+    #[must_use]
+    pub fn format_to_buf<'a>(&self, buf: &'a mut [u8; 40]) -> &'a str {
+        format_decimal_parts(self.0.mantissa(), self.0.scale(), buf)
+    }
+
     /// The canonical decimal text, for example `-12.5`.
     #[must_use]
     pub fn canonical(&self) -> String {
-        self.0.to_string()
+        let mut buf = [0_u8; 40];
+        self.format_to_buf(&mut buf).to_owned()
+    }
+
+    /// The signed 96-bit integer mantissa of the canonical form (`value * 10^scale`).
+    #[must_use]
+    pub const fn mantissa(&self) -> i128 {
+        self.0.mantissa()
     }
 
     /// The number of fractional digits of the canonical form.
@@ -345,10 +364,13 @@ impl Decimal {
     /// The value as an `i64`, when it is an integer in range.
     #[must_use]
     pub fn to_i64(&self) -> Option<i64> {
-        if !self.is_integer() {
+        if self.0.scale() == 0 {
+            return i64::try_from(self.0.mantissa()).ok();
+        }
+        if !self.0.is_integer() {
             return None;
         }
-        self.canonical().parse().ok()
+        i64::try_from(self.0.normalize().mantissa()).ok()
     }
 
     /// The exact decimal of a finite `f64`, read from its shortest
@@ -426,7 +448,19 @@ impl Ord for Decimal {
 
 impl Hash for Decimal {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.canonical().hash(state);
+        if self.0.is_zero() {
+            0_i128.hash(state);
+            0_u32.hash(state);
+            return;
+        }
+        if self.0.scale() == 0 {
+            self.0.mantissa().hash(state);
+            0_u32.hash(state);
+            return;
+        }
+        let norm = self.0.normalize();
+        norm.mantissa().hash(state);
+        norm.scale().hash(state);
     }
 }
 
@@ -436,15 +470,21 @@ impl Decimal {
     /// round-trip text is this decimal, directly (never through
     /// `serde_json`'s own text parser); anything else is an error.
     fn serialize_binary<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let text = self.canonical();
-        if self.is_integer() {
-            if let Ok(value) = text.parse::<u64>() {
+        if self.0.is_integer() {
+            let mantissa = if self.0.scale() == 0 {
+                self.0.mantissa()
+            } else {
+                self.0.normalize().mantissa()
+            };
+            if let Ok(value) = u64::try_from(mantissa) {
                 return serializer.serialize_u64(value);
             }
-            if let Ok(value) = text.parse::<i64>() {
+            if let Ok(value) = i64::try_from(mantissa) {
                 return serializer.serialize_i64(value);
             }
         }
+        let mut buf = [0_u8; 40];
+        let text = self.format_to_buf(&mut buf);
         match text.parse::<f64>() {
             Ok(float)
                 if float.is_finite()
@@ -466,14 +506,116 @@ fn builds_serde_json_value<S>() -> bool {
     std::any::type_name::<S>().contains("serde_json::value::")
 }
 
+/// `serde_json`'s raw-value token (`serde_json::raw::TOKEN`).
+const SERDE_JSON_RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
 impl Serialize for Decimal {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.scale() == 0 {
+            let mantissa = self.0.mantissa();
+            if let Ok(value) = u64::try_from(mantissa) {
+                return serializer.serialize_u64(value);
+            }
+            if let Ok(value) = i64::try_from(mantissa) {
+                return serializer.serialize_i64(value);
+            }
+        }
         if builds_serde_json_value::<S>() {
             return self.serialize_binary(serializer);
         }
-        let raw = RawValue::from_string(self.canonical()).map_err(serde::ser::Error::custom)?;
-        raw.serialize(serializer)
+        let mut buf = [0_u8; 40];
+        let text = self.format_to_buf(&mut buf);
+        let mut raw = serializer.serialize_struct(SERDE_JSON_RAW_VALUE_TOKEN, 1)?;
+        raw.serialize_field(SERDE_JSON_RAW_VALUE_TOKEN, text)?;
+        raw.end()
     }
+}
+
+/// Format a signed 96-bit decimal `(mantissa, scale)` in canonical Norn1 form
+/// into a stack `[u8; 40]` buffer with zero heap allocation.
+fn format_decimal_parts(mantissa: i128, scale: u32, buf: &mut [u8; 40]) -> &str {
+    let negative = mantissa < 0;
+    let mut mag = mantissa.unsigned_abs();
+    if mag == 0 {
+        return "0";
+    }
+    let mut digits = [0_u8; 32];
+    let mut dstart = digits.len();
+    while mag > u128::from(u64::MAX) {
+        let rem = mag.checked_rem(10).unwrap_or(0);
+        mag = mag.checked_div(10).unwrap_or(0);
+        dstart = dstart.saturating_sub(1);
+        if let Some(slot) = digits.get_mut(dstart) {
+            *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
+        }
+    }
+    if let Ok(mut small) = u64::try_from(mag) {
+        while small > 0 {
+            let rem = small.checked_rem(10).unwrap_or(0);
+            small = small.checked_div(10).unwrap_or(0);
+            dstart = dstart.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(dstart) {
+                *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
+            }
+        }
+    }
+
+    let mut dend = digits.len();
+    let mut scale = usize::try_from(scale).unwrap_or(0);
+    while scale > 0
+        && dend > dstart
+        && digits.get(dend.saturating_sub(1)) == Some(&b'0')
+    {
+        dend = dend.saturating_sub(1);
+        scale = scale.saturating_sub(1);
+    }
+
+    let dlen = dend.saturating_sub(dstart);
+    let mut out = 0_usize;
+    let push_byte = |buf: &mut [u8; 40], out: &mut usize, byte: u8| {
+        if let Some(slot) = buf.get_mut(*out) {
+            *slot = byte;
+            *out = out.saturating_add(1);
+        }
+    };
+    let push_slice = |buf: &mut [u8; 40], out: &mut usize, src: &[u8]| {
+        let end = out.saturating_add(src.len());
+        if let Some(dst) = buf.get_mut(*out..end) {
+            dst.copy_from_slice(src);
+            *out = end;
+        }
+    };
+
+    if negative {
+        push_byte(buf, &mut out, b'-');
+    }
+    if scale == 0 {
+        if let Some(src) = digits.get(dstart..dend) {
+            push_slice(buf, &mut out, src);
+        }
+    } else if scale < dlen {
+        let split = dstart.saturating_add(dlen.saturating_sub(scale));
+        if let Some(left) = digits.get(dstart..split) {
+            push_slice(buf, &mut out, left);
+        }
+        push_byte(buf, &mut out, b'.');
+        if let Some(right) = digits.get(split..dend) {
+            push_slice(buf, &mut out, right);
+        }
+    } else {
+        push_byte(buf, &mut out, b'0');
+        push_byte(buf, &mut out, b'.');
+        for _ in 0..scale.saturating_sub(dlen) {
+            push_byte(buf, &mut out, b'0');
+        }
+        if let Some(src) = digits.get(dstart..dend) {
+            push_slice(buf, &mut out, src);
+        }
+    }
+
+    buf.get(..out)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or("0")
 }
 
 impl<'de> Deserialize<'de> for Decimal {
@@ -491,7 +633,36 @@ impl RuntimeValue {
     ///
     /// Invalid JSON (including duplicate keys) or an inexact number.
     pub fn from_json_text(text: impl AsRef<[u8]>) -> Result<Self, RuntimeValueError> {
-        Self::from_canonical(&norn_canonical::parse_json_verbatim(text)?)
+        Self::from_canonical_owned(norn_canonical::parse_json_verbatim(text)?)
+    }
+
+    /// Consuming equivalent of [`Self::from_canonical`]: moves keys and string
+    /// values out of `value` without cloning.
+    ///
+    /// # Errors
+    ///
+    /// A number outside the decimal range.
+    pub fn from_canonical_owned(value: CanonicalJson) -> Result<Self, RuntimeValueError> {
+        Ok(match value {
+            CanonicalJson::Null => Self::Null,
+            CanonicalJson::Bool(flag) => Self::Bool(flag),
+            CanonicalJson::Number(text) => Self::Number(Decimal::from_canonical_text(&text, &text)?),
+            CanonicalJson::String(text) => Self::String(text),
+            CanonicalJson::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(Self::from_canonical_owned(item)?);
+                }
+                Self::Array(out)
+            }
+            CanonicalJson::Object(entries) => {
+                let mut out = BTreeMap::new();
+                for (key, item) in entries {
+                    out.insert(key, Self::from_canonical_owned(item)?);
+                }
+                Self::Object(out)
+            }
+        })
     }
 
     /// The runtime value of a parsed Norn1 value (whose numbers are exact
@@ -541,6 +712,151 @@ impl RuntimeValue {
         }
     }
 
+    /// Stream this value's Norn1 canonical JSON directly into any
+    /// [`CanonicalSink`] without constructing an intermediate [`CanonicalJson`]
+    /// tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CanonicalJsonError::NestingTooDeep`] or
+    /// [`CanonicalJsonError::DuplicateKey`] when keys collide after NFC
+    /// normalization.
+    pub fn write_canonical<S: CanonicalSink>(
+        &self,
+        sink: &mut S,
+    ) -> Result<(), CanonicalJsonError> {
+        self.write_canonical_depth(sink, 0)
+    }
+
+    fn write_canonical_depth<S: CanonicalSink>(
+        &self,
+        sink: &mut S,
+        depth: usize,
+    ) -> Result<(), CanonicalJsonError> {
+        if depth > MAX_JSON_NESTING_DEPTH {
+            return Err(CanonicalJsonError::NestingTooDeep {
+                depth,
+                limit: MAX_JSON_NESTING_DEPTH,
+                offset: 0,
+            });
+        }
+        match self {
+            Self::Null => sink.push_str("null"),
+            Self::Bool(flag) => sink.push_str(if *flag { "true" } else { "false" }),
+            Self::Number(number) => {
+                let mut buf = [0_u8; 40];
+                sink.push_str(number.format_to_buf(&mut buf));
+            }
+            Self::String(text) => write_canonical_str(text, sink),
+            Self::Array(items) => {
+                sink.push_char('[');
+                for (idx, item) in items.iter().enumerate() {
+                    if idx != 0 {
+                        sink.push_char(',');
+                    }
+                    let child_depth = depth
+                        .checked_add(1)
+                        .ok_or(CanonicalJsonError::NestingTooDeep {
+                            depth,
+                            limit: MAX_JSON_NESTING_DEPTH,
+                            offset: 0,
+                        })?;
+                    if child_depth > MAX_JSON_NESTING_DEPTH {
+                        return Err(CanonicalJsonError::NestingTooDeep {
+                            depth: child_depth,
+                            limit: MAX_JSON_NESTING_DEPTH,
+                            offset: 0,
+                        });
+                    }
+                    item.write_canonical_depth(sink, child_depth)?;
+                }
+                sink.push_char(']');
+            }
+            Self::Object(entries) => {
+                let all_nfc = entries.keys().all(|key| is_nfc_str(key));
+                sink.push_char('{');
+                if all_nfc {
+                    for (idx, (key, item)) in entries.iter().enumerate() {
+                        if idx != 0 {
+                            sink.push_char(',');
+                        }
+                        write_canonical_str_raw(key, sink);
+                        sink.push_char(':');
+                        let child_depth =
+                            depth
+                                .checked_add(1)
+                                .ok_or(CanonicalJsonError::NestingTooDeep {
+                                    depth,
+                                    limit: MAX_JSON_NESTING_DEPTH,
+                                    offset: 0,
+                                })?;
+                        if child_depth > MAX_JSON_NESTING_DEPTH {
+                            return Err(CanonicalJsonError::NestingTooDeep {
+                                depth: child_depth,
+                                limit: MAX_JSON_NESTING_DEPTH,
+                                offset: 0,
+                            });
+                        }
+                        item.write_canonical_depth(sink, child_depth)?;
+                    }
+                    sink.push_char('}');
+                    return Ok(());
+                }
+                let mut normalized = Vec::with_capacity(entries.len());
+                for (key, item) in entries {
+                    normalized.push((nfc_cow(key), item));
+                }
+                normalized.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                for pair in normalized.windows(2) {
+                    if let [left, right] = pair
+                        && left.0 == right.0
+                    {
+                        return Err(CanonicalJsonError::DuplicateKey {
+                            key: left.0.to_string(),
+                            offset: 0,
+                        });
+                    }
+                }
+                for (idx, (key, item)) in normalized.into_iter().enumerate() {
+                    if idx != 0 {
+                        sink.push_char(',');
+                    }
+                    write_canonical_str_raw(&key, sink);
+                    sink.push_char(':');
+                    let child_depth = depth
+                        .checked_add(1)
+                        .ok_or(CanonicalJsonError::NestingTooDeep {
+                            depth,
+                            limit: MAX_JSON_NESTING_DEPTH,
+                            offset: 0,
+                        })?;
+                    if child_depth > MAX_JSON_NESTING_DEPTH {
+                        return Err(CanonicalJsonError::NestingTooDeep {
+                            depth: child_depth,
+                            limit: MAX_JSON_NESTING_DEPTH,
+                            offset: 0,
+                        });
+                    }
+                    item.write_canonical_depth(sink, child_depth)?;
+                }
+                sink.push_char('}');
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact UTF-8 byte length of [`Self::canonical_json`], counted directly
+    /// with zero intermediate tree or output buffer allocation.
+    ///
+    /// # Errors
+    ///
+    /// Keys that collide after NFC normalization or nesting depth overflow.
+    pub fn canonical_byte_len(&self) -> Result<usize, RuntimeValueError> {
+        let mut counter = ByteCounter::new();
+        self.write_canonical(&mut counter)?;
+        Ok(counter.finish()?)
+    }
+
     /// Norn1 canonical JSON bytes of the value: the bytes a runtime value is
     /// hashed over.
     ///
@@ -548,7 +864,9 @@ impl RuntimeValue {
     ///
     /// Keys that collide after NFC normalization.
     pub fn canonical_json(&self) -> Result<Vec<u8>, RuntimeValueError> {
-        Ok(norn_canonical::serialize_json(&self.to_canonical())?)
+        let mut output = String::new();
+        self.write_canonical(&mut output)?;
+        Ok(output.into_bytes())
     }
 
     /// The runtime value of a definition-IR value. IR numbers are `f64`;
@@ -661,10 +979,16 @@ impl RuntimeValue {
         }
         let path = pointer.strip_prefix('/')?;
         path.split('/').try_fold(self, |value, token| {
-            let token = token.replace("~1", "/").replace("~0", "~");
+            let decoded: Cow<'_, str> = if token.contains('~') {
+                Cow::Owned(token.replace("~1", "/").replace("~0", "~"))
+            } else {
+                Cow::Borrowed(token)
+            };
             match value {
-                Self::Object(entries) => entries.get(&token),
-                Self::Array(items) => array_index(&token).and_then(|index| items.get(index)),
+                Self::Object(entries) => entries.get(decoded.as_ref()),
+                Self::Array(items) => {
+                    array_index(decoded.as_ref()).and_then(|index| items.get(index))
+                }
                 Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) => None,
             }
         })

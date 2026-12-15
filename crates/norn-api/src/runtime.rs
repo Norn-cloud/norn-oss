@@ -8,7 +8,7 @@ use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use norn_kernel::Command;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
@@ -23,9 +23,12 @@ use crate::issue_routes::{
     get_issue, issue_id_path, list_issues, report_issue,
 };
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal, Serving};
-use crate::label_routes::{LABELS_PATH, LabelsQuery, NornLabelsCatalog, etag_matches, get_labels};
+use crate::label_routes::{
+    LABELS_PATH, LabelsOutcome, LabelsQuery, NornLabelsCatalog, get_labels, get_labels_conditional,
+};
 use crate::object_query::ObjectQueryParams;
 use crate::object_routes::{get_object_query, get_queried_object};
+use crate::pack_registry::{CompiledPack, global_pack_registry};
 use crate::policy::{LocalActor, PolicyEngine, PolicyObjectAccess, with_actor};
 use crate::privacy::{
     DisclosedDocument, DisclosedObjectQueryPage, DisclosedQueriedObject, NornRevealRequest,
@@ -259,23 +262,97 @@ fn provision_fresh_store<E: SqlEngine>(
     HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
 }
 
+/// Lightweight active-pack metadata (~200 B SQLite row) read before touching
+/// the 321 KB `canonical_set`, enabling O(1) cold-wake hits against
+/// [`CompiledPackRegistry`](crate::pack_registry::CompiledPackRegistry).
+fn sql_text(value: Option<&norn_cell::engine::SqlValue>) -> Option<String> {
+    match value {
+        Some(norn_cell::engine::SqlValue::Text(s)) => Some(s.clone()),
+        Some(
+            norn_cell::engine::SqlValue::Null
+            | norn_cell::engine::SqlValue::Integer(_)
+            | norn_cell::engine::SqlValue::Real(_)
+            | norn_cell::engine::SqlValue::Blob(_),
+        )
+        | None => None,
+    }
+}
+
+fn read_active_pack_metadata<E: SqlEngine>(engine: &E) -> Option<(String, String, String)> {
+    let rows = engine
+        .query(
+            "SELECT v.\"receipt_sha256\", v.\"model_hash\", v.\"ddl_hash\" \
+             FROM \"_norn_definition_active\" a \
+             JOIN \"_norn_definition_version\" v ON v.\"version\" = a.\"version\" \
+             WHERE a.\"id\" = 1",
+            &[],
+        )
+        .ok()?;
+    let row = rows.first()?;
+    Some((
+        sql_text(row.first())?,
+        sql_text(row.get(1))?,
+        sql_text(row.get(2))?,
+    ))
+}
+
 fn open_or_provision_store<E: SqlEngine>(
     engine: E,
     seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
-) -> Result<HostStore<E>, Refusal> {
+) -> Result<(HostStore<E>, Option<Arc<CompiledPack>>), Refusal> {
+    // Fast cold-wake path: check active pack metadata (~200 B) and unsealed
+    // status to hit the process-wide CompiledPackRegistry in O(1) without
+    // reading/parsing the 321 KB canonical_set or running the 48-iteration
+    // serving_model_installed loop.
+    if seal.is_none()
+        && matches!(HostStore::read_binding(&engine, "packSealPolicy"), Ok(None))
+        && let Some((receipt_sha256, model_hash, ddl_hash)) = read_active_pack_metadata(&engine)
+        && let Some(pack) =
+            global_pack_registry().get_by_hashes(&receipt_sha256, &model_hash, &ddl_hash)
+    {
+        let store = HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
+        return Ok((store, Some(pack)));
+    }
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
         let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
         PackSeal::check_reopen(seal, pin.as_deref())?;
+        if let Some(pack) = global_pack_registry().get_by_hashes(
+            &active.receipt_sha256,
+            &active.model_hash,
+            &active.ddl_hash,
+        ) {
+            let store =
+                HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
+            return Ok((store, Some(pack)));
+        }
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
             .map_err(Refusal::host)?;
-        return HostStore::from_engine(engine, model).map_err(Refusal::host);
+        let store = HostStore::from_engine(engine, model.clone()).map_err(Refusal::host)?;
+        let pack = global_pack_registry().get_or_compile(model, &active, &retained);
+        return Ok((store, Some(pack)));
     }
-    provision_fresh_store(engine, seal, scope, base, clock_ms)
+    let store = provision_fresh_store(engine, seal, scope, base, clock_ms)?;
+    let pack = intern_active_pack(&store);
+    Ok((store, pack))
+}
+
+fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<CompiledPack>> {
+    let active = store.read().installed_definitions(None).ok()??;
+    let model = store.model();
+    if let Some(pack) = global_pack_registry().get_by_hashes(
+        &active.receipt_sha256,
+        model.model_hash(),
+        model.ddl_hash(),
+    ) {
+        return Some(pack);
+    }
+    let retained = kernel_set::retained_artifacts(&active.canonical_set).ok()?;
+    Some(global_pack_registry().get_or_compile(model.clone(), &active, &retained))
 }
 
 fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
@@ -301,11 +378,19 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
-        let store = open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
+        let (store, compiled_pack) =
+            open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
         let policy = PolicyEngine::new();
-        policy.refresh(&store)?;
+        if let Some(pack) = &compiled_pack {
+            policy.set_snapshot(pack.policy_snapshot())?;
+        } else {
+            policy.refresh(&store)?;
+        }
         let mut host = DevHost::from_store(store, scope.clone(), echo_payload)?
             .with_authorizer(policy.clone());
+        if let Some(pack) = compiled_pack {
+            host = host.with_compiled_pack(pack);
+        }
         if let Some(seal) = seal {
             host = host.with_pack_seal(seal);
         }
@@ -425,13 +510,26 @@ impl<E: SqlEngine> CellRuntime<E> {
             .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
     }
 
-    /// Refresh compiled policy rules from the active definitions in the store.
+    /// Refresh compiled policy rules from the active definitions in the store,
+    /// reusing or interning the process-wide content-addressed [`CompiledPack`].
     ///
     /// # Errors
     /// Store or lock failure.
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
+        if let Some(pack) = intern_active_pack(cell.owner()) {
+            self.policy.set_snapshot(pack.policy_snapshot())?;
+            self.host.set_compiled_pack(Some(pack));
+            return Ok(());
+        }
+        self.host.set_compiled_pack(None);
         self.policy.refresh(cell.owner())
+    }
+
+    /// Release tenant-private transient caches and shrink SQLite memory
+    /// (`PRAGMA shrink_memory`) on idle or actor sleep transitions.
+    pub fn shrink_memory(&self) {
+        self.host.shrink_memory();
     }
 
     /// `GET /v1/defs` / `GET /v1/definitions`.
@@ -660,7 +758,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         method: &str,
         path: &str,
         body: &str,
-    ) -> Option<(StatusCode, Value)> {
+    ) -> Option<(StatusCode, serde_json::Value)> {
         let _epoch = self.definitions_epoch.read().ok()?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
@@ -752,8 +850,8 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == "/v1/openapi.json" {
             return if method == "GET" {
-                match crate::openapi::openapi_json() {
-                    Ok(doc) => HttpResponse::json(200, doc),
+                match crate::openapi::openapi_json_cached() {
+                    Ok(doc) => HttpResponse::json(200, doc.as_ref().to_owned()),
                     Err(err) => HttpResponse::refusal(&Refusal::host(err)),
                 }
             } else {
@@ -774,8 +872,21 @@ impl<E: SqlEngine> CellRuntime<E> {
             {
                 return HttpResponse::refusal(&refusal);
             }
-            if let Some((status, value)) = self.serve_v2_action(actor, method, path, &req.body) {
-                return HttpResponse::json(status.as_u16(), value.to_string());
+            if let Ok(_epoch) = self.definitions_epoch.read() {
+                let actor_id = actor.map(|a| a.user_id.as_str());
+                let access = PolicyObjectAccess;
+                let now_ms = self.clock_ms();
+                if let Some((status, json_body)) = with_actor(actor, || {
+                    crate::actions::v2::serve_http_json(
+                        &self.host,
+                        actor_id,
+                        &access,
+                        (method, path, &req.body),
+                        now_ms,
+                    )
+                }) {
+                    return HttpResponse::json(status.as_u16(), json_body);
+                }
             }
         }
         if path == PROVISION_PATH {
@@ -1001,20 +1112,27 @@ impl<E: SqlEngine> CellRuntime<E> {
             locale: params.get("locale").cloned().unwrap_or_default(),
             version: params.get("version").and_then(|v| v.parse().ok()),
         };
-        match self.get_labels(&query, actor) {
-            Ok(catalog) => {
-                if etag_matches(req.joined_header("if-none-match").as_deref(), &catalog.etag) {
-                    HttpResponse {
-                        status: 304,
-                        headers: vec![("etag".to_owned(), catalog.etag)],
-                        body: String::new(),
-                    }
-                } else {
-                    let etag = catalog.etag.clone();
-                    let mut resp = encode_json_result(Ok(catalog));
-                    resp.headers.push(("etag".to_owned(), etag));
-                    resp
-                }
+        let if_none_match = req.joined_header("if-none-match");
+        let outcome = {
+            let Ok(_epoch) = self.definitions_epoch.read() else {
+                return HttpResponse::refusal(&Refusal::host("definitions epoch lock poisoned"));
+            };
+            let actor_id = actor.map(|a| a.user_id.as_str());
+            with_actor(actor, || {
+                get_labels_conditional(&self.host, &query, actor_id, if_none_match.as_deref())
+            })
+        };
+        match outcome {
+            Ok(LabelsOutcome::NotModified { etag }) => HttpResponse {
+                status: 304,
+                headers: vec![("etag".to_owned(), etag)],
+                body: String::new(),
+            },
+            Ok(LabelsOutcome::Catalog(catalog)) => {
+                let etag = catalog.etag.clone();
+                let mut resp = encode_json_result(Ok(catalog));
+                resp.headers.push(("etag".to_owned(), etag));
+                resp
             }
             Err(refusal) => HttpResponse::refusal(&refusal),
         }

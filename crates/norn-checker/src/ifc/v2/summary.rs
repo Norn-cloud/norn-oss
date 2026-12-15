@@ -183,28 +183,176 @@ pub struct SummaryReport {
     pub findings: Vec<DiagnosticWitness>,
 }
 
+/// Compact bitset over interned [`ReadPath`] IDs: zero heap allocations for `<= 64` paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathBits {
+    Small(u64),
+    Large(Vec<u64>),
+}
+
+impl Default for PathBits {
+    fn default() -> Self {
+        Self::Small(0)
+    }
+}
+
+impl PathBits {
+    fn singleton(id: u32) -> Self {
+        let idx = usize::try_from(id).unwrap_or(0);
+        if idx < 64 {
+            Self::Small(1u64 << idx)
+        } else {
+            let word = idx >> 6;
+            let mut words = vec![0u64; word.saturating_add(1)];
+            if let Some(slot) = words.get_mut(word) {
+                *slot = 1u64 << (idx & 63);
+            }
+            Self::Large(words)
+        }
+    }
+
+    fn insert(&mut self, id: u32) {
+        let idx = usize::try_from(id).unwrap_or(0);
+        match self {
+            Self::Small(bits) if idx < 64 => {
+                *bits |= 1u64 << idx;
+            }
+            Self::Small(bits) => {
+                let word = idx >> 6;
+                let mut words = vec![0u64; word.saturating_add(1)];
+                if let Some(first) = words.first_mut() {
+                    *first = *bits;
+                }
+                if let Some(slot) = words.get_mut(word) {
+                    *slot |= 1u64 << (idx & 63);
+                }
+                *self = Self::Large(words);
+            }
+            Self::Large(words) => {
+                let word = idx >> 6;
+                if word >= words.len() {
+                    words.resize(word.saturating_add(1), 0);
+                }
+                if let Some(slot) = words.get_mut(word) {
+                    *slot |= 1u64 << (idx & 63);
+                }
+            }
+        }
+    }
+
+    fn union_with(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => *a |= *b,
+            (Self::Large(a), Self::Small(b)) => {
+                if *b != 0 {
+                    if a.is_empty() {
+                        a.push(*b);
+                    } else if let Some(first) = a.first_mut() {
+                        *first |= *b;
+                    }
+                }
+            }
+            (lhs @ Self::Small(_), Self::Large(b)) => {
+                let Self::Small(a) = *lhs else {
+                    return;
+                };
+                let mut words = b.clone();
+                if a != 0 {
+                    if words.is_empty() {
+                        words.push(a);
+                    } else if let Some(first) = words.first_mut() {
+                        *first |= a;
+                    }
+                }
+                *lhs = Self::Large(words);
+            }
+            (Self::Large(a), Self::Large(b)) => {
+                if b.len() > a.len() {
+                    a.resize(b.len(), 0);
+                }
+                for (dst, &src) in a.iter_mut().zip(b) {
+                    *dst |= src;
+                }
+            }
+        }
+    }
+
+    fn for_each(&self, mut f: impl FnMut(usize)) {
+        match self {
+            Self::Small(bits) => {
+                let mut w = *bits;
+                while w != 0 {
+                    let tz = usize::try_from(w.trailing_zeros()).unwrap_or(0);
+                    f(tz);
+                    w &= w.wrapping_sub(1);
+                }
+            }
+            Self::Large(words) => {
+                for (word_idx, &bits) in words.iter().enumerate() {
+                    let mut w = bits;
+                    while w != 0 {
+                        let tz = usize::try_from(w.trailing_zeros()).unwrap_or(0);
+                        f(word_idx.saturating_mul(64).saturating_add(tz));
+                        w &= w.wrapping_sub(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PathInterner {
+    paths: Vec<ReadPath>,
+    ids: BTreeMap<ReadPath, u32>,
+}
+
+impl PathInterner {
+    fn intern(&mut self, path: &ReadPath) -> u32 {
+        if let Some(&id) = self.ids.get(path) {
+            return id;
+        }
+        let id = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        self.paths.push(path.clone());
+        self.ids.insert(path.clone(), id);
+        id
+    }
+
+    fn sorted_paths(&self, bits: &PathBits) -> Vec<&ReadPath> {
+        let mut out = Vec::new();
+        bits.for_each(|idx| {
+            if let Some(path) = self.paths.get(idx) {
+                out.push(path);
+            }
+        });
+        out.sort_unstable();
+        out
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Sym {
     fixed: LabelSet,
-    rows: BTreeSet<ReadPath>,
-    links: BTreeSet<ReadPath>,
+    rows: PathBits,
+    links: PathBits,
     /// Rows whose markings bound only confidentiality: an endorsement vouched
     /// for their integrity.
-    vouched: BTreeSet<ReadPath>,
+    vouched: PathBits,
 }
 
 impl Sym {
-    fn read(path: &ReadPath) -> Self {
+    fn read(path: &ReadPath, interner: &mut PathInterner) -> Self {
+        let id = interner.intern(path);
         let links = if path.hops.is_empty() {
-            BTreeSet::new()
+            PathBits::default()
         } else {
-            BTreeSet::from([path.clone()])
+            PathBits::singleton(id)
         };
         Self {
             fixed: LabelSet::default(),
-            rows: BTreeSet::from([path.clone()]),
+            rows: PathBits::singleton(id),
             links,
-            vouched: BTreeSet::new(),
+            vouched: PathBits::default(),
         }
     }
 
@@ -217,43 +365,52 @@ impl Sym {
 
     fn join_in(&mut self, other: &Self, catalog: &LabelCatalog) {
         self.fixed = catalog.join(&self.fixed, &other.fixed);
-        self.rows.extend(other.rows.iter().cloned());
-        self.links.extend(other.links.iter().cloned());
-        self.vouched.extend(other.vouched.iter().cloned());
+        self.rows.union_with(&other.rows);
+        self.links.union_with(&other.links);
+        self.vouched.union_with(&other.vouched);
     }
 
     fn endorsed(&self) -> Self {
+        let mut vouched = self.vouched.clone();
+        vouched.union_with(&self.rows);
         Self {
             fixed: LabelCatalog::endorse(&self.fixed),
-            rows: BTreeSet::new(),
+            rows: PathBits::default(),
             links: self.links.clone(),
-            vouched: self.vouched.union(&self.rows).cloned().collect(),
+            vouched,
         }
     }
 
-    fn join_expr(&mut self, expr: &LabelExpr, catalog: &LabelCatalog) {
+    fn join_expr(
+        &mut self,
+        expr: &LabelExpr,
+        catalog: &LabelCatalog,
+        interner: &mut PathInterner,
+    ) {
         match expr {
             LabelExpr::Static { label } => self.fixed = catalog.join(&self.fixed, label),
             LabelExpr::RowMarkings { path } => {
-                self.rows.insert(path.clone());
+                let id = interner.intern(path);
+                self.rows.insert(id);
             }
             LabelExpr::LinkMarkings { path } => {
-                self.links.insert(path.clone());
+                let id = interner.intern(path);
+                self.links.insert(id);
             }
             LabelExpr::Join { parts } => {
                 for part in parts {
-                    self.join_expr(part, catalog);
+                    self.join_expr(part, catalog, interner);
                 }
             }
             LabelExpr::Endorsed { label } => {
                 let mut inner = Self::default();
-                inner.join_expr(label, catalog);
+                inner.join_expr(label, catalog, interner);
                 self.join_in(&inner.endorsed(), catalog);
             }
         }
     }
 
-    fn expr(&self) -> LabelExpr {
+    fn expr(&self, interner: &PathInterner) -> LabelExpr {
         let mut parts: Vec<LabelExpr> = Vec::new();
         if self.fixed != LabelSet::default() {
             parts.push(LabelExpr::Static {
@@ -261,18 +418,20 @@ impl Sym {
             });
         }
         parts.extend(
-            self.rows
-                .iter()
+            interner
+                .sorted_paths(&self.rows)
+                .into_iter()
                 .map(|path| LabelExpr::RowMarkings { path: path.clone() }),
         );
         parts.extend(
-            self.links
-                .iter()
+            interner
+                .sorted_paths(&self.links)
+                .into_iter()
                 .map(|path| LabelExpr::LinkMarkings { path: path.clone() }),
         );
-        let mut vouched: Vec<LabelExpr> = self
-            .vouched
-            .iter()
+        let mut vouched: Vec<LabelExpr> = interner
+            .sorted_paths(&self.vouched)
+            .into_iter()
             .map(|path| LabelExpr::RowMarkings { path: path.clone() })
             .collect();
         if let Some(only) = vouched.pop() {
@@ -328,6 +487,7 @@ impl Labels {
 struct Walk<'a> {
     catalog: &'a LabelCatalog,
     input: &'a SummaryInput<'a>,
+    interner: PathInterner,
     values: BTreeMap<ValueId, Labels>,
     deps: BTreeMap<ValueId, Vec<ValueId>>,
     commit: Sym,
@@ -343,6 +503,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
     let mut walk = Walk {
         catalog,
         input,
+        interner: PathInterner::default(),
         values: BTreeMap::new(),
         deps: BTreeMap::new(),
         commit: Sym::default(),
@@ -360,7 +521,8 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         walk.commit.join_in(&label, catalog);
     }
     for read in input.governing {
-        walk.commit.join_expr(&read.label, catalog);
+        walk.commit
+            .join_expr(&read.label, catalog, &mut walk.interner);
     }
     if input.fuel_over_budget {
         let everything = walk.everything();
@@ -378,8 +540,8 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         .collect();
     SummaryReport {
         summary: IfcSummary {
-            commit_pc: walk.commit.expr(),
-            write_set_pc: write_set.expr(),
+            commit_pc: walk.commit.expr(&walk.interner),
+            write_set_pc: write_set.expr(&walk.interner),
             writes,
             implicit_reads: input.governing.to_vec(),
             declassify: walk.sites,
@@ -428,7 +590,7 @@ impl Walk<'_> {
                 (Labels::default(), Vec::new())
             }
             Op::Read { path } | Op::Exists { path } => {
-                let read = Sym::read(path);
+                let read = Sym::read(path, &mut self.interner);
                 let labels = Labels {
                     explicit: read.clone(),
                     implicit: Sym::default(),
@@ -634,7 +796,7 @@ impl Walk<'_> {
         });
         let Some(to) = approved else {
             self.findings.push(DiagnosticWitness::IfcFlowPath {
-                source: observed.expr(),
+                source: observed.expr(&self.interner),
                 path: vec![value, at],
                 sink: target.cloned().unwrap_or_default(),
             });
@@ -643,7 +805,7 @@ impl Walk<'_> {
         self.sites.push(DeclassifySite {
             at,
             rule: rule.to_owned(),
-            from: observed.expr(),
+            from: observed.expr(&self.interner),
             to: to.clone(),
         });
         let labels = Labels {
@@ -670,7 +832,7 @@ impl Walk<'_> {
             canonical_endorse_rule(rule).filter(|_| guard.audited() && guard.endorse_granted);
         let Some(boundary) = approved else {
             self.findings.push(DiagnosticWitness::IfcFlowPath {
-                source: observed.expr(),
+                source: observed.expr(&self.interner),
                 path: vec![value, at],
                 sink: LabelSet::default(),
             });
@@ -680,25 +842,28 @@ impl Walk<'_> {
             at,
             rule: rule.to_owned(),
             boundary,
-            from: observed.expr(),
+            from: observed.expr(&self.interner),
         });
         (source.endorsed(), Vec::new())
     }
 
     fn lower_bound(&self, sym: &Sym) -> LabelSet {
-        let rows = sym
-            .rows
-            .iter()
-            .filter_map(|path| self.input.schema.get(path))
-            .fold(sym.fixed.clone(), |acc, label| {
-                self.catalog.join(&acc, label)
-            });
-        sym.vouched
-            .iter()
-            .filter_map(|path| self.input.schema.get(path))
-            .fold(rows, |acc, label| {
-                self.catalog.join(&acc, &LabelCatalog::endorse(label))
-            })
+        let mut acc = sym.fixed.clone();
+        sym.rows.for_each(|idx| {
+            if let Some(path) = self.interner.paths.get(idx)
+                && let Some(label) = self.input.schema.get(path)
+            {
+                acc = self.catalog.join(&acc, label);
+            }
+        });
+        sym.vouched.for_each(|idx| {
+            if let Some(path) = self.interner.paths.get(idx)
+                && let Some(label) = self.input.schema.get(path)
+            {
+                acc = self.catalog.join(&acc, &LabelCatalog::endorse(label));
+            }
+        });
+        acc
     }
 
     fn write(&mut self, target: &WriteTarget, write_set: &Sym) -> WriteSite {
@@ -719,7 +884,7 @@ impl Walk<'_> {
             object_type: target.object_type.clone(),
             property: target.property.clone(),
             value: target.value,
-            label: label.expr(),
+            label: label.expr(&self.interner),
         }
     }
 
@@ -747,7 +912,10 @@ impl Walk<'_> {
                 && let Some(own) = own
                 && !self.catalog.flows_to(&self.lower_bound(own), sink)
             {
-                return (own.expr(), chain.into_iter().rev().collect());
+                return (
+                    own.expr(&self.interner),
+                    chain.into_iter().rev().collect(),
+                );
             }
             for dep in deps {
                 let mut next = chain.clone();
@@ -755,6 +923,6 @@ impl Walk<'_> {
                 stack.push(next);
             }
         }
-        (write_set.expr(), vec![sink_value])
+        (write_set.expr(&self.interner), vec![sink_value])
     }
 }

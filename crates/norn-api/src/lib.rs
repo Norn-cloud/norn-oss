@@ -48,6 +48,8 @@ pub mod object_routes;
 pub mod objects;
 /// OpenAPI specification generator.
 pub mod openapi;
+/// Process-wide content-addressed compiled pack registry.
+pub mod pack_registry;
 /// Unified fail-closed Cedar/`AccessIR` + privacy policy engine.
 pub mod policy;
 /// Trusted transport identity seam: verified host JWTs to Norn principals.

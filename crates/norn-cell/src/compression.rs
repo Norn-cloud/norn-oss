@@ -1,0 +1,608 @@
+//! Pure-Rust deterministic per-pack dictionary LZ77 compression for immutable canonical JSON blobs.
+//!
+//! Legacy uncompressed `TEXT` rows decode transparently without migration.
+//! All cryptographic digests (SHA-256 / `HashProfile::Norn1`) are computed strictly over
+//! pre-compression canonical UTF-8 bytes before encoding and re-verified after decoding.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use transparency_sha2::{Digest as _, Sha256};
+
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlValue, params_ref};
+use crate::error::CellError;
+use crate::model::Model;
+use crate::system::PACK_DICT;
+
+/// 4-byte magic prefix for plain (no-dictionary) LZ77 compressed blobs.
+const MAGIC_PLAIN: &[u8; 4] = b"\x00NC1";
+/// 4-byte magic prefix for per-pack dictionary LZ77 compressed blobs.
+const MAGIC_DICT: &[u8; 4] = b"\x00NC2";
+
+/// Payloads smaller than this stay uncompressed `TEXT` to avoid framing overhead
+/// and preserve compatibility with tiny inline JSON fixtures.
+const MIN_COMPRESS_BYTES: usize = 512;
+/// Only store a compressed `BLOB` if it saves at least this many bytes.
+const MIN_SAVINGS_BYTES: usize = 16;
+/// Hard ceiling on uncompressed size to prevent decompression bombs.
+const MAX_DECOMPRESS_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum dictionary size (kept well below the 64 KiB LZ77 offset window).
+const MAX_DICT_BYTES: usize = 16 * 1024;
+/// Maximum LZ77 backreference distance (fits in `u16`).
+const MAX_OFFSET: usize = 65_535;
+/// Minimum match length for LZ77 backreferences.
+const MIN_MATCH: usize = 4;
+/// Hash table size (power of two; heap-allocated to avoid large stack arrays).
+const HASH_BITS: u32 = 12;
+const HASH_SIZE: usize = 1_usize << HASH_BITS;
+const HASH_MASK: usize = HASH_SIZE - 1;
+const DICT_CACHE_CAP: usize = 64;
+
+/// Deterministic compression dictionary derived from a [`Model`]'s schema identifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackDictionary {
+    pub(crate) id: i64,
+    pub(crate) bytes: Arc<[u8]>,
+}
+
+static DICT_CACHE: OnceLock<Mutex<Vec<PackDictionary>>> = OnceLock::new();
+
+fn dict_cache() -> &'static Mutex<Vec<PackDictionary>> {
+    DICT_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn cache_get(id: i64) -> Option<Arc<[u8]>> {
+    let guard = dict_cache().lock().ok()?;
+    guard
+        .iter()
+        .find(|entry| entry.id == id)
+        .map(|entry| Arc::clone(&entry.bytes))
+}
+
+fn cache_put(dict: &PackDictionary) {
+    let Ok(mut guard) = dict_cache().lock() else {
+        return;
+    };
+    if guard.iter().any(|entry| entry.id == dict.id) {
+        return;
+    }
+    if guard.len() >= DICT_CACHE_CAP {
+        guard.remove(0);
+    }
+    guard.push(dict.clone());
+}
+
+/// Build a deterministic per-pack dictionary from system JSON keys and the model's schema.
+pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
+    // Repeated system JSON structure & field names across snapshots, receipts, events, and definitions.
+    const SYSTEM_TOKENS: &[&str] = &[
+        r#"{"commitSeq":"#,
+        r#","definitionsVersion":"#,
+        r#","enqueued":[],"eventCount":"#,
+        r#","firstEventSeq":"#,
+        r#","idempotencyKey":"#,
+        r#","ledgerHead":""#,
+        r#","logicalTime":"#,
+        r#","requestHash":""#,
+        r#","scheduled":[],"world":"main","written":[{"key":""#,
+        r#"","objectType":""#,
+        r#"","snapshotSha256":""#,
+        r#"","version":"#,
+        r#"{"key":""#,
+        r#"","lineage":[""#,
+        r#"","modelHash":""#,
+        r#"","rootType":""#,
+        r#"","scope":""#,
+        r#"","values":{""#,
+        r#""artifactId":""#,
+        r#""dependencies":[],"irVersion":"0.1","kind":""#,
+        r#""lifecycle":"active","name":""#,
+        r#""namespace":""#,
+        r#""payload":{"#,
+        r#""provenance":{"source":""#,
+        r#""sourcePath":""#,
+        r#""version":"1.0.0""#,
+        r#""norn.cell.export/5""#,
+        r#""norn.cell.store/8""#,
+        r#""norn.quantity.commit/2""#,
+        r#""quantity.transition""#,
+        r#""norn.ActionCall""#,
+        r#""changedProperties":[""#,
+        r#""beforeVersion":"#,
+        r#""afterVersion":"#,
+        r#""op":"modified""#,
+        r#""op":"created""#,
+        r#""op":"deleted""#,
+        r#""op":"transitioned""#,
+        r#""causality":{"#,
+        r#""balanceVersions":["#,
+        r#""ledgerId":""#,
+        r#""operation":{"#,
+        r#""account":""#,
+        r#""unit":""#,
+        r#""layer":""#,
+        r#""posted":""#,
+        r#""held":""#,
+        r#""amountUnscaled":""#,
+        r#""unitPrecision":"#,
+        r#""legId":""#,
+        r#""accountId":""#,
+        r#""unitId":""#,
+    ];
+    let mut buf = Vec::with_capacity(4096);
+    for tok in SYSTEM_TOKENS {
+        append_bounded(&mut buf, tok.as_bytes());
+    }
+    let mut names = BTreeSet::new();
+    for obj in model.object_types() {
+        names.insert(obj.name.as_str().to_owned());
+        for prop in &obj.properties {
+            names.insert(prop.id.as_str().to_owned());
+        }
+        for link in &obj.links {
+            names.insert(link.id.as_str().to_owned());
+            for prop in &link.properties {
+                names.insert(prop.id.as_str().to_owned());
+            }
+        }
+    }
+    for name in names {
+        append_bounded(&mut buf, b"\"");
+        append_bounded(&mut buf, name.as_bytes());
+        append_bounded(&mut buf, b"\":");
+    }
+    append_bounded(&mut buf, model.model_hash().as_bytes());
+    append_bounded(&mut buf, model.ddl_hash().as_bytes());
+
+    let digest: [u8; 32] = Sha256::digest(&buf).into();
+    let mut id_bytes = [0_u8; 8];
+    id_bytes.copy_from_slice(digest.get(..8).unwrap_or(&[0; 8]));
+    let raw_id = u64::from_le_bytes(id_bytes);
+    let safe_mask = u64::try_from(MAX_SAFE_INTEGER).unwrap_or(0x001F_FFFF_FFFF_FFFF);
+    let masked = (raw_id & safe_mask).max(1);
+    let id = i64::try_from(masked).unwrap_or(1);
+
+    let dict = PackDictionary {
+        id,
+        bytes: Arc::from(buf.into_boxed_slice()),
+    };
+    cache_put(&dict);
+    dict
+}
+
+fn append_bounded(buf: &mut Vec<u8>, bytes: &[u8]) {
+    let remaining = MAX_DICT_BYTES.saturating_sub(buf.len());
+    if remaining == 0 {
+        return;
+    }
+    let take = bytes.len().min(remaining);
+    if let Some(slice) = bytes.get(..take) {
+        buf.extend_from_slice(slice);
+    }
+}
+
+/// Ensure a pack dictionary is durably recorded in `_norn_pack_dict`.
+pub(crate) fn persist_pack_dictionary<E: SqlEngine>(
+    conn: &E,
+    dict: &PackDictionary,
+) -> Result<(), CellError> {
+    conn.execute_ref(
+        &format!("INSERT OR IGNORE INTO \"{PACK_DICT}\" (\"dict_id\", \"dict\") VALUES (?1, ?2)"),
+        params_ref![dict.id, dict.bytes.as_ref()],
+    )
+}
+
+fn load_pack_dictionary<E: SqlEngine>(
+    conn: &E,
+    dict_id: i64,
+) -> Result<Arc<[u8]>, CellError> {
+    if let Some(cached) = cache_get(dict_id) {
+        return Ok(cached);
+    }
+    let raw: Vec<u8> = conn
+        .query_optional_ref(
+            &format!("SELECT \"dict\" FROM \"{PACK_DICT}\" WHERE \"dict_id\" = ?1"),
+            params_ref![dict_id],
+            |r| r.get(0),
+        )?
+        .ok_or_else(|| {
+            CellError::Encoding(format!("missing pack compression dictionary {dict_id}"))
+        })?;
+    let dict = PackDictionary {
+        id: dict_id,
+        bytes: Arc::from(raw.into_boxed_slice()),
+    };
+    cache_put(&dict);
+    Ok(dict.bytes)
+}
+
+/// Encode a canonical UTF-8 payload for storage, compressing as `BLOB` when beneficial
+/// and falling back to uncompressed `TEXT` for small or incompressible inputs.
+pub(crate) fn encode_payload(canonical_utf8: &str, dict: Option<&PackDictionary>) -> SqlValue {
+    let input = canonical_utf8.as_bytes();
+    if input.len() < MIN_COMPRESS_BYTES || u32::try_from(input.len()).is_err() {
+        return SqlValue::Text(canonical_utf8.to_owned());
+    }
+    let compressed = match dict {
+        Some(d) => compress_with_dict(input, d.id, &d.bytes),
+        None => compress_plain(input),
+    };
+    if compressed.len().saturating_add(MIN_SAVINGS_BYTES) <= input.len() {
+        SqlValue::Blob(compressed)
+    } else {
+        SqlValue::Text(canonical_utf8.to_owned())
+    }
+}
+
+/// Encode and persist dictionary on demand if dictionary compression is selected.
+pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
+    conn: &E,
+    canonical_utf8: &str,
+    dict: Option<&PackDictionary>,
+) -> Result<SqlValue, CellError> {
+    let value = encode_payload(canonical_utf8, dict);
+    if let (SqlValue::Blob(bytes), Some(d)) = (&value, dict)
+        && bytes.get(..4) == Some(MAGIC_DICT.as_slice())
+    {
+        persist_pack_dictionary(conn, d)?;
+    }
+    Ok(value)
+}
+
+/// Decode a stored `TEXT` (legacy uncompressed) or `BLOB` (compressed) UTF-8 payload.
+pub(crate) fn decode_payload<E: SqlEngine>(
+    conn: &E,
+    value: &SqlValue,
+) -> Result<String, CellError> {
+    match value {
+        SqlValue::Text(s) => Ok(s.clone()),
+        SqlValue::Blob(bytes) => decode_blob(bytes, |id| load_pack_dictionary(conn, id)),
+        SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => Err(CellError::Encoding(
+            "expected text or compressed blob payload".to_owned(),
+        )),
+    }
+}
+
+/// Decode a raw compressed blob with a dictionary lookup callback.
+pub(crate) fn decode_blob(
+    bytes: &[u8],
+    mut lookup_dict: impl FnMut(i64) -> Result<Arc<[u8]>, CellError>,
+) -> Result<String, CellError> {
+    let magic = bytes
+        .get(..4)
+        .ok_or_else(|| CellError::Encoding("truncated compressed payload".to_owned()))?;
+    let (raw_len, dict_bytes, stream): (usize, Option<Arc<[u8]>>, &[u8]) = if magic == MAGIC_PLAIN {
+        let len_slice = bytes
+            .get(4..8)
+            .ok_or_else(|| CellError::Encoding("truncated compressed header".to_owned()))?;
+        let mut len_arr = [0_u8; 4];
+        len_arr.copy_from_slice(len_slice);
+        let raw_len = usize::try_from(u32::from_le_bytes(len_arr))
+            .map_err(|_err| CellError::OutOfRange("decompressed length"))?;
+        let stream = bytes
+            .get(8..)
+            .ok_or_else(|| CellError::Encoding("truncated compressed stream".to_owned()))?;
+        (raw_len, None, stream)
+    } else if magic == MAGIC_DICT {
+        let len_slice = bytes
+            .get(4..8)
+            .ok_or_else(|| CellError::Encoding("truncated compressed header".to_owned()))?;
+        let id_slice = bytes
+            .get(8..16)
+            .ok_or_else(|| CellError::Encoding("truncated compressed dict id".to_owned()))?;
+        let mut len_arr = [0_u8; 4];
+        len_arr.copy_from_slice(len_slice);
+        let mut id_arr = [0_u8; 8];
+        id_arr.copy_from_slice(id_slice);
+        let raw_len = usize::try_from(u32::from_le_bytes(len_arr))
+            .map_err(|_err| CellError::OutOfRange("decompressed length"))?;
+        let dict_id = i64::from_le_bytes(id_arr);
+        let dict = lookup_dict(dict_id)?;
+        let stream = bytes
+            .get(16..)
+            .ok_or_else(|| CellError::Encoding("truncated compressed stream".to_owned()))?;
+        (raw_len, Some(dict), stream)
+    } else {
+        return Err(CellError::Encoding(
+            "unrecognized compressed payload magic".to_owned(),
+        ));
+    };
+    if raw_len > MAX_DECOMPRESS_BYTES {
+        return Err(CellError::OutOfRange("decompressed payload bytes"));
+    }
+    let decoded = decompress_lz77(stream, raw_len, dict_bytes.as_deref().unwrap_or(&[]))?;
+    String::from_utf8(decoded).map_err(|e| CellError::Encoding(e.to_string()))
+}
+
+#[inline]
+fn hash4(buf: &[u8], pos: usize) -> Option<usize> {
+    let slice = buf.get(pos..pos.saturating_add(4))?;
+    let mut arr = [0_u8; 4];
+    arr.copy_from_slice(slice);
+    let v = u32::from_le_bytes(arr);
+    let h = v.wrapping_mul(2_654_435_761_u32) >> (32_u32.saturating_sub(HASH_BITS));
+    usize::try_from(h).ok().map(|idx| idx & HASH_MASK)
+}
+
+fn push_ext_len(out: &mut Vec<u8>, mut extra: usize) {
+    while extra >= 255 {
+        out.push(255);
+        extra = extra.saturating_sub(255);
+    }
+    out.push(u8::try_from(extra).unwrap_or(254));
+}
+
+pub(crate) fn compress_plain(input: &[u8]) -> Vec<u8> {
+    let raw_len = u32::try_from(input.len()).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(input.len().min(4096).saturating_add(16));
+    out.extend_from_slice(MAGIC_PLAIN);
+    out.extend_from_slice(&raw_len.to_le_bytes());
+    compress_lz77_into(input, &[], &mut out);
+    out
+}
+
+pub(crate) fn compress_with_dict(input: &[u8], dict_id: i64, dict: &[u8]) -> Vec<u8> {
+    let raw_len = u32::try_from(input.len()).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(input.len().min(4096).saturating_add(24));
+    out.extend_from_slice(MAGIC_DICT);
+    out.extend_from_slice(&raw_len.to_le_bytes());
+    out.extend_from_slice(&dict_id.to_le_bytes());
+    compress_lz77_into(input, dict, &mut out);
+    out
+}
+
+fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
+    if input.is_empty() {
+        return;
+    }
+    let dict_len = dict.len().min(MAX_DICT_BYTES);
+    let dict_slice = dict.get(..dict_len).unwrap_or(&[]);
+    // Combined logical window: [dict_slice || input].
+    let mut combined = Vec::with_capacity(dict_len.saturating_add(input.len()));
+    combined.extend_from_slice(dict_slice);
+    combined.extend_from_slice(input);
+
+    let total_len = combined.len();
+    let match_limit = total_len.saturating_sub(MIN_MATCH);
+    let mut table = vec![u32::MAX; HASH_SIZE];
+
+    // Seed hash table with dictionary 4-byte prefixes.
+    let mut dpos = 0_usize;
+    while dpos.saturating_add(MIN_MATCH) <= dict_len {
+        if let Some(h) = hash4(&combined, dpos)
+            && let Some(slot) = table.get_mut(h)
+        {
+            *slot = u32::try_from(dpos).unwrap_or(u32::MAX);
+        }
+        dpos = dpos.saturating_add(1);
+    }
+
+    let mut anchor = dict_len;
+    let mut pos = dict_len;
+
+    while pos <= match_limit {
+        let Some(h) = hash4(&combined, pos) else {
+            break;
+        };
+        let prev = table.get(h).copied().unwrap_or(u32::MAX);
+        if let Some(slot) = table.get_mut(h) {
+            *slot = u32::try_from(pos).unwrap_or(u32::MAX);
+        }
+        let candidate = usize::try_from(prev).ok();
+        let matched = candidate.and_then(|cand| {
+            let offset = pos.checked_sub(cand)?;
+            if offset == 0 || offset > MAX_OFFSET {
+                return None;
+            }
+            if combined.get(cand..cand.saturating_add(MIN_MATCH))
+                != combined.get(pos..pos.saturating_add(MIN_MATCH))
+            {
+                return None;
+            }
+            let mut mlen = MIN_MATCH;
+            while pos.saturating_add(mlen) < total_len
+                && combined.get(cand.saturating_add(mlen)) == combined.get(pos.saturating_add(mlen))
+            {
+                mlen = mlen.saturating_add(1);
+            }
+            Some((offset, mlen))
+        });
+
+        if let Some((offset, mlen)) = matched {
+            let lit_len = pos.saturating_sub(anchor);
+            let enc_mlen = mlen.saturating_sub(MIN_MATCH);
+            let lit_nib = u8::try_from(lit_len.min(15)).unwrap_or(15);
+            let match_nib = u8::try_from(enc_mlen.min(15)).unwrap_or(15);
+            out.push((lit_nib << 4) | match_nib);
+            if lit_len >= 15 {
+                push_ext_len(out, lit_len.saturating_sub(15));
+            }
+            if let Some(lits) = combined.get(anchor..pos) {
+                out.extend_from_slice(lits);
+            }
+            let off16 = u16::try_from(offset).unwrap_or(u16::MAX);
+            out.extend_from_slice(&off16.to_le_bytes());
+            if enc_mlen >= 15 {
+                push_ext_len(out, enc_mlen.saturating_sub(15));
+            }
+            pos = pos.saturating_add(mlen);
+            anchor = pos;
+        } else {
+            pos = pos.saturating_add(1);
+        }
+    }
+
+    // Emit trailing literals (no match offset after final literal run).
+    let tail_len = total_len.saturating_sub(anchor);
+    let lit_nib = u8::try_from(tail_len.min(15)).unwrap_or(15);
+    out.push(lit_nib << 4);
+    if tail_len >= 15 {
+        push_ext_len(out, tail_len.saturating_sub(15));
+    }
+    if let Some(tail) = combined.get(anchor..total_len) {
+        out.extend_from_slice(tail);
+    }
+}
+
+fn read_ext_len(stream: &[u8], cursor: &mut usize, base: usize) -> Result<usize, CellError> {
+    let mut len = base;
+    loop {
+        let byte = *stream
+            .get(*cursor)
+            .ok_or_else(|| CellError::Encoding("truncated compressed length".to_owned()))?;
+        *cursor = cursor.saturating_add(1);
+        len = len
+            .checked_add(usize::from(byte))
+            .ok_or(CellError::OutOfRange("compressed length"))?;
+        if len > MAX_DECOMPRESS_BYTES {
+            return Err(CellError::OutOfRange("decompressed payload bytes"));
+        }
+        if byte != 255 {
+            return Ok(len);
+        }
+    }
+}
+
+fn decompress_lz77(stream: &[u8], expected_len: usize, dict: &[u8]) -> Result<Vec<u8>, CellError> {
+    if expected_len == 0 {
+        return if stream.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(CellError::Encoding(
+                "non-empty stream for empty payload".to_owned(),
+            ))
+        };
+    }
+    let mut out = Vec::with_capacity(expected_len);
+    let mut cursor = 0_usize;
+    let dict_len = dict.len();
+
+    while cursor < stream.len() {
+        let token = *stream
+            .get(cursor)
+            .ok_or_else(|| CellError::Encoding("truncated token".to_owned()))?;
+        cursor = cursor.saturating_add(1);
+        let mut lit_len = usize::from(token >> 4);
+        if lit_len == 15 {
+            lit_len = read_ext_len(stream, &mut cursor, lit_len)?;
+        }
+        let lit_end = cursor
+            .checked_add(lit_len)
+            .ok_or(CellError::OutOfRange("literal slice"))?;
+        let lits = stream
+            .get(cursor..lit_end)
+            .ok_or_else(|| CellError::Encoding("truncated literals".to_owned()))?;
+        if out.len().saturating_add(lits.len()) > expected_len {
+            return Err(CellError::Encoding(
+                "decompressed payload exceeds declared length".to_owned(),
+            ));
+        }
+        out.extend_from_slice(lits);
+        cursor = lit_end;
+
+        if cursor >= stream.len() {
+            break;
+        }
+        let off_slice = stream
+            .get(cursor..cursor.saturating_add(2))
+            .ok_or_else(|| CellError::Encoding("truncated match offset".to_owned()))?;
+        cursor = cursor.saturating_add(2);
+        let mut off_arr = [0_u8; 2];
+        off_arr.copy_from_slice(off_slice);
+        let offset = usize::from(u16::from_le_bytes(off_arr));
+        if offset == 0 {
+            return Err(CellError::Encoding("zero match offset".to_owned()));
+        }
+        let mut match_len = usize::from(token & 0x0F);
+        if match_len == 15 {
+            match_len = read_ext_len(stream, &mut cursor, match_len)?;
+        }
+        let total_match = match_len
+            .checked_add(MIN_MATCH)
+            .ok_or(CellError::OutOfRange("match length"))?;
+        if out.len().saturating_add(total_match) > expected_len {
+            return Err(CellError::Encoding(
+                "decompressed match exceeds declared length".to_owned(),
+            ));
+        }
+        let logical_pos = dict_len.saturating_add(out.len());
+        let src_start = logical_pos
+            .checked_sub(offset)
+            .ok_or_else(|| CellError::Encoding("match offset out of window".to_owned()))?;
+        for step in 0..total_match {
+            let src = src_start.saturating_add(step);
+            let byte = if src < dict_len {
+                *dict
+                    .get(src)
+                    .ok_or_else(|| CellError::Encoding("dict offset out of bounds".to_owned()))?
+            } else {
+                let out_idx = src.saturating_sub(dict_len);
+                *out.get(out_idx)
+                    .ok_or_else(|| CellError::Encoding("output offset out of bounds".to_owned()))?
+            };
+            out.push(byte);
+        }
+    }
+
+    if out.len() != expected_len {
+        return Err(CellError::Encoding(
+            "decompressed length mismatch".to_owned(),
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compression_round_trips_plain_dict_legacy_and_refuses_corrupt() {
+        let dict_bytes: Arc<[u8]> = Arc::from(
+            br#"{"commitSeq":1,"world":"main","objectType":"Order","snapshotSha256":""#.as_slice(),
+        );
+        let dict = PackDictionary {
+            id: 42,
+            bytes: Arc::clone(&dict_bytes),
+        };
+        let cases: &[String] = &[
+            String::new(),
+            r#"{"small":true}"#.to_owned(),
+            r#"{"commitSeq":1,"world":"main","objectType":"Order","snapshotSha256":"abcdef"}"#
+                .repeat(24),
+            (0..200)
+                .map(|i| format!(r#"{{"commitSeq":{i},"world":"main","objectType":"Order","v":"x"}}"#))
+                .collect::<Vec<_>>()
+                .join(","),
+        ];
+        for sample in cases {
+            let plain_blob = compress_plain(sample.as_bytes());
+            let plain_back = decode_blob(&plain_blob, |_| {
+                Err(CellError::Encoding("unexpected dict lookup".to_owned()))
+            });
+            assert_eq!(plain_back.ok().as_deref(), Some(sample.as_str()));
+
+            let dict_blob = compress_with_dict(sample.as_bytes(), dict.id, &dict.bytes);
+            let dict_back = decode_blob(&dict_blob, |id| {
+                if id == dict.id {
+                    Ok(Arc::clone(&dict.bytes))
+                } else {
+                    Err(CellError::Encoding("wrong dict".to_owned()))
+                }
+            });
+            assert_eq!(dict_back.ok().as_deref(), Some(sample.as_str()));
+
+            let encoded = encode_payload(sample, Some(&dict));
+            if sample.len() < MIN_COMPRESS_BYTES {
+                assert!(matches!(encoded, SqlValue::Text(_)));
+            } else {
+                assert!(matches!(encoded, SqlValue::Blob(ref b) if b.len() < sample.len()));
+            }
+        }
+        // Corrupt magic and oversized length are refused cleanly without panic.
+        assert!(decode_blob(b"BAD!", |_| Ok(Arc::clone(&dict_bytes))).is_err());
+        let mut bomb = Vec::from(MAGIC_PLAIN.as_slice());
+        bomb.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_blob(&bomb, |_| Ok(Arc::clone(&dict_bytes))).is_err());
+    }
+}

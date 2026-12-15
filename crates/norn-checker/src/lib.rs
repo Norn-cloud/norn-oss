@@ -139,7 +139,8 @@ pub use tool_effect::{
     EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal,
     TOOL_EFFECT_EXTENSION, check_effect, check_reconcile,
 };
-pub use typed_roots::decode_artifact_json;
+pub use expression_diagnostics::json_source_span_entry;
+pub use typed_roots::{decode_artifact_json, decode_artifact_json_owned};
 
 /// Check one artifact envelope and return every finding in the checker [`Diagnostic`] model.
 #[must_use]

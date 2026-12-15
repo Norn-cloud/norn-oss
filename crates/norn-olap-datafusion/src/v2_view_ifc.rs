@@ -6,6 +6,7 @@
 //! `Op::Declassify` whose rule covers the column's markings.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use norn_ir::entity_v2::object::PropertyId;
@@ -32,7 +33,7 @@ pub(super) fn resolve_declassified_slice(
         &LabelSet,
         &BTreeMap<String, LabelSet>,
     ),
-    (filter, computed): (Option<&Program>, &BTreeMap<usize, Program>),
+    (filter, computed): (Option<&Program>, &BTreeMap<usize, Arc<Program>>),
 ) -> Result<(u64, LabelSet, RecordBatch), ViewError> {
     let first_withheld = raw_slice
         .withheld_columns
@@ -83,7 +84,7 @@ pub(super) fn resolve_declassified_slice(
         }
         out_label = label_join(&out_label, label);
     }
-    for program in filter.into_iter().chain(computed.values()) {
+    for program in filter.into_iter().chain(computed.values().map(Arc::as_ref)) {
         let prog_label = check_program_ifc(
             program,
             &col_labels,

@@ -70,8 +70,8 @@ macro_rules! store_dto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JournalMode {
-    #[default]
     Delete,
+    #[default]
     Wal,
 }
 
@@ -601,6 +601,8 @@ pub(crate) fn validate_readmission(
     )
 }
 
+type BoundaryValidationStamp = ((u64, u64), Option<u64>);
+
 #[derive(Debug)]
 pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) conn: E,
@@ -613,6 +615,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
+    boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
     pub(crate) fork_state: Cell<Option<crate::fork::ForkState>>,
     pub(crate) law_checked: Cell<u64>,
@@ -731,14 +734,16 @@ fn persist_definition_rows<E: SqlEngine>(
     ddl_hash: &str,
 ) -> Result<(), CellError> {
     let ver_sql = to_i64(version, "definitions version")?;
+    let stored_canonical = crate::compression::encode_payload(&record.installed.canonical_set, None);
+    let installed_at_sql = to_i64(record.installed.installed_at, "definitions installed_at")?;
+    let commit_seq_sql = to_i64(commit_seq, "commit_seq")?;
     conn.definition_writes(|| {
-        conn.execute(
+        conn.execute_ref(
             &format!("INSERT INTO \"{DEFINITION_VERSION}\" (\"version\", \"receipt_sha256\", \"canonical_set\", \"model_hash\", \"ddl_hash\", \"installed_at\", \"commit_seq\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
-            params![
-                ver_sql, record.installed.receipt_sha256, record.installed.canonical_set,
+            crate::engine::params_ref![
+                ver_sql, record.installed.receipt_sha256, stored_canonical,
                 record.installed.model_hash, record.installed.ddl_hash,
-                to_i64(record.installed.installed_at, "definitions installed_at")?,
-                to_i64(commit_seq, "commit_seq")?,
+                installed_at_sql, commit_seq_sql,
             ],
         )?;
         conn.execute(
@@ -929,6 +934,7 @@ impl<E: SqlEngine> HostStore<E> {
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
             quantity_boundary: Cell::new(None),
+            boundary_validated: Cell::new(None),
             fork: None,
             fork_state: Cell::new(None),
             law_checked: Cell::new(0),
@@ -960,12 +966,13 @@ impl<E: SqlEngine> HostStore<E> {
         pass: &RefCell<crate::history::VerifiedReceipts>,
     ) -> Result<VerifiedHistory, CellError> {
         crate::open_checkpoint::check_fence(&self.conn)?;
-        let transparency = crate::transparency::load(&self.conn)?;
+        validate_marking_json(&self.conn)?;
         crate::cell_identity::verify_all_records(&self.conn)?;
+        let mut transparency = crate::transparency::ReceiptLog::new();
         let (head, boundary) = self
             .verifier()
             .with_transaction_verified_receipts(pass)
-            .verify_ledger_with_boundary(&LedgerHead::genesis())?;
+            .verify_ledger_streaming(&LedgerHead::genesis(), Some(&mut transparency))?;
         let versions = self.verifier().installed_definition_versions()?;
         for (i, ver) in versions.iter().enumerate() {
             let receipt = self.verifier().receipt_at(ver.commit_seq)?.ok_or_else(|| {
@@ -997,6 +1004,40 @@ impl<E: SqlEngine> HostStore<E> {
         })
     }
 
+    fn try_resume_history(
+        &self,
+        key: crate::open_checkpoint::CheckpointKey,
+        pass: &RefCell<crate::history::VerifiedReceipts>,
+    ) -> Result<Option<VerifiedHistory>, CellError> {
+        let Some(mut resumed) =
+            crate::open_checkpoint::try_load_verified(&self.conn, &self.model, key)?
+        else {
+            return Ok(None);
+        };
+        let suffix_reader = self
+            .verifier()
+            .with_transaction_verified_receipts(pass)
+            .with_quantity_boundary(resumed.boundary);
+        let Ok((head, boundary)) =
+            suffix_reader.verify_ledger_streaming(&resumed.head, Some(&mut resumed.transparency))
+        else {
+            return Ok(None);
+        };
+        if head.commits > resumed.head.commits
+            && crate::cell_identity::verify_records_after(&self.conn, resumed.head.commits).is_err()
+        {
+            return Ok(None);
+        }
+        if resumed.transparency.len() != head.commits {
+            return Ok(None);
+        }
+        Ok(Some(VerifiedHistory {
+            head,
+            boundary,
+            transparency: resumed.transparency,
+        }))
+    }
+
     pub(crate) fn forked(&self, engine: E, pin: crate::fork::ForkPin) -> Self {
         let mut store = Self::unverified(engine, self.model.clone());
         store.verified.replace(self.verified.borrow().clone());
@@ -1017,7 +1058,6 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(conn)?;
         crate::engine_release::upgrade(conn)?;
         crate::system::init_core_tables(conn)?;
-        validate_marking_json(conn)?;
         export_journal::init(conn)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
         for statement in model.schema().statements() {
@@ -1079,12 +1119,30 @@ impl<E: SqlEngine> HostStore<E> {
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
             }
-            let verified = store.verify_history(&pass)?;
+            let verified = if let Some(key) = store.conn.checkpoint_key()
+                && let Some(resumed) = store.try_resume_history(key, &pass)?
+            {
+                resumed
+            } else {
+                store.verify_history(&pass)?
+            };
             if let Some(active) = Self::read_active_definitions(&store.conn)? {
                 crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
             }
             let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
+            if let Some(key) = store.conn.checkpoint_key() {
+                let exp_head = export_journal::head_hash(&store.conn)?.map(|(_, h)| h);
+                crate::open_checkpoint::persist(
+                    &store.conn,
+                    &store.model,
+                    key,
+                    &verified.head,
+                    exp_head,
+                    verified.boundary,
+                    &verified.transparency,
+                )?;
+            }
             Ok::<_, CellError>((verified, fork))
         })?;
         store.verified.replace(verified.head);
@@ -1492,7 +1550,9 @@ impl<E: SqlEngine> HostStore<E> {
         {
             return Err(CellError::ComputeRefused("outbox.enqueue_position_reserved").into());
         }
+        let pre_tx_rev = self.conn.read_cache_revision()?;
         let admitted_boundary = Cell::new(self.quantity_boundary.get());
+        let boundary_def_ver = Cell::new(None::<Option<u64>>);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -1613,7 +1673,20 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::quantity::verify_replay(&self.conn, &reconciled, request)?;
                 return Ok((T::default(), CommitOutcome::Replayed(prior.clone())));
             }
-            let boundary = crate::quantity::admission_boundary(&self.conn, self.quantity_boundary.get())?;
+            let boundary = if installation.is_none()
+                && reconciled.quantity.is_none()
+                && let Some(rev) = pre_tx_rev
+                && self.boundary_validated.get() == Some((rev, actual_version))
+            {
+                self.quantity_boundary.get()
+            } else {
+                crate::quantity::admission_boundary(&self.conn, self.quantity_boundary.get())?
+            };
+            boundary_def_ver.set(Some(if install_record.is_some() {
+                Some(version)
+            } else {
+                actual_version
+            }));
             let (quantity_batch, new_boundary) = crate::quantity::admit_events(
                 &self.conn, &self.model, &reconciled, boundary, prior_receipt.as_ref(),
             )?;
@@ -1632,8 +1705,9 @@ impl<E: SqlEngine> HostStore<E> {
                 return Err(CellError::IdempotencyConflict(key.clone()).into());
             }
             let commit_model = installation.as_ref().map_or(&self.model, |i| i.candidate_model);
-            let reader = HostReader::new(&self.conn, commit_model);
-            if effective_batch.logical_time < reader.clock_floor()? {
+            let reader = HostReader::new(&self.conn, commit_model)
+                .with_transaction_verified_receipts(&self.verified_receipts);
+            if effective_batch.logical_time < floor {
                 return Err(CellError::Quantity(norn_kernel::quantity::QuantityError::ClockRegression).into());
             }
             if let CommitOrigin::Host { settlement: Some(s), .. } = origin
@@ -1663,7 +1737,8 @@ impl<E: SqlEngine> HostStore<E> {
             {
                 return Err(CellError::HistoricalValueUnproven("retained replay input differs".to_owned()).into());
             }
-            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq);
+            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
+                .with_verified_receipts(&self.verified_receipts);
             writer.link_context = crate::link_lineage::WriterLinkContext {
                 cleared_markings: match origin {
                     CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
@@ -1699,9 +1774,11 @@ impl<E: SqlEngine> HostStore<E> {
             };
             let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin))?;
             probe(CommitPoint::LinksApplied)?;
-            if !matches!(origin, CommitOrigin::Retained(_)) {
-                crate::identity::validate(&writer.reader())?;
-            }
+            crate::identity::validate_commit(
+                &writer.reader(),
+                effective_batch,
+                !matches!(origin, CommitOrigin::Retained(_)),
+            )?;
             let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
             if let Some(boundary) = new_boundary {
                 crate::quantity::establish_boundary(&self.conn, boundary)?;
@@ -1764,15 +1841,49 @@ impl<E: SqlEngine> HostStore<E> {
                 r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3 WHERE id=1"#,
                 params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
             )?;
-            export_journal::record(
+            crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+            let export_head_hash = export_journal::record(
                 &self.conn, commit_model, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
+            if let Some(key) = self.conn.checkpoint_key() {
+                let mut next_log = self.transparency.borrow().clone();
+                if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
+                    next_log.push(&receipt.hash);
+                } else {
+                    next_log = crate::transparency::load(&self.conn)?;
+                }
+                let next_head = LedgerHead {
+                    seq: receipt
+                        .body
+                        .first_event_seq
+                        .saturating_add(receipt.body.event_count)
+                        .saturating_sub(1),
+                    hash: receipt.body.ledger_head.clone(),
+                    commits: receipt.body.commit_seq,
+                };
+                crate::open_checkpoint::persist(
+                    &self.conn,
+                    commit_model,
+                    key,
+                    &next_head,
+                    Some(export_head_hash),
+                    admitted_boundary.get(),
+                    &next_log,
+                )?;
+            }
             probe(CommitPoint::ReceiptWritten)?;
             Ok((admitted, CommitOutcome::Committed(receipt)))
         })?;
         self.quantity_boundary.set(admitted_boundary.get());
+        if let Some(def_ver) = boundary_def_ver.get()
+            && let Ok(Some(post_rev)) = self.conn.read_cache_revision()
+        {
+            self.boundary_validated.set(Some((post_rev, def_ver)));
+        } else {
+            self.boundary_validated.set(None);
+        }
         match result {
             (admitted, CommitOutcome::Replayed(receipt)) => {
                 Ok((admitted, CommitOutcome::Replayed(receipt)))

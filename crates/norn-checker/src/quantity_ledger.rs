@@ -36,6 +36,28 @@ pub(super) struct LedgerDiagnostics {
     pub(super) truncated: bool,
 }
 
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_len(value: &Diagnostic) -> usize {
+    let mut counter = CountingWriter(0);
+    if serde_json::to_writer(&mut counter, value).is_ok() {
+        counter.0
+    } else {
+        usize::MAX
+    }
+}
+
 impl LedgerDiagnostics {
     pub(super) fn new(artifact_id: Option<String>) -> Self {
         Self {
@@ -49,7 +71,7 @@ impl LedgerDiagnostics {
             return;
         }
         let d = diag(code, msg, path, self.artifact_id.clone());
-        let bytes = serde_json::to_string(&d).map_or(usize::MAX, |s| s.len());
+        let bytes = serialized_json_len(&d);
         let next = self.json_bytes.saturating_add(bytes).saturating_add(2);
         if self.entries.len() < MAX_LEDGER_DIAGNOSTICS.saturating_sub(1)
             && next <= MAX_LEDGER_DIAGNOSTIC_BYTES.saturating_sub(256)

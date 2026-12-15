@@ -322,6 +322,8 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
         }
     }
     let mut written = Vec::with_capacity(commit.writes.len());
+    let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
+    let mut has_deletes = false;
     for write in &commit.writes {
         let canonical = model.canonical(&write.key);
         if !seen_facts.insert(canonical.clone()) {
@@ -350,12 +352,17 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                     concrete,
                 });
             }
-        } else if current != write.expected {
-            return Err(CommitError::Conflict {
-                key: write.key.clone(),
-                expected: write.expected,
-                current,
-            });
+            post_types.insert(canonical, Some(write.key.object_type.clone()));
+        } else {
+            if current != write.expected {
+                return Err(CommitError::Conflict {
+                    key: write.key.clone(),
+                    expected: write.expected,
+                    current,
+                });
+            }
+            has_deletes = true;
+            post_types.insert(canonical, None);
         }
         let next = current.checked_next().ok_or(CommitError::Overflow)?;
         written.push(WrittenVersion {
@@ -449,7 +456,9 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
-    check_link_cardinality(commit, model, view)?;
+    if !commit.links.is_empty() || has_deletes {
+        check_link_cardinality(commit, model, view, &post_types)?;
+    }
     check_object_invariants(commit, model)?;
     Ok(CommitVersions { written, linked })
 }
@@ -462,25 +471,8 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
+    post_types: &BTreeMap<FactKey, Option<ObjectTypeName>>,
 ) -> Result<(), CommitError<V::Error>> {
-    let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
-    for write in &commit.writes {
-        let canonical = model.canonical(&write.key);
-        if let FactMutation::Put { .. } = &write.mutation
-            && let Some(live) = view.concrete(&canonical).map_err(CommitError::Host)?
-            && live != write.key.object_type
-        {
-            return Err(CommitError::TypeMismatch {
-                key: write.key.clone(),
-                concrete: live,
-            });
-        }
-        let ty = match &write.mutation {
-            FactMutation::Put { .. } => Some(write.key.object_type.clone()),
-            FactMutation::Delete => None,
-        };
-        post_types.insert(canonical, ty);
-    }
     let mut post_changes: Vec<(LinkKey, bool)> = Vec::with_capacity(commit.links.len());
     let mut removed_links: BTreeSet<LinkKey> = BTreeSet::new();
     for link in &commit.links {

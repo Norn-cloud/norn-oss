@@ -90,7 +90,7 @@ fn put(rows: &mut Rows, count: usize, row: Vec<SqlValue>) -> Result<(), CellErro
 }
 
 #[derive(Default)]
-struct QuantityReplay {
+pub(crate) struct QuantityReplay {
     ledgers: BTreeMap<(String, String), Ledger>,
     heads: Rows,
     balances: Rows,
@@ -272,7 +272,7 @@ impl QuantityReplay {
         Ok(())
     }
 
-    fn step_receipt(&mut self, receipt: &Receipt) -> Result<(), CellError> {
+    pub(crate) fn step_receipt(&mut self, receipt: &Receipt) -> Result<(), CellError> {
         let body = &receipt.body;
         if body.logical_time < self.floor {
             return Err(QuantityError::Corrupt.into());
@@ -317,6 +317,51 @@ impl QuantityReplay {
         }
         Ok(())
     }
+
+    pub(crate) fn verify_tables<S: SqlEngine>(self, engine: &S) -> Result<(), CellError> {
+        super::clock_floor(engine)?;
+        for (sql, count, is_history, expected) in [
+            (
+                r#"SELECT timer_id,due,timer,commit_seq FROM "_norn_timer" WHERE "timer_id">='norn.quantity.expiry/' AND "timer_id"<'norn.quantity.expiry0' LIMIT ?1"#,
+                1,
+                false,
+                self.timers,
+            ),
+            (
+                r#"SELECT world,ledger,version,pack,unrestricted,defined_at FROM "_norn_quantity_ledger" LIMIT ?1"#,
+                2,
+                false,
+                self.heads,
+            ),
+            (
+                r#"SELECT world,ledger,account,unit,layer,posted,held,version FROM "_norn_quantity_balance" LIMIT ?1"#,
+                5,
+                false,
+                self.balances,
+            ),
+            (
+                r#"SELECT world,ledger,id,record,version,commit_seq,created_at FROM "_norn_quantity_reservation" LIMIT ?1"#,
+                3,
+                false,
+                self.reservations,
+            ),
+            (
+                r#"SELECT world,ledger,account,unit,layer,posted,held,version,commit_seq FROM "_norn_quantity_history" LIMIT ?1"#,
+                5,
+                true,
+                self.history,
+            ),
+            (
+                r#"SELECT world,ledger,id,record,reverses,version,commit_seq FROM "_norn_quantity_posting" LIMIT ?1"#,
+                3,
+                false,
+                self.postings,
+            ),
+        ] {
+            verify_rows(engine, sql, count, is_history, expected)?;
+        }
+        Ok(())
+    }
 }
 
 fn verify_rows<S: SqlEngine>(
@@ -351,54 +396,17 @@ fn verify_rows<S: SqlEngine>(
     Ok(())
 }
 
+#[allow(
+    dead_code,
+    reason = "kept for direct replay verification callers alongside fused streaming replay"
+)]
 pub(crate) fn verify<S: SqlEngine>(
     engine: &S,
     receipts: impl IntoIterator<Item = Result<Receipt, CellError>>,
 ) -> Result<(), CellError> {
-    super::clock_floor(engine)?;
     let mut replay = QuantityReplay::default();
     for receipt in receipts {
         replay.step_receipt(&receipt?)?;
     }
-    for (sql, count, is_history, expected) in [
-        (
-            r#"SELECT timer_id,due,timer,commit_seq FROM "_norn_timer" WHERE "timer_id">='norn.quantity.expiry/' AND "timer_id"<'norn.quantity.expiry0' LIMIT ?1"#,
-            1,
-            false,
-            replay.timers,
-        ),
-        (
-            r#"SELECT world,ledger,version,pack,unrestricted,defined_at FROM "_norn_quantity_ledger" LIMIT ?1"#,
-            2,
-            false,
-            replay.heads,
-        ),
-        (
-            r#"SELECT world,ledger,account,unit,layer,posted,held,version FROM "_norn_quantity_balance" LIMIT ?1"#,
-            5,
-            false,
-            replay.balances,
-        ),
-        (
-            r#"SELECT world,ledger,id,record,version,commit_seq,created_at FROM "_norn_quantity_reservation" LIMIT ?1"#,
-            3,
-            false,
-            replay.reservations,
-        ),
-        (
-            r#"SELECT world,ledger,account,unit,layer,posted,held,version,commit_seq FROM "_norn_quantity_history" LIMIT ?1"#,
-            5,
-            true,
-            replay.history,
-        ),
-        (
-            r#"SELECT world,ledger,id,record,reverses,version,commit_seq FROM "_norn_quantity_posting" LIMIT ?1"#,
-            3,
-            false,
-            replay.postings,
-        ),
-    ] {
-        verify_rows(engine, sql, count, is_history, expected)?;
-    }
-    Ok(())
+    replay.verify_tables(engine)
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -272,6 +272,7 @@ impl StaticToken {
     }
 }
 
+#[derive(Clone)]
 enum JwksSource {
     ExplicitUrl(String),
     OidcDiscovery { discovery_url: String },
@@ -327,12 +328,18 @@ fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, Str
 }
 
 /// Cached OIDC / JWKS verifier for hosted JWTs (`EdDSA`, `ES256`, `RS256`).
+///
+/// Shares one immutable `Arc<TokenVerifier>` across all concurrent requests and
+/// coalesces refreshes single-flight (both synchronously and off-runtime on
+/// Tokio blocking workers via [`Self::verify_async`]).
 pub struct JwksVerifier {
     source: JwksSource,
     issuer: String,
     audience: String,
     require_env: bool,
-    cached: RwLock<Option<(Instant, TokenVerifier)>>,
+    cached: RwLock<Option<(Instant, Arc<TokenVerifier>)>>,
+    sync_refresh: Mutex<()>,
+    async_refresh: tokio::sync::Mutex<()>,
 }
 
 impl JwksVerifier {
@@ -351,6 +358,8 @@ impl JwksVerifier {
             audience,
             require_env: false,
             cached: RwLock::new(None),
+            sync_refresh: Mutex::new(()),
+            async_refresh: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -375,6 +384,8 @@ impl JwksVerifier {
             audience,
             require_env: false,
             cached: RwLock::new(None),
+            sync_refresh: Mutex::new(()),
+            async_refresh: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -399,48 +410,119 @@ impl JwksVerifier {
         verifier.principal(token, scope, now_secs)
     }
 
-    fn current_verifier(&self) -> Result<TokenVerifier, Refusal> {
-        if let Ok(guard) = self.cached.read()
-            && let Some((fetched, verifier)) = guard.as_ref()
-            && fetched.elapsed() < JWKS_REFRESH_INTERVAL
-        {
-            return Ok(verifier.clone());
-        }
-        let jwks_url = match &self.source {
+    /// Verify a bearer JWT without blocking async Tokio workers: fresh cache
+    /// hits return immediately, while stale/empty caches coalesce a single
+    /// off-runtime `spawn_blocking` HTTPS refresh across concurrent callers.
+    ///
+    /// # Errors
+    /// Returns a 401/403 refusal on invalid or unverifiable tokens.
+    pub async fn verify_async(
+        &self,
+        token: &str,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<Principal, Refusal> {
+        let verifier = self.current_verifier_async().await?;
+        verifier.principal(token, scope, now_secs)
+    }
+
+    fn cached_fresh(&self) -> Option<Arc<TokenVerifier>> {
+        let guard = self.cached.read().ok()?;
+        let (fetched, verifier) = guard.as_ref()?;
+        (fetched.elapsed() < JWKS_REFRESH_INTERVAL).then(|| Arc::clone(verifier))
+    }
+
+    fn fetch_verifier_sync(
+        source: &JwksSource,
+        issuer: &str,
+        audience: &str,
+        require_env: bool,
+    ) -> Result<Arc<TokenVerifier>, Refusal> {
+        let jwks_url = match source {
             JwksSource::ExplicitUrl(url) => url.clone(),
             JwksSource::OidcDiscovery { discovery_url } => {
                 let discovery_body = fetch_http_text(discovery_url, OIDC_DISCOVERY_MAX_BYTES)
                     .map_err(|_err| unauthenticated())?;
-                parse_oidc_discovery(&self.issuer, &discovery_body)
-                    .map_err(|_err| unauthenticated())?
+                parse_oidc_discovery(issuer, &discovery_body).map_err(|_err| unauthenticated())?
             }
         };
         let body = fetch_http_text(&jwks_url, JWKS_MAX_BYTES).map_err(|_err| unauthenticated())?;
-        let verifier = TokenVerifier::from_jwks(&self.issuer, &self.audience, &body, &STUDIO_ROLES)
+        let verifier = TokenVerifier::from_jwks(issuer, audience, &body, &STUDIO_ROLES)
             .map(|verifier| {
-                if self.require_env {
+                if require_env {
                     verifier.with_environment_scope()
                 } else {
                     verifier
                 }
             })
             .map_err(|_err| unauthenticated())?;
+        Ok(Arc::new(verifier))
+    }
+
+    fn store_cached(&self, verifier: &Arc<TokenVerifier>) {
         if let Ok(mut guard) = self.cached.write() {
-            *guard = Some((Instant::now(), verifier.clone()));
+            *guard = Some((Instant::now(), Arc::clone(verifier)));
         }
+    }
+
+    fn current_verifier(&self) -> Result<Arc<TokenVerifier>, Refusal> {
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let _singleflight = self
+            .sync_refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let verifier = Self::fetch_verifier_sync(
+            &self.source,
+            &self.issuer,
+            &self.audience,
+            self.require_env,
+        )?;
+        self.store_cached(&verifier);
+        Ok(verifier)
+    }
+
+    async fn current_verifier_async(&self) -> Result<Arc<TokenVerifier>, Refusal> {
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let _singleflight = self.async_refresh.lock().await;
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let source = self.source.clone();
+        let issuer = self.issuer.clone();
+        let audience = self.audience.clone();
+        let require_env = self.require_env;
+        let verifier = tokio::task::spawn_blocking(move || {
+            Self::fetch_verifier_sync(&source, &issuer, &audience, require_env)
+        })
+        .await
+        .map_err(|_join| unauthenticated())??;
+        self.store_cached(&verifier);
         Ok(verifier)
     }
 }
 
+fn jwks_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .tls_config(post_quantum_tls_config())
+            .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
+            .build()
+            .into()
+    })
+}
+
 fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
     use std::io::Read as _;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(post_quantum_tls_config())
-        .timeout_global(Some(Duration::from_secs(10)))
-        .max_redirects(0)
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = jwks_http_agent()
         .get(url)
         .call()
         .map_err(|err| format!("HTTP fetch failed: {err}"))?;
@@ -515,6 +597,83 @@ impl PrincipalResolver {
             static_token,
             jwks,
         })
+    }
+
+    /// Non-blocking async variant of [`Self::resolve`] that offloads stale JWKS
+    /// refreshes onto Tokio blocking threads single-flight without stalling
+    /// async workers.
+    ///
+    /// # Errors
+    /// Same fail-closed refusals as [`Self::resolve`].
+    pub async fn resolve_async(
+        &self,
+        req: &HttpRequest,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<Option<LocalActor>, Refusal> {
+        self.resolve_caller_async(req, scope, now_secs)
+            .await
+            .map(|caller| caller.actor)
+    }
+
+    /// Non-blocking async variant of [`Self::resolve_caller`].
+    ///
+    /// # Errors
+    /// Same fail-closed refusals as [`Self::resolve_caller`].
+    pub async fn resolve_caller_async(
+        &self,
+        req: &HttpRequest,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<ResolvedCaller, Refusal> {
+        validate_headers(req)?;
+        let bearer = req.header("authorization").and_then(|raw| {
+            raw.strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+        });
+        let dev_hdr = req.header("x-norn-dev-token");
+        let presented = bearer.or(dev_hdr);
+        if let Some(secret) = &self.dev_token {
+            if let Some(tok) = presented
+                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
+            {
+                return Ok(ResolvedCaller {
+                    actor: extract_header_actor(req)?,
+                    via_jwt: false,
+                });
+            }
+            return Err(unauthenticated());
+        }
+        if let Some(static_tok) = &self.static_token
+            && let Some(tok) = presented
+            && static_tok.verify_for_scope(tok, scope)
+        {
+            let actor = extract_header_actor(req)?
+                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
+            return Ok(ResolvedCaller {
+                actor,
+                via_jwt: false,
+            });
+        }
+        if let Some(jwks) = &self.jwks
+            && let Some(tok) = bearer
+        {
+            if req.header("x-norn-actor").is_some()
+                || req.header("x-norn-roles").is_some()
+                || req.header("x-norn-represents-type").is_some()
+                || req.header("x-norn-represents-key").is_some()
+            {
+                return Err(Refusal::invalid(
+                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+                ));
+            }
+            let principal = jwks.verify_async(tok, scope, now_secs).await?;
+            return Ok(ResolvedCaller {
+                actor: Some(LocalActor::from_principal(&principal)),
+                via_jwt: true,
+            });
+        }
+        Err(unauthenticated())
     }
 
     /// Authenticate `req` and resolve the caller [`LocalActor`] (if any).
@@ -732,6 +891,11 @@ impl<E: SqlEngine> ServerState<E> {
             }
             return self.runtime.dispatch(req, None);
         }
+        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
+        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
+            Ok(actor) => actor,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
         if self
             .runtime
             .next_due_timer()
@@ -741,11 +905,6 @@ impl<E: SqlEngine> ServerState<E> {
         {
             let _work = self.runtime.run_due_timers();
         }
-        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
-        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
-            Ok(actor) => actor,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
         let response = self.runtime.dispatch(req, actor.as_ref());
         if req.method != "GET" && req.method != "HEAD" {
             self.timer_wake.1.notify_all();
@@ -790,7 +949,7 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
             return into_axum_response(HttpResponse::refusal(&refusal));
         }
     };
-    let Ok(body) = String::from_utf8(body_bytes.to_vec()) else {
+    let Ok(body) = String::from_utf8(Vec::from(body_bytes)) else {
         return into_axum_response(HttpResponse::refusal(&Refusal::invalid(
             "request body must be valid UTF-8",
         )));

@@ -250,12 +250,19 @@ impl GovernedSlice {
 }
 
 type CacheKey = (u64, [u8; 32], u128);
+pub(crate) type ViewCacheKey = (u64, [u8; 32], [u8; 32], [u8; 32], u32);
 
 #[derive(Debug)]
 struct CacheEntry {
     slice: Arc<GovernedSlice>,
     paths: BTreeSet<ReadPath>,
     aliases: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct ViewCacheEntry {
+    rows: Arc<crate::v2_view::ViewRows>,
+    table: String,
 }
 
 #[derive(Debug)]
@@ -269,6 +276,7 @@ struct ExtractedTable {
 struct BusState {
     tables: BTreeMap<String, Arc<ExtractedTable>>,
     cache: HashMap<CacheKey, CacheEntry>,
+    view_cache: HashMap<ViewCacheKey, ViewCacheEntry>,
     stats: BusStats,
 }
 
@@ -332,6 +340,15 @@ impl ArrowSnapshotBus {
                 Arc::make_mut(&mut entry.slice).version = version;
                 state.cache.insert((version, digest, fp), entry);
                 state.stats.carried_forward = state.stats.carried_forward.saturating_add(1);
+            }
+        }
+        let old_views = std::mem::take(&mut state.view_cache);
+        for ((_, c_dig, d_dig, v_dig, limit), mut entry) in old_views {
+            if !touched.contains(&entry.table) {
+                Arc::make_mut(&mut entry.rows).version = version;
+                state
+                    .view_cache
+                    .insert((version, c_dig, d_dig, v_dig, limit), entry);
             }
         }
         let count = u64::try_from(extracted.len()).unwrap_or(u64::MAX);
@@ -425,6 +442,71 @@ impl ArrowSnapshotBus {
             .lock()
             .map_err(|_poisoned| BusError::Poisoned)?
             .stats)
+    }
+
+    pub(crate) const fn has_cache(&self) -> bool {
+        self.max_cache_entries > 0
+    }
+
+    pub(crate) fn get_cached_view(
+        &self,
+        scope_key: &str,
+        clearance: &LabelSet,
+        declassify_digest: [u8; 32],
+        view_digest: [u8; 32],
+        limit: u32,
+    ) -> Result<Option<crate::v2_view::ViewRows>, BusError> {
+        if scope_key != self.scope_key.as_ref() {
+            return Err(BusError::ScopeMismatch {
+                bound: String::from(self.scope_key.as_ref()),
+                requested: scope_key.to_owned(),
+            });
+        }
+        if self.max_cache_entries == 0 {
+            return Ok(None);
+        }
+        let c_dig = clearance_digest(clearance);
+        let state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
+        let Some(version) = state.stats.version else {
+            return Ok(None);
+        };
+        let key = (version, c_dig, declassify_digest, view_digest, limit);
+        Ok(state
+            .view_cache
+            .get(&key)
+            .map(|entry| entry.rows.as_ref().clone()))
+    }
+
+    pub(crate) fn put_cached_view(
+        &self,
+        table: &str,
+        clearance: &LabelSet,
+        declassify_digest: [u8; 32],
+        view_digest: [u8; 32],
+        limit: u32,
+        rows: &crate::v2_view::ViewRows,
+    ) {
+        if self.max_cache_entries == 0 {
+            return;
+        }
+        let c_dig = clearance_digest(clearance);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.stats.version != Some(rows.version) {
+            return;
+        }
+        if state.view_cache.len() >= self.max_cache_entries {
+            state.view_cache.clear();
+        }
+        let key = (rows.version, c_dig, declassify_digest, view_digest, limit);
+        state.view_cache.insert(
+            key,
+            ViewCacheEntry {
+                rows: Arc::new(rows.clone()),
+                table: table.to_owned(),
+            },
+        );
     }
 
     /// Count rows of `alias` whose row label flows to `clearance` (for views

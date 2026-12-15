@@ -25,7 +25,7 @@ use super::evidence::EvidenceIdentity;
 use super::exact_artifact_digest;
 
 /// Summary of pure-Rust Ring-0 proof discharge for one artifact set.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ProofReport {
     /// Highest discharged proof status and evidence digest per `(artifact_id, law_id)`.
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
@@ -35,7 +35,19 @@ pub struct ProofReport {
     pub certified_ledgers: Vec<String>,
     /// Number of quantity-effect actions certified.
     pub certified_quantity_actions: usize,
+    evidence_index: BTreeMap<(String, String), usize>,
 }
+
+impl PartialEq for ProofReport {
+    fn eq(&self, other: &Self) -> bool {
+        self.laws == other.laws
+            && self.evidence == other.evidence
+            && self.certified_ledgers == other.certified_ledgers
+            && self.certified_quantity_actions == other.certified_quantity_actions
+    }
+}
+
+impl Eq for ProofReport {}
 
 impl ProofReport {
     /// Attach or upgrade one law/rule's proof status and `GRADE-1` evidence.
@@ -74,16 +86,31 @@ impl ProofReport {
 
     /// Insert or upgrade one `GRADE-1` evidence record by `(artifact_id, member)`.
     pub fn upsert_evidence(&mut self, next: Evidence) {
-        if let Some(existing) = self
-            .evidence
-            .iter_mut()
-            .find(|item| item.artifact_id == next.artifact_id && item.member == next.member)
+        let key = (next.artifact_id.clone(), next.member.clone());
+        if let Some(&idx) = self.evidence_index.get(&key)
+            && let Some(existing) = self.evidence.get_mut(idx)
+            && existing.artifact_id == next.artifact_id
+            && existing.member == next.member
         {
             if proof_rank(next.proof) > proof_rank(existing.proof) {
                 *existing = next;
             }
+            return;
+        }
+        if let Some((idx, existing)) = self
+            .evidence
+            .iter_mut()
+            .enumerate()
+            .find(|(_, item)| item.artifact_id == next.artifact_id && item.member == next.member)
+        {
+            self.evidence_index.insert(key, idx);
+            if proof_rank(next.proof) > proof_rank(existing.proof) {
+                *existing = next;
+            }
         } else {
+            let idx = self.evidence.len();
             self.evidence.push(next);
+            self.evidence_index.insert(key, idx);
         }
     }
 }

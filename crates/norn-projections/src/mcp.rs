@@ -517,6 +517,11 @@ fn transition_meta(program: &ActionEffectProgram) -> Option<JsonObject> {
 /// self-asserted by the untrusted MCP caller.
 #[must_use]
 pub fn check_answerable_tool() -> McpTool {
+    static CACHED: std::sync::OnceLock<McpTool> = std::sync::OnceLock::new();
+    CACHED.get_or_init(build_check_answerable_tool).clone()
+}
+
+fn build_check_answerable_tool() -> McpTool {
     McpTool {
         name: CHECK_ANSWERABLE_TOOL_NAME.to_owned(),
         display: norn_ir::action::ToolDisplay {

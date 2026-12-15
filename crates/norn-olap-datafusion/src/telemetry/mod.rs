@@ -29,8 +29,9 @@ use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::WriterProperties;
+use parquet::basic::{Compression, Encoding, ZstdLevel};
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
+use parquet::schema::types::ColumnPath;
 use serde::{Deserialize, Serialize};
 
 pub use sink::{
@@ -336,9 +337,32 @@ pub fn write_records_parquet(
 
     let write_res = (|| -> Result<(), TelemetryError> {
         let file = File::create(&tmp_path)?;
-        let props = WriterProperties::builder()
-            .set_compression(Compression::ZSTD(ZstdLevel::default()))
-            .build();
+        let level = ZstdLevel::try_new(3).unwrap_or_default();
+        let mut props_builder = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(level))
+            .set_statistics_enabled(EnabledStatistics::Page)
+            .set_column_bloom_filter_enabled(ColumnPath::from("session_id"), true)
+            .set_column_bloom_filter_fpp(ColumnPath::from("session_id"), 0.01)
+            .set_column_bloom_filter_enabled(ColumnPath::from("view_id"), true)
+            .set_column_bloom_filter_fpp(ColumnPath::from("view_id"), 0.01);
+        for dict_col in [
+            "event_kind",
+            "org_id",
+            "env_id",
+            "view_id",
+            "action_id",
+            "refusal_code",
+        ] {
+            props_builder =
+                props_builder.set_column_dictionary_enabled(ColumnPath::from(dict_col), true);
+        }
+        for delta_col in ["timestamp_ms", "latency_ms"] {
+            let col_path = ColumnPath::from(delta_col);
+            props_builder = props_builder
+                .set_column_dictionary_enabled(col_path.clone(), false)
+                .set_column_encoding(col_path, Encoding::DELTA_BINARY_PACKED);
+        }
+        let props = props_builder.build();
         let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(props))
             .map_err(|err| TelemetryError::Parquet(err.to_string()))?;
         writer

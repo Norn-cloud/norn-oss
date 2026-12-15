@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use norn_ir::{Lifecycle, ObjectTypeDef, PropertyType};
@@ -61,9 +61,10 @@ pub fn declared_lifecycle_diagrams(def: &ObjectTypeDef) -> Vec<LifecycleDiagram>
 #[must_use]
 pub fn lifecycle_state_diagram(states: &[&str], lifecycle: &Lifecycle) -> String {
     let mut names: Vec<&str> = Vec::with_capacity(states.len());
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut state_indices: BTreeMap<&str, usize> = BTreeMap::new();
     for &state in states {
-        if seen.insert(state) {
+        if !state_indices.contains_key(state) {
+            state_indices.insert(state, names.len());
             names.push(state);
         }
     }
@@ -76,14 +77,14 @@ pub fn lifecycle_state_diagram(states: &[&str], lifecycle: &Lifecycle) -> String
         }),
     );
     for name in used {
-        if seen.insert(name.as_str()) {
+        if !state_indices.contains_key(name.as_str()) {
+            state_indices.insert(name.as_str(), names.len());
             names.push(name);
         }
     }
     let node = |name: &str| {
-        names
-            .iter()
-            .position(|state| *state == name)
+        state_indices
+            .get(name)
             .map_or_else(String::new, |index| format!("s{index}"))
     };
 

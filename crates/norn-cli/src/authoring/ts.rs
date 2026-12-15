@@ -7,9 +7,9 @@
 mod output;
 pub(crate) mod v2;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_authoring::{AuthoringProgram, BoundedVfs, Profile, extract_module_imports};
 use serde::{Serialize, de::DeserializeOwned};
@@ -26,6 +26,89 @@ use super::fs_io::{
 
 const MAX_LOCAL_IMPORTS: usize = 128;
 const MAX_LOCAL_IMPORT_DEPTH: usize = 16;
+const IMPORT_CACHE_VERSION: &str = "v2-imports-1";
+const MAX_MEM_IMPORT_CACHE: usize = 512;
+
+fn script_ext_key(file_name: &str) -> &'static str {
+    let ext = file_name.rsplit_once('.').map_or("", |(_, suffix)| suffix);
+    if ext.eq_ignore_ascii_case("tsx") {
+        "tsx"
+    } else if ext.eq_ignore_ascii_case("mts") {
+        "mts"
+    } else if ext.eq_ignore_ascii_case("cts") {
+        "cts"
+    } else if ext.eq_ignore_ascii_case("jsx") {
+        "jsx"
+    } else if ext.eq_ignore_ascii_case("mjs") {
+        "mjs"
+    } else if ext.eq_ignore_ascii_case("cjs") {
+        "cjs"
+    } else if ext.eq_ignore_ascii_case("js") {
+        "js"
+    } else {
+        "ts"
+    }
+}
+
+type ImportCacheMap = HashMap<(String, &'static str), Vec<String>>;
+
+struct CollectedClosure {
+    root_rels: Vec<PathBuf>,
+    loaded: Vec<(LoadedFile, String)>,
+    program: AuthoringProgram,
+}
+
+fn mem_import_cache() -> &'static Mutex<ImportCacheMap> {
+    static CACHE: OnceLock<Mutex<ImportCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn extract_imports_cached(
+    content: &str,
+    file_name: &str,
+    content_hash: &str,
+    boundary_root: Option<&Path>,
+    program: Option<(&mut AuthoringProgram, &str)>,
+) -> Vec<String> {
+    let ext = script_ext_key(file_name);
+    let mem_key = (content_hash.to_owned(), ext);
+    if let Ok(guard) = mem_import_cache().lock()
+        && let Some(hit) = guard.get(&mem_key)
+    {
+        return hit.clone();
+    }
+    let disk_entry = if boundary_root.is_none() && cache::active() {
+        Entry::new("ts_imports", (IMPORT_CACHE_VERSION, ext, content_hash))
+    } else {
+        None
+    };
+    if let Some(relative) = disk_entry.as_ref().and_then(Entry::read::<Vec<String>>) {
+        if let Ok(mut guard) = mem_import_cache().lock() {
+            if guard.len() >= MAX_MEM_IMPORT_CACHE {
+                guard.clear();
+            }
+            guard.insert(mem_key, relative.clone());
+        }
+        return relative;
+    }
+    let relative = match program {
+        Some((prog, vpath)) => match prog.parse_file_extract_imports(vpath, content.to_owned()) {
+            Ok((_, extracted)) => extracted.relative,
+            Err(_) => extract_module_imports(content, file_name).relative,
+        },
+        None => extract_module_imports(content, file_name).relative,
+    };
+    if let Some(entry) = disk_entry {
+        entry.write(&relative);
+    }
+    if let Ok(mut guard) = mem_import_cache().lock() {
+        if guard.len() >= MAX_MEM_IMPORT_CACHE {
+            guard.clear();
+        }
+        guard.insert(mem_key, relative.clone());
+    }
+    relative
+}
 
 /// Shared compilation options for `TypeScript` authoring modules.
 pub(crate) struct TsCompileOptions<'a> {
@@ -55,6 +138,8 @@ pub(crate) enum TsCompileTarget<'a> {
 struct MountedTsContext {
     profile: Profile,
     vfs: BoundedVfs,
+    parsed_program: Option<AuthoringProgram>,
+    mounted_files: BTreeMap<String, String>,
     root_vpaths: Vec<String>,
     source_paths: BTreeMap<String, String>,
     closure_hash: Option<String>,
@@ -291,7 +376,7 @@ fn collect_ts_import_closure(
     inputs: TsClosureInputs<'_>,
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
-) -> Result<(Vec<PathBuf>, Vec<LoadedFile>), AuthoringFailure> {
+) -> Result<CollectedClosure, AuthoringFailure> {
     let package_hint_path = inputs.package_hint_path;
     let confined_root = boundary_root
         .map(|root| -> Result<(TrustedDir, PathBuf), AuthoringFailure> {
@@ -309,14 +394,32 @@ fn collect_ts_import_closure(
         mut visited,
         root_rels,
         mut queue,
-        mut loaded,
+        loaded: seeded_loaded,
     } = seed_closure_inputs(inputs)?;
+    let mut loaded: Vec<(LoadedFile, String)> = seeded_loaded
+        .into_iter()
+        .map(|file| {
+            let hash = sha256_hex(file.content.as_bytes());
+            (file, hash)
+        })
+        .collect();
+    let mut program = AuthoringProgram::empty();
     let mut imported_count: usize = 0;
     while let Some((current, depth)) = queue.pop_front() {
+        let content_hash = sha256_hex(current.content.as_bytes());
         if depth < MAX_LOCAL_IMPORT_DEPTH && !is_json_file(&current.display_path) {
             let file_name = display_posix_path(&current.rel_path);
-            let extracted = extract_module_imports(&current.content, &file_name);
-            for spec in extracted.relative {
+            let zero_up_vpath = (count_leading_parent_dirs(&current.rel_path) == 0)
+                .then(|| virtual_path_from_rel(&current.rel_path, 0).ok())
+                .flatten();
+            let relative = extract_imports_cached(
+                &current.content,
+                &file_name,
+                &content_hash,
+                boundary_root,
+                zero_up_vpath.as_deref().map(|vpath| (&mut program, vpath)),
+            );
+            for spec in relative {
                 for candidate in relative_candidates(&current.rel_path, &spec) {
                     if visited.contains(&candidate) {
                         break;
@@ -358,9 +461,13 @@ fn collect_ts_import_closure(
                 }
             }
         }
-        loaded.push(current);
+        loaded.push((current, content_hash));
     }
-    Ok((root_rels, loaded))
+    Ok(CollectedClosure {
+        root_rels,
+        loaded,
+        program,
+    })
 }
 
 fn prepare_ts_closure(
@@ -370,26 +477,33 @@ fn prepare_ts_closure(
     budget: &mut InvocationBudget,
 ) -> Result<MountedTsContext, AuthoringFailure> {
     let _stage = cache::stage("mount_vfs");
-    let (root_rels, loaded) = collect_ts_import_closure(base_dir, inputs, boundary_root, budget)?;
+    let CollectedClosure {
+        root_rels,
+        loaded,
+        program: parsed_program,
+    } = collect_ts_import_closure(base_dir, inputs, boundary_root, budget)?;
     let profile = Profile::load().map_err(|err| AuthoringFailure::Io(err.to_string()))?;
     let mut vfs = BoundedVfs::default();
 
     let up_levels = loaded
         .iter()
-        .map(|file| count_leading_parent_dirs(&file.rel_path))
+        .map(|(file, _)| count_leading_parent_dirs(&file.rel_path))
         .max()
         .unwrap_or(0);
     let mut source_paths = BTreeMap::new();
     let mut rel_to_vpath = BTreeMap::new();
+    let mut mounted_files = BTreeMap::new();
     let mut hashes = cache::active().then(BTreeMap::new);
-    for file in loaded {
+    for (file, content_hash) in loaded {
         let vpath = virtual_path_from_rel(&file.rel_path, up_levels)?;
-        let hash = hashes.as_ref().map(|_| sha256_hex(file.content.as_bytes()));
+        if up_levels == 0 {
+            mounted_files.insert(vpath.clone(), file.content.clone());
+        }
         let normalized = vfs
             .add_file(&vpath, file.content)
             .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
-        if let Some((hashes, hash)) = hashes.as_mut().zip(hash) {
-            hashes.insert(normalized.clone(), hash);
+        if let Some(hashes) = hashes.as_mut() {
+            hashes.insert(normalized.clone(), content_hash);
         }
         source_paths.insert(normalized.clone(), display_posix_path(&file.display_path));
         rel_to_vpath.insert(file.rel_path, normalized);
@@ -413,6 +527,8 @@ fn prepare_ts_closure(
     Ok(MountedTsContext {
         profile,
         vfs,
+        parsed_program: (up_levels == 0).then_some(parsed_program),
+        mounted_files,
         root_vpaths,
         source_paths,
         closure_hash,
@@ -425,8 +541,24 @@ fn run_ts_program_compilation_into(
     sink: &mut ArtifactSink<'_>,
 ) -> Result<(), AuthoringFailure> {
     let root_slices: Vec<&str> = mounted.root_vpaths.iter().map(String::as_str).collect();
-    let program = AuthoringProgram::new(mounted.vfs, &root_slices, mounted.profile)
-        .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+    let program = if let Some(mut pre_parsed) = mounted.parsed_program {
+        if mounted.vfs.quota_breached() {
+            return Err(AuthoringFailure::Io(
+                "cannot compile with a quota-breached BoundedVfs".to_owned(),
+            ));
+        }
+        for (vpath, content) in mounted.mounted_files {
+            if !pre_parsed.contains_file(&vpath) {
+                let _norm = pre_parsed
+                    .parse_file(&vpath, content)
+                    .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+            }
+        }
+        pre_parsed
+    } else {
+        AuthoringProgram::new(mounted.vfs, &root_slices, mounted.profile)
+            .map_err(|err| AuthoringFailure::Io(err.to_string()))?
+    };
 
     let mut scope = BTreeMap::new();
     scope.insert("environmentId".to_owned(), opts.env.to_owned());

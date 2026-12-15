@@ -369,6 +369,8 @@ struct ModelInner {
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
     definition_work: Arc<norn_kernel::DefinitionWork>,
+    pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
+    has_normalized_keys: bool,
 }
 
 macro_rules! model_getters {
@@ -449,6 +451,11 @@ impl Model {
         let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
             (Arc::from(law_artifacts), Arc::from(setting_artifacts));
         let definition_work = Arc::new(norn_kernel::DefinitionWork::default());
+        let has_normalized_keys = effective_objects.values().any(|obj| {
+            obj.keys
+                .iter()
+                .any(|k| k.declared_by == obj.name && !k.normalize.is_empty())
+        });
         Ok(Self {
             inner: Arc::new(ModelInner {
                 schema,
@@ -465,6 +472,8 @@ impl Model {
                 law_artifacts,
                 setting_artifacts,
                 definition_work,
+                pack_dict: std::sync::OnceLock::new(),
+                has_normalized_keys,
             }),
         })
     }
@@ -504,6 +513,18 @@ impl Model {
             &[],
             true,
         )
+    }
+
+    #[must_use]
+    pub(crate) fn pack_dictionary(&self) -> &crate::compression::PackDictionary {
+        self.inner
+            .pack_dict
+            .get_or_init(|| crate::compression::build_pack_dictionary(self))
+    }
+
+    #[must_use]
+    pub(crate) fn has_normalized_keys(&self) -> bool {
+        self.inner.has_normalized_keys
     }
 
     #[must_use]

@@ -81,79 +81,6 @@ impl McState {
     }
 }
 
-/// Deterministic streaming 64-bit canonical hash over a structured [`McState`]
-/// without allocating intermediate strings or JSON.
-pub(crate) fn canonical_hash(state: &McState) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    mix_usize(&mut hash, state.objects.len());
-    for (object_type, instances) in &state.objects {
-        mix_byte(&mut hash, 0x01);
-        mix_bytes(&mut hash, object_type.0.as_bytes());
-        mix_usize(&mut hash, instances.len());
-        for (object_id, instance) in instances {
-            mix_byte(&mut hash, 0x02);
-            mix_bytes(&mut hash, object_id.as_bytes());
-            let claim_tag = match instance.claim {
-                ClaimStatus::Live => 0_u8,
-                ClaimStatus::Pinned => 1_u8,
-                ClaimStatus::Consumed => 2_u8,
-            };
-            mix_byte(&mut hash, claim_tag);
-            mix_u64(&mut hash, u64::from(instance.clock));
-            mix_usize(&mut hash, instance.fields.len());
-            for (property, value) in &instance.fields {
-                mix_byte(&mut hash, 0x03);
-                mix_bytes(&mut hash, property.0.as_bytes());
-                match value {
-                    FieldValue::Bool(flag) => {
-                        mix_byte(&mut hash, 0x10);
-                        mix_byte(&mut hash, u8::from(*flag));
-                    }
-                    FieldValue::Int(number) => {
-                        mix_byte(&mut hash, 0x11);
-                        mix_u64(&mut hash, number.cast_unsigned());
-                    }
-                    FieldValue::Enum(text) => {
-                        mix_byte(&mut hash, 0x12);
-                        mix_bytes(&mut hash, text.as_bytes());
-                    }
-                }
-            }
-        }
-    }
-    hash ^= hash >> 30;
-    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    hash ^= hash >> 27;
-    hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
-    hash ^ (hash >> 31)
-}
-
-#[inline]
-fn mix_byte(hash: &mut u64, byte: u8) {
-    *hash ^= u64::from(byte);
-    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-}
-
-#[inline]
-fn mix_u64(hash: &mut u64, word: u64) {
-    for byte in word.to_le_bytes() {
-        mix_byte(hash, byte);
-    }
-}
-
-#[inline]
-fn mix_usize(hash: &mut u64, value: usize) {
-    mix_u64(hash, u64::try_from(value).unwrap_or(u64::MAX));
-}
-
-#[inline]
-fn mix_bytes(hash: &mut u64, bytes: &[u8]) {
-    mix_usize(hash, bytes.len());
-    for &byte in bytes {
-        mix_byte(hash, byte);
-    }
-}
-
 /// Pre-resolved core program over fixed alias bindings.
 #[derive(Debug)]
 pub(crate) struct CompiledProgram<'m> {
@@ -800,37 +727,60 @@ fn all_present(state: &McState, required: &[&ClaimRef]) -> bool {
         .all(|object| state.instance(object).is_some())
 }
 
+/// Check one compiled law against `state`.
+fn check_one_law(law: &CompiledLaw<'_>, state: &McState) -> Option<Property> {
+    match law {
+        CompiledLaw::WhilePresent { required, .. } if !all_present(state, required) => None,
+        CompiledLaw::Invariant { name, program }
+        | CompiledLaw::WhilePresent { name, program, .. } => match run_compiled(program, state) {
+            Ok(FieldValue::Bool(true)) => None,
+            Ok(FieldValue::Bool(false) | FieldValue::Int(_) | FieldValue::Enum(_)) => {
+                Some(Property::Law {
+                    name: (*name).to_owned(),
+                })
+            }
+            Err(fault) => Some(fault),
+        },
+        CompiledLaw::Conservation { name, terms, total } => {
+            let sum = terms.iter().try_fold(0_i128, |sum, (object, property)| {
+                match state.field(object, property) {
+                    Some(FieldValue::Int(number)) => sum.checked_add(i128::from(*number)),
+                    None => Some(sum),
+                    Some(FieldValue::Bool(_) | FieldValue::Enum(_)) => None,
+                }
+            });
+            if sum == Some(*total) {
+                None
+            } else {
+                Some(Property::Law {
+                    name: (*name).to_owned(),
+                })
+            }
+        }
+    }
+}
+
 /// The first law `state` violates.
 pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option<Property> {
     for law in laws {
-        match law {
-            CompiledLaw::WhilePresent { required, .. } if !all_present(state, required) => {}
-            CompiledLaw::Invariant { name, program }
-            | CompiledLaw::WhilePresent { name, program, .. } => {
-                match run_compiled(program, state) {
-                    Ok(FieldValue::Bool(true)) => {}
-                    Ok(FieldValue::Bool(false) | FieldValue::Int(_) | FieldValue::Enum(_)) => {
-                        return Some(Property::Law {
-                            name: (*name).to_owned(),
-                        });
-                    }
-                    Err(fault) => return Some(fault),
-                }
-            }
-            CompiledLaw::Conservation { name, terms, total } => {
-                let sum = terms.iter().try_fold(0_i128, |sum, (object, property)| {
-                    match state.field(object, property) {
-                        Some(FieldValue::Int(number)) => sum.checked_add(i128::from(*number)),
-                        None => Some(sum),
-                        Some(FieldValue::Bool(_) | FieldValue::Enum(_)) => None,
-                    }
-                });
-                if sum != Some(*total) {
-                    return Some(Property::Law {
-                        name: (*name).to_owned(),
-                    });
-                }
-            }
+        if let Some(violation) = check_one_law(law, state) {
+            return Some(violation);
+        }
+    }
+    None
+}
+
+/// The first law among `subset` that `state` violates (used for write-frame-filtered checks).
+pub(crate) fn law_violation_subset(
+    laws: &[CompiledLaw<'_>],
+    subset: &[usize],
+    state: &McState,
+) -> Option<Property> {
+    for &idx in subset {
+        if let Some(law) = laws.get(idx)
+            && let Some(violation) = check_one_law(law, state)
+        {
+            return Some(violation);
         }
     }
     None

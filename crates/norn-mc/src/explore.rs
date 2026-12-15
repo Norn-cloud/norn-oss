@@ -1,24 +1,29 @@
 //! Breadth-first explicit-state exploration under explicit bounds.
+//!
+//! Stores visited states in a flat bit-packed `Vec<u64>` arena (`CompactLayout`),
+//! evaluates POR lazily component-by-component, filters post-step law checks by
+//! write/claim frames, and omits edge-list allocation when no linear claims exist.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
-use norn_ir::ConsumptionMode;
 use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
+use norn_ir::{ConsumptionMode, PropertyId};
 
 use crate::bitset::BitSet;
+use crate::compact::{CompactLayout, hash_words};
 use crate::liveness;
 use crate::model::{
     FairnessMode, FieldValue, McConfig, McError, McModel, TransitionModel, binding,
 };
-use crate::por::{self, CompBucket};
+use crate::por;
 use crate::state::{
-    CompiledAction, CompiledLaw, CompiledTick, CompiledTimer, McState, action_enabled,
-    canonical_hash, fire_action, fire_tick, fire_timer, fresh, law_violation, settled,
-    tick_enabled, timer_enabled, undischarged,
+    CompiledAction, CompiledLaw, CompiledTick, CompiledTimer, McState, action_enabled, fire_action,
+    fire_tick, fire_timer, fresh, law_violation, law_violation_subset, settled, tick_enabled,
+    timer_enabled, undischarged,
 };
 use crate::trace::{
-    CounterexampleTrace, Property, StepLabel, TraceStep, ViolationKind, hops_trace,
+    CounterexampleTrace, Property, StepLabel, TraceStep, ViolationKind, hops_trace, replay_compiled,
 };
 
 /// One ground step of the compiled model.
@@ -29,22 +34,31 @@ pub(crate) enum Step<'m> {
     Timer(CompiledTimer<'m>),
 }
 
-/// A model with its ground steps, their independence components and
-/// visibility, its linear claims and its initial state.
+/// A model with its ground steps, bit-packed state layout, independence
+/// components, write-filtered law map, linear claims and default initial state.
 #[derive(Debug)]
 pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
     pub(crate) steps: Vec<Step<'m>>,
     pub(crate) laws: Vec<CompiledLaw<'m>>,
-    pub(crate) components: Vec<usize>,
-    pub(crate) component_count: usize,
+    pub(crate) steps_by_component: Vec<Vec<usize>>,
+    pub(crate) laws_by_step: Vec<Vec<usize>>,
     pub(crate) visible: BitSet,
     pub(crate) linear: BTreeSet<ClaimRef>,
+    pub(crate) linear_obj_ids: Vec<(usize, ClaimRef)>,
+    pub(crate) layout: CompactLayout,
     pub(crate) initial: McState,
 }
 
 impl<'m> Compiled<'m> {
     pub(crate) fn new(model: &'m McModel) -> Result<Self, McError> {
+        Self::with_extra_universe(model, std::iter::empty())
+    }
+
+    pub(crate) fn with_extra_universe<'a>(
+        model: &'m McModel,
+        extra: impl IntoIterator<Item = &'a ClaimRef>,
+    ) -> Result<Self, McError> {
         model.validate()?;
         let mut initial = McState::default();
         let mut universe = BTreeSet::new();
@@ -52,16 +66,23 @@ impl<'m> Compiled<'m> {
             initial.insert(object, fresh(model, object, Some(overrides))?);
             universe.insert(object.clone());
         }
+        for object in extra {
+            let _ = model.type_of(object)?;
+            universe.insert(object.clone());
+        }
         for action in &model.actions {
             for slot in &action.claims.produce {
                 universe.insert(binding(action, slot)?.clone());
             }
         }
+        let universe_vec: Vec<ClaimRef> = universe.iter().cloned().collect();
+        let layout = CompactLayout::new(model, &universe_vec);
+
         let mut steps = Vec::with_capacity(model.actions.len());
         for action in &model.actions {
             steps.push(Step::Action(CompiledAction::new(model, action)?));
         }
-        for object in &universe {
+        for object in &universe_vec {
             let Some(lifecycle) = model.lifecycle_of(object) else {
                 continue;
             };
@@ -77,13 +98,18 @@ impl<'m> Compiled<'m> {
                 }));
             }
         }
-        let linear: BTreeSet<ClaimRef> = universe
-            .into_iter()
+        let linear: BTreeSet<ClaimRef> = universe_vec
+            .iter()
             .filter(|object| {
                 model
                     .type_of(object)
                     .is_ok_and(|ty| ty.consumption == ConsumptionMode::Linear)
             })
+            .cloned()
+            .collect();
+        let linear_obj_ids: Vec<(usize, ClaimRef)> = linear
+            .iter()
+            .filter_map(|claim| layout.object_id(claim).map(|id| (id, claim.clone())))
             .collect();
         let frames = steps
             .iter()
@@ -97,17 +123,42 @@ impl<'m> Compiled<'m> {
             }
         }
         let (components, component_count) = por::components(&frames, &law_sets);
+        let mut steps_by_component: Vec<Vec<usize>> = vec![Vec::new(); component_count];
+        for (step_idx, &comp) in components.iter().enumerate() {
+            if let Some(bucket) = steps_by_component.get_mut(comp) {
+                bucket.push(step_idx);
+            }
+        }
+        let laws_by_step = por::laws_by_step(&frames, &law_sets);
         let laws = model.laws.iter().map(CompiledLaw::new).collect();
         Ok(Self {
             model,
             steps,
             laws,
-            components,
-            component_count,
+            steps_by_component,
+            laws_by_step,
             visible,
             linear,
+            linear_obj_ids,
+            layout,
             initial,
         })
+    }
+
+    pub(crate) fn materialize_initial(
+        &self,
+        overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+    ) -> Result<McState, McError> {
+        let mut state = McState::default();
+        for (object, field_overrides) in overrides {
+            for (property, value) in field_overrides {
+                if !self.model.domain(object, property)?.admits(value) {
+                    return Err(McError::Invalid(format!("initial {}", property.0)));
+                }
+            }
+            state.insert(object, fresh(self.model, object, Some(field_overrides))?);
+        }
+        Ok(state)
     }
 
     pub(crate) fn label(&self, step: usize) -> Option<StepLabel> {
@@ -192,6 +243,73 @@ impl<'m> Compiled<'m> {
     }
 }
 
+/// A compiled [`McModel`] reusable across multiple initial states and replays
+/// without re-cloning actions, re-admitting Core programs, or re-running POR.
+#[derive(Debug)]
+pub struct PreparedModel<'m> {
+    compiled: Compiled<'m>,
+}
+
+impl<'m> PreparedModel<'m> {
+    /// Compile `model` once for repeated exploration over different initial states.
+    ///
+    /// # Errors
+    ///
+    /// [`McError`] when the model is malformed.
+    pub fn new(model: &'m McModel) -> Result<Self, McError> {
+        Ok(Self {
+            compiled: Compiled::new(model)?,
+        })
+    }
+
+    /// Compile `model` with additional ground objects that may appear in initial states.
+    ///
+    /// # Errors
+    ///
+    /// [`McError`] when the model or an extra object's type is malformed.
+    pub fn with_universe<'a>(
+        model: &'m McModel,
+        extra: impl IntoIterator<Item = &'a ClaimRef>,
+    ) -> Result<Self, McError> {
+        Ok(Self {
+            compiled: Compiled::with_extra_universe(model, extra)?,
+        })
+    }
+
+    /// Explore from `initial_overrides`. When `safety_before_stuck` is true,
+    /// safety violations take priority over deadlock/stuck states in a single pass.
+    ///
+    /// # Errors
+    ///
+    /// [`McError`] when an initial override is out of domain or model checking fails.
+    pub fn check_initial(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+        config: &McConfig,
+        safety_before_stuck: bool,
+    ) -> Result<McReport, McError> {
+        if !self.compiled.layout.contains_all(initial_overrides.keys()) {
+            let compiled = Compiled::with_extra_universe(
+                self.compiled.model,
+                initial_overrides.keys(),
+            )?;
+            let initial = compiled.materialize_initial(initial_overrides)?;
+            return run_compiled(&compiled, initial, config, safety_before_stuck);
+        }
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        run_compiled(&self.compiled, initial, config, safety_before_stuck)
+    }
+
+    /// Replay `trace` step-by-step through the compiled model's `norn-core` semantics.
+    ///
+    /// # Errors
+    ///
+    /// [`McError::Invalid`] if any step diverges or a lasso does not close.
+    pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {
+        replay_compiled(&self.compiled, trace, false)
+    }
+}
+
 /// One explored edge: `from --step--> to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hop {
@@ -200,42 +318,74 @@ pub(crate) struct Hop {
     pub(crate) to: usize,
 }
 
-/// The explored graph: states in discovery order, BFS parents and depths,
-/// explored edges, and enabled steps of each expanded state when fairness runs.
-#[derive(Debug, Default)]
+/// The explored graph backed by a flat bit-packed `u64` state arena.
+#[derive(Debug)]
 pub(crate) struct Graph {
-    states: Vec<McState>,
+    arena: Vec<u64>,
+    words_per_state: usize,
+    state_count: usize,
     parent: Vec<Option<Hop>>,
     depth: Vec<usize>,
+    track_edges: bool,
     edges: Vec<Vec<(usize, usize)>>,
+    edge_count: usize,
     enabled: Vec<BitSet>,
 }
 
 impl Graph {
+    fn new(words_per_state: usize, track_edges: bool) -> Self {
+        Self {
+            arena: Vec::new(),
+            words_per_state,
+            state_count: 0,
+            parent: Vec::new(),
+            depth: Vec::new(),
+            track_edges,
+            edges: Vec::new(),
+            edge_count: 0,
+            enabled: Vec::new(),
+        }
+    }
+
     fn push(
         &mut self,
-        state: McState,
+        words: &[u64],
         parent: Option<Hop>,
         depth: usize,
         track_enabled: bool,
     ) -> usize {
-        let node = self.states.len();
-        self.states.push(state);
+        let node = self.state_count;
+        self.arena.extend_from_slice(words);
+        self.state_count = self.state_count.saturating_add(1);
         self.parent.push(parent);
         self.depth.push(depth);
-        self.edges.push(Vec::new());
+        if self.track_edges {
+            self.edges.push(Vec::new());
+        }
         if track_enabled {
             self.enabled.push(BitSet::empty());
         }
         node
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.states.len()
+    fn push_edge(&mut self, from: usize, step: usize, to: usize) {
+        self.edge_count = self.edge_count.saturating_add(1);
+        if self.track_edges
+            && let Some(edges) = self.edges.get_mut(from)
+        {
+            edges.push((step, to));
+        }
     }
 
-    pub(crate) fn state(&self, node: usize) -> Option<&McState> {
-        self.states.get(node)
+    pub(crate) const fn len(&self) -> usize {
+        self.state_count
+    }
+
+    pub(crate) fn words(&self, node: usize) -> &[u64] {
+        let start = node.saturating_mul(self.words_per_state);
+        self.arena
+            .get(start..start.saturating_add(self.words_per_state))
+            .unwrap_or(&[])
     }
 
     pub(crate) fn depth(&self, node: usize) -> usize {
@@ -263,8 +413,7 @@ impl Graph {
     }
 }
 
-/// Deterministic open-addressed index mapping canonical states to node ids
-/// without cloning [`McState`] keys.
+/// Deterministic open-addressed index mapping packed `[u64; W]` states to node ids.
 struct StateIndex {
     slots: Vec<(u64, Option<NonZeroUsize>)>,
     len: usize,
@@ -282,15 +431,24 @@ impl StateIndex {
         usize::try_from(hash & u64::try_from(mask).unwrap_or(0)).unwrap_or(0)
     }
 
-    fn get(&self, states: &[McState], state: &McState, hash: u64) -> Option<usize> {
+    fn get(
+        &self,
+        arena: &[u64],
+        words_per_state: usize,
+        words: &[u64],
+        hash: u64,
+    ) -> Option<usize> {
         let mask = self.slots.len().saturating_sub(1);
         let mut idx = Self::slot_index(hash, mask);
         for _ in 0..self.slots.len() {
             let &(slot_hash, occupant) = self.slots.get(idx)?;
             let nz = occupant?;
             let node = nz.get().saturating_sub(1);
-            if slot_hash == hash && states.get(node) == Some(state) {
-                return Some(node);
+            if slot_hash == hash {
+                let start = node.saturating_mul(words_per_state);
+                if arena.get(start..start.saturating_add(words_per_state)) == Some(words) {
+                    return Some(node);
+                }
             }
             idx = idx.wrapping_add(1) & mask;
         }
@@ -380,51 +538,24 @@ enum Explored {
 
 struct Successor {
     step: usize,
-    next: McState,
+    state: McState,
+    words: Vec<u64>,
     hash: u64,
     existing: Option<usize>,
 }
 
 struct Search<'c, 'm> {
     compiled: &'c Compiled<'m>,
+    initial: McState,
     config: McConfig,
     por: bool,
+    safety_before_stuck: bool,
+    first_stuck: Option<(usize, ViolationKind, Property)>,
     graph: Graph,
     index: StateIndex,
     scratch_writes: Vec<FieldValue>,
     scratch_successors: Vec<Successor>,
-    scratch_candidates: Vec<(usize, bool)>,
-    scratch_buckets: Vec<CompBucket>,
-}
-
-fn collect_successors(
-    compiled: &Compiled<'_>,
-    state: &McState,
-    index: &StateIndex,
-    states: &[McState],
-    writes: &mut Vec<FieldValue>,
-    out: &mut Vec<Successor>,
-) -> Result<(), (usize, Property)> {
-    out.clear();
-    for step in 0..compiled.steps.len() {
-        let enabled = compiled
-            .enabled(state, step)
-            .map_err(|fault| (step, fault))?;
-        if enabled {
-            let next = compiled
-                .fire_with_scratch(state, step, writes)
-                .map_err(|fault| (step, fault))?;
-            let hash = canonical_hash(&next);
-            let existing = index.get(states, &next, hash);
-            out.push(Successor {
-                step,
-                next,
-                hash,
-                existing,
-            });
-        }
-    }
-    Ok(())
+    scratch_words: Vec<u64>,
 }
 
 fn stuck(compiled: &Compiled<'_>, state: &McState) -> Option<(ViolationKind, Property)> {
@@ -446,13 +577,21 @@ fn stuck(compiled: &Compiled<'_>, state: &McState) -> Option<(ViolationKind, Pro
 
 fn build_violation(
     compiled: &Compiled<'_>,
+    initial: &McState,
     graph: &Graph,
     node: usize,
     refused: Option<usize>,
     kind: ViolationKind,
     property: Property,
 ) -> Explored {
-    let mut trace = hops_trace(compiled, graph, &graph.path_to(node), kind, property);
+    let mut trace = hops_trace(
+        compiled,
+        initial,
+        graph,
+        &graph.path_to(node),
+        kind,
+        property,
+    );
     if let Some(step) = refused {
         trace.steps.push(compiled.trace_step(step, None));
     }
@@ -464,18 +603,102 @@ impl Search<'_, '_> {
         self.config.fairness != FairnessMode::None
     }
 
+    fn fire_step(&mut self, state: &McState, step: usize) -> Result<Successor, Property> {
+        let next = self
+            .compiled
+            .fire_with_scratch(state, step, &mut self.scratch_writes)?;
+        let mut words = vec![0_u64; self.compiled.layout.words_per_state()];
+        self.compiled.layout.encode(&next, &mut words);
+        let hash = hash_words(&words);
+        let existing = self.index.get(
+            &self.graph.arena,
+            self.graph.words_per_state,
+            &words,
+            hash,
+        );
+        Ok(Successor {
+            step,
+            state: next,
+            words,
+            hash,
+            existing,
+        })
+    }
+
+    fn collect_all_successors(&mut self, state: &McState) -> Result<(), (usize, Property)> {
+        self.scratch_successors.clear();
+        for step in 0..self.compiled.steps.len() {
+            let enabled = self
+                .compiled
+                .enabled(state, step)
+                .map_err(|fault| (step, fault))?;
+            if enabled {
+                let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+                self.scratch_successors.push(succ);
+            }
+        }
+        Ok(())
+    }
+
+    /// Component-first lazy POR: stops as soon as the lowest-index component with
+    /// enabled steps satisfies C2 (invisible) and C3 (all successors fresh), avoiding
+    /// firing/cloning/hashing steps in all remaining components.
+    fn collect_por_successors(&mut self, state: &McState) -> Result<(), (usize, Property)> {
+        self.scratch_successors.clear();
+        let comp_count = self.compiled.steps_by_component.len();
+        for comp in 0..comp_count {
+            let start_idx = self.scratch_successors.len();
+            let mut reducible = true;
+            let step_count = self
+                .compiled
+                .steps_by_component
+                .get(comp)
+                .map_or(0, Vec::len);
+            for pos in 0..step_count {
+                let Some(&step) = self
+                    .compiled
+                    .steps_by_component
+                    .get(comp)
+                    .and_then(|steps| steps.get(pos))
+                else {
+                    continue;
+                };
+                let enabled = self
+                    .compiled
+                    .enabled(state, step)
+                    .map_err(|fault| (step, fault))?;
+                if enabled {
+                    let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+                    if succ.existing.is_some() || self.compiled.visible.has(step) {
+                        reducible = false;
+                    }
+                    self.scratch_successors.push(succ);
+                }
+            }
+            if self.scratch_successors.len() > start_idx && reducible {
+                // Keep only this reducible ample component's successors and stop immediately.
+                if start_idx > 0 {
+                    self.scratch_successors.drain(..start_idx);
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     fn expand(&mut self, node: usize) -> Option<Explored> {
-        let state = self.graph.states.get(node)?;
-        if let Err((step, fault)) = collect_successors(
-            self.compiled,
-            state,
-            &self.index,
-            &self.graph.states,
-            &mut self.scratch_writes,
-            &mut self.scratch_successors,
-        ) {
+        let state = self.compiled.layout.decode(self.graph.words(node));
+        let depth = self.graph.depth(node);
+        let use_lazy_por = self.por && depth < self.config.max_depth;
+        let collected = if use_lazy_por {
+            self.collect_por_successors(&state)
+        } else {
+            self.collect_all_successors(&state)
+        };
+        if let Err((step, fault)) = collected {
             return Some(build_violation(
                 self.compiled,
+                &self.initial,
                 &self.graph,
                 node,
                 Some(step),
@@ -484,10 +707,17 @@ impl Search<'_, '_> {
             ));
         }
         if self.scratch_successors.is_empty()
-            && let Some((kind, property)) = stuck(self.compiled, state)
+            && let Some((kind, property)) = stuck(self.compiled, &state)
         {
+            if self.safety_before_stuck {
+                if self.first_stuck.is_none() {
+                    self.first_stuck = Some((node, kind, property));
+                }
+                return None;
+            }
             return Some(build_violation(
                 self.compiled,
+                &self.initial,
                 &self.graph,
                 node,
                 None,
@@ -500,39 +730,23 @@ impl Search<'_, '_> {
                 enabled.insert(succ.step);
             }
         }
-        let depth = self.graph.depth(node);
         if depth >= self.config.max_depth {
             let has_more = !self.scratch_successors.is_empty();
             self.scratch_successors.clear();
             return has_more.then_some(Explored::Done { complete: false });
         }
-        let chosen = if self.por {
-            self.scratch_candidates.clear();
-            self.scratch_candidates.extend(
-                self.scratch_successors
-                    .iter()
-                    .map(|succ| (succ.step, succ.existing.is_none())),
-            );
-            por::ample_component(
-                &self.compiled.components,
-                &self.compiled.visible,
-                &mut self.scratch_buckets,
-                &self.scratch_candidates,
-            )
-        } else {
-            None
-        };
         let track_enabled = self.track_enabled();
-        for succ in self.scratch_successors.drain(..) {
-            if let Some(group) = chosen
-                && self.compiled.components.get(succ.step).copied() != Some(group)
-            {
-                continue;
-            }
-            let target = if let Some(target) = succ
-                .existing
-                .or_else(|| self.index.get(&self.graph.states, &succ.next, succ.hash))
-            {
+        let mut drained = Vec::new();
+        std::mem::swap(&mut drained, &mut self.scratch_successors);
+        for succ in drained {
+            let target = if let Some(target) = succ.existing.or_else(|| {
+                self.index.get(
+                    &self.graph.arena,
+                    self.graph.words_per_state,
+                    &succ.words,
+                    succ.hash,
+                )
+            }) {
                 target
             } else {
                 if self.graph.len() >= self.config.max_states {
@@ -543,13 +757,19 @@ impl Search<'_, '_> {
                     step: succ.step,
                     to: self.graph.len(),
                 };
-                let law = law_violation(&self.compiled.laws, &succ.next);
+                let affected_laws = self
+                    .compiled
+                    .laws_by_step
+                    .get(succ.step)
+                    .map_or(&[][..], Vec::as_slice);
+                let law = law_violation_subset(&self.compiled.laws, affected_laws, &succ.state);
                 self.index.insert(succ.hash, hop.to);
                 self.graph
-                    .push(succ.next, Some(hop), depth.saturating_add(1), track_enabled);
+                    .push(&succ.words, Some(hop), depth.saturating_add(1), track_enabled);
                 if let Some(property) = law {
                     return Some(build_violation(
                         self.compiled,
+                        &self.initial,
                         &self.graph,
                         hop.to,
                         None,
@@ -559,9 +779,7 @@ impl Search<'_, '_> {
                 }
                 hop.to
             };
-            if let Some(edges) = self.graph.edges.get_mut(node) {
-                edges.push((succ.step, target));
-            }
+            self.graph.push_edge(node, succ.step, target);
         }
         None
     }
@@ -570,15 +788,20 @@ impl Search<'_, '_> {
         if self.config.max_states == 0 {
             return Explored::Budget;
         }
-        let initial = self.compiled.initial.clone();
-        let initial_hash = canonical_hash(&initial);
+        self.scratch_words
+            .resize(self.compiled.layout.words_per_state(), 0);
+        self.compiled
+            .layout
+            .encode(&self.initial, &mut self.scratch_words);
+        let initial_hash = hash_words(&self.scratch_words);
         self.index.insert(initial_hash, 0);
-        let law = law_violation(&self.compiled.laws, &initial);
+        let law = law_violation(&self.compiled.laws, &self.initial);
         let track_enabled = self.track_enabled();
-        self.graph.push(initial, None, 0, track_enabled);
+        self.graph.push(&self.scratch_words, None, 0, track_enabled);
         if let Some(property) = law {
             return build_violation(
                 self.compiled,
+                &self.initial,
                 &self.graph,
                 0,
                 None,
@@ -596,38 +819,49 @@ impl Search<'_, '_> {
             }
             node = node.saturating_add(1);
         }
+        if let Some((stuck_node, kind, property)) = self.first_stuck.take() {
+            return build_violation(
+                self.compiled,
+                &self.initial,
+                &self.graph,
+                stuck_node,
+                None,
+                kind,
+                property,
+            );
+        }
         Explored::Done { complete }
     }
 }
 
-/// Check `model` within `config`'s bounds.
-///
-/// Partial-order reduction applies only when `enable_por` is set and
-/// `fairness` is [`FairnessMode::None`]; fairness verdicts always use the
-/// full graph.
-///
-/// # Errors
-///
-/// [`McError`] when the model is malformed.
-pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
-    let compiled = Compiled::new(model)?;
+fn run_compiled(
+    compiled: &Compiled<'_>,
+    initial: McState,
+    config: &McConfig,
+    safety_before_stuck: bool,
+) -> Result<McReport, McError> {
     let por = config.enable_por && config.fairness == FairnessMode::None;
+    let track_edges = !compiled.linear.is_empty();
+    let words_per_state = compiled.layout.words_per_state();
     let mut search = Search {
-        compiled: &compiled,
+        compiled,
+        initial,
         config: *config,
         por,
-        graph: Graph::default(),
+        safety_before_stuck,
+        first_stuck: None,
+        graph: Graph::new(words_per_state, track_edges),
         index: StateIndex::new(),
         scratch_writes: Vec::new(),
         scratch_successors: Vec::new(),
-        scratch_candidates: Vec::new(),
-        scratch_buckets: vec![CompBucket::Empty; compiled.component_count],
+        scratch_words: Vec::with_capacity(words_per_state),
     };
     let explored = search.run();
     let graph = search.graph;
+    let initial = search.initial;
     let stats = McStats {
         states_explored: graph.len(),
-        edges_explored: graph.edges.iter().map(Vec::len).sum(),
+        edges_explored: graph.edge_count,
         max_depth_reached: graph.depth.iter().copied().max().unwrap_or_default(),
         por_applied: por,
     };
@@ -638,7 +872,7 @@ pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
             max_states: config.max_states,
         },
         Explored::Done { complete } => {
-            match liveness::starvation(&compiled, &graph, config.fairness)? {
+            match liveness::starvation(compiled, &initial, &graph, config.fairness)? {
                 Some(trace) => McOutcome::Violation(Box::new(trace)),
                 None if complete => McOutcome::VerifiedBounded {
                     states_explored: stats.states_explored,
@@ -652,4 +886,19 @@ pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
         }
     };
     Ok(McReport { outcome, stats })
+}
+
+/// Check `model` within `config`'s bounds.
+///
+/// Partial-order reduction applies only when `enable_por` is set and
+/// `fairness` is [`FairnessMode::None`]; fairness verdicts always use the
+/// full graph.
+///
+/// # Errors
+///
+/// [`McError`] when the model is malformed.
+pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
+    let compiled = Compiled::new(model)?;
+    let initial = compiled.initial.clone();
+    run_compiled(&compiled, initial, config, false)
 }

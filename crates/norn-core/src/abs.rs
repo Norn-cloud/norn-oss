@@ -185,9 +185,11 @@ impl Abs {
             }
             (Self::Currency, Value::Text(text)) => is_currency(text),
             (Self::Text { max_bytes }, Value::Text(text)) => {
+                let max_chars = u64::from(limits.hard_string_max_chars);
                 u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes)
-                    && u64::try_from(text.chars().count())
-                        .is_ok_and(|chars| chars <= u64::from(limits.hard_string_max_chars))
+                    && (u64::try_from(text.len()).is_ok_and(|len| len <= max_chars)
+                        || u64::try_from(text.chars().count())
+                            .is_ok_and(|chars| chars <= max_chars))
             }
             (Self::Enum(values), Value::Text(text)) => values.contains(text),
             (Self::Date { lo, hi }, Value::Date(date)) => (lo..=hi).contains(&date),
@@ -593,12 +595,15 @@ pub(crate) fn fit(
 }
 
 /// Check text byte and scalar limits against a pre-computed `byte_cap`.
+#[inline]
 pub(crate) fn check_text_limits(text: &str, byte_cap: u64) -> bool {
     let limits = norn_ir::ValueLimits::DEFAULT;
-    u64::try_from(text.len()).is_ok_and(|len| len <= byte_cap)
-        && (text.is_ascii()
-            || u64::try_from(text.chars().count())
-                .is_ok_and(|chars| chars <= u64::from(limits.hard_string_max_chars)))
+    let max_chars = u64::from(limits.hard_string_max_chars);
+    u64::try_from(text.len()).is_ok_and(|len| {
+        len <= byte_cap
+            && (len <= max_chars
+                || u64::try_from(text.chars().count()).is_ok_and(|chars| chars <= max_chars))
+    })
 }
 
 /// `value` conformed to the compiled `ty`: rescaled, wrapped, or trapped.

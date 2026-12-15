@@ -114,6 +114,16 @@ pub(crate) fn canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<String,
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
+pub(crate) fn canonical_json_and_hash<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<(String, String), CellError> {
+    let bytes = norn_ir::canonical::canonical_json_of(value)?;
+    let hash = HashProfile::Norn1.hash_canonical_bytes(&bytes);
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    Ok((text, hash))
+}
+
 pub(crate) fn hash_json<T: Serialize + ?Sized>(value: &T) -> Result<String, CellError> {
     let bytes = norn_ir::canonical::canonical_json_of(value)?;
     Ok(HashProfile::Norn1.hash_canonical_bytes(&bytes))

@@ -8,13 +8,14 @@
 //! read, link, predicate and claim CAS fences.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Date, Value};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::{JsonValue, PropertyId, RefusalReason, RuntimeValue};
+use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
@@ -112,6 +113,125 @@ struct V2AttemptContext<'a> {
     today: Date,
 }
 
+const V2_ACTION_CACHE_CAP: usize = 128;
+const LABEL_CATALOG_CACHE_CAP: usize = 64;
+
+struct CompiledV2Action {
+    ext: ActionExt,
+    clauses: effects::Clauses,
+}
+
+struct AdmittedActionRules {
+    writes: Vec<Rule>,
+    guards: Vec<rules::Guard>,
+}
+
+type ActionCacheEntry = (String, JsonValue, Arc<CompiledV2Action>);
+type LabelCatalogEntry = (Vec<MarkingIr>, Arc<LabelCatalog>);
+type AdmittedRulesEntry = (String, JsonValue, Vec<String>, Arc<AdmittedActionRules>);
+
+fn cached_v2_action<X>(
+    action_id: &str,
+    raw: &JsonValue,
+) -> Result<Arc<CompiledV2Action>, Refused<X>> {
+    static CACHE: OnceLock<Mutex<Vec<ActionCacheEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((_, _, compiled)) = guard
+            .iter()
+            .find(|(id, cached_raw, _)| id == action_id && cached_raw == raw)
+    {
+        return Ok(Arc::clone(compiled));
+    }
+    let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let compiled = Arc::new(CompiledV2Action { ext, clauses });
+    if let Ok(mut guard) = cache.lock()
+        && !guard
+            .iter()
+            .any(|(id, cached_raw, _)| id == action_id && cached_raw == raw)
+    {
+        if guard.len() >= V2_ACTION_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push((action_id.to_owned(), raw.clone(), Arc::clone(&compiled)));
+    }
+    Ok(compiled)
+}
+
+fn cached_label_catalog(markings: &[MarkingIr]) -> Arc<LabelCatalog> {
+    static CACHE: OnceLock<Mutex<Vec<LabelCatalogEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((_, cat)) = guard.iter().find(|(m, _)| m.as_slice() == markings)
+    {
+        return Arc::clone(cat);
+    }
+    let cat = Arc::new(LabelCatalog::new(markings));
+    if let Ok(mut guard) = cache.lock()
+        && !guard.iter().any(|(m, _)| m.as_slice() == markings)
+    {
+        if guard.len() >= LABEL_CATALOG_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push((markings.to_vec(), Arc::clone(&cat)));
+    }
+    cat
+}
+
+fn cached_admitted_rules<X>(
+    action_id: &str,
+    raw: &JsonValue,
+    ext: &ActionExt,
+    env: &CoreEnv,
+    alias_key: &[String],
+) -> Result<Arc<AdmittedActionRules>, Refused<X>> {
+    static CACHE: OnceLock<Mutex<Vec<AdmittedRulesEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((_, _, _, admitted)) = guard
+            .iter()
+            .find(|(id, r, ak, _)| id == action_id && r == raw && ak.as_slice() == alias_key)
+    {
+        return Ok(Arc::clone(admitted));
+    }
+    let decl = &ext.action;
+    let writes = decl
+        .writes
+        .iter()
+        .map(|write| admit(&write.rule, env))
+        .collect::<Result<Vec<_>, _>>()?;
+    let guards = decl
+        .preconditions
+        .iter()
+        .map(|guard| {
+            let payload = guard
+                .payload
+                .iter()
+                .map(|(name, rule)| admit(rule, env).map(|rule| (name.clone(), rule)))
+                .collect::<Result<Vec<_>, _>>()?;
+            admit(&guard.rule, env).map(|rule| (guard.refusal.clone(), rule, payload))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let admitted = Arc::new(AdmittedActionRules { writes, guards });
+    if let Ok(mut guard) = cache.lock()
+        && !guard
+            .iter()
+            .any(|(id, r, ak, _)| id == action_id && r == raw && ak.as_slice() == alias_key)
+    {
+        if guard.len() >= V2_ACTION_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push((
+            action_id.to_owned(),
+            raw.clone(),
+            alias_key.to_vec(),
+            Arc::clone(&admitted),
+        ));
+    }
+    Ok(admitted)
+}
+
 /// Commit one v2 action call, or, given `capture`, record the commit it
 /// would make there instead of making it.
 ///
@@ -137,8 +257,9 @@ where
         .as_ref()
         .and_then(|ext| ext.get(V2_EXTENSION))
         .ok_or_else(|| unwired("the action declares no v2 extension"))?;
-    let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
-    let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let compiled = cached_v2_action(&call.action.action_id, raw)?;
+    let ext = &compiled.ext;
+    let clauses = &compiled.clauses;
     let policy = authorizer
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
@@ -159,7 +280,7 @@ where
         &ids,
     )?;
     let gate = Gate::new(call, authorizer, decl);
-    let labels = LabelCatalog::new(&policy.markings);
+    let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
     let outcome_label =
@@ -179,8 +300,8 @@ where
     let today = clauses.today(call.turn.now.as_millis())?;
     let ctx = V2AttemptContext {
         raw,
-        ext: &ext,
-        clauses: &clauses,
+        ext,
+        clauses,
         policy,
         ids: &ids,
         input: &input,
@@ -279,39 +400,30 @@ where
             recorded,
         } => (bound, deferred, allocations, recorded),
     };
-    let aliases = bound
+    let alias_key: Vec<String> = bound
         .iter()
         .filter(|row| row.mode != BindingMode::Produce)
-        .map(|row| (row.name.clone(), ReadSource::Snapshot))
+        .map(|row| row.name.clone())
+        .collect();
+    let aliases = alias_key
+        .iter()
+        .map(|name| (name.clone(), ReadSource::Snapshot))
         .collect();
     let env = CoreEnv {
         aliases,
         budget: FUEL_BUDGET,
     };
-    let writes = decl
-        .writes
-        .iter()
-        .map(|write| admit(&write.rule, &env))
-        .collect::<Result<Vec<_>, _>>()?;
-    let guards = decl
-        .preconditions
-        .iter()
-        .map(|guard| {
-            let payload = guard
-                .payload
-                .iter()
-                .map(|(name, rule)| admit(rule, &env).map(|rule| (name.clone(), rule)))
-                .collect::<Result<Vec<_>, _>>()?;
-            admit(&guard.rule, &env).map(|rule| (guard.refusal.as_str(), rule, payload))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let admitted_rules =
+        cached_admitted_rules(&call.action.action_id, raw, ext, &env, &alias_key)?;
+    let writes: &[Rule] = &admitted_rules.writes;
+    let guards: &[rules::Guard] = &admitted_rules.guards;
     let admitted_clauses = clauses.admit(&env)?;
     let trigger = BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
-    let mut record = record(call, &bound, trigger, decl, &writes, inputs, &delta)?;
+    let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
     let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
     record.effective_input =
         bind::resolved_series_input(&call.input, &allocations, &trigger_row.name);
@@ -398,7 +510,7 @@ where
         today,
     };
     let mut action_writes = norn_checker::v2_ext::law_flow::Writes::new();
-    for (write, rule) in decl.writes.iter().zip(&writes) {
+    for (write, rule) in decl.writes.iter().zip(writes) {
         let key = (write.binding.clone(), write.property.as_str().to_owned());
         action_writes
             .entry(key)
@@ -478,8 +590,8 @@ where
         decl,
         (labels, outcome_label),
         &view,
-        &writes,
-        &guards,
+        writes,
+        guards,
         (&governing, &snapshot, &delta, &bound),
     )?;
     let mut sinks: BTreeMap<_, _> = decl
@@ -567,7 +679,7 @@ where
             trigger_row.key.object_type.as_str(),
             trigger_row.key.key
         );
-        for (code, rule, payload) in &guards {
+        for (code, rule, payload) in guards {
             if view.evaluate(rule, inputs)? == Value::Bool(true) {
                 let mut values = BTreeMap::new();
                 for (name, rule) in payload {
@@ -579,7 +691,7 @@ where
         }
         let accepted = admitted_clauses.accept(&*host, &call.action.action_id, input, &bound)?;
         let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
-        for (write, rule) in decl.writes.iter().zip(&writes) {
+        for (write, rule) in decl.writes.iter().zip(writes) {
             let value = runtime(&view.evaluate(rule, inputs)?, &rule.output)?;
             changed
                 .entry(write.binding.clone())

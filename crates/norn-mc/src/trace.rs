@@ -109,6 +109,7 @@ pub struct CounterexampleTrace {
 
 pub(crate) fn hops_trace(
     compiled: &Compiled<'_>,
+    initial: &McState,
     graph: &Graph,
     hops: &[Hop],
     kind: ViolationKind,
@@ -117,29 +118,30 @@ pub(crate) fn hops_trace(
     CounterexampleTrace {
         kind,
         violated_property,
-        initial: compiled.initial.clone(),
+        initial: initial.clone(),
         steps: hops
             .iter()
-            .map(|hop| compiled.trace_step(hop.step, graph.state(hop.to).cloned()))
+            .map(|hop| {
+                let after = compiled.layout.decode(graph.words(hop.to));
+                compiled.trace_step(hop.step, Some(after))
+            })
             .collect(),
         lasso_start: None,
     }
 }
 
-/// Re-fire every step of `trace` through the model's semantics.
-///
-/// # Errors
-///
-/// [`McError::Invalid`] naming the first step whose label, enabledness,
-/// state or refusal differs, or a lasso that does not close.
-pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
-    let compiled = Compiled::new(model)?;
+/// Re-fire every step of `trace` through an already-compiled model's semantics.
+pub(crate) fn replay_compiled(
+    compiled: &Compiled<'_>,
+    trace: &CounterexampleTrace,
+    require_model_initial: bool,
+) -> Result<(), McError> {
     let diverged = |at: usize| McError::Invalid(format!("replay diverged at step {at}"));
-    if trace.initial != compiled.initial {
+    if require_model_initial && trace.initial != compiled.initial {
         return Err(diverged(0));
     }
-    let mut before = vec![compiled.initial.clone()];
-    let mut state = compiled.initial.clone();
+    let mut before = vec![trace.initial.clone()];
+    let mut state = trace.initial.clone();
     for (at, step) in trace.steps.iter().enumerate() {
         let id = compiled.step_id(&step.label).ok_or_else(|| diverged(at))?;
         let outcome = match compiled.enabled(&state, id) {
@@ -159,4 +161,15 @@ pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McErro
         Some(start) if before.get(start) != Some(&state) => Err(diverged(start)),
         Some(_) | None => Ok(()),
     }
+}
+
+/// Re-fire every step of `trace` through the model's semantics.
+///
+/// # Errors
+///
+/// [`McError::Invalid`] naming the first step whose label, enabledness,
+/// state or refusal differs, or a lasso that does not close.
+pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
+    let compiled = Compiled::new(model)?;
+    replay_compiled(&compiled, trace, true)
 }

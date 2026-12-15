@@ -51,7 +51,15 @@ pub(crate) fn generate(
         return Err("diagnostic registry is empty".to_owned());
     }
     let mut result = String::from(
-        "/// Every registered diagnostic, sorted by code.\npub static REGISTRY: &[CodeEntry] = &[\n",
+        "/// Compact sorted `(code, severity)` registry so internal severity lookups do not pin guidance text into binary `.rodata`.\npub static SEVERITY_REGISTRY: &[(&str, DiagnosticSeverity)] = &[\n",
+    );
+    for (code, entry) in &entries {
+        let severity = entry.severity.as_variant();
+        writeln!(result, "({code:?}, DiagnosticSeverity::{severity}),")
+            .map_err(|e| e.to_string())?;
+    }
+    result.push_str(
+        "];\n\n/// Every registered diagnostic, sorted by code.\npub static REGISTRY: &[CodeEntry] = &[\n",
     );
     for (code, entry) in entries {
         let (fix, no_fix) = guidance
