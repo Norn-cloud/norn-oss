@@ -3,6 +3,7 @@ import { Duration, Effect, Exit, Random, Redacted } from "effect"
 import {
   canonicalize,
   classifyRetryableError,
+  collectReferences,
   computeRetryDelayMs,
   dedupeBindings,
   deepEqual,
@@ -10,6 +11,7 @@ import {
   evaluateOutputs,
   findCycles,
   formatFqn,
+  hashInput,
   havePropsChanged,
   isProtectedState,
   isResolved,
@@ -128,8 +130,20 @@ describe("diff, stripping, canonical equality, and binding diffs", () => {
     expect(deepEqual(Number.NaN, Number.NaN)).toBe(true)
     expect(deepEqual({ a: 1, b: null }, { a: 1 }, { stripNullish: true })).toBe(true)
     expect(deepEqual({ a: 1, b: null }, { a: 1 }, { stripNullish: false })).toBe(false)
-    expect(havePropsChanged({ a: 1, b: undefined }, { a: 1, b: null })).toBe(false)
+    expect(havePropsChanged({ a: 1, b: undefined }, { a: 1, b: null })).toBe(true)
+    expect(havePropsChanged({ a: 1 }, { a: 1, b: prop(resourceOutput("db"), "id") })).toBe(true)
+    expect(havePropsChanged({ a: 1 }, { a: 1 })).toBe(false)
     expect(canonicalize({ z: 1, a: 2 })).toEqual({ a: 2, z: 1 })
+
+    // Portable SHA-256 hashInput matches standard FIPS 180-4 output
+    const expectedHash = new Bun.CryptoHasher("sha256").update('{"a":1,"b":"hello"}').digest("hex")
+    expect(hashInput({ b: "hello", a: 1 })).toBe(`sha256:${expectedHash}`)
+
+    // Computed ref preserves leaf attribute path for Drift precision
+    const refs = collectReferences({
+      url: mapOutput(prop<string>(resourceOutput("db"), "id"), (id) => `pg://${id}`),
+    })
+    expect(refs).toEqual([{ fqn: "db", attr: ["id"], path: ["url"], computed: true }])
   })
 
   test("dedupeBindings (last-wins, sid-sorted) and diffBindings", () => {
@@ -287,6 +301,19 @@ describe("distilled-compatible DeployRetry policy", () => {
     })
     expect(boolPlusThrottle.retryable).toBe(true)
     expect(boolPlusThrottle.throttled).toBe(true)
+
+    // Real `@distilled.cloud/*` plain-object categories map + Effect HttpClientError `.reason`
+    const mapCategories = classifyRetryableError({
+      "@distilled.cloud/error/categories": { ThrottlingError: true, RetryableError: true },
+    })
+    expect(mapCategories.retryable).toBe(true)
+    expect(mapCategories.throttled).toBe(true)
+
+    const httpClientTransport = classifyRetryableError({
+      _tag: "HttpClientError",
+      reason: { _tag: "TransportError" },
+    })
+    expect(httpClientTransport.retryable).toBe(true)
 
     // Verify materializeStableRefs does NOT over-resolve bare ResourceExpr or unstable props,
     // and evaluateOutputs fails closed on missing unbound RefExpr.

@@ -1147,6 +1147,7 @@ export function makePlan(
             output: oldState.attr,
             oldBindings,
             newBindings: dedupeBindings(diffBindingsInput),
+            force,
           })
         }
 
@@ -1492,6 +1493,7 @@ export function makePlan(
                 output: oldState.attr,
                 oldBindings,
                 newBindings: diffBindingsInput,
+                force,
               })
             }
             if (diff === undefined) {

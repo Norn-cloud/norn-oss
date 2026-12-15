@@ -68,6 +68,8 @@ export interface DiffInput<P = Record<string, unknown>, A = Record<string, unkno
   readonly output: A
   readonly oldBindings: readonly BindingEntry[]
   readonly newBindings: readonly BindingEntry[]
+  /** True when `--force` is active so providers can still emit stable attributes on NoopDiff. */
+  readonly force?: boolean | undefined
 }
 
 export interface ReconcileInput<P = Record<string, unknown>, A = Record<string, unknown>>

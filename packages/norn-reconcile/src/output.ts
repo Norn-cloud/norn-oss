@@ -382,6 +382,32 @@ function extractDirectPath(
   return undefined
 }
 
+function collectComputedLeafRefs(
+  expr: OutputExpr<unknown>,
+  out: { readonly fqn: FQN; readonly attr: readonly string[] }[],
+): void {
+  const direct = extractDirectPath(expr)
+  if (direct !== undefined) {
+    out.push(direct)
+    return
+  }
+  switch (expr.kind) {
+    case "prop":
+    case "apply":
+      collectComputedLeafRefs(expr.base, out)
+      return
+    case "all":
+      for (const item of expr.items) {
+        collectComputedLeafRefs(item, out)
+      }
+      return
+    case "literal":
+    case "resource":
+    case "ref":
+      return
+  }
+}
+
 function collectReferencesWalk(
   value: unknown,
   path: readonly (string | number)[],
@@ -395,9 +421,16 @@ function collectReferencesWalk(
       out.push({ fqn: direct.fqn, attr: direct.attr, path, computed: false })
       return
     }
-    const sources = collectUpstream(value)
-    for (const fqn of sources) {
-      out.push({ fqn, attr: [], path, computed: true })
+    const leaves: { readonly fqn: FQN; readonly attr: readonly string[] }[] = []
+    collectComputedLeafRefs(value, leaves)
+    if (leaves.length > 0) {
+      for (const leaf of leaves) {
+        out.push({ fqn: leaf.fqn, attr: leaf.attr, path, computed: true })
+      }
+    } else {
+      for (const fqn of collectUpstream(value)) {
+        out.push({ fqn, attr: [], path, computed: true })
+      }
     }
     return
   }

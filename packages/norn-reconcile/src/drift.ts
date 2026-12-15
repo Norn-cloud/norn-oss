@@ -137,7 +137,9 @@ function patchFromRefs<T>(
     const delta = repairs.get(ref.fqn)
     if (delta === undefined) continue
     if (ref.computed) {
-      if (!deepEqual(delta.before, delta.after)) {
+      const prevVal = ref.attr.length > 0 ? getIn(delta.before, ref.attr) : delta.before
+      const nextVal = ref.attr.length > 0 ? getIn(delta.after, ref.attr) : delta.after
+      if (!deepEqual(prevVal, nextVal)) {
         staleSources.add(ref.fqn)
         stalePaths.push(ref.path.map(String).join("."))
       }
@@ -620,7 +622,9 @@ function runDrift(
             const delta = repairs.get(ref.fqn)
             if (delta === undefined) continue
             if (ref.computed) {
-              if (!deepEqual(delta.before, delta.after)) return true
+              const prevVal = ref.attr.length > 0 ? getIn(delta.before, ref.attr) : delta.before
+              const nextVal = ref.attr.length > 0 ? getIn(delta.after, ref.attr) : delta.after
+              if (!deepEqual(prevVal, nextVal)) return true
             } else if (!deepEqual(getIn(delta.before, ref.attr), getIn(delta.after, ref.attr))) {
               return true
             }

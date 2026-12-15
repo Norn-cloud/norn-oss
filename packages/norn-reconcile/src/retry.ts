@@ -53,7 +53,7 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function readStringArray(value: unknown): readonly string[] {
+function readCategories(value: unknown): readonly string[] {
   if (Array.isArray(value)) {
     return value.filter((item): item is string => typeof item === "string")
   }
@@ -61,6 +61,16 @@ function readStringArray(value: unknown): readonly string[] {
     const out: string[] = []
     for (const item of value) {
       if (typeof item === "string") out.push(item)
+    }
+    return out
+  }
+  // Real `@distilled.cloud/*` SDK errors store categories as a plain boolean map:
+  // `{ ThrottlingError: true, RetryableError: true }`.
+  const map = readRecord(value)
+  if (map !== undefined) {
+    const out: string[] = []
+    for (const [k, v] of Object.entries(map)) {
+      if (v === true) out.push(k)
     }
     return out
   }
@@ -134,8 +144,8 @@ function classifyWalk(
 
   // Inspect categories & HTTP status upfront so throttling is never lost when retryable metadata is set
   const categories = [
-    ...readStringArray(rec[CATEGORIES_KEY]),
-    ...readStringArray(readRecord(rec.constructor)?.[CATEGORIES_KEY]),
+    ...readCategories(rec[CATEGORIES_KEY]),
+    ...readCategories(readRecord(rec.constructor)?.[CATEGORIES_KEY]),
   ]
   const categoryThrottled = categories.includes("ThrottlingError")
   const categoryRetryable = categories.some((c) => RETRYABLE_CATEGORIES.has(c))
@@ -179,7 +189,7 @@ function classifyWalk(
     }
   }
 
-  // 3. Transport / HTTP errors (`_tag === "TransportError"`, `status` / `statusCode`)
+  // 3. Transport / HTTP errors (`_tag === "TransportError"`, Effect `HttpClientError` `.reason`, `status`)
   const tag = rec._tag
   if (tag === "TransportError" || tag === "NetworkError" || tag === "TimeoutError") {
     const status = rec.status ?? rec.statusCode
@@ -193,14 +203,16 @@ function classifyWalk(
     return { retryable: true, throttled: http.throttled, retryAfterMs }
   }
 
-  // 4. Nested `cause` inspection (bounded depth + cycle visited set)
-  if (rec.cause !== undefined && rec.cause !== error) {
-    const inner = classifyWalk(rec.cause, visited, depth + 1)
-    if (inner.retryable) {
-      return {
-        retryable: true,
-        throttled: inner.throttled,
-        retryAfterMs: retryAfterMs ?? inner.retryAfterMs,
+  // 4. Nested `reason` (Effect HttpClientError) and `cause` inspection (bounded depth + cycle set)
+  for (const nested of [rec.reason, rec.cause]) {
+    if (nested !== undefined && nested !== error) {
+      const inner = classifyWalk(nested, visited, depth + 1)
+      if (inner.retryable) {
+        return {
+          retryable: true,
+          throttled: inner.throttled,
+          retryAfterMs: retryAfterMs ?? inner.retryAfterMs,
+        }
       }
     }
   }
