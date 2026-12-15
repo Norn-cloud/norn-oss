@@ -221,10 +221,6 @@ pub enum FarkasFailure {
     Rejected(CertError),
 }
 
-// ---------------------------------------------------------------------------
-// Stage 1: Octagon DBM Bellman-Ford Negative-Cycle Farkas Engine
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy)]
 struct OctEdge {
     from: usize,
@@ -454,10 +450,6 @@ pub fn certify_infeasible(
     norn_cert::verify(&goal, &bound, budget).map_err(FarkasFailure::Rejected)
 }
 
-// ---------------------------------------------------------------------------
-// Unified Integer Conjunction Feasibility & Witness Back-Substitution
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryMode {
     Discard,
@@ -618,10 +610,6 @@ pub(crate) fn extract_integer_witness(
     }
     Some(values)
 }
-
-// ---------------------------------------------------------------------------
-// Exact Rational Linear-Equality Solver (shared with conservation::discovery)
-// ---------------------------------------------------------------------------
 
 /// Failure mode of [`solve_rational_equalities`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

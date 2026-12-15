@@ -361,10 +361,6 @@ fn simplex_pivot(
     true
 }
 
-// ---------------------------------------------------------------------------
-// Provenance-Tracked Min-Product Fourier-Motzkin Fallback
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProvenanceRow {
     coefficients: Vec<i128>,
