@@ -217,14 +217,17 @@ pub(super) fn check_alias_write_conflicts<X>(
 /// Project an idempotent replay for the caller: uncleared callers always receive
 /// `Replayed` (which the API renders identically to a committed call), while cleared
 /// callers retrying a recorded confidential refusal observe the recorded refusal.
-pub(super) fn replay_for_caller<X>(
+fn replay_for_caller<X>(
     outcome: ActionOutcome,
     clearance: OutcomeClearance,
+    current_outcome_markings: &BTreeSet<String>,
+    recorded_outcome_markings: Option<&BTreeSet<String>>,
     refusals: &[RefusalDecl],
 ) -> Result<ActionOutcome, Refused<X>> {
     if clearance == OutcomeClearance::Cleared
         && let ActionOutcome::Replayed { ref record } = outcome
         && record.attribution.effect_kind.as_deref() == Some(CONFIDENTIAL_REFUSED_EFFECT)
+        && same_outcome_markings(current_outcome_markings, recorded_outcome_markings)
     {
         let code = record
             .transition
@@ -249,6 +252,45 @@ pub(super) fn replay_for_caller<X>(
         };
     }
     Ok(outcome)
+}
+
+/// Apply replay confidentiality uniformly. Successful replays are checked by the API
+/// projection path; only recorded confidential refusals need a kernel-side marking read
+/// before deciding whether their typed refusal may be returned.
+pub(super) fn project_replay<H: CellHost + ?Sized>(
+    host: &H,
+    record_key: &FactKey,
+    outcome: ActionOutcome,
+    clearance: OutcomeClearance,
+    current_outcome_markings: &BTreeSet<String>,
+    known_version: Option<crate::cell_host::FactVersion>,
+    refusals: &[RefusalDecl],
+) -> Result<ActionOutcome, Refused<H::Error>> {
+    let markings = match &outcome {
+        ActionOutcome::Replayed { record }
+            if record.attribution.effect_kind.as_deref() == Some(CONFIDENTIAL_REFUSED_EFFECT) =>
+        {
+            known_version
+                .or_else(|| host.load(record_key).ok().map(|state| state.version))
+                .and_then(|version| {
+                    host.fact_property_markings(record_key, version, Some(&[]))
+                        .ok()
+                        .flatten()
+                })
+        }
+        ActionOutcome::Committed { .. } | ActionOutcome::Replayed { .. } => None,
+    };
+    replay_for_caller(
+        outcome,
+        clearance,
+        current_outcome_markings,
+        markings.as_ref(),
+        refusals,
+    )
+}
+
+fn same_outcome_markings(current: &BTreeSet<String>, recorded: Option<&BTreeSet<String>>) -> bool {
+    !current.is_empty() && recorded == Some(current)
 }
 
 /// Classify any post-guard refusal arising inside `staged_turn` for a
@@ -316,7 +358,7 @@ where
         return Err(error);
     }
     let committed = commit_confidential_refusal(
-        (host, catalog, call, authorizer),
+        (&mut *host, catalog, call, authorizer),
         ctx,
         pre_admitted,
         capture,
@@ -326,9 +368,16 @@ where
         None => Ok(None),
         Some(outcome) if clearance == OutcomeClearance::Uncleared => Ok(Some(outcome)),
         Some(ActionOutcome::Committed { .. }) => Err(error),
-        Some(replayed @ ActionOutcome::Replayed { .. }) => {
-            replay_for_caller(replayed, OutcomeClearance::Cleared, refusals).map(Some)
-        }
+        Some(replayed @ ActionOutcome::Replayed { .. }) => project_replay(
+            &*host,
+            ctx.record_key,
+            replayed,
+            OutcomeClearance::Cleared,
+            &outcome_marking_ids(ctx.decl),
+            None,
+            refusals,
+        )
+        .map(Some),
     }
 }
 
@@ -511,4 +560,60 @@ fn filtered_lineage(
         ..summary.clone()
     };
     (filtered, targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{
+        ActionCallRecord, ActionOutcome, ActionRefusal, CONFIDENTIAL_REFUSED_EFFECT,
+        OutcomeClearance, replay_for_caller,
+    };
+
+    #[test]
+    fn replay_refusal_requires_clearance_and_the_original_markings() -> serde_json::Result<()> {
+        let mut record: ActionCallRecord = serde_json::from_value(serde_json::json!({
+            "actionId": "demo.inspect",
+            "object": { "objectType": "demo.Item", "key": "item-1" },
+            "input": {},
+            "actor": "actor-1",
+            "turn": "turn-1",
+            "transition": "refused:demo.denied",
+            "from": "",
+            "to": ""
+        }))?;
+        record.attribution.effect_kind = Some(CONFIDENTIAL_REFUSED_EFFECT.to_owned());
+        let replay =
+            |clearance, current: &BTreeSet<String>, recorded: Option<&BTreeSet<String>>| {
+                replay_for_caller::<()>(
+                    ActionOutcome::Replayed {
+                        record: record.clone(),
+                    },
+                    clearance,
+                    current,
+                    recorded,
+                    &[],
+                )
+            };
+        let alpha = BTreeSet::from(["confidential.alpha".to_owned()]);
+        let beta = BTreeSet::from(["confidential.beta".to_owned()]);
+        let empty = BTreeSet::new();
+        assert!(matches!(
+            replay(OutcomeClearance::Cleared, &alpha, Some(&alpha)),
+            Err(ActionRefusal::V2Domain { refusal, .. }) if refusal.code == "demo.denied"
+        ));
+        for (clearance, current, recorded) in [
+            (OutcomeClearance::Uncleared, &alpha, Some(&alpha)),
+            (OutcomeClearance::Cleared, &empty, Some(&alpha)),
+            (OutcomeClearance::Cleared, &beta, Some(&alpha)),
+            (OutcomeClearance::Cleared, &alpha, None),
+        ] {
+            assert!(matches!(
+                replay(clearance, current, recorded),
+                Ok(ActionOutcome::Replayed { .. })
+            ));
+        }
+        Ok(())
+    }
 }

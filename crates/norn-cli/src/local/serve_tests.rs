@@ -74,6 +74,26 @@ export const review = Norn.action(serve, {
   decide: (_ctx) => ({ write: { note: { weight: 2 } } }),
 })
 
+export const Ticket = Norn.object(serve, {
+  name: "Ticket",
+  implements: ["inventory.Location"],
+  properties: { weight: T.int({ lo: 0, hi: 1000 }) },
+  namingSeries: { prefix: "T-", pad: 4, reset: "monthly", property: "code" },
+})
+
+export const issue = Norn.action(serve, {
+  id: "issue",
+  produces: { ticket: Ticket },
+  decide: (_ctx) => ({ write: { ticket: { weight: 7 } } }),
+})
+
+export const issueRelated = Norn.action(serve, {
+  id: "issue_related",
+  pins: { note: Note },
+  produces: { ticket: Ticket },
+  decide: ({ note }) => ({ write: { ticket: { weight: note.weight } } }),
+})
+
 export const desk = Norn.access(serve, {
   id: "desk",
   roles: ["clerk"],
@@ -897,6 +917,30 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&get().body).unwrap()["version"],
         2
     );
+    let historical = send("/v2/actions/serve.create", token, body);
+    assert_eq!(
+        serde_json::from_str::<Value>(&historical.body).unwrap(),
+        posted
+    );
+    for (route, request, weight) in [
+        (
+            "/v2/actions/serve.issue",
+            r#"{"ids":{},"input":{},"idempotencyKey":"ticket-1"}"#,
+            7,
+        ),
+        (
+            "/v2/actions/serve.issue_related",
+            r#"{"ids":{"note":"live1"},"input":{},"idempotencyKey":"ticket-2"}"#,
+            2,
+        ),
+    ] {
+        let issued = send(route, token, request);
+        assert_eq!(issued.status, 200, "{}", issued.body);
+        let ticket: Value = serde_json::from_str(&issued.body).unwrap();
+        assert_eq!(ticket["output"]["ticket"]["weight"], weight);
+        let again = send(route, token, request);
+        assert_eq!(serde_json::from_str::<Value>(&again.body).unwrap(), ticket);
+    }
     claims["norn"]["domainRoles"] = json!([]);
     let denied = format!("Bearer {}", issuer.sign_jwt(&claims));
     assert_eq!(send(path, &denied, review).status, 403);

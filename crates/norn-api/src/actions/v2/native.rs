@@ -115,6 +115,118 @@ fn installed<E: SqlEngine>(
     Ok(retained)
 }
 
+/// Explicit pins use the same hosted decision and receipt as the HTTP route.
+pub(crate) fn call_pinned<E: SqlEngine>(
+    host: &DevHost<E>,
+    hosted: &super::HostedCell,
+    actor: Option<&str>,
+    action_id: &str,
+    body: &str,
+    now_ms: u64,
+    version: Option<u64>,
+) -> Result<ActionReceipt, Refusal> {
+    let principal = actor
+        .and_then(|id| hosted.principal(host, id))
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::FORBIDDEN,
+                "authz.unverified",
+                "no verified principal",
+                "sign in before calling an action",
+            )
+        })?;
+    let msg = request(action_id, body, false)?;
+    let subject = principal.subject.clone();
+    let readable = |cell: &super::Cell<E>, key: &norn_kernel::FactKey| {
+        super::key_readable(
+            host,
+            &crate::policy::PolicyObjectAccess,
+            &subject,
+            cell,
+            key,
+        )
+    };
+    let caller = super::Caller {
+        principal,
+        now_ms,
+        readable: &readable,
+    };
+    let _epoch = host.definition_read()?;
+    let mut cell = host.cell()?;
+    if let Some(pin) = version
+        && cell
+            .owner()
+            .read()
+            .active_definitions_version()
+            .map_err(Refusal::host)?
+            != Some(pin)
+    {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "definitions.version_conflict",
+            "the definitions pin is stale",
+            "refresh the active definitions",
+        ));
+    }
+    let (done, stored, outcome) = hosted
+        .commit_with_receipt(&mut *cell, &caller, &msg)
+        .map_err(|error| {
+            let mut projected = Refusal::new(
+                super::status(&error),
+                &error.code,
+                error.message,
+                error.explanation,
+            );
+            projected.retryable = error.retryable;
+            projected.reason = error.reason.map(Box::new);
+            projected
+        })?;
+    pinned_receipt(&cell, &msg, done, &stored, outcome)
+}
+
+fn pinned_receipt<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    msg: &ActionMsg,
+    done: super::Committed,
+    stored: &Receipt,
+    outcome: ActionCallOutcome,
+) -> Result<ActionReceipt, Refusal> {
+    let reader = cell.owner().read();
+    let record_key = format!("{}/{}", msg.action_id, msg.idempotency_key);
+    let record = reader
+        .object(MAIN_WORLD, norn_kernel::ACTION_CALL_TYPE, &record_key)
+        .map_err(|_error| receipt_unavailable())?
+        .and_then(|row| norn_kernel::ActionCallRecord::from_values(&row.values))
+        .ok_or_else(receipt_unavailable)?;
+    let definitions_version = stored.body.definitions_version;
+    let model_hash = reader
+        .installed_definitions(Some(definitions_version))
+        .map_err(|_error| receipt_unavailable())?
+        .ok_or_else(receipt_unavailable)?
+        .model_hash;
+    let version = target_version(cell, stored, &record.object)?;
+    Ok(ActionReceipt {
+        outcome,
+        action_id: record.action_id,
+        idempotency_key: msg.idempotency_key.clone(),
+        object_type: record.object.object_type.0,
+        object_id: record.object.key,
+        version,
+        receipt: ActionCommit {
+            commit_seq: stored.body.commit_seq,
+            receipt_hash: done.receipt_hash,
+            definitions_version,
+            model_hash,
+        },
+        output: RuntimeValue::Object(
+            done.output
+                .into_iter()
+                .map(|(name, row)| (name, RuntimeValue::Object(row)))
+                .collect(),
+        ),
+    })
+}
+
 pub(crate) fn run<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -188,7 +300,11 @@ pub(crate) fn run<E: SqlEngine>(
     let Some(outcome) = result else {
         return Ok(None);
     };
-    if confidential::should_redact_outcome(host, &retained.policy, action, &call.actor) {
+    if confidential::should_redact_outcome(host, &retained.policy, action, &call.actor)
+        || matches!(&outcome, ActionOutcome::Replayed { record }
+            if record.effect_kind() == Some(norn_kernel::CONFIDENTIAL_REFUSED_EFFECT)
+                || !same_outcome_policy(&cell, &call))
+    {
         return Ok(Some(confidential::opaque_receipt(
             action_id,
             &call.idempotency_key,
@@ -197,6 +313,39 @@ pub(crate) fn run<E: SqlEngine>(
         )));
     }
     receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
+}
+
+/// A replay must also satisfy the original outcome policy. Withhold the
+/// result if the recorded labels changed or their provenance is unavailable.
+fn same_outcome_policy<E: SqlEngine>(cell: &ActionCell<E>, call: &ActionCall<'_>) -> bool {
+    let key = format!("{}/{}", call.action.action_id, call.idempotency_key);
+    let read = cell.owner().read();
+    let ty = norn_kernel::ACTION_CALL_TYPE;
+    let Ok(version) = read.version(MAIN_WORLD, ty, &key) else {
+        return false;
+    };
+    let Ok(Some(recorded)) = read.fact_occurrence_markings(MAIN_WORLD, ty, &key, Some(version))
+    else {
+        return false;
+    };
+    let current = confidential::confidential_outcome_markings(call.action)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|marking| marking.0)
+        .collect::<std::collections::BTreeSet<_>>();
+    recorded == current
+}
+
+/// The decision is durable. A retry must reuse the original key.
+pub(super) fn receipt_unavailable() -> Refusal {
+    let mut refusal = Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "action.receipt_unavailable",
+        "the action was recorded but its receipt is unavailable",
+        "retry the same action with the original input and idempotency key",
+    );
+    refusal.retryable = true;
+    refusal
 }
 
 fn build_call<'a, E: SqlEngine>(
@@ -260,8 +409,8 @@ fn receipt<E: SqlEngine>(
             let stored = store
                 .read()
                 .receipt_at(receipt.seq.0)
-                .map_err(Refusal::host)?
-                .ok_or_else(|| Refusal::host("missing committed receipt"))?;
+                .map_err(|_error| receipt_unavailable())?
+                .ok_or_else(receipt_unavailable)?;
             (
                 ActionCallOutcome::Committed,
                 record,
@@ -270,7 +419,8 @@ fn receipt<E: SqlEngine>(
             )
         }
         ActionOutcome::Replayed { record } => {
-            let stored = original_receipt(store, &record.action_id, &call.idempotency_key)?;
+            let stored = original_receipt(store, &record.action_id, &call.idempotency_key)
+                .map_err(|_error| receipt_unavailable())?;
             let version = target_version(cell, &stored, &record.object)?;
             (ActionCallOutcome::Replayed, record, stored, version)
         }
@@ -282,12 +432,12 @@ fn receipt<E: SqlEngine>(
         store
             .read()
             .installed_definitions(Some(definitions_version))
-            .map_err(Refusal::host)?
-            .ok_or_else(|| Refusal::host("missing receipt definitions"))?
+            .map_err(|_error| receipt_unavailable())?
+            .ok_or_else(receipt_unavailable)?
             .model_hash
     };
     let output = if definitions_version == retained.version {
-        output::project(host, cell, call, &stored, &retained.policy)
+        output::project(host, cell, call, &record, &stored, &retained.policy)
     } else {
         RuntimeValue::Object(RuntimeObject::new())
     };
@@ -332,12 +482,10 @@ fn target_version<E: SqlEngine>(
         .owner()
         .read()
         .fact_evidence_known_at_with_budget(MAIN_WORLD, ty, &key.key, cutoff, &mut budget)
-        .map_err(Refusal::host)?
+        .map_err(|_error| receipt_unavailable())?
     {
         HistoricalEvidence::Found(fact) => Ok(fact.snapshot().version),
         HistoricalEvidence::Missing => Ok(0),
-        HistoricalEvidence::Exhausted => Err(Refusal::host(
-            "target version lookup exceeded the read budget",
-        )),
+        HistoricalEvidence::Exhausted => Err(receipt_unavailable()),
     }
 }

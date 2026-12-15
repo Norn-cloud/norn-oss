@@ -41,6 +41,8 @@ pub const LEGACY_STATIC_KEY_AUTH_METHOD: &str = "legacy_static_key";
 pub struct LocalActor {
     /// Non-blank subject identifier.
     pub user_id: String,
+    /// Kind of verified principal. Service callers stay service principals in Cedar.
+    pub actor_kind: ActorKind,
     /// Explicit roles conferred on this caller (empty roles fail closed).
     pub roles: Vec<String>,
     /// Optional ontology identity established by the trusted transport.
@@ -57,6 +59,7 @@ impl LocalActor {
     pub fn new(user_id: impl Into<String>, roles: Vec<String>) -> Self {
         Self {
             user_id: user_id.into(),
+            actor_kind: ActorKind::User,
             roles,
             represents: None,
             attributes: BTreeMap::new(),
@@ -69,6 +72,7 @@ impl LocalActor {
     pub fn owner(user_id: impl Into<String>) -> Self {
         Self {
             user_id: user_id.into(),
+            actor_kind: ActorKind::User,
             roles: vec!["owner".to_owned()],
             represents: None,
             attributes: BTreeMap::new(),
@@ -108,6 +112,7 @@ impl LocalActor {
     pub fn from_principal(principal: &Principal) -> Self {
         Self {
             user_id: principal.subject_id.clone(),
+            actor_kind: principal.actor_kind,
             roles: principal.roles.clone(),
             represents: None,
             attributes: principal.attributes.clone(),
@@ -120,6 +125,15 @@ impl LocalActor {
     pub fn is_valid(&self) -> bool {
         !matches!(self.user_id.trim(), "" | "*")
             && !is_reserved_principal(&self.user_id)
+            && match self.actor_kind {
+                ActorKind::User => true,
+                ActorKind::Service => {
+                    self.auth_method.as_deref() == Some("api_key")
+                        && self.attributes.is_empty()
+                        && self.represents.is_none()
+                }
+                ActorKind::Agent | ActorKind::System => false,
+            }
             && self.represents.as_ref().is_none_or(|resource| {
                 !resource.object_type.as_str().trim().is_empty() && !resource.key.trim().is_empty()
             })
@@ -222,7 +236,7 @@ fn action_read_caller(caller: &ActiveCaller) -> ReadCaller<'_> {
     ReadCaller {
         subject_id: &caller.actor.user_id,
         roles: &caller.actor.roles,
-        actor_kind: if caller.internal_timer {
+        actor_kind: if caller.internal_timer || caller.actor.actor_kind == ActorKind::Service {
             "service"
         } else {
             "user"
@@ -387,7 +401,11 @@ impl PolicyEngine {
             let caller = ReadCaller {
                 subject_id: &actor.user_id,
                 roles: &actor.roles,
-                actor_kind: "user",
+                actor_kind: if actor.actor_kind == ActorKind::Service {
+                    "service"
+                } else {
+                    "user"
+                },
                 attributes: &actor.attributes,
             };
             return if unconditional {
@@ -523,20 +541,22 @@ impl Authorizer for PolicyEngine {
             });
         };
         let read_caller = action_read_caller(&caller);
-        let object_type = request.target.object_type.as_str();
         if snapshot.fail_closed {
             return Err(ActionDenial::Forbidden {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         }
-        if (caller.internal_timer || request.target_values.is_some())
-            && snapshot.declared_reads.governs(object_type)
+        // The action permit governs the primary row. Timer delivery also requires Values.
+        if caller.internal_timer
+            && snapshot
+                .declared_reads
+                .governs(request.target.object_type.as_str())
         {
             action_slice_read(
                 &snapshot,
                 &read_caller,
                 &scope,
-                object_type,
+                request.target.object_type.as_str(),
                 &request.target.key,
                 ReadCapability::Values,
                 request.target_values,
@@ -600,9 +620,14 @@ impl Authorizer for PolicyEngine {
         }
         let caller = current_actor(actor)?;
         Some(norn_cell::flow_run::RunStarter {
-            accountable_person: Some(caller.user_id.clone()),
+            accountable_person: (caller.actor_kind == ActorKind::User)
+                .then(|| caller.user_id.clone()),
             subject: caller.user_id,
-            actor_kind: "user".to_owned(),
+            actor_kind: if caller.actor_kind == ActorKind::Service {
+                "service".to_owned()
+            } else {
+                "user".to_owned()
+            },
             roles: caller.roles,
             role_table: String::new(),
         })
@@ -625,7 +650,7 @@ impl ObjectAccess for PolicyObjectAccess {
         let caller = current_actor(actor).ok_or_else(read_denied)?;
         let principal = VerifiedPrincipal::new(
             caller.user_id,
-            ActorKind::User,
+            caller.actor_kind,
             Some(scope.org_id.clone()),
             caller.roles,
             caller.attributes,
@@ -650,5 +675,51 @@ impl ObjectAccess for PolicyObjectAccess {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
         ))
+    }
+}
+
+#[cfg(test)]
+mod caller_kind_tests {
+    use super::{ActiveCaller, LocalActor, action_read_caller};
+    use crate::principal::AttrValue;
+    use norn_kernel::authz::ActorKind;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn verified_service_actor_stays_service_in_action_policy_context() {
+        let actor = LocalActor {
+            actor_kind: ActorKind::Service,
+            ..LocalActor::new("service:key-1", vec!["member".to_owned()])
+                .with_auth_method("api_key")
+        };
+        assert!(actor.is_valid());
+
+        let caller = ActiveCaller {
+            actor,
+            internal_timer: false,
+        };
+        assert_eq!(action_read_caller(&caller).actor_kind, "service");
+    }
+
+    #[test]
+    fn service_actor_rejects_unverified_identity_attributes() {
+        let mut attributes = BTreeMap::new();
+        attributes.insert("department".to_owned(), AttrValue::String("ops".to_owned()));
+        let actor = LocalActor {
+            actor_kind: ActorKind::Service,
+            attributes,
+            ..LocalActor::new("service:key-1", vec!["member".to_owned()])
+                .with_auth_method("api_key")
+        };
+        assert!(!actor.is_valid());
+    }
+
+    #[test]
+    fn internal_timer_remains_service_in_action_policy_context() {
+        let caller = ActiveCaller {
+            actor: LocalActor::new("service:norn.timer", vec!["norn.timer".to_owned()]),
+            internal_timer: true,
+        };
+        assert_eq!(action_read_caller(&caller).actor_kind, "service");
     }
 }

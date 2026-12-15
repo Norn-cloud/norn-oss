@@ -116,10 +116,10 @@ impl ReadCaller<'_> {
     ) -> BTreeMap<String, AttrValue> {
         let mut out = BTreeMap::new();
         for (name, kind) in expected {
-            if matches!(name.as_str(), PRINCIPAL_ID | SUBJECT_ID)
-                && matches!(kind, CedarPrincipalAttribute::String)
-            {
-                out.insert(name.clone(), AttrValue::String(self.subject_id.to_owned()));
+            if matches!(name.as_str(), PRINCIPAL_ID | SUBJECT_ID) {
+                if matches!(kind, CedarPrincipalAttribute::String) {
+                    out.insert(name.clone(), AttrValue::String(self.subject_id.to_owned()));
+                }
                 continue;
             }
             if let Some(value) = self.attributes.get(name) {
@@ -933,5 +933,46 @@ impl DeclaredReads {
             .or_default()
             .insert(stage_key, Arc::clone(&pdp));
         Some(pdp)
+    }
+}
+
+#[cfg(test)]
+mod caller_projection_tests {
+    use super::{CedarPrincipalAttribute, ReadCaller};
+    use norn_kernel::authz::AttrValue;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn legacy_subject_id_attribute_never_overrides_verified_subject() {
+        let attributes = BTreeMap::from([
+            (
+                "subject_id".to_owned(),
+                AttrValue::String("forged".to_owned()),
+            ),
+            ("is_admin".to_owned(), AttrValue::Bool(true)),
+        ]);
+        let caller = ReadCaller {
+            subject_id: "user:verified",
+            roles: &[],
+            actor_kind: "user",
+            attributes: &attributes,
+        };
+        let expected = BTreeMap::from([
+            ("subject_id".to_owned(), CedarPrincipalAttribute::String),
+            ("is_admin".to_owned(), CedarPrincipalAttribute::Bool),
+        ]);
+        let projected = caller.projected_attributes(&expected);
+        assert_eq!(
+            projected.get("subject_id"),
+            Some(&AttrValue::String("user:verified".to_owned()))
+        );
+        assert_eq!(projected.get("is_admin"), Some(&AttrValue::Bool(true)));
+
+        let wrong_type = BTreeMap::from([("subject_id".to_owned(), CedarPrincipalAttribute::Bool)]);
+        assert!(
+            !caller
+                .projected_attributes(&wrong_type)
+                .contains_key("subject_id")
+        );
     }
 }
