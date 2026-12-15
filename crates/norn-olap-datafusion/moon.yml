@@ -3,7 +3,6 @@ tags: [rust-crate]
 dependsOn:
   - norn-cell
   - norn-core
-  - norn-datalog
   - norn-ir
 project:
   devDependsOn:

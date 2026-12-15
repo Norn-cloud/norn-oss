@@ -24,18 +24,6 @@ const MAX_TREE_DEPTH: usize = 64;
 const MAX_TREE_FILES: usize = 10_000;
 const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(crate) mod explore_mcp {
-    use serde_json::{Value, json};
-
-    pub(crate) fn predicate_schema() -> Value {
-        json!({
-            "type":"object","description":"Total Boolean Core program over direct self snapshot reads.",
-            "required":["params","body"], "additionalProperties":false,
-            "properties":{"params":{"type":"array","maxItems":0},"tables":{"type":"array"},"body":{"type":"object","required":["lets","result"]}}
-        })
-    }
-}
-
 pub(crate) mod red_team {
     use crate::authoring::{CommandOutput, ExplicitScope};
     use crate::cache;
