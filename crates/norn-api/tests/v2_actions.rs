@@ -238,6 +238,21 @@ mod confidential_outcome {
     };
     use serde_json::{Value, json};
     type H = DevHost<NativeEngine>;
+    fn deny_zero_vault(
+        ty: &str,
+        vals: Option<&std::collections::BTreeMap<String, RuntimeValue>>,
+    ) -> Result<(), ActionDenial> {
+        let bal = vals
+            .and_then(|v| v.get("balance"))
+            .and_then(RuntimeValue::as_i64);
+        if ty == "treasury.Vault" && bal == Some(0) {
+            Err(ActionDenial::Forbidden {
+                reason: "zero_post_state".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }
     struct TreasuryAuthz;
     impl Authorizer for TreasuryAuthz {
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -247,20 +262,10 @@ mod confidential_outcome {
             Ok(())
         }
         fn action(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            let bal = r
-                .target_values
-                .and_then(|v| v.get("balance"))
-                .and_then(RuntimeValue::as_i64);
-            if r.target.object_type.as_str() == "treasury.Vault" && bal == Some(0) {
-                Err(ActionDenial::Forbidden {
-                    reason: "zero_post_state".into(),
-                })
-            } else {
-                Ok(())
-            }
+            deny_zero_vault(r.target.object_type.as_str(), r.target_values)
         }
-        fn action_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
+        fn action_read(&self, r: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            deny_zero_vault(r.target.object_type.as_str(), r.target_values)
         }
         fn action_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
             Ok(())
