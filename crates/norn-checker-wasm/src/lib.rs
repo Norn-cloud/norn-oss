@@ -49,8 +49,6 @@ pub use grades::{
 #[cfg(feature = "checker")]
 mod obligations;
 #[cfg(feature = "checker")]
-pub use norn_projections::optimization;
-#[cfg(feature = "checker")]
 pub use obligations::{OBLIGATIONS_SUMMARY_FORMAT, analyze_obligations_json};
 #[cfg(feature = "checker")]
 mod profile;
@@ -71,6 +69,3 @@ pub use core_program::{
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
-
-#[cfg(feature = "checker")]
-pub mod optimize;
