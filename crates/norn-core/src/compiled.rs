@@ -433,18 +433,18 @@ impl Compiler<'_> {
             }
             Op::Read { path } => {
                 self.has_reads = true;
-                let optional = matches!(ty, CompiledType::Option(_));
                 Ok((
                     CompiledOp::Read {
                         path: path.clone(),
-                        optional,
+                        optional: matches!(ty, CompiledType::Option(_)),
                     },
                     true,
                 ))
             }
             Op::Exists { path } => {
                 self.has_reads = true;
-                Ok((CompiledOp::Exists { path: path.clone() }, true))
+                let plain_bool = matches!(ty, CompiledType::Bool);
+                Ok((CompiledOp::Exists { path: path.clone() }, plain_bool))
             }
             Op::Un { .. }
             | Op::Bin { .. }
@@ -499,12 +499,11 @@ impl Compiler<'_> {
             )),
             Op::ReadSetting { key, as_of } => {
                 let as_of = as_of.map(|id| get(self, id)).transpose()?;
-                let optional = matches!(ty, CompiledType::Option(_));
                 Ok((
                     CompiledOp::ReadSetting {
                         key: key.clone(),
                         as_of,
-                        optional,
+                        optional: matches!(ty, CompiledType::Option(_)),
                     },
                     false,
                 ))
