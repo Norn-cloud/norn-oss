@@ -14,7 +14,7 @@
 //!    `acceptReceipt`.
 //! 3. **Self-Ratifiable Lifecycle Transition** (`self_ratifiable_transitions`):
 //!    recursive Datalog reachability finding any `fire_transition` action
-//!    reaching a `completed` or `immutable` state without crossing an `SoD` gate
+//!    reaching a completed, immutable or v2 terminal state without crossing an `SoD` gate
 //!    where one role can both create the object and fire the transition without
 //!    `independentOf` or per-rule `SoD` on a `protected` property.
 //! 4. **Unconstrained Caller Writes** (`unconstrained_writes`): stored
@@ -116,7 +116,8 @@ impl UnauthenticatedSettlementFinding {
     }
 }
 
-/// Transition reaching a completed/immutable state where one role can self-ratify.
+/// A possible path from a role's transition to a sensitive state.
+/// This is structural reachability, not an execution from an initial state.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SelfRatifiableFinding {
     /// Role able to both create the object and fire the ratifying transition.
@@ -125,8 +126,17 @@ pub struct SelfRatifiableFinding {
     pub action_id: String,
     /// Target object type with a `protected` creator field.
     pub object_type: String,
-    /// Transition id that can reach a completed or immutable state.
+    /// Transition id that can reach a sensitive state.
     pub transition_id: String,
+    /// Lifecycle property checked for this transition.
+    pub lifecycle: String,
+    /// An initial-state route to a source of this transition using only
+    /// edges without a recognized gate. Absence does not prove independence.
+    pub unguarded_prefix: Option<Vec<String>>,
+    /// A shortest unguarded state path, starting at the transition target.
+    pub state_path: Vec<String>,
+    /// Why the last state is sensitive.
+    pub sensitivity: &'static str,
 }
 
 impl SelfRatifiableFinding {
@@ -136,6 +146,10 @@ impl SelfRatifiableFinding {
             "actionId": self.action_id,
             "objectType": self.object_type,
             "transitionId": self.transition_id,
+            "lifecycle": self.lifecycle,
+            "unguardedPrefix": self.unguarded_prefix,
+            "statePath": self.state_path,
+            "sensitivity": self.sensitivity,
         })
     }
 }

@@ -2,26 +2,14 @@
 //!
 //! Self-contained, deterministic, WASM-compatible (`wasm32-unknown-unknown`)
 //! verification engines with zero external SMT solver dependencies:
-//!
-//! - [`crate::formal::octagon`]: Exact integer Octagon Abstract Domain
-//!   (`±x ± y ≤ c`) backed by a canonical `2n × 2n` Difference-Bound Matrix
-//!   with Floyd-Warshall + integer tightening closure, lattice join/meet,
-//!   widening, and guard lowering.
-//! - [`crate::formal::minimization`]: Myhill-Nerode / Hopcroft
-//!   partition-refinement state minimization for declared
-//!   [`norn_ir::Lifecycle`]s and generic deterministic LTSs.
-//! - [`crate::formal::stuttering`]: Stuttering simulation verification for safe
-//!   live lifecycle/flow upgrades (`HotUpgradeable` vs `MigrationRequired` with
-//!   counterexample traces).
-//! - [`crate::formal::termination`]: Lee-Jones-Ben-Amram size-change
-//!   termination and strong-fairness Büchi liveness via iterated Tarjan SCC
-//!   decomposition with concrete fair lasso counterexamples.
-//! - [`crate::formal::law_lock`]: Semantic law-weakening lock (`Kept`, `Weaker`
-//!   with concrete counterexample, or fail-closed `Unknown`) over Ring-0
-//!   octagons and [`norn_ir::LawIR`] sets.
-//! - [`crate::formal::agreement`]: Concrete symbolic-vs-runtime agreement
-//!   verification (`Agreed`, `Violated`, `Unconfirmed`, `Misread`) replayed
-//!   against the real [`norn_expr::evaluate_core_metered`] runtime evaluator.
+//! - [`crate::formal::octagon`]: Exact integer Octagon Abstract Domain (`±x ± y ≤ c`)
+//! - [`crate::formal::minimization`]: Myhill-Nerode / Hopcroft state minimization
+//! - [`crate::formal::stuttering`]: Stuttering simulation verification for live upgrades
+//! - [`crate::formal::termination`]: Size-change termination and fair Büchi liveness
+//! - [`crate::formal::law_lock`]: Semantic law-weakening lock over octagons and `LawIR`
+//! - [`crate::formal::agreement`]: Symbolic-vs-runtime agreement verification
+
+use std::collections::{BTreeSet, VecDeque};
 
 pub(crate) mod admission;
 pub mod agreement;
@@ -31,6 +19,7 @@ pub mod minimization;
 pub mod octagon;
 pub mod stuttering;
 pub mod termination;
+mod upgrade;
 
 pub use agreement::{
     AgreementReport, AgreementVerdict, MisreadDetail, MisreadDirection, SymbolicWitness,
@@ -41,7 +30,6 @@ pub use law_lock::{
     LawSetLockReport, LockEvidence, MAX_DNF_BRANCHES, check_law_set_lock,
     check_law_set_lock_with_approvals, check_law_weakening,
 };
-
 pub use minimization::{
     DeterministicLts, MinimalMachine, MinimizationReport, QuotientTransition, RedundantStateGroup,
     StateLiveness, StateMutability, StateObservation, TransitionModeKey, TransitionSignature,
@@ -61,9 +49,10 @@ pub use termination::{
     MAX_SIZE_CHANGE_CLOSURE, SizeChange, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
     check_size_change_termination,
 };
-
-mod upgrade;
 pub use upgrade::check_upgrade;
+
+/// Bounded relational verification primitives shared with document admission.
+pub use norn_datalog as datalog;
 
 fn finding(
     code: &str,
@@ -83,5 +72,50 @@ fn finding(
     }
 }
 
-/// Bounded relational verification primitives shared with document admission.
-pub use norn_datalog as datalog;
+pub(super) fn lifecycle_states(
+    lifecycle: &norn_ir::Lifecycle,
+    extra: &[&[String]],
+) -> BTreeSet<String> {
+    let mut states = BTreeSet::new();
+    for slice in extra {
+        states.extend(slice.iter().cloned());
+    }
+    states.extend(lifecycle.initial.iter().cloned());
+    states.extend(lifecycle.terminal.iter().cloned());
+    states.extend(lifecycle.endings.iter().map(|e| e.state.clone()));
+    for tr in &lifecycle.transitions {
+        states.extend(tr.from.iter().cloned());
+        states.insert(tr.to.clone());
+    }
+    states
+}
+
+pub(super) fn has_in<T, Q>(set: &BTreeSet<T>, key: &Q) -> bool
+where
+    T: Ord + std::borrow::Borrow<Q>,
+    Q: ?Sized + Ord,
+{
+    set.contains(key)
+}
+
+pub(super) fn bfs_reachable<'a>(
+    universe: &'a BTreeSet<String>,
+    seeds: impl IntoIterator<Item = &'a str>,
+    mut neighbors: impl FnMut(&str) -> Vec<&'a str>,
+) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for seed in seeds {
+        if has_in(universe, seed) && visited.insert(seed.to_owned()) {
+            queue.push_back(seed);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        for nxt in neighbors(cur) {
+            if has_in(universe, nxt) && visited.insert(nxt.to_owned()) {
+                queue.push_back(nxt);
+            }
+        }
+    }
+    visited
+}

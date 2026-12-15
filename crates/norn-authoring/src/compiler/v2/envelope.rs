@@ -747,7 +747,7 @@ impl<'a> Module<'a> {
 /// The object type an action's permit rule governs: its first consumed,
 /// then pinned, then produced binding.
 fn primary_type(action: &ActionDecl) -> Option<&str> {
-    [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+    BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| {
             action

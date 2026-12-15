@@ -115,7 +115,7 @@ impl EntitlementCatalog {
 #[cfg(feature = "cedar")]
 impl ScopeKey {
     /// `(attribute, value)` for every present dimension, `org` first.
-    pub(crate) fn dimensions(&self) -> Vec<(&'static str, &str)> {
+    pub(crate) fn dimensions(&self) -> impl Iterator<Item = (&'static str, &str)> {
         collect_dimensions(ScopeDimensions {
             org: self.org.as_str(),
             namespace: ScopeNamespace {
@@ -127,7 +127,6 @@ impl ScopeKey {
         })
         .into_iter()
         .map(|(dimension, value)| (dimension.label(), value))
-        .collect()
     }
 
     pub(crate) fn optional_dimensions(&self) -> [(&'static str, Option<&str>); 4] {

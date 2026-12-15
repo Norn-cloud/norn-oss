@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::access::{AccessCondition, AccessRule, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::{ActionRoot, JsonValue, SliceReadPolicy};
 
-use crate::red_team::{self, v2_json_str};
+use crate::red_team::v2_json_str;
 
 use super::{
     Common, DataPathEntry, Grant, Index, PathKind, Paths, canonical_text, emit, sha256_hex,
@@ -23,30 +23,28 @@ pub(super) struct ReadGrants {
     full: BTreeSet<Grant>,
 }
 
-/// Removing this opaque governance can restore fallback grants on reads and views.
 pub(in crate::data_path_lock) const GENERIC_POLICY_PREFIX: &str = "access policy `";
 
 pub(super) fn generic_edge(policy: &norn_ir::AccessIr, paths: &mut Paths) -> Option<String> {
     if policy.generic_rules.is_empty() {
         return None;
     }
-    let id = &policy.policy_id;
     match canonical_text(norn_canonical::canonical_json_of(&policy.generic_rules)) {
         Ok(text) => Some(format!(
-            "{GENERIC_POLICY_PREFIX}{id}` expands generic rules sha256:{}",
+            "{GENERIC_POLICY_PREFIX}{}` expands generic rules sha256:{}",
+            policy.policy_id,
             sha256_hex(&text)
         )),
         Err(error) => {
             paths
                 .incomplete
-                .insert(format!("generic rules of `{id}`: {error}"));
+                .insert(format!("generic rules of `{}`: {error}", policy.policy_id));
             None
         }
     }
 }
 
 impl<'a> Index<'a> {
-    /// Even a slice-only or impossible rule suppresses the direct default.
     pub(super) fn add_read(&mut self, rule: &'a AccessRule, grant: Option<&Grant>) {
         let unconditional = !rule.all_of.iter().any(AccessCondition::reads_row);
         for action in &rule.actions {
@@ -84,7 +82,7 @@ impl<'a> Index<'a> {
     }
 
     pub(super) fn direct_gate(&self, ty: &str) -> BTreeSet<Grant> {
-        self.lineage_gate(ty, |sets| &sets.direct)
+        self.lineage_gate(ty, |s| &s.direct)
     }
 
     fn lineage_gate(
@@ -99,37 +97,31 @@ impl<'a> Index<'a> {
             .flatten()
             .map(String::as_str);
         let mut gates = std::iter::once(ty)
-            .chain(subjects.filter(|name| *name != ty))
-            .filter_map(|subject| self.reads.get(subject))
+            .chain(subjects.filter(|n| *n != ty))
+            .filter_map(|s| self.reads.get(s))
             .map(select);
         let Some(first) = gates.next() else {
             return BTreeSet::from([Grant::ungoverned()]);
         };
-        gates.fold(first.clone(), |gate, grants| conjoin(&gate, grants))
+        gates.fold(first.clone(), |g, next| conjoin(&g, next))
     }
 
-    /// A multi-row request needs unconditional access to every possible subtype.
     fn full_gate(&self, ty: &str) -> BTreeSet<Grant> {
-        let gate = |name| self.lineage_gate(name, |sets| &sets.full);
+        let gate = |n| self.lineage_gate(n, |s| &s.full);
         self.readers
             .get(ty)
             .into_iter()
             .flatten()
-            .filter(|name| **name != ty)
-            .fold(gate(ty), |all, name| conjoin(&all, &gate(name)))
+            .filter(|n| **n != ty)
+            .fold(gate(ty), |all, n| conjoin(&all, &gate(n)))
     }
 
     pub(super) fn stored_sources(&self, name: &str, entry: &mut DataPathEntry) {
-        if let Some(def) = self.set.object_types.get(name) {
-            entry.sources = red_team::effective_object_properties(self.set, def)
-                .into_iter()
-                .map(|property| format!("{name}.{}", property.id.as_str()))
-                .collect();
+        if let Some(sources) = self.stored.get(name) {
+            entry.sources.clone_from(sources);
         }
     }
 
-    /// The kernel checks the primary binding as the action target. Other
-    /// existing rows always use explicit slice authority, even on a default action.
     pub(super) fn binding_reads(
         &self,
         action: &ActionRoot,
@@ -140,7 +132,7 @@ impl<'a> Index<'a> {
         let primary = ["consume", "pin", "produce"].into_iter().find_map(|mode| {
             bindings
                 .iter()
-                .position(|binding| v2_json_str(binding, "mode") == Some(mode))
+                .position(|b| v2_json_str(b, "mode") == Some(mode))
         });
         for (i, binding) in bindings.iter().enumerate() {
             if Some(i) == primary {
@@ -154,7 +146,7 @@ impl<'a> Index<'a> {
             };
             let mut entry =
                 DataPathEntry::new(PathKind::Read, &action.action_id, &format!("binding:{ty}"));
-            entry.grants = conjoin(&common.grants, &self.lineage_gate(ty, |sets| &sets.slice));
+            entry.grants = conjoin(&common.grants, &self.lineage_gate(ty, |s| &s.slice));
             entry.opaque.clone_from(&self.generic);
             self.stored_sources(ty, &mut entry);
             "point".clone_into(&mut entry.transform);
@@ -162,14 +154,13 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// Match `ActionReadTypeAuthzRequest::is_multi_row` per declared type.
     pub(super) fn action_reads(&self, action: &ActionRoot, common: &Common, paths: &mut Paths) {
         let mut types = BTreeMap::new();
-        for slice in &action.slice {
-            *types.entry(slice.object_type.as_str()).or_default() |= slice.is_list();
+        for s in &action.slice {
+            *types.entry(s.object_type.as_str()).or_default() |= s.is_list();
         }
-        for aggregate in &action.aggregates {
-            types.insert(aggregate.object_type.as_str(), true);
+        for a in &action.aggregates {
+            types.insert(a.object_type.as_str(), true);
         }
         for (ty, multi) in types {
             let explicit = action.slice_read_policy == SliceReadPolicy::ExplicitGrant;
@@ -178,7 +169,7 @@ impl<'a> Index<'a> {
                 let read = if multi {
                     self.full_gate(ty)
                 } else {
-                    self.lineage_gate(ty, |sets| &sets.slice)
+                    self.lineage_gate(ty, |s| &s.slice)
                 };
                 gate = conjoin(&gate, &read);
             }
@@ -188,13 +179,16 @@ impl<'a> Index<'a> {
                     .into_iter()
                     .flatten()
                     .copied()
-                    .filter(|name| *name != ty),
+                    .filter(|n| *n != ty),
             ) {
-                let sink = format!("slice:{ty}:{concrete}");
-                let mut entry = DataPathEntry::new(PathKind::Read, &action.action_id, &sink);
+                let mut entry = DataPathEntry::new(
+                    PathKind::Read,
+                    &action.action_id,
+                    &format!("slice:{ty}:{concrete}"),
+                );
                 entry.opaque.clone_from(&common.opaque);
                 entry.grants = if explicit && !multi && concrete != ty {
-                    conjoin(&gate, &self.lineage_gate(concrete, |sets| &sets.slice))
+                    conjoin(&gate, &self.lineage_gate(concrete, |s| &s.slice))
                 } else {
                     gate.clone()
                 };
@@ -222,29 +216,29 @@ pub(super) fn rule_grant(rule: &AccessRule, paths: &mut Paths) -> Option<Grant> 
         Ok(text) => {
             conditions.insert(format!("scope = {text}"));
         }
-        Err(error) => {
+        Err(e) => {
             paths
                 .incomplete
-                .insert(format!("access rule `{}` scope: {error}", rule.rule_id));
+                .insert(format!("access rule `{}` scope: {e}", rule.rule_id));
         }
     }
     let mut roles = BTreeSet::new();
-    for condition in &rule.all_of {
-        if let AccessCondition::Role(role) = condition {
+    for cond in &rule.all_of {
+        if let AccessCondition::Role(role) = cond {
             if role.any_of.is_empty() {
                 return None;
             }
             roles.insert(role.any_of.iter().cloned().collect());
             continue;
         }
-        match canonical_text(norn_canonical::canonical_json_of(condition)) {
+        match canonical_text(norn_canonical::canonical_json_of(cond)) {
             Ok(text) => {
                 conditions.insert(text);
             }
-            Err(error) => {
+            Err(e) => {
                 paths
                     .incomplete
-                    .insert(format!("access rule `{}` condition: {error}", rule.rule_id));
+                    .insert(format!("access rule `{}` condition: {e}", rule.rule_id));
             }
         }
     }

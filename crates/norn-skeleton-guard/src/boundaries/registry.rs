@@ -42,7 +42,7 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-kpi-bench", One, &["norn-ir", "norn-core", "norn-match", "norn-cell", "norn-olap-datafusion", "norn-projections"], &[], &["serde", "serde_json"]),
     b("norn-match", Zero, &["norn-ir"], &[], &[]),
     b("norn-mc", Zero, &["norn-ir", "norn-core"], &[], &["serde", "serde_json"]),
-    b("norn-olap-datafusion", One, &["norn-cell", "norn-checker", "norn-core", "norn-ir", "norn-kernel", "norn-projections"], &[], &[]),
+    b("norn-olap-datafusion", One, &["norn-cell", "norn-checker", "norn-core", "norn-datalog", "norn-ir", "norn-kernel", "norn-projections"], &[], &[]),
     b("norn-projections", Zero, &["norn-ir"], &[], &["anofox-forecast", "jiff", "microlp", "nalgebra", "ndarray", "petgraph", "rapidfuzz", "serde", "statrs", "survival", "vpsearch"]),
     b("norn-skeleton-guard", Tooling, &[], &[], &[]),
     b("norn-testkit", TestSupport, &["norn-kernel"], &["norn-cell", "norn-core", "norn-ir"], &["hegeltest", "insta"]),

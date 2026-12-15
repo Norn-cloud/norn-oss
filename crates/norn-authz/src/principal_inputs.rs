@@ -36,7 +36,7 @@ use norn_projections::CedarPrincipalAttribute;
 use crate::admit::ValidatedPolicySet;
 use crate::base::AuthzSchema;
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
-use crate::lower::{compile, is_context_name, is_reserved_principal_attribute};
+use crate::lower::{compile, validate_principal_attribute_name};
 use crate::pdp::{DenyReason, Pdp, PdpDecision};
 use crate::request::{
     AccessRequest, AttrValue, CapabilityGrant, Delegation, PrincipalInput, ResourceInput, ScopeKey,
@@ -104,28 +104,21 @@ pub fn principal_attribute_catalog(
             let name = entry.name.as_str();
             let refusal = match catalog.declare(entry) {
                 Ok(()) if entry.source != PrincipalAttributeSource::Attribute => None,
-                Ok(()) if !is_context_name(name) => Some((
-                    AuthzCode::AccessNameInvalid,
-                    format!(
-                        "principal attribute '{name}' is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"
-                    ),
-                )),
-                Ok(()) if is_reserved_principal_attribute(name) => Some((
-                    AuthzCode::AccessPrincipalReserved,
-                    format!("principal attribute '{name}' is reserved"),
-                )),
-                Ok(()) => inferred
-                    .get(name)
-                    .filter(|used| **used != cedar_type(entry.value_type))
-                    .map(|used| {
-                        (
-                            AuthzCode::AccessPrincipalConflict,
-                            format!(
-                                "principal attribute '{name}' is declared {:?} but AccessIR uses it as {used:?}",
-                                entry.value_type
-                            ),
-                        )
-                    }),
+                Ok(()) => match validate_principal_attribute_name(name) {
+                    Err(diagnostic) => Some((diagnostic.code, diagnostic.message)),
+                    Ok(()) => inferred
+                        .get(name)
+                        .filter(|used| **used != cedar_type(entry.value_type))
+                        .map(|used| {
+                            (
+                                AuthzCode::AccessPrincipalConflict,
+                                format!(
+                                    "principal attribute '{name}' is declared {:?} but AccessIR uses it as {used:?}",
+                                    entry.value_type
+                                ),
+                            )
+                        }),
+                },
                 Err(PrincipalCatalogError::Conflict { .. }) => Some((
                     AuthzCode::AccessPrincipalConflict,
                     format!("principal catalog entry '{name}' is declared twice differently"),
@@ -201,17 +194,20 @@ pub fn scope_dimensions(scope: &ScopeKey) -> Vec<ScopeDimension> {
 }
 
 fn held_at(dimensions: &[ScopeDimension]) -> String {
-    dimensions
-        .iter()
-        .map(|dimension| match dimension {
+    let mut out = String::with_capacity(dimensions.len().saturating_mul(12));
+    for (index, dimension) in dimensions.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(match dimension {
             ScopeDimension::Org => "org",
             ScopeDimension::Tenant => "tenant",
             ScopeDimension::Workspace => "workspace",
             ScopeDimension::Environment => "environment",
             ScopeDimension::BusinessUnit => "businessUnit",
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+        });
+    }
+    out
 }
 
 /// The pairs `inputs` need decided for a subject and a request that both
@@ -392,7 +388,8 @@ impl HoldsRolePdp {
     ) -> Option<bool> {
         let dimensions = canonical(dimensions);
         let pdp = self.pdp.as_ref()?;
-        if !self.keys.contains(&(role.to_owned(), dimensions.clone())) {
+        let held_at_value = held_at(&dimensions);
+        if !self.keys.contains(&(role.to_owned(), dimensions)) {
             return None;
         }
         let request = AccessRequest {
@@ -411,10 +408,7 @@ impl HoldsRolePdp {
             },
             context: BTreeMap::from([
                 (ROLE_CONTEXT.to_owned(), AttrValue::String(role.to_owned())),
-                (
-                    HELD_AT_CONTEXT.to_owned(),
-                    AttrValue::String(held_at(&dimensions)),
-                ),
+                (HELD_AT_CONTEXT.to_owned(), AttrValue::String(held_at_value)),
             ]),
             binding: crate::Binding::Unbound(crate::UnboundProfile::HostedRead),
             delegation: context.delegation.clone(),
@@ -510,6 +504,7 @@ pub fn resolve_principal_inputs(
     inputs: &[PrincipalInputDeclaration],
 ) -> Result<BTreeMap<String, RuntimeValue>, PrincipalInputUnavailable> {
     let request_dimensions = scope_dimensions(context.request_scope);
+    let mut subject_dimensions: Option<Vec<ScopeDimension>> = None;
     let mut resolved = BTreeMap::new();
     for input in inputs {
         let unavailable = || PrincipalInputUnavailable {
@@ -524,12 +519,11 @@ pub fn resolve_principal_inputs(
         let value = match (&input.kind, &entry.source) {
             (PrincipalInputKind::HoldsRole(holds), PrincipalAttributeSource::Role) => {
                 let held = match &holds.at {
-                    HoldsRoleAt::Subject(_) => pdp.holds(
-                        context,
-                        &holds.role,
-                        &scope_dimensions(context.subject_scope),
-                        context.subject_scope,
-                    ),
+                    HoldsRoleAt::Subject(_) => {
+                        let dims = subject_dimensions
+                            .get_or_insert_with(|| scope_dimensions(context.subject_scope));
+                        pdp.holds(context, &holds.role, dims, context.subject_scope)
+                    }
                     HoldsRoleAt::Scope(dimensions) => {
                         pdp.holds(context, &holds.role, dimensions, context.request_scope)
                     }

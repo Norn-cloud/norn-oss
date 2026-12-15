@@ -1,58 +1,38 @@
 //! Propagate guards on immutable integer properties through the lifecycle.
-//! Mutable fields may change in a transition or between transitions.
 
-use super::{OctagonConstraint as C, OctagonDomain};
-use norn_ir::{Lifecycle, Property, PropertyType};
 use std::collections::BTreeMap;
 
-fn constrain(
-    domain: &mut OctagonDomain,
-    predicate: &crate::lifecycle_guard::Predicate,
-) -> Option<()> {
-    use crate::lifecycle_guard::Predicate as P;
-    match predicate {
-        P::And(left, right) => {
-            constrain(domain, left)?;
-            constrain(domain, right)
+use norn_ir::{Lifecycle, Property, PropertyType};
+
+use super::{OctagonConstraint as C, OctagonDomain};
+use crate::lifecycle_guard::Predicate as P;
+
+fn constrain(domain: &mut OctagonDomain, pred: &P) -> Option<()> {
+    let (l, r, is_eq, upper, strict) = match pred {
+        P::And(l, r) => {
+            constrain(domain, l)?;
+            return constrain(domain, r);
         }
-        P::Eq(left, right) => constrain_comparison(domain, left, right, "=="),
-        P::Lt(left, right) => constrain_comparison(domain, left, right, "<"),
-        P::Le(left, right) => constrain_comparison(domain, left, right, "<="),
-        P::Gt(left, right) => constrain_comparison(domain, left, right, ">"),
-        P::Ge(left, right) => constrain_comparison(domain, left, right, ">="),
-        P::Add(_, _) | P::Sub(_, _) => None,
+        P::Eq(l, r) => (l, r, true, false, false),
+        P::Lt(l, r) => (l, r, false, true, true),
+        P::Le(l, r) => (l, r, false, true, false),
+        P::Gt(l, r) => (l, r, false, false, true),
+        P::Ge(l, r) => (l, r, false, false, false),
+        P::Add(..) | P::Sub(..) => return None,
         P::Bool(_)
-        | P::Ne(_, _)
-        | P::Or(_, _)
+        | P::Ne(..)
+        | P::Or(..)
         | P::Not(_)
         | P::Read(_)
         | P::Int(_)
         | P::Decimal(_)
         | P::Text(_)
         | P::Enum(_)
-        | P::None => Some(()),
-    }
-}
-
-fn constrain_comparison(
-    domain: &mut OctagonDomain,
-    left: &crate::lifecycle_guard::Predicate,
-    right: &crate::lifecycle_guard::Predicate,
-    op: &str,
-) -> Option<()> {
-    use crate::lifecycle_guard::Predicate as P;
-    let (path, value, op) = match (left, right) {
-        (P::Read(path), P::Int(value)) => (path, *value, op),
-        (P::Int(value), P::Read(path)) => {
-            let reversed = match op {
-                "<" => ">",
-                "<=" => ">=",
-                ">" => "<",
-                ">=" => "<=",
-                other => other,
-            };
-            (path, *value, reversed)
-        }
+        | P::None => return Some(()),
+    };
+    let (path, value, upper) = match (l.as_ref(), r.as_ref()) {
+        (P::Read(p), P::Int(v)) => (p, i128::from(*v), upper),
+        (P::Int(v), P::Read(p)) => (p, i128::from(*v), !upper),
         _ => return Some(()),
     };
     if path.alias != "self" || !path.hops.is_empty() {
@@ -61,29 +41,28 @@ fn constrain_comparison(
     let Some(var) = domain.lookup_var(path.property.as_str()) else {
         return Some(());
     };
-    let value = i128::from(value);
-    match op {
-        "<" | "<=" => domain
+    let delta = i128::from(strict);
+    if is_eq {
+        domain
+            .add_constraint(C::UpperBound { var, bound: value })
+            .ok()?;
+        domain
+            .add_constraint(C::LowerBound { var, bound: value })
+            .ok()?;
+    } else if upper {
+        domain
             .add_constraint(C::UpperBound {
                 var,
-                bound: value.checked_sub(i128::from(op == "<"))?,
+                bound: value.checked_sub(delta)?,
             })
-            .ok()?,
-        ">" | ">=" => domain
+            .ok()?;
+    } else {
+        domain
             .add_constraint(C::LowerBound {
                 var,
-                bound: value.checked_add(i128::from(op == ">"))?,
+                bound: value.checked_add(delta)?,
             })
-            .ok()?,
-        "==" => {
-            domain
-                .add_constraint(C::UpperBound { var, bound: value })
-                .ok()?;
-            domain
-                .add_constraint(C::LowerBound { var, bound: value })
-                .ok()?;
-        }
-        _ => return Some(()),
+            .ok()?;
     }
     Some(())
 }
@@ -106,22 +85,24 @@ pub(super) fn unreachable(machine: &Lifecycle, properties: &[Property]) -> Optio
         return None;
     }
     let top = OctagonDomain::with_vars(&names).ok()?;
-    let mut guards = Vec::new();
-    for transition in &machine.transitions {
-        let mut guard = top.clone();
-        for expression in &transition.guards {
-            let predicate = crate::lifecycle_guard::predicate(expression)?;
-            constrain(&mut guard, &predicate)?;
-        }
-        guards.push(guard);
-    }
-    if guards.iter().all(|guard| guard.semantically_eq(&top)) {
+    let guards: Vec<_> = machine
+        .transitions
+        .iter()
+        .map(|t| {
+            let mut guard = top.clone();
+            for expr in &t.guards {
+                constrain(&mut guard, &crate::lifecycle_guard::predicate(expr)?)?;
+            }
+            Some(guard)
+        })
+        .collect::<Option<_>>()?;
+    if guards.iter().all(|g| g.semantically_eq(&top)) {
         return Some(Vec::new());
     }
     let mut at: BTreeMap<&str, OctagonDomain> = machine
         .initial
         .iter()
-        .map(|name| (name.as_str(), top.clone()))
+        .map(|n| (n.as_str(), top.clone()))
         .collect();
     let mut work = 4096_usize;
     loop {
@@ -136,12 +117,12 @@ pub(super) fn unreachable(machine: &Lifecycle, properties: &[Property]) -> Optio
                 if !after.is_satisfiable() {
                     continue;
                 }
-                let next = if let Some(previous) = at.get(t.to.as_str()) {
-                    let joined = previous.join(&after).ok()?;
-                    if previous.semantically_eq(&joined) {
+                let next = if let Some(prev) = at.get(t.to.as_str()) {
+                    let joined = prev.join(&after).ok()?;
+                    if prev.semantically_eq(&joined) {
                         continue;
                     }
-                    previous.widen(&joined).ok()?
+                    prev.widen(&joined).ok()?
                 } else {
                     after
                 };
@@ -155,8 +136,7 @@ pub(super) fn unreachable(machine: &Lifecycle, properties: &[Property]) -> Optio
     }
     let mut blocked = Vec::new();
     for (i, (t, guard)) in machine.transitions.iter().zip(&guards).enumerate() {
-        let mut possible = false;
-        let mut reachable_origin = false;
+        let (mut possible, mut reachable_origin) = (false, false);
         for source in &t.from {
             if let Some(before) = at.get(source.as_str()) {
                 reachable_origin = true;

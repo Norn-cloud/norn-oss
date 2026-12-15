@@ -1,25 +1,10 @@
-//! Modeling-gap auto-detection lint rules (`NORN-GAP-001`..`NORN-GAP-003`), all warnings.
-//!
-//! - [`codes::UNATTACHED_STATE_ENUM`] (`NORN-GAP-001`): an object type or
-//!   interface declares a state-like enum property (`status`, `state`,
-//!   `*_status`, or `*_state`) with at least two values, yet neither the
-//!   declaring type nor its inherited model attaches a lifecycle to it.
-//!   Immutable object types are exempt.
-//! - [`codes::MISSING_UPPER_LIFECYCLE`] (`NORN-GAP-002`): a candidate object
-//!   type links to a base/upper-ontology object type that carries a lifecycle,
-//!   without extending it or declaring/inheriting any lifecycle of its own.
-//! - [`codes::UNWIRED_LIFECYCLE_TRANSITION`] (`NORN-GAP-003`): when a
-//!   candidate artifact set includes behavioral artifacts (`action` or `rule`),
-//!   a declared manual lifecycle transition is not fired by any candidate
-//!   action or rule. A `norn.v2/1.0.0` action fires every transition into the
-//!   state it writes to the lifecycle property (any transition of it when the
-//!   written value is not a constant state).
+//! Modeling-gap lint rules (`NORN-GAP-001`..`NORN-GAP-004`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, FactChangeOp, InterfaceDef,
-    ObjectTypeDef, ObjectTypeName, PropertyType, TransitionMode,
+    ActionEffectProgram, ActionRoot, ArtifactPayload, FactChangeOp, JsonValue, ObjectTypeDef,
+    ObjectTypeName, PropertyType, TransitionMode,
 };
 
 use super::finding;
@@ -29,24 +14,40 @@ use crate::lifecycle_writes::{FactSchema, fact_decisions};
 
 /// Diagnostic codes of the modeling-gap rules.
 pub mod codes {
-    /// A state-like enum property has no attached lifecycle state machine.
     pub const UNATTACHED_STATE_ENUM: &str = "ontology.lint.unattached_state_enum";
-    /// An object type links to a stateful upper-ontology type without any lifecycle of its own.
     pub const MISSING_UPPER_LIFECYCLE: &str = "ontology.lint.missing_upper_lifecycle";
-    /// A declared manual lifecycle transition is never fired by any candidate action or rule.
     pub const UNWIRED_LIFECYCLE_TRANSITION: &str = "ontology.lint.unwired_lifecycle_transition";
-    /// A law embeds a non-trivial numeric literal outside `{0, 1, -1, 100}`.
     pub const LAW_MAGIC_CONSTANT: &str = "ontology.lint.law_magic_constant";
 }
 
-/// Run every modeling-gap rule over `set`.
 pub(super) fn lint_gaps(set: &LintSet<'_>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for owned in set.candidate_object_types() {
-        check_unattached_state_enum_on_object(set, owned, &mut out);
+        if !owned.def.immutable {
+            let props = lifecycle_properties_of_object(set, &owned.def);
+            let iter = owned
+                .def
+                .properties
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.id.as_str(), &p.property_type));
+            check_state_enums(set, owned, owned.def.name.as_str(), iter, &props, &mut out);
+        }
     }
-    for owned in set.interfaces.iter().filter(|owned| owned.is_candidate()) {
-        check_unattached_state_enum_on_interface(set, owned, &mut out);
+    for owned in set.interfaces.iter().filter(|o| o.is_candidate()) {
+        let props: BTreeSet<&str> = owned
+            .def
+            .contract_owners(|name| set.interface(name))
+            .into_iter()
+            .flat_map(|o| o.lifecycles.iter().map(|l| l.property.as_str()))
+            .collect();
+        let iter = owned
+            .def
+            .properties
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.id.as_str(), &p.property_type));
+        check_state_enums(set, owned, owned.def.name.as_str(), iter, &props, &mut out);
     }
     for owned in set.candidate_object_types() {
         check_missing_upper_lifecycle(set, owned, &mut out);
@@ -56,28 +57,27 @@ pub(super) fn lint_gaps(set: &LintSet<'_>) -> Vec<Diagnostic> {
     out
 }
 
+fn has_str(set: &BTreeSet<&str>, key: &str) -> bool {
+    set.contains(key)
+}
+
+fn has_transition_op(schema: &FactSchema<'_>) -> bool {
+    schema.ops().contains(&FactChangeOp::Transition)
+}
+
 fn is_state_property_name(id: &str) -> bool {
     id == "status" || id == "state" || id.ends_with("_status") || id.ends_with("_state")
 }
 
 fn is_multi_value_enum(set: &LintSet<'_>, property_type: &PropertyType) -> bool {
-    match property_type {
-        PropertyType::Enum { values } => values.len() >= 2,
-        PropertyType::Ref { name, .. } => set
-            .property_types
-            .iter()
-            .find(|owned| &owned.def.name == name)
-            .is_some_and(|owned| matches!(&owned.def.property_type, PropertyType::Enum { values } if values.len() >= 2)),
-        PropertyType::Text { .. }
-        | PropertyType::Integer { .. }
-        | PropertyType::Decimal { .. }
-        | PropertyType::DecimalBinding { .. }
-        | PropertyType::Boolean {}
-        | PropertyType::Timestamp { .. }
-        | PropertyType::Date {}
-        | PropertyType::Duration {}
-        | PropertyType::Record { .. }
-        | PropertyType::JsonExt { .. } => false,
+    if let PropertyType::Enum { values } = property_type {
+        values.len() >= 2
+    } else if let PropertyType::Ref { name, .. } = property_type {
+        set.property_type(name).is_some_and(
+            |def| matches!(&def.property_type, PropertyType::Enum { values } if values.len() >= 2),
+        )
+    } else {
+        false
     }
 }
 
@@ -85,91 +85,32 @@ fn lifecycle_properties_of_object<'a>(
     set: &'a LintSet<'_>,
     def: &'a ObjectTypeDef,
 ) -> BTreeSet<&'a str> {
-    let mut props: BTreeSet<&str> = def
-        .lifecycles
-        .iter()
-        .map(|lc| lc.property.as_str())
-        .collect();
-    if let Some(effective) = set.effective(&def.name) {
-        props.extend(
-            effective
-                .lifecycles
-                .iter()
-                .map(|lc| lc.lifecycle.property.as_str()),
-        );
+    let mut props: BTreeSet<&str> = def.lifecycles.iter().map(|l| l.property.as_str()).collect();
+    if let Some(eff) = set.effective(&def.name) {
+        props.extend(eff.lifecycles.iter().map(|l| l.lifecycle.property.as_str()));
     }
-    for ancestor in set.ancestry(&def.name) {
-        props.extend(
-            ancestor
-                .def
-                .lifecycles
-                .iter()
-                .map(|lc| lc.property.as_str()),
-        );
+    for a in set.ancestry(&def.name) {
+        props.extend(a.def.lifecycles.iter().map(|l| l.property.as_str()));
     }
     props
 }
 
-fn has_any_lifecycle(set: &LintSet<'_>, def: &ObjectTypeDef) -> bool {
-    !lifecycle_properties_of_object(set, def).is_empty()
-}
-
-fn check_unattached_state_enum_on_object(
+fn check_state_enums<'p, T>(
     set: &LintSet<'_>,
-    owned: &Owned<'_, ObjectTypeDef>,
+    owned: &Owned<'_, T>,
+    type_name: &str,
+    properties: impl Iterator<Item = (usize, &'p str, &'p PropertyType)>,
+    lifecycle_props: &BTreeSet<&str>,
     out: &mut Vec<Diagnostic>,
 ) {
-    if owned.def.immutable {
-        return;
-    }
-    let lifecycle_props = lifecycle_properties_of_object(set, &owned.def);
-    for (index, property) in owned.def.properties.iter().enumerate() {
-        let id = property.id.as_str();
-        if !is_state_property_name(id) || lifecycle_props.contains(id) {
-            continue;
-        }
-        if is_multi_value_enum(set, &property.property_type) {
+    for (index, id, prop_ty) in properties {
+        if is_state_property_name(id)
+            && !has_str(lifecycle_props, id)
+            && is_multi_value_enum(set, prop_ty)
+        {
             out.push(finding(
                 codes::UNATTACHED_STATE_ENUM,
-                format!(
-                    "enum property {id:?} of {:?} looks like a state field but has no lifecycle state machine attached",
-                    owned.def.name.as_str(),
-                ),
-                &owned.artifact.artifact_id,
-                Some(owned.at(&format!("/properties/{index}/id"))),
-            ));
-        }
-    }
-}
-
-fn check_unattached_state_enum_on_interface(
-    set: &LintSet<'_>,
-    owned: &Owned<'_, InterfaceDef>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let lifecycle_props: BTreeSet<&str> = owned
-        .def
-        .contract_owners(|name| {
-            set.interfaces
-                .iter()
-                .find(|entry| &entry.def.name == name)
-                .map(|entry| &entry.def)
-        })
-        .into_iter()
-        .flat_map(|owner| owner.lifecycles.iter().map(|lc| lc.property.as_str()))
-        .collect();
-    for (index, property) in owned.def.properties.iter().enumerate() {
-        let id = property.id.as_str();
-        if !is_state_property_name(id) || lifecycle_props.contains(id) {
-            continue;
-        }
-        if is_multi_value_enum(set, &property.property_type) {
-            out.push(finding(
-                codes::UNATTACHED_STATE_ENUM,
-                format!(
-                    "enum property {id:?} of {:?} looks like a state field but has no lifecycle state machine attached",
-                    owned.def.name.as_str(),
-                ),
+                format!("enum property {id:?} of {type_name:?} looks like a state field but has no lifecycle state machine attached"),
                 &owned.artifact.artifact_id,
                 Some(owned.at(&format!("/properties/{index}/id"))),
             ));
@@ -182,22 +123,24 @@ fn check_missing_upper_lifecycle(
     owned: &Owned<'_, ObjectTypeDef>,
     out: &mut Vec<Diagnostic>,
 ) {
-    if has_any_lifecycle(set, &owned.def) {
+    if !lifecycle_properties_of_object(set, &owned.def).is_empty() {
         return;
     }
     let ancestors: BTreeSet<&str> = set
         .ancestry(&owned.def.name)
         .into_iter()
-        .map(|entry| entry.def.name.as_str())
+        .map(|e| e.def.name.as_str())
         .collect();
     for (index, link) in owned.def.links.iter().enumerate() {
-        if ancestors.contains(link.target.as_str()) {
+        if has_str(&ancestors, link.target.as_str()) {
             continue;
         }
         let Some(target) = set.object_type(&link.target) else {
             continue;
         };
-        if target.origin != Origin::Base || !has_any_lifecycle(set, &target.def) {
+        if target.origin != Origin::Base
+            || lifecycle_properties_of_object(set, &target.def).is_empty()
+        {
             continue;
         }
         out.push(finding(
@@ -217,53 +160,66 @@ fn check_missing_upper_lifecycle(
 #[derive(Default)]
 struct WiredTransitions {
     has_behavior: bool,
-    /// `(object_type, lifecycle_property, transition_id)` explicitly fired by an action or rule.
-    fired: BTreeSet<(String, String, String)>,
+    fired: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl WiredTransitions {
+    fn record(&mut self, set: &LintSet<'_>, obj: &str, lc: &str, tr: &str) {
+        let mut insert = |name: &str| {
+            self.fired
+                .entry(name.to_owned())
+                .or_default()
+                .entry(lc.to_owned())
+                .or_default()
+                .insert(tr.to_owned());
+        };
+        insert(obj);
+        for a in set.ancestry(&ObjectTypeName(obj.to_owned())) {
+            insert(a.def.name.as_str());
+        }
+    }
+
+    fn is_fired(&self, obj: &str, lc: &str, tr: &str) -> bool {
+        self.fired
+            .get(obj)
+            .and_then(|m| m.get(lc))
+            .is_some_and(|s| s.contains(tr))
+    }
 }
 
 fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
     let mut wired = WiredTransitions::default();
     for artifact in set.candidates {
-        match &artifact.payload {
-            ArtifactPayload::Action(_) => {
-                wired.has_behavior = true;
-                if let Some(root) = decode_action(artifact) {
-                    record_action_transitions(set, &root, &mut wired);
-                }
-                record_v2_transitions(set, artifact, &mut wired);
+        if let ArtifactPayload::Action(payload) = &artifact.payload {
+            wired.has_behavior = true;
+            let raw = payload.to_json_value();
+            if let Ok(root) = raw.decode::<ActionRoot>()
+                && let Some(ActionEffectProgram::FireTransition {
+                    object_kind,
+                    lifecycle,
+                    transition,
+                    ..
+                }) = &root.effect_program
+            {
+                wired.record(set, object_kind, lifecycle.as_str(), transition.as_str());
             }
-            ArtifactPayload::Rule(_) => {
-                wired.has_behavior = true;
-            }
-            ArtifactPayload::Entity(_)
-            | ArtifactPayload::Relation(_)
-            | ArtifactPayload::Connector(_)
-            | ArtifactPayload::Widget(_)
-            | ArtifactPayload::Customization(_)
-            | ArtifactPayload::Setting(_)
-            | ArtifactPayload::BusinessPack(_)
-            | ArtifactPayload::Policy(_)
-            | ArtifactPayload::Derived(_)
-            | ArtifactPayload::SourceSchema(_)
-            | ArtifactPayload::Mapping(_)
-            | ArtifactPayload::Law(_)
-            | ArtifactPayload::DefinedConcept(_)
-            | ArtifactPayload::Labels(_)
-            | ArtifactPayload::Model(_) => {}
+            record_v2_transitions(set, &raw, &mut wired);
+        } else if matches!(artifact.payload, ArtifactPayload::Rule(_)) {
+            wired.has_behavior = true;
         }
     }
     for (artifact, output) in fact_decisions(set.candidates.iter()) {
         if let Some(emitted) = crate::lifecycle_writes::rule_emitted_transitions(artifact) {
-            for (type_name, lifecycle, transition) in emitted {
-                record_fired_transition(set, &type_name, &lifecycle, &transition, &mut wired);
+            for (ty, lc, tr) in emitted {
+                wired.record(set, &ty, &lc, &tr);
             }
         } else if let Some(schema) = FactSchema::of(&output)
-            && schema.ops().contains(&FactChangeOp::Transition)
+            && has_transition_op(&schema)
         {
-            for type_name in schema.values("objectType").unwrap_or_default() {
-                for lifecycle in schema.values("lifecycle").unwrap_or_default() {
-                    for transition in schema.values("transition").unwrap_or_default() {
-                        record_fired_transition(set, type_name, lifecycle, transition, &mut wired);
+            for ty in schema.values("objectType").unwrap_or_default() {
+                for lc in schema.values("lifecycle").unwrap_or_default() {
+                    for tr in schema.values("transition").unwrap_or_default() {
+                        wired.record(set, ty, lc, tr);
                     }
                 }
             }
@@ -272,126 +228,69 @@ fn collect_wired_transitions(set: &LintSet<'_>) -> WiredTransitions {
     wired
 }
 
-fn decode_action(artifact: &ArtifactEnvelope) -> Option<ActionRoot> {
-    let ArtifactPayload::Action(payload) = &artifact.payload else {
-        return None;
-    };
-    serde_json::to_value(payload.to_json_value())
-        .and_then(serde_json::from_value)
-        .ok()
+fn jget<'a>(v: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+    v.as_object()?.get(key)
 }
 
-fn record_action_transitions(set: &LintSet<'_>, root: &ActionRoot, wired: &mut WiredTransitions) {
-    let Some(ActionEffectProgram::FireTransition {
-        object_kind,
-        lifecycle,
-        transition,
-        ..
-    }) = &root.effect_program
-    else {
-        return;
-    };
-    record_fired_transition(
-        set,
-        object_kind,
-        lifecycle.as_str(),
-        transition.as_str(),
-        wired,
-    );
+fn jstr<'a>(v: &'a JsonValue, key: &str) -> Option<&'a str> {
+    jget(v, key)?.as_string()
 }
 
-/// Record the transitions a `norn.v2/1.0.0` action fires by writing a lifecycle property.
-fn record_v2_transitions(
-    set: &LintSet<'_>,
-    artifact: &ArtifactEnvelope,
-    wired: &mut WiredTransitions,
-) {
-    let Ok(payload) = serde_json::to_value(artifact.payload.to_json_value()) else {
-        return;
-    };
-    let writes = payload
-        .pointer("/extensions/norn.v2~11.0.0/action/writes")
-        .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    for write in writes {
-        let field = |name: &str| write.get(name).and_then(serde_json::Value::as_str);
-        let (Some(object_type), Some(property)) = (field("objectType"), field("property")) else {
+fn record_v2_transitions(set: &LintSet<'_>, payload: &JsonValue, wired: &mut WiredTransitions) {
+    let writes = jget(payload, "extensions")
+        .and_then(|e| jget(e, "norn.v2/1.0.0"))
+        .and_then(|v2| jget(v2, "action"))
+        .and_then(|a| jget(a, "writes"))
+        .and_then(JsonValue::as_array)
+        .unwrap_or_default();
+    for w in writes {
+        let (Some(obj), Some(prop)) = (jstr(w, "objectType"), jstr(w, "property")) else {
             continue;
         };
-        let state = write.pointer("/rule/program").and_then(written_state);
-        let Some(owned) = set.object_type(&ObjectTypeName(object_type.to_owned())) else {
+        let state = jget(w, "rule")
+            .and_then(|r| jget(r, "program"))
+            .and_then(written_state);
+        let Some(owned) = set.object_type(&ObjectTypeName(obj.to_owned())) else {
             continue;
         };
-        for lifecycle in owned
+        for lc in owned
             .def
             .lifecycles
             .iter()
-            .filter(|lc| lc.property.as_str() == property)
+            .filter(|l| l.property.as_str() == prop)
         {
-            for transition in &lifecycle.transitions {
-                if state.is_none_or(|state| transition.to == state) {
-                    record_fired_transition(
-                        set,
-                        object_type,
-                        property,
-                        transition.id.as_str(),
-                        wired,
-                    );
+            for tr in &lc.transitions {
+                if state.is_none_or(|s| tr.to == s) {
+                    wired.record(set, obj, prop, tr.id.as_str());
                 }
             }
         }
     }
 }
 
-/// The enum state a core program returns as a constant, if it does.
-fn written_state(program: &serde_json::Value) -> Option<&str> {
-    fn text<'v>(value: &'v serde_json::Value, pointer: &str) -> Option<&'v str> {
-        value.pointer(pointer)?.as_str()
-    }
-    let result = integral(program.pointer("/body/result")?)?;
-    let bound = program
-        .pointer("/body/lets")?
+fn written_state(program: &JsonValue) -> Option<&str> {
+    let body = jget(program, "body")?;
+    let result = jget(body, "result").and_then(json_u64)?;
+    let bound = jget(body, "lets")?
         .as_array()?
         .iter()
-        .find(|binding| binding.get("id").and_then(integral) == Some(result))?;
-    if text(bound, "/op/kind")? != "const" || text(bound, "/op/value/kind")? != "enum" {
+        .find(|b| jget(b, "id").and_then(json_u64) == Some(result))?;
+    let op = jget(bound, "op")?;
+    if jstr(op, "kind")? != "const" {
         return None;
     }
-    text(bound, "/op/value/value")
-}
-
-/// A JSON integer, or a finite non-negative integral binary64 number as
-/// envelope payloads hold them, as a `u64`; `None` past `u64::MAX`.
-fn integral(value: &serde_json::Value) -> Option<u64> {
-    if let Some(exact) = value.as_u64() {
-        return Some(exact);
-    }
-    let float = value.as_f64()?;
-    (float.is_finite() && float >= 0.0 && float.fract() == 0.0)
-        .then(|| format!("{float:.0}").parse().ok())
+    let val = jget(op, "value")?;
+    (jstr(val, "kind")? == "enum")
+        .then(|| jstr(val, "value"))
         .flatten()
 }
 
-fn record_fired_transition(
-    set: &LintSet<'_>,
-    object_kind: &str,
-    lifecycle: &str,
-    transition: &str,
-    wired: &mut WiredTransitions,
-) {
-    let target = ObjectTypeName(object_kind.to_owned());
-    wired.fired.insert((
-        object_kind.to_owned(),
-        lifecycle.to_owned(),
-        transition.to_owned(),
-    ));
-    for ancestor in set.ancestry(&target) {
-        wired.fired.insert((
-            ancestor.def.name.as_str().to_owned(),
-            lifecycle.to_owned(),
-            transition.to_owned(),
-        ));
-    }
+fn json_u64(value: &JsonValue) -> Option<u64> {
+    let JsonValue::Number(num) = value else {
+        return None;
+    };
+    let text = num.to_string();
+    text.strip_suffix(".0").unwrap_or(&text).parse().ok()
 }
 
 fn check_unwired_lifecycle_transitions(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
@@ -400,31 +299,29 @@ fn check_unwired_lifecycle_transitions(set: &LintSet<'_>, out: &mut Vec<Diagnost
         return;
     }
     for owned in set.candidate_object_types() {
-        for (lc_index, lifecycle) in owned.def.lifecycles.iter().enumerate() {
-            for (tr_index, transition) in lifecycle.transitions.iter().enumerate() {
-                if transition.trigger.is_some() || transition.mode == Some(TransitionMode::Fact) {
+        for (lc_i, lc) in owned.def.lifecycles.iter().enumerate() {
+            for (tr_i, tr) in lc.transitions.iter().enumerate() {
+                if tr.trigger.is_some()
+                    || tr.mode == Some(TransitionMode::Fact)
+                    || wired.is_fired(
+                        owned.def.name.as_str(),
+                        lc.property.as_str(),
+                        tr.id.as_str(),
+                    )
+                {
                     continue;
                 }
-                let is_wired = wired.fired.contains(&(
-                    owned.def.name.as_str().to_owned(),
-                    lifecycle.property.as_str().to_owned(),
-                    transition.id.as_str().to_owned(),
+                out.push(finding(
+                    codes::UNWIRED_LIFECYCLE_TRANSITION,
+                    format!(
+                        "lifecycle transition {:?} on {:?}.{:?} is not fired by any action or rule in this artifact set",
+                        tr.id.as_str(),
+                        owned.def.name.as_str(),
+                        lc.property.as_str(),
+                    ),
+                    &owned.artifact.artifact_id,
+                    Some(owned.at(&format!("/lifecycles/{lc_i}/transitions/{tr_i}/id"))),
                 ));
-                if !is_wired {
-                    out.push(finding(
-                        codes::UNWIRED_LIFECYCLE_TRANSITION,
-                        format!(
-                            "lifecycle transition {:?} on {:?}.{:?} is not fired by any action or rule in this artifact set",
-                            transition.id.as_str(),
-                            owned.def.name.as_str(),
-                            lifecycle.property.as_str(),
-                        ),
-                        &owned.artifact.artifact_id,
-                        Some(owned.at(&format!(
-                            "/lifecycles/{lc_index}/transitions/{tr_index}/id"
-                        ))),
-                    ));
-                }
             }
         }
     }
@@ -438,29 +335,26 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
         let Ok(law) = artifact.payload.to_json_value().decode::<norn_ir::LawIR>() else {
             continue;
         };
-        let mut programs: Vec<(String, &norn_ir::v2::core::CoreProgram)> = Vec::new();
-        if let Some(cond) = &law.condition {
-            programs.push(("/payload/condition".to_owned(), cond));
+        let mut progs = Vec::new();
+        if let Some(c) = &law.condition {
+            progs.push(("/payload/condition".to_owned(), c));
         }
         if let norn_ir::LawResponse::Predicate { expression } = &law.response {
-            programs.push(("/payload/response/expression".to_owned(), expression));
+            progs.push(("/payload/response/expression".to_owned(), expression));
         }
-        for (index, exc) in law.exceptions.iter().enumerate() {
-            programs.push((
-                format!("/payload/exceptions/{index}/condition"),
-                &exc.condition,
-            ));
+        for (i, exc) in law.exceptions.iter().enumerate() {
+            progs.push((format!("/payload/exceptions/{i}/condition"), &exc.condition));
         }
-        for (pointer, program) in programs {
-            for literal in crate::law_core::extract_magic_numeric_literals(program) {
+        for (ptr, prog) in progs {
+            for lit in crate::law_core::extract_magic_numeric_literals(prog) {
                 out.push(finding(
                     codes::LAW_MAGIC_CONSTANT,
                     format!(
-                        "law {:?} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting",
+                        "law {:?} embeds numeric literal {lit} without binding effective-dated settings; bind policy thresholds via Norn.setting",
                         law.id,
                     ),
                     &artifact.artifact_id,
-                    Some(pointer.clone()),
+                    Some(ptr.clone()),
                 ));
             }
         }

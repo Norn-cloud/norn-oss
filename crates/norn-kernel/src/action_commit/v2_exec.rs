@@ -276,7 +276,7 @@ where
         })
         .collect::<Result<Vec<_>, _>>()?;
     let admitted_clauses = clauses.admit(&env)?;
-    let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+    let trigger = BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;

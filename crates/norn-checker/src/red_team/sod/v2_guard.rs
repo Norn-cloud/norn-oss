@@ -495,71 +495,50 @@ mod tests {
     #[test]
     fn only_a_matching_creator_comparison_that_refuses_equality_is_credited() {
         crate::hegel(128, |tc| {
-            let reverse = tc.draw(gs::booleans());
-            let equality = tc.draw(gs::booleans());
-            let same_binding = tc.draw(gs::booleans());
-            let trusted = tc.draw(gs::booleans());
-            let host = tc.draw(gs::booleans());
-            let negate = tc.draw(gs::booleans());
+            let [reverse, equality, same_binding, trusted, host, negate] =
+                std::array::from_fn(|_| tc.draw(gs::booleans()));
             let ty = CoreType::Text { max_bytes: 256 };
             let mut program = CoreProgram::direct_read("item", "creator", ty.clone());
-            let param = program
-                .params
-                .push(Param {
-                    name: if host { HOST_ACTOR_PARAM } else { "input" }.to_owned(),
-                    ty: ty.clone(),
-                })
-                .expect("one parameter");
-            let actor = ValueId::from_raw(1);
-            let field = program.body.result;
-            program.body.lets.push(Let {
-                id: actor,
+            let name = if host { HOST_ACTOR_PARAM } else { "input" }.to_owned();
+            let input = Param {
+                name,
                 ty: ty.clone(),
-                op: Op::Param { param },
-            });
+            };
+            let param = program.params.push(input).expect("one parameter");
+            let mut bind = |slot, ty, op| {
+                let id = ValueId::from_raw(slot);
+                program.body.lets.push(Let { id, ty, op });
+                id
+            };
+            let field = program.body.result;
+            let actor = bind(1, ty.clone(), Op::Param { param });
             let (lhs, rhs) = if reverse {
                 (actor, field)
             } else {
                 (field, actor)
             };
             let fun = if equality { BinOp::Eq } else { BinOp::Ne };
-            let comparison = ValueId::from_raw(2);
-            program.body.lets.push(Let {
-                id: comparison,
-                ty: CoreType::Bool,
-                op: Op::Bin { fun, lhs, rhs },
-            });
-            program.body.result = comparison;
-            if negate {
-                program.body.result = ValueId::from_raw(3);
-                program.body.lets.push(Let {
-                    id: program.body.result,
-                    ty: CoreType::Bool,
-                    op: Op::Un {
-                        fun: UnOp::Not,
-                        arg: comparison,
-                    },
-                });
-            }
+            let arg = bind(2, CoreType::Bool, Op::Bin { fun, lhs, rhs });
+            program.body.result = if negate {
+                let fun = UnOp::Not;
+                bind(3, CoreType::Bool, Op::Un { fun, arg })
+            } else {
+                arg
+            };
             let ctx = GuardCtx {
                 program: &program,
                 lets: program.body.lets.iter().map(|b| (b.id, b)).collect(),
                 sys_ty: &ty,
             };
+            let property = if trusted { "creator" } else { "editor" };
             let target = GuardTarget {
                 binding: if same_binding { "item" } else { "other" },
-                trusted_props: &BTreeSet::from([
-                    if trusted { "creator" } else { "editor" }.to_owned()
-                ]),
+                trusted_props: &BTreeSet::from([property.to_owned()]),
             };
+            let mut seen = BTreeSet::new();
+            let result = program.body.result;
             assert_eq!(
-                refuses_on_actor_eq(
-                    &ctx,
-                    program.body.result,
-                    true,
-                    &target,
-                    &mut BTreeSet::new()
-                ),
+                refuses_on_actor_eq(&ctx, result, true, &target, &mut seen),
                 host && same_binding && trusted && (equality != negate)
             );
         });
