@@ -1,9 +1,59 @@
 //! Scoped parameter selection; values are borrowed without numeric conversion.
 
 use crate::artifact_set::scope_conflict;
-pub use crate::parameter_window::{ParameterError, ParameterWindow, unique_active};
 use norn_expr::temporal::timestamp_ordering_key;
 use norn_ir::{ScopeRef, SettingReviewState, SettingRoot};
+
+/// A normalized interval; instants retain seconds and nanoseconds.
+#[derive(Debug, Clone, Copy)]
+pub struct ParameterWindow {
+    pub from: (i64, u32),
+    pub to: Option<(i64, u32)>,
+    pub revision: u64,
+}
+
+/// Parameter resolution refuses instead of guessing a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterError {
+    Ambiguous,
+    Missing,
+    Invalid,
+}
+
+impl ParameterError {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Ambiguous => "core.composition.parameter_ambiguous",
+            Self::Missing => "core.composition.parameter_missing",
+            Self::Invalid => "setting.validation.invalid_payload",
+        }
+    }
+}
+
+/// PARAM-EXACT-1: `[from,to)` has at most one winner at a recorded revision.
+///
+/// # Errors
+/// Refuses invalid intervals and equal-precedence overlap.
+pub fn unique_active(
+    windows: &[ParameterWindow],
+    at: (i64, u32),
+    revision: u64,
+) -> Result<Option<usize>, ParameterError> {
+    if windows.iter().any(|w| w.to.is_some_and(|to| to <= w.from)) {
+        return Err(ParameterError::Invalid);
+    }
+    let mut winner = None;
+    for (index, window) in windows.iter().enumerate() {
+        if window.revision <= revision && window.from <= at && window.to.is_none_or(|to| at < to) {
+            if winner.is_some() {
+                return Err(ParameterError::Ambiguous);
+            }
+            winner = Some(index);
+        }
+    }
+    Ok(winner)
+}
 
 /// One setting in the caller's recorded snapshot; identity/pins stay with its owner.
 #[derive(Debug)]

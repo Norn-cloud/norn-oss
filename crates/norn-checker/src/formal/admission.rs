@@ -1,64 +1,19 @@
-//! Declaration-level verification. Only co-enabled transitions compete.
+//! Declaration-level verification for typed Core invariants and lifecycle guards.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
 use norn_ir::v2::core::CoreProgram;
-use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, PropertyType,
-    RuleRoot,
-};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, Lifecycle, PropertyType};
 
-use super::{
-    LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
-    check_size_change_termination, finding, has_in, octagon::scaled,
-};
+use super::{finding, has_in};
 use crate::{Diagnostic, DiagnosticSeverity};
 
 const DEAD: &str = "verification.guard.unsatisfiable";
 const OVERLAP: &str = "verification.guard.ambiguous";
-const ADVISORY: &str = "verification.analysis.advisory";
 const REFUSED: &str = "verification.analysis.refused";
 
 fn shares_state(left: &[String], right: &[String]) -> bool {
     left.iter().any(|s| right.contains(s))
-}
-
-fn fair_liveness_graph(machine: &Lifecycle) -> LivenessGraph {
-    let mut graph = LivenessGraph::from_lifecycle(machine);
-    graph.edges.retain(|edge| edge.is_fair);
-    graph
-}
-
-fn disjoint_equalities(left: &[RuleConditionV1], right: &[RuleConditionV1]) -> bool {
-    left.iter().any(|c| {
-        let RuleConditionV1::Eq { field, value } = c else {
-            return false;
-        };
-        right.iter().any(
-            |o| matches!(o, RuleConditionV1::Eq { field: r, value: l } if field == r && value != l),
-        )
-    })
-}
-
-fn condition(c: &RuleConditionV1) -> Option<String> {
-    use RuleConditionV1 as C;
-    let (field, op, value) = match c {
-        C::Eq { field, value } => (field, "==", value),
-        C::Neq { field, value } => (field, "!=", value),
-        C::Lt { field, value } => (field, "<", value),
-        C::Lte { field, value } => (field, "<=", value),
-        C::Gt { field, value } => (field, ">", value),
-        C::Gte { field, value } => (field, ">=", value),
-        C::Exists { .. } | C::In { .. } | C::Between { .. } => return None,
-    };
-    let norn_ir::JsonValue::Number(n) = value else {
-        return None;
-    };
-    field
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        .then(|| format!("input.{field} {op} {n}"))
 }
 
 fn typed_always_false(program: &CoreProgram) -> bool {
@@ -82,84 +37,14 @@ fn typed_always_false(program: &CoreProgram) -> bool {
 struct Checks<'a> {
     id: &'a str,
     integers: BTreeSet<String>,
-    decimals: BTreeSet<String>,
     booleans: BTreeSet<String>,
-    overlaps: BTreeMap<(String, String), bool>,
     out: Vec<Diagnostic>,
 }
 
 impl Checks<'_> {
-    fn emit(&mut self, code: &str, at: &str, message: String) {
-        if self.out.len() >= 256 {
-            if self.out.len() == 256 {
-                self.out.push(finding(
-                    REFUSED,
-                    DiagnosticSeverity::Error,
-                    self.id,
-                    at,
-                    "verification finding budget exceeded".into(),
-                ));
-            }
-            return;
-        }
-        let sev = if code == ADVISORY || code == OVERLAP {
-            DiagnosticSeverity::Warning
-        } else {
-            DiagnosticSeverity::Error
-        };
-        self.out.push(finding(code, sev, self.id, at, message));
-    }
-
-    fn overlap(&mut self, left: &str, right: &str, at: &str) -> bool {
-        if left.len().saturating_add(right.len()) > 4096 {
-            return false;
-        }
-        let pair = (left.to_owned(), right.to_owned());
-        if let Some(&res) = self.overlaps.get(&pair) {
-            return res;
-        }
-        if self.overlaps.len() >= 512 {
-            if self.overlaps.len() == 512 {
-                self.emit(
-                    REFUSED,
-                    at,
-                    "guard-pair analysis exceeds 512 distinct queries".into(),
-                );
-                self.overlaps.insert(pair, false);
-            }
-            return false;
-        }
-        let res = !left.contains('/')
-            && !right.contains('/')
-            && scaled::check_guards_overlap(left, right) == Ok(true);
-        self.overlaps.insert(pair, res);
-        res
-    }
-
-    fn dead(&mut self, guard: &str, at: &str) {
-        if guard.is_empty() || guard.len() > 4096 {
-            return;
-        }
-        let unsat = !guard.contains('/')
-            && matches!(
-                super::law_lock::declared_guard_satisfiable(guard, &self.integers, &self.decimals),
-                Ok(false)
-            );
-        if unsat {
-            self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
-        }
-    }
-
-    fn typed_dead(&mut self, program: &CoreProgram, at: &str) {
-        if typed_always_false(program) {
-            self.emit(DEAD, at, "no valuation satisfies Core guard".to_owned());
-        }
-    }
-
-    fn typed_required_guards(&mut self, programs: &[CoreProgram], at: &str) {
-        for p in programs {
-            self.typed_dead(p, at);
-        }
+    fn emit(&mut self, code: &str, at: &str, msg: String) {
+        self.out
+            .push(finding(code, DiagnosticSeverity::Error, self.id, at, msg));
     }
 
     fn typed_guard_overlap(&self, left: &[CoreProgram], right: &[CoreProgram]) -> Option<bool> {
@@ -222,20 +107,6 @@ impl Checks<'_> {
                 );
                 continue;
             }
-            let graph = fair_liveness_graph(m);
-            if !graph.terminal.is_empty()
-                && let LivenessVerdict::Livelock { lassos, .. } = check_fair_liveness(&graph)
-                && let Some(lasso) = lassos.first()
-            {
-                self.emit(
-                    ADVISORY,
-                    &pat,
-                    format!(
-                        "a fair execution can remain in states {:?}",
-                        lasso.scc_states
-                    ),
-                );
-            }
             for (j, t) in m.transitions.iter().enumerate() {
                 for (k, g) in t.guards.iter().enumerate() {
                     if typed_always_false(g) {
@@ -266,160 +137,13 @@ impl Checks<'_> {
             }
         }
     }
-
-    fn action(&mut self, action: &norn_ir::ActionRoot) {
-        if let Some(props) = action
-            .input_schema
-            .get("properties")
-            .and_then(norn_ir::JsonValue::as_object)
-        {
-            let req: BTreeSet<_> = action
-                .input_schema
-                .get("required")
-                .and_then(norn_ir::JsonValue::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(norn_ir::JsonValue::as_string)
-                .collect();
-            for (name, schema) in props.iter().filter(|(n, _)| has_in(&req, n.as_str())) {
-                let field = format!("input.{name}");
-                match schema
-                    .as_object()
-                    .and_then(|o| o.get("type"))
-                    .and_then(norn_ir::JsonValue::as_string)
-                {
-                    Some("integer") => {
-                        self.integers.insert(field);
-                    }
-                    Some("number") => {
-                        self.decimals.insert(field);
-                    }
-                    Some("boolean") => {
-                        self.booleans.insert(field);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.typed_required_guards(&action.preconditions, "/payload/preconditions");
-    }
-
-    fn rule(&mut self, rule: &RuleRoot) {
-        if let Some(RuleDecisionV1::DecisionTable {
-            hit_policy, rows, ..
-        }) = &rule.decision
-        {
-            if *hit_policy == RuleHitPolicyV1::Unique && rows.len() > 256 {
-                self.emit(
-                    REFUSED,
-                    "/payload/decision/rows",
-                    "unique-table comparison exceeds 256 rows".into(),
-                );
-                return;
-            }
-            let mut earlier: Vec<(&String, String, &[RuleConditionV1])> = Vec::new();
-            let mut prev: Option<(&str, String)> = None;
-            for (i, row) in rows.iter().enumerate() {
-                let at = format!("/payload/decision/rows/{i}/when");
-                let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
-                    continue;
-                };
-                let guard = if atoms.is_empty() {
-                    "true".into()
-                } else {
-                    atoms
-                        .iter()
-                        .map(|s| format!("({s})"))
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                };
-                self.dead(&guard, &at);
-                if *hit_policy == RuleHitPolicyV1::Unique {
-                    for &(id, ref other, conds) in &earlier {
-                        if !disjoint_equalities(&row.when, conds)
-                            && self.overlap(&guard, other, &at)
-                        {
-                            self.emit(
-                                OVERLAP,
-                                &at,
-                                format!("unique table rows {id} and {} overlap", row.row_id),
-                            );
-                            break;
-                        }
-                    }
-                    earlier.push((&row.row_id, guard, row.when.as_slice()));
-                } else {
-                    if let Some((id, prior)) = &prev
-                        && scaled::check_guard_entailment(&guard, prior) == Ok(true)
-                    {
-                        self.emit(
-                            ADVISORY,
-                            &at,
-                            format!("first-hit row {} is shadowed by row {id}", row.row_id),
-                        );
-                    }
-                    prev = Some((&row.row_id, guard));
-                }
-            }
-        }
-        if let Some(graph) = &rule.graph {
-            self.rule_graph(graph);
-        }
-    }
-
-    fn rule_graph(&mut self, graph: &norn_ir::JdmGraph) {
-        for (i, node) in graph.nodes.iter().enumerate() {
-            if let JdmNode::SwitchNode { content, .. } = node {
-                for (j, br) in content.statements.iter().enumerate() {
-                    if br.is_default != Some(true) {
-                        self.typed_dead(
-                            &br.condition,
-                            &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"),
-                        );
-                    }
-                }
-            }
-        }
-        if graph.edges.len() > 256 {
-            self.emit(
-                REFUSED,
-                "/payload/graph/edges",
-                "flow termination analysis exceeds 256 edges".into(),
-            );
-            return;
-        }
-        let edges: Vec<_> = graph
-            .edges
-            .iter()
-            .map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[]))
-            .collect();
-        match check_size_change_termination(&edges) {
-            TerminationVerdict::Terminating { .. } => {}
-            TerminationVerdict::BudgetExceeded { limit } => {
-                self.emit(
-                    REFUSED,
-                    "/payload/graph/edges",
-                    format!("flow termination closure exceeds {limit} graphs"),
-                );
-            }
-            TerminationVerdict::NonTerminating { witness_cycle, .. } => {
-                self.emit(
-                    ADVISORY,
-                    "/payload/graph/edges",
-                    format!("flow cycle has no decreasing measure: {witness_cycle:?}"),
-                );
-            }
-        }
-    }
 }
 
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let mut c = Checks {
         id: &artifact.artifact_id,
         integers: BTreeSet::new(),
-        decimals: BTreeSet::new(),
         booleans: BTreeSet::new(),
-        overlaps: BTreeMap::new(),
         out: Vec::new(),
     };
     if let ArtifactPayload::Entity(p) = &artifact.payload
@@ -432,28 +156,11 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
                     let name = format!("self.{}", prop.id.as_str());
                     if matches!(prop.property_type, PropertyType::Integer { .. }) {
                         c.integers.insert(name);
-                    } else if matches!(prop.property_type, PropertyType::Decimal { .. }) {
-                        c.decimals.insert(name);
                     } else if matches!(prop.property_type, PropertyType::Boolean { .. }) {
                         c.booleans.insert(name);
                     }
                 }
                 c.declarations("/payload/objectType", &obj.invariants, &obj.lifecycles);
-                for (i, m) in obj.lifecycles.iter().enumerate() {
-                    if let Some(blocked) = super::lifecycle_ranges::unreachable(m, &obj.properties)
-                    {
-                        for idx in blocked {
-                            c.emit(
-                                DEAD,
-                                &format!(
-                                    "/payload/objectType/lifecycles/{i}/transitions/{idx}/guards"
-                                ),
-                                "no reachable source state satisfies the immutable integer guards"
-                                    .into(),
-                            );
-                        }
-                    }
-                }
             }
             Ok(EntityRoot::V2Interface(r)) => c.declarations(
                 "/payload/interface",
@@ -462,14 +169,6 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
             ),
             _ => {}
         }
-    } else if let ArtifactPayload::Action(_) = &artifact.payload {
-        if let Some(action) = crate::core_preservation::decode_action(artifact) {
-            c.action(&action);
-        }
-    } else if let ArtifactPayload::Rule(p) = &artifact.payload
-        && let Ok(rule) = p.to_json_value().decode::<RuleRoot>()
-    {
-        c.rule(&rule);
     }
     c.out
 }

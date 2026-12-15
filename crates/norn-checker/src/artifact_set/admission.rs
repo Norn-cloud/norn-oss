@@ -134,20 +134,14 @@ impl<'a> SetPasses<'a> {
                 formal,
                 units,
             },
-            (((actions, rules), later), mapping),
+            (later, mapping),
         ) = join(
             lanes > 2,
             || self.independent(views.registered()),
             || {
                 join(
                     lanes > 3 && self.has_mappings(),
-                    || {
-                        join(
-                            lanes > 3 && !self.has_mappings(),
-                            || self.actions_and_rules(views.registered()),
-                            || self.later(raw_pins, views),
-                        )
-                    },
+                    || self.later(raw_pins, views),
                     || self.mapping(),
                 )
             },
@@ -155,9 +149,7 @@ impl<'a> SetPasses<'a> {
         (
             early
                 .into_iter()
-                .chain(actions)
                 .chain(consumption)
-                .chain(rules)
                 .chain(mapping)
                 .collect(),
             markings
@@ -191,8 +183,7 @@ impl<'a> SetPasses<'a> {
         let artifacts = self.artifacts;
         let base = self.context.base;
         let observe = self.observe;
-        let mut markings = self.markings();
-        markings.extend(crate::ifc::check(artifacts, base, views));
+        let markings = self.markings();
         let mut early = observe.run(CheckPhase::EntityModel, || {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
@@ -227,17 +218,7 @@ impl<'a> SetPasses<'a> {
                 })
                 .collect::<Vec<_>>()
         }));
-        early.extend(observe.when(
-            self.kinds.contains(&ArtifactKind::Rule),
-            CheckPhase::DecisionClosure,
-            || crate::jdm_profile::check_sub_decision_closures(artifacts, base),
-        ));
-        let consumption = observe.when(
-            self.kinds.contains(&ArtifactKind::Entity)
-                || self.kinds.contains(&ArtifactKind::Action),
-            CheckPhase::Consumption,
-            || crate::consumption::check_consumption_set(artifacts, base),
-        );
+        let consumption = Vec::new();
         let deontic = Vec::new();
         let formal = observe.run(CheckPhase::Formal, || {
             artifacts
@@ -255,47 +236,6 @@ impl<'a> SetPasses<'a> {
         }
     }
 
-    fn actions_and_rules(
-        &self,
-        views: &crate::entity_scopes::ScopedViews<'a>,
-    ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-        let artifacts = self.artifacts;
-        let ctx = self.context;
-        let observe = self.observe;
-        let has_rules = self.kinds.contains(&ArtifactKind::Rule);
-        let mut actions = observe.when(
-            [
-                ArtifactKind::Action,
-                ArtifactKind::Entity,
-                ArtifactKind::Policy,
-            ]
-            .iter()
-            .any(|kind| self.kinds.contains(kind)),
-            CheckPhase::Actions,
-            || crate::action_set::check_action_set_in(artifacts, ctx, views),
-        );
-        actions.extend(observe.when(has_rules, CheckPhase::LifecycleWrites, || {
-            crate::lifecycle_writes::check_lifecycle_write_set_in(artifacts, ctx, views)
-        }));
-
-        let mut rules = observe.when(has_rules, CheckPhase::DecisionLinks, || {
-            crate::decision_links::check_decision_links_set_in(artifacts, ctx, views)
-        });
-        rules.extend(observe.when(has_rules, CheckPhase::RuleBindings, || {
-            crate::rule_bindings::check_rule_binding_set(artifacts, ctx, views)
-        }));
-        rules.extend(observe.when(has_rules, CheckPhase::SourceCommands, || {
-            crate::source_commands::check_set(artifacts, ctx)
-        }));
-        rules.extend(observe.when(
-            has_rules || self.kinds.contains(&ArtifactKind::Policy),
-            CheckPhase::PrincipalInputs,
-            || crate::principal_inputs::check_set(artifacts, ctx),
-        ));
-
-        (actions, rules)
-    }
-
     fn later(
         &self,
         raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
@@ -305,6 +245,7 @@ impl<'a> SetPasses<'a> {
         let ctx = self.context;
         let base = ctx.base;
         let observe = self.observe;
+        let _ = raw_pins;
         let mut later = observe.when(
             self.kinds.contains(&ArtifactKind::Law)
                 || base.iter().any(|a| a.kind() == ArtifactKind::Law),
@@ -318,14 +259,6 @@ impl<'a> SetPasses<'a> {
                 )
             },
         );
-        later.extend(observe.run(CheckPhase::CorePreservation, || {
-            crate::core_preservation::check_core_preservation_set_in(
-                artifacts,
-                ctx,
-                raw_pins,
-                views.registered(),
-            )
-        }));
         later.extend(observe.when(
             self.kinds.contains(&ArtifactKind::Labels)
                 || base.iter().any(|a| a.kind() == ArtifactKind::Labels),

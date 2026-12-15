@@ -1,61 +1,13 @@
 use std::collections::BTreeMap;
-use std::ops::{Deref, DerefMut};
 
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::Value;
 
-use crate::core_expr::CoreAdmissionError;
-use crate::{Diagnostic, SourceSpan, envelope::invalid_diagnostic};
+use crate::{Diagnostic, SourceSpan};
 
 pub(crate) const COST_EXCEEDS_BUDGET: &str = "expr.cost.exceeds_budget";
 
 pub(crate) type ExpressionLocations = BTreeMap<usize, SourceSpan>;
-
-pub(crate) struct ExpressionDiagnostics<'a> {
-    pub legacy: &'a mut Vec<norn_ir::Diagnostic>,
-    pub locations: &'a mut ExpressionLocations,
-}
-
-impl Deref for ExpressionDiagnostics<'_> {
-    type Target = Vec<norn_ir::Diagnostic>;
-
-    fn deref(&self) -> &Self::Target {
-        self.legacy
-    }
-}
-
-impl DerefMut for ExpressionDiagnostics<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.legacy
-    }
-}
-
-impl ExpressionDiagnostics<'_> {
-    pub(crate) fn push_core_error(
-        &mut self,
-        error: &CoreAdmissionError,
-        path: &str,
-        label: &str,
-        fallback_code: &str,
-        artifact_id: Option<&str>,
-    ) {
-        let (code, message) = if error.over_budget {
-            (
-                COST_EXCEEDS_BUDGET,
-                format!("{label} program exceeds its budget. {}", error.message),
-            )
-        } else {
-            (
-                fallback_code,
-                format!("{label} program is invalid: {}", error.message),
-            )
-        };
-        let index = self.legacy.len();
-        self.locations.remove(&index);
-        self.legacy
-            .push(invalid_diagnostic(code, message, path, artifact_id));
-    }
-}
 
 pub(crate) fn convert(
     artifact: &ArtifactEnvelope,
@@ -107,8 +59,9 @@ pub(crate) fn attach_source_spans(
 
 pub(crate) fn json_source_span(document: &Value) -> Option<SourceSpan> {
     let span = document.pointer("/provenance/sourceSpan")?;
-    let offset = |key: &str| usize::try_from(span.get(key)?.as_u64()?).ok();
-    ordered_span(offset("start")?, offset("end")?)
+    let start = usize::try_from(span.get("start")?.as_u64()?).ok()?;
+    let end = usize::try_from(span.get("end")?.as_u64()?).ok()?;
+    (start <= end).then_some(SourceSpan { start, end })
 }
 
 pub(crate) fn runtime_source_span(document: &RuntimeValue) -> Option<(String, SourceSpan)> {
@@ -121,17 +74,12 @@ pub(crate) fn runtime_source_span(document: &RuntimeValue) -> Option<(String, So
         .as_object()?;
     let offset = |key: &str| {
         let value = span.get(key)?;
-        if !value.as_decimal()?.is_integer() {
-            return None;
-        }
-        usize::try_from(value.as_i64()?).ok()
+        value
+            .as_decimal()?
+            .is_integer()
+            .then(|| usize::try_from(value.as_i64()?).ok())
+            .flatten()
     };
-    Some((
-        id.to_owned(),
-        ordered_span(offset("start")?, offset("end")?)?,
-    ))
-}
-
-fn ordered_span(start: usize, end: usize) -> Option<SourceSpan> {
-    (start <= end).then_some(SourceSpan { start, end })
+    let (start, end) = (offset("start")?, offset("end")?);
+    (start <= end).then_some((id.to_owned(), SourceSpan { start, end }))
 }

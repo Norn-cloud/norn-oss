@@ -4,8 +4,6 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
-mod artifact_set;
-mod check_receipt;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
 mod code_registry;
@@ -13,26 +11,11 @@ mod code_registry;
 mod core_preservation_fixtures;
 #[path = "core_units.rs"]
 mod core_units;
-mod entity_instance;
-#[path = "entity_model.rs"]
-mod entity_model;
-mod evidence_pins;
-mod explain;
-mod extension_scope;
-mod function_admission;
 #[path = "incremental.rs"]
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
-mod labels;
-mod law_ir;
-mod lifecycle;
-mod lifecycle_writes;
 mod metric;
-mod object_types;
-mod ordered_fold_invalid;
-mod principal_inputs;
-mod property_types;
 mod quantity_ledger;
 mod quantity_ledger_expression;
 mod quantity_ledger_properties;

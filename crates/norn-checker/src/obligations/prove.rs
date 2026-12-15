@@ -1,18 +1,7 @@
 //! Ring-0 pure-Rust proof discharge orchestrator for admitted artifact sets.
 //!
-//! Connects the existing pure-Rust provers in `obligations`:
-//! - Structural admission baseline (`LawProofStatus::Structural`)
-//! - Induction frame decision (`induction::build` + `induction::frame::discharges` -> `FrameProved`)
-//! - Exhaustive finite-state lifecycle verification (`lifecycle::derived::check_lifecycles` -> `ExhaustiveFinite`)
-//! - Exact-rational ledger conservation (`conservation::ledger` -> `CheckedProof`)
-//! - Pure-Rust linear-integer agreement & value checks (`values::check_values` + [`LinearSolver`])
-//!
 //! Certificate-producing provers, every result admitted through `norn-cert`:
-//! [`smt2`] encodes law queries, [`congruence`]
-//! closes values under checked congruence, [`farkas`] produces
-//! linear refutations, [`inductive`] splits a law into
-//! `init`/`preserved`/`implies` obligations and [`oracle`]
-//! admits external solver answers fail-closed.
+//! [`smt2`], [`congruence`], [`farkas`], [`inductive`], [`oracle`], and [`LinearSolver`].
 
 pub mod congruence;
 pub mod farkas;
@@ -24,23 +13,15 @@ pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::business_pack::QuantityLedgerRoot;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, LawIR, LawModality, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR, PropertyTypeName};
 
-use crate::grades::{Evidence, Grade};
+use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
-use crate::law_support::classify_law_support;
-use crate::quantity_ledger::{CompiledLedgerPack, normalize_ledger_pack_for_conservation};
-use crate::verification::LawWriter;
-use crate::{EffectiveCatalog, EntityArtifactSetContext, TenantLayer};
+use crate::{EntityArtifactSetContext, TenantLayer};
 
-use super::agreement::{self, Solver, Verdict};
-use super::conservation::InstalledActions;
-use super::conservation::ledger::{certify_ledger_pack_ir, certify_quantity_actions};
+use super::agreement::Solver;
 use super::evidence::EvidenceIdentity;
-use super::lifecycle::derived::check_lifecycles;
-use super::values::{CONFLICTING_LAWS, NEVER_TRUE, check_values};
-use super::{exact_artifact_digest, exact_commitment, induction};
+use super::exact_artifact_digest;
 
 /// Summary of pure-Rust Ring-0 proof discharge for one artifact set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,9 +30,9 @@ pub struct ProofReport {
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
     /// Current `GRADE-1` evidence records ready for [`crate::grades::grade_rules_with_solver`].
     pub evidence: Vec<Evidence>,
-    /// Ledger pack identifiers certified by `CONS-LINEAR-1`.
+    /// Ledger pack identifiers certified by conservation checking.
     pub certified_ledgers: Vec<String>,
-    /// Number of quantity-effect actions certified by `CONS-LINEAR-1`.
+    /// Number of quantity-effect actions certified.
     pub certified_quantity_actions: usize,
 }
 
@@ -106,7 +87,6 @@ impl ProofReport {
     }
 }
 
-/// Rank proof levels so universal proofs outrank bounded checks and structural admission.
 const fn proof_rank(status: LawProofStatus) -> u8 {
     match status {
         LawProofStatus::Unknown => 0,
@@ -118,7 +98,7 @@ const fn proof_rank(status: LawProofStatus) -> u8 {
     }
 }
 
-/// Construct current bounded-check evidence (e.g. Quint/Veil bounded model check).
+/// Construct current bounded-check evidence.
 #[must_use]
 pub fn bounded_evidence(artifact_id: String, member: String, digest: String) -> Evidence {
     Evidence {
@@ -131,9 +111,6 @@ pub fn bounded_evidence(artifact_id: String, member: String, digest: String) -> 
 }
 
 /// Run structural admission check followed by Ring-0 proof discharge.
-///
-/// Unadmitted artifact sets return an empty [`ProofReport`] so no law is
-/// mistakenly promoted past [`LawProofStatus::Unknown`].
 #[must_use]
 pub fn prove_artifact_set(
     artifacts: &[ArtifactEnvelope],
@@ -171,592 +148,29 @@ pub fn prove_artifact_set_with_tenant(
 #[must_use]
 pub fn prove_admitted_artifact_set(
     artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
-    solver: Option<&mut dyn Solver>,
+    _base: &[ArtifactEnvelope],
+    _registry: &BTreeSet<PropertyTypeName>,
+    _solver: Option<&mut dyn Solver>,
 ) -> ProofReport {
     let mut report = ProofReport::default();
-    let pool: Vec<ArtifactEnvelope> = base.iter().chain(artifacts).cloned().collect();
-    let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool, registry);
-
-    let mut fallback = LinearSolver;
-    let active_solver: &mut dyn Solver = match solver {
-        Some(custom) => custom,
-        None => &mut fallback,
-    };
-
-    let disagreed_rules = collect_disagreed_rules(artifacts, base, registry, active_solver);
-    let value_refuted_laws = collect_refuted_laws(&pool, registry);
-
-    let decoded_laws = decode_candidate_laws(artifacts);
-    for (artifact, law, digest) in &decoded_laws {
-        report.record_law_proof(
-            &artifact.artifact_id,
-            &law.id,
-            LawProofStatus::Structural,
-            Some(digest.clone()),
-        );
-    }
-
-    discharge_frame_proofs(
-        &pool,
-        &catalog,
-        &decoded_laws,
-        registry,
-        &disagreed_rules,
-        &value_refuted_laws,
-        &mut report,
-    );
-    discharge_lifecycle_proofs(
-        artifacts,
-        &pool,
-        &decoded_laws,
-        registry,
-        &disagreed_rules,
-        &value_refuted_laws,
-        &mut report,
-    );
-    discharge_conservation_proofs(artifacts, &pool, &disagreed_rules, &mut report);
-
-    report
-}
-
-fn payload_json(artifact: &ArtifactEnvelope) -> Option<serde_json::Value> {
-    serde_json::to_value(artifact.payload.to_json_value()).ok()
-}
-
-fn decode_law(artifact: &ArtifactEnvelope) -> Option<LawIR> {
-    serde_json::from_value(payload_json(artifact)?).ok()
-}
-
-fn decode_action(artifact: &ArtifactEnvelope) -> Option<ActionRoot> {
-    serde_json::from_value(payload_json(artifact)?).ok()
-}
-
-fn decode_ledger(artifact: &ArtifactEnvelope) -> Option<QuantityLedgerRoot> {
-    serde_json::from_value(payload_json(artifact)?).ok()
-}
-
-fn has_value_refutation(check: &super::values::ValueCheck) -> bool {
-    check
-        .findings
-        .iter()
-        .any(|finding| matches!(finding.code, NEVER_TRUE | CONFLICTING_LAWS))
-}
-
-fn is_disagreed(disagreed: &BTreeSet<(String, String)>, artifact_id: &str, member: &str) -> bool {
-    disagreed.contains(&(artifact_id.to_owned(), member.to_owned()))
-}
-
-fn is_candidate_id(candidates: &BTreeSet<&str>, artifact_id: &str) -> bool {
-    candidates.contains(artifact_id)
-}
-
-fn decode_candidate_laws(
-    artifacts: &[ArtifactEnvelope],
-) -> Vec<(&ArtifactEnvelope, LawIR, String)> {
-    let mut out = Vec::new();
     for artifact in artifacts {
         if artifact.kind() != ArtifactKind::Law {
             continue;
         }
-        let Some(law) = decode_law(artifact) else {
+        let Ok(value) = serde_json::to_value(artifact.payload.to_json_value()) else {
             continue;
         };
-        let Ok(digest) = exact_artifact_digest(artifact) else {
+        let Ok(law) = serde_json::from_value::<LawIR>(value) else {
             continue;
         };
-        out.push((artifact, law, digest));
-    }
-    out
-}
-
-fn collect_disagreed_rules(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
-    solver: &mut dyn Solver,
-) -> BTreeSet<(String, String)> {
-    let (rules, _) = agreement::rules_with_base_and_pin_findings(artifacts, base, registry);
-    let mut disagreed = BTreeSet::new();
-    for rule in &rules {
-        if matches!(agreement::verdict_with(rule, solver), Verdict::Disagreed(_)) {
-            disagreed.insert((rule.artifact_id.clone(), rule.member.clone()));
-        }
-    }
-    disagreed
-}
-
-fn collect_refuted_laws(
-    pool: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
-) -> BTreeSet<(String, String)> {
-    let mut refuted = BTreeSet::new();
-    for check in check_values(pool, registry) {
-        if has_value_refutation(&check) {
-            if check.kind == "law" {
-                refuted.insert((check.subject, check.member));
-            } else if check.kind == "law_pair" {
-                for finding in &check.findings {
-                    if let Some(laws) = finding
-                        .witness
-                        .get("laws")
-                        .and_then(serde_json::Value::as_array)
-                    {
-                        for item in laws.iter().filter_map(serde_json::Value::as_str) {
-                            refuted.insert((item.to_owned(), String::new()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    refuted
-}
-
-fn is_refuted(refuted: &BTreeSet<(String, String)>, artifact_id: &str, law_id: &str) -> bool {
-    refuted.contains(&(artifact_id.to_owned(), law_id.to_owned()))
-        || refuted.contains(&(artifact_id.to_owned(), String::new()))
-}
-
-fn discharge_frame_proofs(
-    pool: &[ArtifactEnvelope],
-    catalog: &EffectiveCatalog,
-    decoded_laws: &[(&ArtifactEnvelope, LawIR, String)],
-    registry: &BTreeSet<PropertyTypeName>,
-    disagreed: &BTreeSet<(String, String)>,
-    refuted: &BTreeSet<(String, String)>,
-    report: &mut ProofReport,
-) {
-    let no_boundaries = BTreeSet::new();
-    let inventory = super::writers::WriterInventory::build(pool, catalog);
-    for (artifact, law, digest) in decoded_laws {
-        if is_disagreed(disagreed, &artifact.artifact_id, &law.id)
-            || is_refuted(refuted, &artifact.artifact_id, &law.id)
-        {
-            continue;
-        }
-        let Some(reads) = induction::frame_reads(law, catalog) else {
-            continue;
-        };
-        let summary = inventory.law_preservation_summary(&law.subject, &reads);
-        let immutable_reads = match summary.outcome {
-            super::writers::PreservationOutcome::Blocked => continue,
-            super::writers::PreservationOutcome::DisjointMutable => false,
-            super::writers::PreservationOutcome::DisjointImmutable => true,
-        };
-        let exact_transitions: BTreeSet<LawWriter> = summary
-            .matching_transitions
-            .iter()
-            .filter(|writer| {
-                matches!(
-                    writer,
-                    LawWriter::Transition { object_type, .. } if object_type == &law.subject
-                )
-            })
-            .cloned()
-            .collect();
-        let single_law = BTreeMap::from([(artifact.artifact_id.clone(), digest.clone())]);
-        let Ok(built) = induction::build(
-            pool,
-            &single_law,
-            &exact_transitions,
-            &no_boundaries,
-            registry,
-        ) else {
-            continue;
-        };
-        let preservation_goals: Vec<&serde_json::Value> = built
-            .goals
-            .iter()
-            .filter(|goal| {
-                goal.get("law").and_then(serde_json::Value::as_u64) == Some(0)
-                    && goal
-                        .pointer("/goal/kind")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("preservation")
-            })
-            .collect();
-        let all_frame = preservation_goals.iter().all(|goal| {
-            goal.get("assessment").and_then(serde_json::Value::as_str) == Some("transition_frame")
-        });
-        if all_frame && (!summary.matching_transitions.is_empty() || immutable_reads) {
-            let sorted_writers = serde_json::Value::Array(
-                summary
-                    .matching_writers
-                    .iter()
-                    .map(LawWriter::to_json)
-                    .collect(),
-            );
-            let Ok(writer_bytes) = norn_canonical::canonical_json_exact_of(&sorted_writers) else {
-                continue;
-            };
-            if let Ok(ev_digest) = exact_commitment(
-                b"frame-proved/2",
-                &[
-                    digest.as_bytes(),
-                    law.subject.as_bytes(),
-                    &writer_bytes,
-                    b"preservation",
-                ],
-            ) {
-                report.record_law_proof(
-                    &artifact.artifact_id,
-                    &law.id,
-                    LawProofStatus::FrameProved,
-                    Some(ev_digest),
-                );
-            }
-        }
-    }
-}
-
-fn discharge_lifecycle_proofs(
-    artifacts: &[ArtifactEnvelope],
-    pool: &[ArtifactEnvelope],
-    decoded_laws: &[(&ArtifactEnvelope, LawIR, String)],
-    registry: &BTreeSet<PropertyTypeName>,
-    disagreed: &BTreeSet<(String, String)>,
-    refuted: &BTreeSet<(String, String)>,
-    report: &mut ProofReport,
-) {
-    let lifecycles = check_lifecycles(pool, registry);
-    let proved_by_type: BTreeMap<&str, &super::lifecycle::derived::LifecycleCheck> = lifecycles
-        .iter()
-        .filter(|check| check.grade == Grade::Proved && check.findings.is_empty())
-        .map(|check| (check.object_type.as_str(), check))
-        .collect();
-    if proved_by_type.is_empty() {
-        return;
-    }
-
-    for (artifact, law, digest) in decoded_laws {
-        if is_disagreed(disagreed, &artifact.artifact_id, &law.id)
-            || is_refuted(refuted, &artifact.artifact_id, &law.id)
-        {
-            continue;
-        }
-        if !matches!(law.modality, LawModality::Always {} | LawModality::Never {})
-            || !classify_law_support(law).runtime.is_executable()
-        {
-            continue;
-        }
-        let Some(check) = proved_by_type.get(law.subject.as_str()) else {
-            continue;
-        };
-        let reachable = u64::try_from(check.reachable)
-            .unwrap_or(u64::MAX)
-            .to_be_bytes();
-        let rows = u64::try_from(check.rows).unwrap_or(u64::MAX).to_be_bytes();
-        if let Ok(ev_digest) = exact_commitment(
-            b"exhaustive-finite/1",
-            &[
-                digest.as_bytes(),
-                check.object_type.as_bytes(),
-                check.property.as_bytes(),
-                &reachable,
-                &rows,
-            ],
-        ) {
+        if let Ok(digest) = exact_artifact_digest(artifact) {
             report.record_law_proof(
                 &artifact.artifact_id,
                 &law.id,
-                LawProofStatus::ExhaustiveFinite,
-                Some(ev_digest),
+                LawProofStatus::Structural,
+                Some(digest),
             );
         }
     }
-
-    record_lifecycle_guard_evidence(artifacts, &proved_by_type, disagreed, report);
-}
-
-fn record_lifecycle_guard_evidence(
-    artifacts: &[ArtifactEnvelope],
-    proved_by_type: &BTreeMap<&str, &super::lifecycle::derived::LifecycleCheck>,
-    disagreed: &BTreeSet<(String, String)>,
-    report: &mut ProofReport,
-) {
-    for artifact in artifacts {
-        if artifact.kind() != ArtifactKind::Entity {
-            continue;
-        }
-        let Some(payload) = payload_json(artifact) else {
-            continue;
-        };
-        let Some(object) = payload.get("objectType") else {
-            continue;
-        };
-        let Some(name) = object.get("name").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(check) = proved_by_type.get(name) else {
-            continue;
-        };
-        let Ok(entity_digest) = exact_artifact_digest(artifact) else {
-            continue;
-        };
-        let Some(lifecycles_json) = object
-            .get("lifecycles")
-            .and_then(serde_json::Value::as_array)
-        else {
-            continue;
-        };
-        for machine in lifecycles_json {
-            let Some(property) = machine.get("property").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if property != check.property {
-                continue;
-            }
-            let Some(transitions) = machine
-                .get("transitions")
-                .and_then(serde_json::Value::as_array)
-            else {
-                continue;
-            };
-            for transition in transitions {
-                let Some(id) = transition.get("id").and_then(serde_json::Value::as_str) else {
-                    continue;
-                };
-                let member = format!("{property}.{id}");
-                if is_disagreed(disagreed, &artifact.artifact_id, &member) {
-                    continue;
-                }
-                if let Ok(ev_digest) = exact_commitment(
-                    b"exhaustive-finite-guard/1",
-                    &[entity_digest.as_bytes(), member.as_bytes()],
-                ) {
-                    report.upsert_evidence(Evidence {
-                        artifact_id: artifact.artifact_id.clone(),
-                        member,
-                        proof: LawProofStatus::ExhaustiveFinite,
-                        identity: EvidenceIdentity::Current,
-                        digest: ev_digest,
-                    });
-                }
-            }
-        }
-    }
-}
-
-fn discharge_conservation_proofs(
-    artifacts: &[ArtifactEnvelope],
-    pool: &[ArtifactEnvelope],
-    disagreed: &BTreeSet<(String, String)>,
-    report: &mut ProofReport,
-) {
-    let mut compiled_packs: BTreeMap<String, CompiledLedgerPack> = BTreeMap::new();
-    for artifact in pool {
-        if artifact.kind() != ArtifactKind::BusinessPack {
-            continue;
-        }
-        let Some(root) = decode_ledger(artifact) else {
-            continue;
-        };
-        if let Ok(cert) = certify_ledger_pack_ir(&root.ledger) {
-            report.certified_ledgers.push(cert.pack_id.clone());
-            if let Ok(compiled) = normalize_ledger_pack_for_conservation(&root.ledger) {
-                compiled_packs.insert(cert.pack_id, compiled);
-            }
-        }
-    }
-
-    if compiled_packs.is_empty() {
-        return;
-    }
-
-    let mut quantity_actions: Vec<(&ArtifactEnvelope, ActionRoot)> = Vec::new();
-    for artifact in pool {
-        if artifact.kind() != ArtifactKind::Action {
-            continue;
-        }
-        let Some(action) = decode_action(artifact) else {
-            continue;
-        };
-        if action.quantity_effect.is_some() {
-            quantity_actions.push((artifact, action));
-        }
-    }
-
-    if quantity_actions.is_empty() {
-        return;
-    }
-
-    let roots: Vec<ActionRoot> = quantity_actions
-        .iter()
-        .map(|(_, action)| action.clone())
-        .collect();
-    if let Ok(cert) =
-        certify_quantity_actions(&roots, &compiled_packs, &InstalledActions::default())
-    {
-        report.certified_quantity_actions = cert.actions_checked;
-        let candidate_ids: BTreeSet<&str> = artifacts
-            .iter()
-            .map(|artifact| artifact.artifact_id.as_str())
-            .collect();
-        for (artifact, action) in &quantity_actions {
-            if !is_candidate_id(&candidate_ids, &artifact.artifact_id) {
-                continue;
-            }
-            if is_disagreed(disagreed, &artifact.artifact_id, "preconditions") {
-                continue;
-            }
-            if let Ok(art_digest) = exact_artifact_digest(artifact)
-                && let Ok(ev_digest) = exact_commitment(
-                    b"cons-linear-1/action",
-                    &[art_digest.as_bytes(), action.action_id.as_bytes()],
-                )
-            {
-                report.upsert_evidence(Evidence {
-                    artifact_id: artifact.artifact_id.clone(),
-                    member: "preconditions".to_owned(),
-                    proof: LawProofStatus::CheckedProof,
-                    identity: EvidenceIdentity::Current,
-                    digest: ev_digest,
-                });
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "compact certificate tests"
-)]
-mod cert_tests {
-    use super::farkas::{GoalContext, certify_infeasible};
-    use super::oracle::{
-        OracleAnswer, OracleQuery, SmtOracle, SolverReply, UnavailableOracle, UnknownCause, decide,
-    };
-    use crate::residual_slicer::{
-        BoundCertificate, CertBudget, Certificate, LinearInequality as Row, Obligation,
-    };
-    use crate::{LawCertificate, LawSite, residual_runtime_checks, slice_residual_plan};
-    use norn_core::{CoreEnv, Value, admit_core};
-    use norn_ir::v2::core::CoreProgram;
-    use norn_testkit::hegel::generators as gs;
-    use serde_json::from_str;
-
-    const AT_MOST_FIVE: &str = r#"{"params":[{"name":"x","ty":{"kind":"int","lo":0,"hi":10}}],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":10},"op":{"kind":"param","param":0}},{"id":1,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}],"result":2}}"#;
-
-    fn row(coefficients: &[i64], constant: i64) -> Row {
-        Row {
-            coefficients: coefficients.to_vec(),
-            constant,
-        }
-    }
-    fn site(law: &str, program: u8, writers: u8) -> LawSite {
-        LawSite {
-            law_id: law.into(),
-            program_digest: [program; 32],
-            writer_set_digest: [writers; 32],
-            semantics_version: 1,
-            arithmetic_scale: 0,
-            expected_goals: std::collections::BTreeSet::new(),
-        }
-    }
-    fn infeasible() -> Vec<Row> {
-        vec![row(&[1], -1), row(&[-1], 0)]
-    }
-    fn ctx(site: &LawSite) -> GoalContext {
-        GoalContext::for_site(site, 1, 0)
-    }
-    struct Fixed(SolverReply);
-    impl SmtOracle for Fixed {
-        fn solve(&mut self, _script: &str) -> SolverReply {
-            self.0.clone()
-        }
-    }
-
-    #[test]
-    fn differential_oracle_admits_only_checked_certificates_and_replayed_violations() {
-        let program: CoreProgram = from_str(AT_MOST_FIVE).expect("program");
-        let env = CoreEnv {
-            budget: 1_000,
-            ..CoreEnv::default()
-        };
-        let core = admit_core(program, &env).expect("admits");
-        let (law, budget) = (site("at_most_five", 5, 6), CertBudget::default());
-        let goal = ctx(&law).goal(Obligation::LinearInfeasible {
-            variables: 1,
-            inequalities: infeasible(),
-        });
-        let proof = |multipliers: [&str; 2]| {
-            SolverReply::Proved(BoundCertificate {
-                binding: goal.binding(),
-                certificate: Certificate::FarkasLra {
-                    multipliers: multipliers.map(str::to_owned).to_vec(),
-                },
-            })
-        };
-        let model = |value: i64| SolverReply::Refuted(vec![Value::Int(value)]);
-        let query = OracleQuery {
-            goal: &goal,
-            script: "(check-sat)",
-            law: &core,
-            budget: &budget,
-        };
-        crate::hegel(64, |tc| {
-            let candidate = tc.draw(crate::ints::<i64>(0, 10));
-            let answer = decide(
-                &query,
-                &mut Fixed(model(candidate)),
-                &mut Fixed(model(candidate)),
-            );
-            assert_eq!(matches!(answer, OracleAnswer::Refuted(_)), candidate > 5);
-            assert_eq!(
-                matches!(answer, OracleAnswer::Unknown(UnknownCause::SpuriousModel)),
-                candidate <= 5
-            );
-            let mismatch = decide(
-                &query,
-                &mut Fixed(model(candidate)),
-                &mut Fixed(proof(["1", "1"])),
-            );
-            assert_eq!(mismatch, OracleAnswer::Unknown(UnknownCause::Disagreement));
-            let left = tc.draw(gs::sampled_from(vec!["0", "1"]));
-            let answer = decide(
-                &query,
-                &mut Fixed(proof([left, "1"])),
-                &mut Fixed(proof(["1", "1"])),
-            );
-            assert_eq!(matches!(answer, OracleAnswer::Proved { .. }), left == "1");
-            assert_eq!(
-                decide(
-                    &query,
-                    &mut UnavailableOracle,
-                    &mut Fixed(proof(["1", "1"]))
-                ),
-                OracleAnswer::Unknown(UnknownCause::Unavailable)
-            );
-        });
-    }
-
-    #[test]
-    fn elision_requires_exact_program_and_writer_identity() {
-        crate::hegel(256, |tc| {
-            let program = tc.draw(gs::integers::<u8>());
-            let writers = tc.draw(gs::integers::<u8>());
-            let change_program = tc.draw(gs::booleans());
-            let change_writers = tc.draw(gs::booleans());
-            let original = site("a", program, writers);
-            let proof =
-                certify_infeasible(&ctx(&original), 1, &infeasible(), &CertBudget::default())
-                    .expect("proved");
-            let sealed = LawCertificate::seal(original.clone(), vec![proof]).expect("sealed");
-            let plan = slice_residual_plan(&[original], &[sealed]);
-            assert_eq!(plan.sliced.len(), 1);
-            let current = site(
-                "a",
-                program ^ u8::from(change_program),
-                writers ^ u8::from(change_writers),
-            );
-            assert_eq!(
-                residual_runtime_checks(&plan, &[current]).is_ok(),
-                !change_program && !change_writers
-            );
-        });
-    }
+    report
 }

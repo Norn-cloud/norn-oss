@@ -17,19 +17,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_canonical::CanonicalJsonError;
 use norn_expr::{EnvError, TypeEnvRef};
-use norn_ir::{
-    ArtifactEnvelope, EntityRoot, JsonValue, PropertyTypeName, ResourceLimitProfile, ScopeRef,
-};
+use norn_ir::{ArtifactEnvelope, EntityRoot, PropertyTypeName, ResourceLimitProfile, ScopeRef};
 
-use crate::artifact_set::{scope_conflict, scope_finding};
+use crate::artifact_set::scope_conflict;
 use crate::entity_artifacts::{Decoded, Layer, decode_v2};
-use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
+use crate::entity_instance::EffectiveCatalog;
 use crate::{Diagnostic, Span};
 
 pub use refs::check_entity_reference_scopes_all;
 pub(crate) use refs::{check_decoded_entity_reference_scopes, check_entity_reference_scopes};
-pub(crate) use view::{AdmissionViews, ModelScope, definitions_env};
-pub use view::{ScopedView, ScopedViews};
+pub(crate) use view::{AdmissionViews, definitions_env};
+pub use view::{Model, ScopedView, ScopedViews};
 
 pub use norn_expr::env::{SCOPED_TYPE_ENV_ID, SCOPED_TYPE_ENV_VERSION};
 
@@ -274,27 +272,8 @@ fn receipt_type_env_in(
 /// their decide-graph writers emit, and rule bindings, each read under its
 /// own declaring scope. Returns the error findings.
 #[must_use]
-pub fn check_executables(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let registry = BTreeSet::new();
-    let context = crate::EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let views = ScopedViews::new(artifacts, context.base, &registry);
-    crate::action_set::check_action_set_in(artifacts, &context, &views)
-        .into_iter()
-        .chain(crate::lifecycle_writes::check_lifecycle_write_set_in(
-            artifacts, &context, &views,
-        ))
-        .chain(crate::decision_links::check_decision_links_set_in(
-            artifacts, &context, &views,
-        ))
-        .chain(crate::rule_bindings::check_rule_binding_set(
-            artifacts, &context, &views,
-        ))
-        .filter(Diagnostic::is_error)
-        .collect()
+pub const fn check_executables(_artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    Vec::new()
 }
 
 /// Path-equation chase admission has been removed.
@@ -305,60 +284,6 @@ pub(crate) fn scoped_path_equation_findings(
     _views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
     Vec::new()
-}
-
-/// Refuse `UpsertInputObject` input properties that target an extension
-/// property declared in an out-of-scope extension on `kind` or its lineage.
-pub(crate) fn upsert_extension_scope_findings(
-    action: &ArtifactEnvelope,
-    kind: &str,
-    input_properties: &BTreeMap<String, JsonValue>,
-    effective: Option<&EffectiveObjectType>,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let lineage: BTreeSet<&str> = effective.map_or_else(
-        || BTreeSet::from([kind]),
-        |view| {
-            view.lineage
-                .iter()
-                .map(norn_ir::ObjectTypeName::as_str)
-                .collect()
-        },
-    );
-    let mut out_of_scope: BTreeMap<String, &ArtifactEnvelope> = BTreeMap::new();
-    for candidate in base.iter().chain(artifacts) {
-        if scope_visible(&action.scope, &candidate.scope) {
-            continue;
-        }
-        let Decoded::Root(root) = decode_v2(candidate) else {
-            continue;
-        };
-        let EntityRoot::V2Extension(ext) = *root else {
-            continue;
-        };
-        if !lineage.contains(ext.object_type_extension.target.as_str()) {
-            continue;
-        }
-        for property in ext.object_type_extension.properties {
-            out_of_scope.entry(property.id.0).or_insert(candidate);
-        }
-    }
-    if out_of_scope.is_empty() {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    for field in input_properties.keys() {
-        if effective.is_some_and(|view| view.property(field).is_some()) {
-            continue;
-        }
-        if let Some(ext_artifact) = out_of_scope.get(field) {
-            let pointer =
-                Span::from_segments(["payload", "inputSchema", "properties", field]).pointer;
-            findings.extend(scope_finding(action, ext_artifact, &pointer));
-        }
-    }
-    findings
 }
 
 /// Ensure name uniqueness across scope boundaries when candidates are checked

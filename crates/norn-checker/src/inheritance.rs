@@ -10,11 +10,7 @@ use std::collections::BTreeSet;
 use norn_datalog::{ExecBudget, Facts, Program, Value, overlap};
 use norn_ir::{ObjectTypeName, ScopeRef};
 
-mod rule {
-    include!(concat!(env!("OUT_DIR"), "/inheritance_rule.rs"));
-}
-
-pub(crate) use rule::CYCLE_RULE_ID;
+pub(crate) const CYCLE_RULE_ID: &str = "registered.inheritance.cycle";
 
 const ADMISSION: norn_datalog::Budget = norn_datalog::Budget {
     max_predicates: 5,

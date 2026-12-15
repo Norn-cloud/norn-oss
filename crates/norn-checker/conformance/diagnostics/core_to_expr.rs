@@ -1,487 +1,73 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "core.composition.ambiguous_provider",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Multiple providers match the required effect.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.duplicate_instance",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "instance ID must be unique in the retained scoped graph",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.incompatible_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The selected provider does not offer the required effect in this scope.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.instance_cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "instance imports and containment must be acyclic",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.invalid_contract",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The binding contract is invalid or unsupported.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.mapping_gap",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "interpretation must cover the retained source contract exactly with unique compatible target members",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.missing_provider",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "No provider in this scope matches the required effect.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.parameter_ambiguous",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "multiple effective candidates at equal scope precedence",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.parameter_missing",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "no effective candidate or explicit default",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.review_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "A compatible provider requires explicit selection.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.composition.unresolved_pin",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "instance reference must resolve to an exact scoped pack pin",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.compute.ambiguous_grain",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Query requires an explicit unambiguous identity grain.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.compute.unsupported_engine",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Query semantics are unsupported by the selected compute profile.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.engine.downgrade",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "the cell was written by a newer storage version than this engine reads",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.engine.unknown_version",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "the cell's engine stamp is not a version this engine can read",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.engine.upgrade_unsupported",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "the cell's storage version cannot be upgraded in place by this engine",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.graph.catalog_write",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "catalog projections cannot activate definitions",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.graph.cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "classification dependencies must be acyclic",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.graph.incomplete_classification",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "classification requires complete supported semantic admission and evaluation",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.graph.role_conflict",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "inherited concept roles disagree",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.graph.role_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "declared concept role contradicts an inherited role",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.identity.collision",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "ID-UNIQUE-1: normalized key collides within its declaring root, scope and world",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.identity.reuse",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "this identity was deleted; restore it explicitly or use a new identity",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.constitutional_defeat",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "downstream declaration attempts to weaken, shadow, except, or defeat a core constitutional law",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.enrollment_gap",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "specializing concept failed to enroll an applicable core constitutional law in its effective law closure",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.missing_required_link_binding",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "create action for a core-specializing concept omits a required core link binding",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.model_disagreement",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "a rule's symbolic model and the evaluator answer differently on some input",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.preservation_unknown",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "finite core-law preservation check exhausted its bounded exploration budget",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.preservation_violated",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "writer or lifecycle transition violates an inherited core constitutional law",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.stale_evidence",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "evidence identity differs from the current generated goal or independently retained result pin",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.laws.unresolved_scope",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "retained instance membership is missing, ambiguous, stale or exceeds its budget",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.observation.source_disagreement",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "SOURCE-AGREE-1: two sources report different values of a measure's unit, currency or basis for one record; both reports are kept and the record is not excluded.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.projection.publication_guard",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "analytical publication refused by declared policy: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.txn.atomic_boundary",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "TXN-CELL-1: the complete supported atomic closure must belong to one cell; foreign or unknown ownership refuses without effects",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.values.inexact",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "the number is outside the exact 96-bit decimal profile (scale at most 28)",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.values.literal_unit",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "numeric literal inherits declared unit {unit}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "core.values.unit_binding_required",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an interface Decimal requires an explicit implementing unit and scale",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "core.values.unit_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "VAL-UNIT-1 / VAL-DECIMAL-BIND-1: unit requires a visible exact core catalog pin and admitted UCUM code; interface Decimal groups require the same unit and scale; conversion must be explicit",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "customization.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "CustomizationIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "customization.validation.retired_boundary",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "executable boundary \"{boundary}\" is retired: inline custom execution is not admitted; move the code into a pool Function invoked through perform",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "data_path.lock.review_required",
-        tier: Tier::T4,
-        severity: Severity::Error,
-        message: "Data-path change requires review: {delta}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "defined_concept.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "defined-concept payload does not match its strict root",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "derived.validation.column_conflict",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view's node outputs two columns with one name",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.grain_dropped",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view's projection drops or changes a column that identifies its rows",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.incremental_not_supported",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "maintenance \"incremental\" is reserved for a future IVM phase and is not yet supported; use \"recompute_on_read\"",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "derived.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "DerivedIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "derived.validation.invalid_plan",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view's plan refers to an undeclared input, node or output, has a cycle or an unreachable node, or uses a form ViewIR v1 does not admit",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.io_in_view",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "calc kind \"effectful_ts\" is not allowed inside a Derived view (IO must be in an Effect artifact)",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "derived.validation.join_undeclared",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view joins on something that is neither a declared link nor a declared key of the right type",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.order_not_total",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view's window or dedupe orders rows by keys that do not cover the input's row identity",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.output_schema_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view declares its own output schema; ViewIR v1 infers it",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.sql_unsupported",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a SQL transform uses a construct with no typed transform operator; it is refused, never run as SQL",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.type_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view's expression or column does not have the type its operator needs",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.union_shape",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view unions inputs whose columns, types, contracts or grain differ",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "derived.validation.unknown_column",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a relational view names a column that its input row does not have",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.law.cross_entity_transition_deadlock",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "a law constrains the lifecycle of a linked object, so it can refuse that object's own transitions: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.lifecycle.dead_state",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "a lifecycle state is on the chart but no lawful run reaches it: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.lifecycle.dead_transition",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "a lifecycle transition is never enabled: its guard holds on no reachable row: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.lifecycle.law_refused_transition",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "an enabled lifecycle transition leads to a state a governing law refuses, so the action that fires it fails at commit: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.lifecycle.no_lawful_initial",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "no declared initial lifecycle state satisfies the governing laws and invariants: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.value.always_true",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "an expression holds for every value, so it checks nothing: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.value.conflicting_laws",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "two laws cannot both hold wherever both apply: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "domain.value.never_true",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "an expression holds for no value: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "entity.deprecation.v1_payload",
-        tier: Tier::T4,
-        severity: Severity::Warning,
-        message: "entity {artifactId} uses the deprecated EntityIR v1 payload form; it is accepted during the migration and lowered to EntityIR v2 on read; author new versions with entityVersion \"2.0\"",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "entity.validation.invalid_mutation_authority",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "payload.mutationAuthority is invalid: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "entity.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "EntityIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "entity.validation.layer_scope_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "artifact scope.tenantId {detail} does not match the {layer} layer it is checked in",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "explain.selector.unknown_subject",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "no single {kind} is named {id}; found {count}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "expr.cost.exceeds_budget",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the worst-case expression cost exceeds the decide budget",
-        since: "0.2.0",
-    },
-];
+decls! {
+    "core.composition.ambiguous_provider", T3, Error, "Multiple providers match the required effect.", "0.2.0";
+    "core.composition.duplicate_instance", T3, Error, "instance ID must be unique in the retained scoped graph", "0.2.0";
+    "core.composition.incompatible_binding", T3, Error, "The selected provider does not offer the required effect in this scope.", "0.2.0";
+    "core.composition.instance_cycle", T3, Error, "instance imports and containment must be acyclic", "0.2.0";
+    "core.composition.invalid_contract", T3, Error, "The binding contract is invalid or unsupported.", "0.2.0";
+    "core.composition.mapping_gap", T3, Error, "interpretation must cover the retained source contract exactly with unique compatible target members", "0.2.0";
+    "core.composition.missing_provider", T3, Error, "No provider in this scope matches the required effect.", "0.2.0";
+    "core.composition.parameter_ambiguous", T3, Error, "multiple effective candidates at equal scope precedence", "0.2.0";
+    "core.composition.parameter_missing", T3, Error, "no effective candidate or explicit default", "0.2.0";
+    "core.composition.review_binding", T3, Error, "A compatible provider requires explicit selection.", "0.2.0";
+    "core.composition.unresolved_pin", T3, Error, "instance reference must resolve to an exact scoped pack pin", "0.2.0";
+    "core.compute.ambiguous_grain", T3, Error, "Query requires an explicit unambiguous identity grain.", "0.2.0";
+    "core.compute.unsupported_engine", T3, Error, "Query semantics are unsupported by the selected compute profile.", "0.2.0";
+    "core.engine.downgrade", T6, Error, "the cell was written by a newer storage version than this engine reads", "0.2.0";
+    "core.engine.unknown_version", T6, Error, "the cell's engine stamp is not a version this engine can read", "0.2.0";
+    "core.engine.upgrade_unsupported", T6, Error, "the cell's storage version cannot be upgraded in place by this engine", "0.2.0";
+    "core.graph.catalog_write", T2, Error, "catalog projections cannot activate definitions", "0.1.0";
+    "core.graph.cycle", T3, Error, "classification dependencies must be acyclic", "0.1.0";
+    "core.graph.incomplete_classification", T3, Error, "classification requires complete supported semantic admission and evaluation", "0.1.0";
+    "core.graph.role_conflict", T3, Error, "inherited concept roles disagree", "0.1.0";
+    "core.graph.role_mismatch", T3, Error, "declared concept role contradicts an inherited role", "0.1.0";
+    "core.identity.collision", T6, Error, "ID-UNIQUE-1: normalized key collides within its declaring root, scope and world", "0.2.0";
+    "core.identity.reuse", T6, Error, "this identity was deleted; restore it explicitly or use a new identity", "0.2.0";
+    "core.laws.constitutional_defeat", T3, Error, "downstream declaration attempts to weaken, shadow, except, or defeat a core constitutional law", "0.2.0";
+    "core.laws.enrollment_gap", T3, Error, "specializing concept failed to enroll an applicable core constitutional law in its effective law closure", "0.2.0";
+    "core.laws.missing_required_link_binding", T3, Error, "create action for a core-specializing concept omits a required core link binding", "0.2.0";
+    "core.laws.model_disagreement", T3, Warning, "a rule's symbolic model and the evaluator answer differently on some input", "0.2.0";
+    "core.laws.preservation_unknown", T3, Error, "finite core-law preservation check exhausted its bounded exploration budget", "0.2.0";
+    "core.laws.preservation_violated", T3, Error, "writer or lifecycle transition violates an inherited core constitutional law", "0.2.0";
+    "core.laws.stale_evidence", T3, Error, "evidence identity differs from the current generated goal or independently retained result pin", "0.2.0";
+    "core.laws.unresolved_scope", T3, Error, "retained instance membership is missing, ambiguous, stale or exceeds its budget", "0.2.0";
+    "core.observation.source_disagreement", T3, Warning, "SOURCE-AGREE-1: two sources report different values of a measure's unit, currency or basis for one record; both reports are kept and the record is not excluded.", "0.2.0";
+    "core.projection.publication_guard", T6, Error, "analytical publication refused by declared policy: {detail}", "0.1.0";
+    "core.txn.atomic_boundary", T3, Error, "TXN-CELL-1: the complete supported atomic closure must belong to one cell; foreign or unknown ownership refuses without effects", "0.1.0";
+    "core.values.inexact", T6, Error, "the number is outside the exact 96-bit decimal profile (scale at most 28)", "0.2.0";
+    "core.values.literal_unit", T2, Info, "numeric literal inherits declared unit {unit}", "0.2.0";
+    "core.values.unit_binding_required", T2, Error, "an interface Decimal requires an explicit implementing unit and scale", "0.1.0";
+    "core.values.unit_mismatch", T3, Error, "VAL-UNIT-1 / VAL-DECIMAL-BIND-1: unit requires a visible exact core catalog pin and admitted UCUM code; interface Decimal groups require the same unit and scale; conversion must be explicit", "0.2.0";
+    "customization.validation.invalid_payload", T2, Error, "CustomizationIR payload is invalid at {path}: {detail}", "0.1.0";
+    "customization.validation.retired_boundary", T2, Error, "executable boundary \"{boundary}\" is retired: inline custom execution is not admitted; move the code into a pool Function invoked through perform", "0.1.0";
+    "data_path.lock.review_required", T4, Error, "Data-path change requires review: {delta}", "0.2.0";
+    "defined_concept.validation.invalid_payload", T2, Error, "defined-concept payload does not match its strict root", "0.1.0";
+    "derived.validation.column_conflict", T2, Error, "a relational view's node outputs two columns with one name", "0.2.0";
+    "derived.validation.grain_dropped", T2, Error, "a relational view's projection drops or changes a column that identifies its rows", "0.2.0";
+    "derived.validation.incremental_not_supported", T2, Error, "maintenance \"incremental\" is reserved for a future IVM phase and is not yet supported; use \"recompute_on_read\"", "0.1.0";
+    "derived.validation.invalid_payload", T2, Error, "DerivedIR payload is invalid at {path}: {detail}", "0.1.0";
+    "derived.validation.invalid_plan", T2, Error, "a relational view's plan refers to an undeclared input, node or output, has a cycle or an unreachable node, or uses a form ViewIR v1 does not admit", "0.2.0";
+    "derived.validation.io_in_view", T2, Error, "calc kind \"effectful_ts\" is not allowed inside a Derived view (IO must be in an Effect artifact)", "0.1.0";
+    "derived.validation.join_undeclared", T2, Error, "a relational view joins on something that is neither a declared link nor a declared key of the right type", "0.2.0";
+    "derived.validation.order_not_total", T2, Error, "a relational view's window or dedupe orders rows by keys that do not cover the input's row identity", "0.2.0";
+    "derived.validation.output_schema_mismatch", T2, Error, "a relational view declares its own output schema; ViewIR v1 infers it", "0.2.0";
+    "derived.validation.sql_unsupported", T2, Error, "a SQL transform uses a construct with no typed transform operator; it is refused, never run as SQL", "0.2.0";
+    "derived.validation.type_mismatch", T2, Error, "a relational view's expression or column does not have the type its operator needs", "0.2.0";
+    "derived.validation.union_shape", T2, Error, "a relational view unions inputs whose columns, types, contracts or grain differ", "0.2.0";
+    "derived.validation.unknown_column", T2, Error, "a relational view names a column that its input row does not have", "0.2.0";
+    "domain.law.cross_entity_transition_deadlock", T3, Warning, "a law constrains the lifecycle of a linked object, so it can refuse that object's own transitions: {detail}", "0.2.0";
+    "domain.lifecycle.dead_state", T3, Warning, "a lifecycle state is on the chart but no lawful run reaches it: {detail}", "0.2.0";
+    "domain.lifecycle.dead_transition", T3, Warning, "a lifecycle transition is never enabled: its guard holds on no reachable row: {detail}", "0.2.0";
+    "domain.lifecycle.law_refused_transition", T3, Warning, "an enabled lifecycle transition leads to a state a governing law refuses, so the action that fires it fails at commit: {detail}", "0.2.0";
+    "domain.lifecycle.no_lawful_initial", T3, Warning, "no declared initial lifecycle state satisfies the governing laws and invariants: {detail}", "0.2.0";
+    "domain.value.always_true", T3, Warning, "an expression holds for every value, so it checks nothing: {detail}", "0.2.0";
+    "domain.value.conflicting_laws", T3, Warning, "two laws cannot both hold wherever both apply: {detail}", "0.2.0";
+    "domain.value.never_true", T3, Warning, "an expression holds for no value: {detail}", "0.2.0";
+    "entity.deprecation.v1_payload", T4, Warning, "entity {artifactId} uses the deprecated EntityIR v1 payload form; it is accepted during the migration and lowered to EntityIR v2 on read; author new versions with entityVersion \"2.0\"", "0.1.0";
+    "entity.validation.invalid_mutation_authority", T2, Error, "payload.mutationAuthority is invalid: {detail}", "0.1.0";
+    "entity.validation.invalid_payload", T2, Error, "EntityIR payload is invalid at {path}: {detail}", "0.1.0";
+    "entity.validation.layer_scope_mismatch", T3, Error, "artifact scope.tenantId {detail} does not match the {layer} layer it is checked in", "0.1.0";
+    "explain.selector.unknown_subject", T3, Error, "no single {kind} is named {id}; found {count}", "0.2.0";
+    "expr.cost.exceeds_budget", T2, Error, "the worst-case expression cost exceeds the decide budget", "0.2.0";
+}
