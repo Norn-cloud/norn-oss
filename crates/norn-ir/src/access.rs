@@ -17,7 +17,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, one_of_forms, present_non_null};
+use crate::members::{IrVersion01, one_of_forms};
 use crate::rule::JsonObject;
 
 /// Explicit read authority for direct object/collection reads (`GET /v1/objects`).
@@ -175,60 +175,39 @@ pub enum PolicyRoot {
     Access(AccessIr),
 }
 
-/// Versioned policy: scope-bearing obligations with evidence and review roles.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ObligationPolicyRoot {
-    pub policy_version: IrVersion01,
-    pub policy_id: String,
-    /// Scope dimensions the caller must supply (fail closed).
-    pub scope_required: Vec<String>,
-    pub obligations: Vec<PolicyObligation>,
-    /// What review covers, when it applies, and who may approve.
-    #[serde(flatten)]
-    pub approval: PolicyApproval,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// Versioned policy: scope-bearing obligations with evidence and review roles.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ObligationPolicyRoot {
+        pub policy_version: IrVersion01,
+        pub policy_id: String,
+        /// Scope dimensions the caller must supply (fail closed).
+        pub scope_required: Vec<String>,
+        pub obligations: Vec<PolicyObligation>,
+        /// What review covers, when it applies, and who may approve.
+        #[serde(flatten)]
+        pub approval: PolicyApproval,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// What review covers, when it applies, and who may approve.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PolicyApproval {
-    /// What the policy applies to. An approval-form member; in the obligations
-    /// form it is optional and, when present, a non-empty string (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub applies_to: Option<String>,
-    /// When review is required. An approval-form member; in the obligations
-    /// form it is optional and, when present, a non-empty string (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub review_required_when: Option<String>,
-    /// Roles that may approve. An approval-form member; in the obligations form
-    /// it is optional and, when present, a non-empty list of non-empty strings
-    /// (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub approval_roles: Option<Vec<String>>,
+    /// What review covers, when it applies, and who may approve.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct PolicyApproval {
+        /// What the policy applies to. An approval-form member; in the obligations
+        /// form it is optional and, when present, a non-empty string (checker rule).
+        opt pub applies_to: String,
+        /// When review is required. An approval-form member; in the obligations
+        /// form it is optional and, when present, a non-empty string (checker rule).
+        opt pub review_required_when: String,
+        /// Roles that may approve. An approval-form member; in the obligations form
+        /// it is optional and, when present, a non-empty list of non-empty strings
+        /// (checker rule).
+        #[schemars(with = "Vec<String>")]
+        opt pub approval_roles: Vec<String>,
+    }
 }
 
 /// One obligation of an [`ObligationPolicyRoot`].
@@ -244,60 +223,50 @@ pub struct PolicyObligation {
     pub additional: JsonObject,
 }
 
-/// Pre-versioned approval policy: who must approve what, and when.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ApprovalPolicyRoot {
-    pub policy_id: String,
-    pub applies_to: String,
-    pub review_required_when: String,
-    pub approval_roles: Vec<String>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// Pre-versioned approval policy: who must approve what, and when.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ApprovalPolicyRoot {
+        pub policy_id: String,
+        pub applies_to: String,
+        pub review_required_when: String,
+        pub approval_roles: Vec<String>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// Restricted `AccessIR` v1 is the typed access predicate that
-/// `norn-authz` compiles to Cedar.
-///
-/// The grammar is closed. A rule is a conjunction (`allOf`) of typed
-/// conditions under a **mandatory structural `scope` conjunct**; there is no
-/// expression node, so an arbitrary ZEN Expression (or Cedar text) cannot be
-/// carried here. Expressions may only compute typed context values outside
-/// Cedar; a rule compares such a value through [`AccessCondition::Context`].
-///
-/// The [`PolicyRoot::Access`] form of a `policy` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AccessIr {
-    pub access_version: IrVersion01,
-    /// Identity of the policy artifact; prefixes every compiled Cedar policy id.
-    pub policy_id: String,
-    /// Permit rules. Authorization is default-deny: no rule, no permit.
-    pub rules: Vec<AccessRule>,
-    /// Closed rules expanded over the admitted entitlement target/action
-    /// catalog. These are templates, never one rule per entitlement row.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub generic_rules: Vec<GenericAccessRule>,
-    /// Declared entries of the principal attribute catalog: the
-    /// roles, role profiles and scoped attributes a decision may read as
-    /// typed principal inputs. A scoped attribute's type must agree with
-    /// every `principalAttribute` use `norn-authz` infers for it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub principal_catalog: Vec<PrincipalCatalogEntry>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+    /// Restricted `AccessIR` v1 is the typed access predicate that
+    /// `norn-authz` compiles to Cedar.
+    ///
+    /// The grammar is closed. A rule is a conjunction (`allOf`) of typed
+    /// conditions under a **mandatory structural `scope` conjunct**; there is no
+    /// expression node, so an arbitrary ZEN Expression (or Cedar text) cannot be
+    /// carried here. Expressions may only compute typed context values outside
+    /// Cedar; a rule compares such a value through [`AccessCondition::Context`].
+    ///
+    /// The [`PolicyRoot::Access`] form of a `policy` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct AccessIr {
+        pub access_version: IrVersion01,
+        /// Identity of the policy artifact; prefixes every compiled Cedar policy id.
+        pub policy_id: String,
+        /// Permit rules. Authorization is default-deny: no rule, no permit.
+        pub rules: Vec<AccessRule>,
+        /// Closed rules expanded over the admitted entitlement target/action
+        /// catalog. These are templates, never one rule per entitlement row.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub generic_rules: Vec<GenericAccessRule>,
+        /// Declared entries of the principal attribute catalog: the
+        /// roles, role profiles and scoped attributes a decision may read as
+        /// typed principal inputs. A scoped attribute's type must agree with
+        /// every `principalAttribute` use `norn-authz` infers for it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub principal_catalog: Vec<PrincipalCatalogEntry>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 impl AccessIr {

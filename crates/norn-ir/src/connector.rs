@@ -3,81 +3,36 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 use crate::action::ActionCommandOperation;
-use crate::members::{
-    IrVersion01, ProposalMetadata, WholeNumber, deserialize_u32, present_non_null,
-};
+use crate::members::{IrVersion01, ProposalMetadata, WholeNumber, deserialize_u32};
 use crate::rule::JsonObject;
 
-/// Typed payload of a `connector` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConnectorRoot {
-    pub connector_version: IrVersion01,
-    pub auth: ConnectorAuth,
-    /// Non-empty set of source resources, unique by `resourceId`.
-    pub resources: Vec<ConnectorResource>,
-    /// Optional runtime source-version qualification before connector use.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ConnectorSupportedVersions")]
-    pub supported_versions: Option<ConnectorSupportedVersions>,
-    /// Optional declarative write capabilities. Existing read-only connector
-    /// definitions omit this member and retain their previous wire form.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<ConnectorCommand>")]
-    pub commands: Option<Vec<ConnectorCommand>>,
-    /// Source-to-object mappings over declared resources.
-    pub mappings: Vec<ConnectorMapping>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ConnectorCursor")]
-    pub cursor: Option<ConnectorCursor>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "DeadLetterPolicy")]
-    pub dead_letter_policy: Option<DeadLetterPolicy>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub custom_step_hook_ids: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<ConnectorCustomStepHook>")]
-    pub custom_step_hooks: Option<Vec<ConnectorCustomStepHook>>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ProposalMetadata")]
-    pub proposal: Option<ProposalMetadata>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of a `connector` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ConnectorRoot {
+        pub connector_version: IrVersion01,
+        pub auth: ConnectorAuth,
+        /// Non-empty set of source resources, unique by `resourceId`.
+        pub resources: Vec<ConnectorResource>,
+        /// Optional runtime source-version qualification before connector use.
+        opt pub supported_versions: ConnectorSupportedVersions,
+        /// Optional declarative write capabilities. Existing read-only connector
+        /// definitions omit this member and retain their previous wire form.
+        #[schemars(with = "Vec<ConnectorCommand>")]
+        opt pub commands: Vec<ConnectorCommand>,
+        /// Source-to-object mappings over declared resources.
+        pub mappings: Vec<ConnectorMapping>,
+        opt pub cursor: ConnectorCursor,
+        opt pub dead_letter_policy: DeadLetterPolicy,
+        #[schemars(with = "Vec<String>")]
+        opt pub custom_step_hook_ids: Vec<String>,
+        #[schemars(with = "Vec<ConnectorCustomStepHook>")]
+        opt pub custom_step_hooks: Vec<ConnectorCustomStepHook>,
+        opt pub proposal: ProposalMetadata,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// How the connector authenticates to its source. Secrets are references only.
@@ -161,121 +116,99 @@ pub enum ApiKeyFormat {
     Pair { separator: String },
 }
 
-/// One source resource the connector reads.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum ConnectorResource {
-    Paginated {
-        resource_id: String,
-        endpoint: String,
-        method: HttpMethod,
-        page_param: String,
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        page_size_param: Option<String>,
-        /// Numbering convention; omitted roots default to one-based pages.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        page_mode: Option<ConnectorPageMode>,
-        /// Starting page number or row offset; defaults by `pageMode`.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u32",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "Option<WholeNumber>")]
-        page_start: Option<u32>,
-        /// Declared page size, used for requests and short-page exhaustion.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u32",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "Option<WholeNumber>")]
-        page_size: Option<u32>,
-        items_path: String,
-        /// Treat a missing item path as an empty page. A present non-array
-        /// value is always an invalid response.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        missing_items_is_empty: Option<bool>,
-        /// Fixed query parameters declared by the source profile. String
-        /// values may contain `{doctype}` and `{name}` bindings.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        query_params: BTreeMap<String, String>,
-        #[serde(flatten)]
-        additional: JsonObject,
-    },
-    Cursor {
-        resource_id: String,
-        endpoint: String,
-        cursor_param: String,
-        next_cursor_path: String,
-        items_path: String,
-        /// Treat a missing item path as an empty page. A present non-array
-        /// value is always an invalid response.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        missing_items_is_empty: Option<bool>,
-        /// Fixed source query parameters; values may include path bindings.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        query_params: BTreeMap<String, String>,
-        #[serde(flatten)]
-        additional: JsonObject,
-    },
-    Delta {
-        resource_id: String,
-        endpoint: String,
-        since_param: String,
-        updated_at_path: String,
-        items_path: String,
-        /// Treat a missing item path as an empty page. A present non-array
-        /// value is always an invalid response.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        missing_items_is_empty: Option<bool>,
-        /// Fixed source query parameters; values may include path bindings.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        query_params: BTreeMap<String, String>,
-        /// Optional compound-key paging contract for safe delta scans.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keyset: Option<Box<ConnectorKeysetProfile>>,
-        #[serde(flatten)]
-        additional: JsonObject,
-    },
-    Webhook {
-        resource_id: String,
-        event_type: String,
-        payload_path: String,
-        #[serde(flatten)]
-        additional: JsonObject,
-    },
-    CsvImport {
-        resource_id: String,
-        delimiter: CsvDelimiter,
-        columns: Vec<String>,
-        #[serde(flatten)]
-        additional: JsonObject,
-    },
+crate::members::ir_types! {
+    /// One source resource the connector reads.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase"
+    )]
+    pub enum ConnectorResource {
+        Paginated {
+            resource_id: String,
+            endpoint: String,
+            method: HttpMethod,
+            page_param: String,
+            opt page_size_param: String,
+            /// Numbering convention; omitted roots default to one-based pages.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            page_mode: Option<ConnectorPageMode>,
+            /// Starting page number or row offset; defaults by `pageMode`.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u32",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "Option<WholeNumber>")]
+            page_start: Option<u32>,
+            /// Declared page size, used for requests and short-page exhaustion.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u32",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "Option<WholeNumber>")]
+            page_size: Option<u32>,
+            items_path: String,
+            /// Treat a missing item path as an empty page. A present non-array
+            /// value is always an invalid response.
+            opt missing_items_is_empty: bool,
+            /// Fixed query parameters declared by the source profile. String
+            /// values may contain `{doctype}` and `{name}` bindings.
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            query_params: BTreeMap<String, String>,
+            #[serde(flatten)]
+            additional: JsonObject,
+        },
+        Cursor {
+            resource_id: String,
+            endpoint: String,
+            cursor_param: String,
+            next_cursor_path: String,
+            items_path: String,
+            /// Treat a missing item path as an empty page. A present non-array
+            /// value is always an invalid response.
+            opt missing_items_is_empty: bool,
+            /// Fixed source query parameters; values may include path bindings.
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            query_params: BTreeMap<String, String>,
+            #[serde(flatten)]
+            additional: JsonObject,
+        },
+        Delta {
+            resource_id: String,
+            endpoint: String,
+            since_param: String,
+            updated_at_path: String,
+            items_path: String,
+            /// Treat a missing item path as an empty page. A present non-array
+            /// value is always an invalid response.
+            opt missing_items_is_empty: bool,
+            /// Fixed source query parameters; values may include path bindings.
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            query_params: BTreeMap<String, String>,
+            /// Optional compound-key paging contract for safe delta scans.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            keyset: Option<Box<ConnectorKeysetProfile>>,
+            #[serde(flatten)]
+            additional: JsonObject,
+        },
+        Webhook {
+            resource_id: String,
+            event_type: String,
+            payload_path: String,
+            #[serde(flatten)]
+            additional: JsonObject,
+        },
+        CsvImport {
+            resource_id: String,
+            delimiter: CsvDelimiter,
+            columns: Vec<String>,
+            #[serde(flatten)]
+            additional: JsonObject,
+        },
+    }
 }
 
 /// HTTP method of a paginated resource.

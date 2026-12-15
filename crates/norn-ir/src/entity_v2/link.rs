@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeName, Property};
 use super::property::is_false;
-use crate::members::present_non_null;
 
 /// A role name of a link: the link id on the source type, or the inverse
 /// on the target type. Same grammar as a property id
@@ -76,68 +75,52 @@ pub struct LinkCardinality {
     pub required: bool,
 }
 
-/// One link of an object type (or of an extension of one).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Link {
-    /// The forward role: unique among the source type's members
-    /// (properties, links, and inverse roles).
-    pub id: LinkId,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The object type or interface linked to (they share one name space).
-    /// A link to an interface admits every type that implements it.
-    pub target: ObjectTypeName,
-    /// Multiplicity of both ends, and whether the link is required.
-    pub cardinality: LinkCardinality,
-    /// Whether this forward role must be acyclic in the final cell graph.
-    /// Omitted means false. Subtype overrides must preserve true.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub acyclic: bool,
-    /// The inverse role: the member of the target (and of every subtype or
-    /// implementor of it) that traverses back to the source, with the
-    /// multiplicity `cardinality.from`. Omitted: the relation is traversed
-    /// only forward by name.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "LinkId")]
-    pub inverse: Option<LinkId>,
-    /// Link properties: attributes of each link instance (a relationship
-    /// object), with the shape of object type properties. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub properties: Vec<Property>,
-}
+crate::members::ir_types! {
+    /// One link of an object type (or of an extension of one).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Link {
+        /// The forward role: unique among the source type's members
+        /// (properties, links, and inverse roles).
+        pub id: LinkId,
+        opt pub description: String,
+        /// The object type or interface linked to (they share one name space).
+        /// A link to an interface admits every type that implements it.
+        pub target: ObjectTypeName,
+        /// Multiplicity of both ends, and whether the link is required.
+        pub cardinality: LinkCardinality,
+        /// Whether this forward role must be acyclic in the final cell graph.
+        /// Omitted means false. Subtype overrides must preserve true.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub acyclic: bool,
+        /// The inverse role: the member of the target (and of every subtype or
+        /// implementor of it) that traverses back to the source, with the
+        /// multiplicity `cardinality.from`. Omitted: the relation is traversed
+        /// only forward by name.
+        opt pub inverse: LinkId,
+        /// Link properties: attributes of each link instance (a relationship
+        /// object), with the shape of object type properties. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub properties: Vec<Property>,
+    }
 
-/// One required link of an interface: every implementing type has a link
-/// with this id whose target and cardinality narrow the requirement's.
-///
-/// A requirement names no inverse and no link properties: an interface is a
-/// read contract on the implementing type, and cannot add members to the
-/// target.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InterfaceLink {
-    /// Unique id among the interface's requirements; never contains `__`.
-    pub id: LinkId,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The widest target an implementing link may have: an object type (or
-    /// a subtype of it) or an interface (or a type implementing it).
-    pub target: ObjectTypeName,
-    /// The widest cardinality an implementing link may have.
-    pub cardinality: LinkCardinality,
+    /// One required link of an interface: every implementing type has a link
+    /// with this id whose target and cardinality narrow the requirement's.
+    ///
+    /// A requirement names no inverse and no link properties: an interface is a
+    /// read contract on the implementing type, and cannot add members to the
+    /// target.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct InterfaceLink {
+        /// Unique id among the interface's requirements; never contains `__`.
+        pub id: LinkId,
+        opt pub description: String,
+        /// The widest target an implementing link may have: an object type (or
+        /// a subtype of it) or an interface (or a type implementing it).
+        pub target: ObjectTypeName,
+        /// The widest cardinality an implementing link may have.
+        pub cardinality: LinkCardinality,
+    }
 }
