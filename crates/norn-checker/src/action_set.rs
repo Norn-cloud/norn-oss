@@ -2872,9 +2872,9 @@ mod synchronous_rule_tests {
                 )
                 .0
             };
-            assert!(check(&rule).is_empty());
+            assert_eq!(check(&rule), Vec::new());
             rule.version.push_str("-changed");
-            assert!(!check(&rule).is_empty());
+            assert_ne!(check(&rule), Vec::new());
         });
     }
 }
