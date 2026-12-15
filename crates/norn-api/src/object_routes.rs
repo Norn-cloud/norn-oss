@@ -15,7 +15,7 @@ mod gate_cache;
 mod indexed_grid;
 mod snapshot;
 
-pub(crate) use gate_cache::RowGateCache;
+pub(crate) use gate_cache::{RowGateCache, not_found, question_sources_permitted};
 pub(crate) use snapshot::{locked, locked_store, version_of};
 
 use crate::{
@@ -76,15 +76,6 @@ pub trait ObjectAccess: Send + Sync {
     fn within_snapshot(&self) {}
 }
 
-pub(crate) fn not_found() -> Refusal {
-    Refusal::new(
-        http::StatusCode::NOT_FOUND,
-        "object.not_found",
-        "no such readable object",
-        "the object does not exist or is not readable by this principal",
-    )
-}
-
 pub(crate) fn mapped(
     host_scope: &CellScope,
     access: &dyn ObjectAccess,
@@ -135,22 +126,40 @@ pub(crate) fn row_and_sources_readable<E: SqlEngine>(
         && question_sources_permitted(host, access, actor, sources, Values)
 }
 
-/// QUESTION-STEP-1 / PRIVACY-3: a Run object that persisted settled
-/// `norn.question@1` outputs or `StaleSource` source identifiers inherits the
-/// read gate of every source object type those questions read, so an ordinary
-/// Run reader without source clearance cannot read restricted question data via
-/// Run bindings.
-pub(crate) fn question_sources_permitted<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
-    sources: &[norn_cell::flow_run::RunQuestionSource],
-    capability: ReadCapability,
-) -> bool {
-    if sources.is_empty() {
-        return true;
+pub(super) type GateTarget = ObjectRecord;
+
+impl gate_cache::GateRow for GateTarget {
+    fn object_type(&self) -> &str {
+        &self.object_type
     }
-    RowGateCache::default().question_sources_permitted(host, access, actor, sources, capability)
+    fn scope(&self) -> &str {
+        &self.scope
+    }
+    fn check_permitted<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        access: &dyn ObjectAccess,
+        actor: &str,
+        capability: ReadCapability,
+    ) -> bool {
+        permitted(host, access, actor, self, capability)
+    }
+    fn all_members_request(
+        scope: &CellScope,
+        access: &dyn ObjectAccess,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        let probe = Self {
+            object_type: object_type.to_owned(),
+            id: norn_cell::compute::ALL_MEMBERS.to_owned(),
+            scope: scope.key(),
+            version: 0,
+            values: std::collections::BTreeMap::new(),
+        };
+        mapped(scope, access, actor, capability, object_type, Some(&probe))
+    }
 }
 
 /// QUESTION-STEP-1 / PRIVACY-3: check inherited `RunQuestionRead` grants for

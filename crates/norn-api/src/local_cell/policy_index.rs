@@ -157,6 +157,10 @@ pub(super) fn index_reads(
     (reads, slice_reads)
 }
 
+fn rule_governs_action(rule: &PolicyRule, action_id: &str) -> bool {
+    rule.actions.iter().any(|id| id == action_id)
+}
+
 pub(super) fn index_governed(
     actions: &[ActionRoot],
     policies: &BTreeMap<&str, Vec<PolicyRule>>,
@@ -172,7 +176,7 @@ pub(super) fn index_governed(
                 .map_or_else(Vec::new, |policy_rules| {
                     policy_rules
                         .iter()
-                        .filter(|rule| rule.actions.iter().any(|id| id == &action.action_id))
+                        .filter(|rule| rule_governs_action(rule, &action.action_id))
                         .cloned()
                         .collect()
                 });

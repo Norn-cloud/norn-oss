@@ -157,6 +157,17 @@ pub(crate) fn collect_action_policies(
     Ok((actions, policies))
 }
 
+fn pinned_dependency_version<'a>(
+    envelope: &'a ArtifactEnvelope,
+    artifact_id: &str,
+) -> Option<&'a str> {
+    envelope
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.artifact_id == artifact_id && dependency.required)
+        .and_then(|dependency| dependency.version.as_deref())
+}
+
 /// Map each policy artifact id to the set of action ids that reference it at a matching version.
 pub(crate) fn index_governed_actions<'a>(
     actions: &'a [(&'a ArtifactEnvelope, ActionRoot)],
@@ -170,15 +181,10 @@ pub(crate) fn index_governed_actions<'a>(
         let Some((version, _)) = policies.get(reference.artifact_id.as_str()) else {
             continue;
         };
-        let pinned = reference.version.as_deref().or_else(|| {
-            envelope
-                .dependencies
-                .iter()
-                .find(|dependency| {
-                    dependency.artifact_id == reference.artifact_id && dependency.required
-                })
-                .and_then(|dependency| dependency.version.as_deref())
-        });
+        let pinned = reference
+            .version
+            .as_deref()
+            .or_else(|| pinned_dependency_version(envelope, &reference.artifact_id));
         if pinned.is_some_and(|pinned| pinned != *version) {
             continue;
         }
