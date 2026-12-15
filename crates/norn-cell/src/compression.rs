@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use transparency_sha2::{Digest as _, Sha256};
 
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlValue, params_ref};
+use crate::engine::{SqlEngine, SqlValue, params_ref};
 use crate::error::CellError;
 use crate::model::Model;
 use crate::system::PACK_DICT;
@@ -36,6 +36,8 @@ const MIN_MATCH: usize = 4;
 const HASH_BITS: u32 = 12;
 const HASH_SIZE: usize = 1_usize << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
+/// 53-bit mask (`2^53 - 1`, strictly `<= MAX_SAFE_INTEGER`) for deterministic dictionary IDs.
+const DICT_ID_MASK: u64 = 0x001F_FFFF_FFFF_FFFF;
 const DICT_CACHE_CAP: usize = 64;
 
 /// Deterministic compression dictionary derived from a [`Model`]'s schema identifiers.
@@ -154,13 +156,7 @@ pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
     append_bounded(&mut buf, model.model_hash().as_bytes());
     append_bounded(&mut buf, model.ddl_hash().as_bytes());
 
-    let digest: [u8; 32] = Sha256::digest(&buf).into();
-    let mut id_bytes = [0_u8; 8];
-    id_bytes.copy_from_slice(digest.get(..8).unwrap_or(&[0; 8]));
-    let raw_id = u64::from_le_bytes(id_bytes);
-    let safe_mask = u64::try_from(MAX_SAFE_INTEGER).unwrap_or(0x001F_FFFF_FFFF_FFFF);
-    let masked = (raw_id & safe_mask).max(1);
-    let id = i64::try_from(masked).unwrap_or(1);
+    let id = dict_id_for_bytes(&buf);
 
     let dict = PackDictionary {
         id,
@@ -168,6 +164,15 @@ pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
     };
     cache_put(&dict);
     dict
+}
+
+fn dict_id_for_bytes(bytes: &[u8]) -> i64 {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    let mut id_bytes = [0_u8; 8];
+    id_bytes.copy_from_slice(digest.get(..8).unwrap_or(&[0; 8]));
+    let raw_id = u64::from_le_bytes(id_bytes);
+    let masked = (raw_id & DICT_ID_MASK).max(1);
+    i64::try_from(masked).unwrap_or(1)
 }
 
 fn append_bounded(buf: &mut Vec<u8>, bytes: &[u8]) {
@@ -205,6 +210,9 @@ fn load_pack_dictionary<E: SqlEngine>(conn: &E, dict_id: i64) -> Result<Arc<[u8]
         .ok_or_else(|| {
             CellError::Encoding(format!("missing pack compression dictionary {dict_id}"))
         })?;
+    if raw.len() > MAX_DICT_BYTES {
+        return Err(CellError::OutOfRange("pack compression dictionary bytes"));
+    }
     let dict = PackDictionary {
         id: dict_id,
         bytes: Arc::from(raw.into_boxed_slice()),
@@ -598,6 +606,15 @@ mod tests {
                 assert!(matches!(encoded, SqlValue::Blob(ref b) if b.len() < sample.len()));
             }
         }
+        // Distinct dictionaries must hash to distinct 53-bit IDs (regression for 2^53 bitmask).
+        let id_a = dict_id_for_bytes(b"pack-schema-alpha");
+        let id_b = dict_id_for_bytes(b"pack-schema-beta");
+        let id_c = dict_id_for_bytes(b"pack-schema-gamma");
+        assert_ne!(id_a, id_b);
+        assert_ne!(id_b, id_c);
+        assert_ne!(id_a, id_c);
+        assert!(id_a > 1 && id_a <= crate::engine::MAX_SAFE_INTEGER);
+        assert!(id_b > 1 && id_b <= crate::engine::MAX_SAFE_INTEGER);
         // Corrupt magic and oversized length are refused cleanly without panic.
         assert!(decode_blob(b"BAD!", |_| Ok(Arc::clone(&dict_bytes))).is_err());
         let mut bomb = Vec::from(MAGIC_PLAIN.as_slice());

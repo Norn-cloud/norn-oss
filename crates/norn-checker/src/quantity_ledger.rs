@@ -36,26 +36,8 @@ pub(super) struct LedgerDiagnostics {
     pub(super) truncated: bool,
 }
 
-struct CountingWriter(usize);
-
-impl std::io::Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(buf.len());
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn serialized_json_len(value: &Diagnostic) -> usize {
-    let mut counter = CountingWriter(0);
-    if serde_json::to_writer(&mut counter, value).is_ok() {
-        counter.0
-    } else {
-        usize::MAX
-    }
+    norn_ir::canonical::canonical_json_byte_len(value).unwrap_or(usize::MAX)
 }
 
 impl LedgerDiagnostics {

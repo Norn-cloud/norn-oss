@@ -26,7 +26,6 @@ use norn_ir::v2::core::{Footprint, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewPath, ViewValue};
-use transparency_sha2::{Digest as _, Sha256};
 
 use crate::arrow_conv::TypedArray;
 use crate::snapshot_bus::{
@@ -468,11 +467,8 @@ impl ArrowSnapshotBus {
 }
 
 fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    if let Ok(bytes) = serde_json::to_vec(value) {
-        hasher.update(&bytes);
-    }
-    hasher.finalize().into()
+    norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, value)
+        .unwrap_or([0_u8; 32])
 }
 
 /// One output row per kept row, or per group (one group without `groupBy`

@@ -387,10 +387,12 @@ pub(super) fn page<E: SqlEngine>(
         }
     }
     locked(host, access, &mut start, |_| Ok(()))?;
+    let (commit, revision) = start.unwrap_or_default();
     Ok(Some(finish_page(
         host,
         context,
-        (query, digest, cursor, start),
+        (query, digest, cursor),
+        (commit, revision),
         page,
         quarantine,
     )))
@@ -399,12 +401,8 @@ pub(super) fn page<E: SqlEngine>(
 fn finish_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
-    (query, digest, cursor, start): (
-        &ObjectQuery,
-        &str,
-        Option<&Cursor>,
-        Option<(u64, Option<(u64, u64)>)>,
-    ),
+    (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
+    (commit, revision): (u64, Option<(u64, u64)>),
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
 ) -> DisclosedObjectQueryPage {
@@ -415,7 +413,6 @@ fn finish_page<E: SqlEngine>(
         approximate: more || cursor.is_some(),
     });
     page.truncate(query.limit);
-    let (commit, revision) = start.unwrap_or_default();
     let next = page.last().filter(|_| more).map(|row| {
         Cursor {
             v: 2,
