@@ -75,16 +75,16 @@ pub(crate) fn fork_catalog(object: &ObjectTypeDef, source: &str) -> EffectiveCat
     .into_catalog()
 }
 
-pub(crate) fn fork_measurement_question(
-    metric_name: &str,
+fn base_metric(
+    name: &str,
+    label: String,
     expression: &str,
-    window_start: &str,
-) -> Result<(MetricDefinition, QuestionIR), Box<dyn std::error::Error>> {
+) -> Result<MetricDefinition, Box<dyn std::error::Error>> {
     let mut metric: MetricDefinition = serde_json::from_str(include_str!(
         "../../../../fixtures/ir/metrics/net-sales.definition.json"
     ))?;
-    metric.name = metric_name.into();
-    metric.label = format!("Sum of {expression}");
+    metric.name = name.into();
+    metric.label = label;
     metric.type_params.expr = Some(expression.into());
     if let Some(aggregate) = metric.type_params.metric_aggregation_params.as_mut() {
         aggregate.semantic_model = norn_ir::ObjectTypeName(TYPE.into());
@@ -93,11 +93,18 @@ pub(crate) fn fork_measurement_question(
     metric.norn.currency = None;
     metric.norn.default_filters.clear();
     metric.norn.time_dimension = Some(serde_json::from_value(json!({"property":"occurred_at"}))?);
+    Ok(metric)
+}
 
+fn base_question(
+    name: String,
+    metric_name: &str,
+    window_start: &str,
+) -> Result<QuestionIR, Box<dyn std::error::Error>> {
     let mut question: QuestionIR = serde_json::from_str(include_str!(
         "../../../../fixtures/ir/metrics/sales-by-store-day.question.json"
     ))?;
-    question.name = format!("{metric_name}_weekly");
+    question.name = name;
     question.object_set = norn_ir::ObjectTypeName(TYPE.into());
     question.comparison = None;
     question.metrics = serde_json::from_value(json!([{"metric":metric_name}]))?;
@@ -111,7 +118,18 @@ pub(crate) fn fork_measurement_question(
     question.freshness = norn_ir::metric::FreshnessPolicy::Live {
         max_age_ms: norn_ir::WholeNumber(5_000),
     };
-    Ok((metric, question))
+    Ok(question)
+}
+
+pub(crate) fn fork_measurement_question(
+    metric_name: &str,
+    expression: &str,
+    window_start: &str,
+) -> Result<(MetricDefinition, QuestionIR), Box<dyn std::error::Error>> {
+    Ok((
+        base_metric(metric_name, format!("Sum of {expression}"), expression)?,
+        base_question(format!("{metric_name}_weekly"), metric_name, window_start)?,
+    ))
 }
 
 pub(crate) fn fork_query_context(
@@ -156,24 +174,7 @@ fn admit_fixture() -> (Model, QuestionPlan) {
     let catalog =
         ScopedView::uniform(&[conversion_artifact(&object)], &BTreeSet::new()).into_catalog();
     let model = Model::from_definitions(&[object], &[]).expect("model");
-    let mut out: MetricDefinition = serde_json::from_str(include_str!(
-        "../../../../fixtures/ir/metrics/net-sales.definition.json"
-    ))
-    .expect("metric");
-    out.name = "demo.recovered".into();
-    out.label = "Recovered".into();
-    out.type_params.expr = Some("recovered".into());
-    let aggregate = out
-        .type_params
-        .metric_aggregation_params
-        .as_mut()
-        .expect("aggregate");
-    aggregate.semantic_model = norn_ir::ObjectTypeName(TYPE.into());
-    aggregate.agg_time_dimension = "occurred_at".into();
-    out.norn.currency = None;
-    out.norn.default_filters.clear();
-    out.norn.time_dimension =
-        Some(serde_json::from_value(json!({"property":"occurred_at"})).expect("path"));
+    let out = base_metric("demo.recovered", "Recovered".into(), "recovered").expect("metric");
     let mut input = out.clone();
     input.name = "demo.input".into();
     input.label = "Input".into();
@@ -188,26 +189,12 @@ fn admit_fixture() -> (Model, QuestionPlan) {
         ..MetricTypeParams::default()
     };
     ratio.norn.additivity = MetricAdditivity::NonAdditive;
-    let mut question: QuestionIR = serde_json::from_str(include_str!(
-        "../../../../fixtures/ir/metrics/sales-by-store-day.question.json"
-    ))
-    .expect("question");
-    question.name = "demo.yield_week".into();
-    question.object_set = norn_ir::ObjectTypeName(TYPE.into());
-    question.comparison = None;
-    question.metrics = serde_json::from_value(json!([{"metric":"demo.yield"}])).expect("selection");
-    question.dimensions =
-        serde_json::from_value(json!([{"path":{"property":"occurred_at"},"grain":"week"}]))
-            .expect("grain");
-    question.filters = serde_json::from_value(
-        json!([{"path":{"property":"metal"},"operator":"eq","value":"gold"}]),
+    let question = base_question(
+        "demo.yield_week".into(),
+        "demo.yield",
+        "2026-07-06T00:00:00Z",
     )
-    .expect("predicate");
-    question.time_window.start = norn_ir::UtcTimestamp("2026-07-06T00:00:00Z".into());
-    question.time_window.end = norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into());
-    question.freshness = norn_ir::metric::FreshnessPolicy::Live {
-        max_age_ms: norn_ir::WholeNumber(5_000),
-    };
+    .expect("question");
     let plan = admit(&[out, input, ratio], &question, &catalog, 100).expect("admitted question");
     (model, plan)
 }
@@ -407,32 +394,10 @@ pub(crate) fn admit_on(
     definitions: &[MetricDefinition],
     question: &QuestionIR,
 ) -> norn_checker::metric::compute::QuestionPlan {
-    use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, EntityIrVersion, EntityRootV2};
-    let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-        "../../../../fixtures/ir/metrics/ontology.json"
-    ))
-    .expect("template");
-    let object = store.model().object_types().next().expect("type").clone();
-    artifacts[0].artifact_id = "demo.Conversion.entity.v2".into();
-    artifacts[0].name = TYPE.into();
-    artifacts[0].namespace = "demo".into();
-    artifacts[0].payload = ArtifactPayload::from_kind_json(
-        &ArtifactKind::Entity,
-        norn_ir::json_tree_from_value(
-            serde_json::to_value(EntityRootV2 {
-                entity_version: EntityIrVersion::V2_0,
-                object_type: object,
-                mutation_authority: None,
-                extensions: None,
-            })
-            .expect("typed entity"),
-        )
-        .expect("tree"),
-    )
-    .expect("payload");
+    let object = store.model().object_types().next().expect("type");
     let catalog =
-        ScopedView::uniform(&artifacts[..1], &std::collections::BTreeSet::new()).into_catalog();
-    norn_checker::metric::compute::admit(definitions, question, &catalog, 100).expect("admitted")
+        ScopedView::uniform(&[conversion_artifact(object)], &BTreeSet::new()).into_catalog();
+    admit(definitions, question, &catalog, 100).expect("admitted")
 }
 pub(crate) type QualityHost = norn_cell::SqliteCell<
     norn_kernel::ObservationEvent,
@@ -556,10 +521,7 @@ pub(crate) mod fanout {
     use super::*;
     use norn_cell::LinkChange;
     use norn_ir::metric::QuestionMetric;
-    use norn_ir::{
-        ArtifactKind, ArtifactPayload, EntityIrVersion, EntityRootV2, Link, LinkCardinality,
-        LinkId, Multiplicity, ObjectTypeName, PropertyId, PropertyType, WholeNumber,
-    };
+    use norn_ir::{ArtifactKind, ArtifactPayload, EntityIrVersion, EntityRootV2, ObjectTypeName};
     pub(crate) const HOLDING: &str = "example.Holding";
     pub(crate) const TAG: &str = "example.Tag";
     pub(crate) struct Fixture {
@@ -600,46 +562,11 @@ pub(crate) mod fanout {
         ScopedView::uniform(&artifacts, &std::collections::BTreeSet::new()).into_catalog()
     }
     pub(crate) fn fanout_fixture() -> Fixture {
-        let (seed, seed_plan, mut context) = fixture();
-        let original = seed.model().object_types().next().expect("seed").clone();
-        let mut holding = original.clone();
-        holding.name = ObjectTypeName(HOLDING.into());
-        holding
-            .properties
-            .retain(|p| ["input", "occurred_at"].contains(&p.id.as_str()));
-        let value = holding
-            .properties
-            .iter_mut()
-            .find(|p| p.id.as_str() == "input")
-            .expect("value");
-        value.id = PropertyId("value".into());
-        value.property_type = PropertyType::Decimal {
-            additivity: value.property_type.additivity().clone(),
-            scale: WholeNumber(3),
-            unit: None,
-            currency_source: None,
-            per_unit: None,
-            rounding: None,
-            unit_source: Vec::new(),
-        };
-        holding.links = vec![Link {
-            id: LinkId("tags".into()),
-            description: None,
-            target: ObjectTypeName(TAG.into()),
-            cardinality: LinkCardinality {
-                to: Multiplicity::Many,
-                from: Multiplicity::Many,
-                required: false,
-            },
-            acyclic: false,
-            inverse: None,
-            properties: vec![],
-        }];
-        let mut tag = original;
-        tag.name = ObjectTypeName(TAG.into());
-        tag.properties.retain(|p| p.id.as_str() == "metal");
-        tag.properties[0].id = PropertyId("label".into());
-        let objects = [holding, tag];
+        let (_seed, seed_plan, mut context) = fixture();
+        let objects: [ObjectTypeDef; 2] = serde_json::from_str(
+            r#"[{"name":"example.Holding","properties":[{"id":"value","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":3}},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}],"links":[{"id":"tags","target":"example.Tag","cardinality":{"to":"many","from":"many"}}]},{"name":"example.Tag","properties":[{"id":"label","type":{"kind":"text"}}]}]"#,
+        )
+        .expect("fanout objects");
         let catalog = fanout_catalog(&objects);
         let model = Model::from_definitions(&objects, &[]).expect("model");
         let mut measure = seed_plan

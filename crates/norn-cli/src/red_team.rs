@@ -425,49 +425,49 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{flag, rx};
-    use serde_json::{Value, json};
-
     use super::check_with_red_team;
+    use crate::test_support::{flag, rx};
+    use norn_authoring::{EnvelopeOptions, v2};
+    use serde_json::json;
 
     #[test]
-    fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool() {
+    fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool()
+    -> Result<(), Box<dyn std::error::Error>> {
         crate::test_support::assert_hegel(8, |tc| {
-            let unknown = rx(&tc, "unknown[a-z]{4,10}");
-            let (report_json, admitted) =
-                check_with_red_team(&format!(r#"[{{"{unknown}":true}}]"#), "{}")?;
-            let report: Value = serde_json::from_str(&report_json)?;
-            let omitted = ["redTeam", "obligations"]
-                .iter()
-                .all(|k| report.get(k).is_none());
-            assert!(
-                !admitted && report["admitted"] == false && omitted,
-                "{report}"
-            );
-            let prop = rx(&tc, "owner_[a-z]{3,8}");
-            let type_name = rx(&tc, "[A-Z][a-z]{3,8}");
-            let with_policy = flag(&tc);
-            let full = format!("acme.{type_name}");
-            let entity = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":type_name,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
-            let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
-            let ctx = if with_policy {
-                json!({"base": [base_read]}).to_string()
-            } else {
-                "{}".to_owned()
-            };
-            let (out, ok) = check_with_red_team(&json!([entity]).to_string(), &ctx)?;
-            let report: Value = serde_json::from_str(&out).unwrap_or_default();
-            let missing = report
-                .pointer("/redTeam/missingReadPolicies")
-                .and_then(Value::as_array);
-            assert_eq!(ok, with_policy, "{out}");
-            let held = if with_policy {
-                missing.map(Vec::len) == Some(0)
-            } else {
-                out.contains("red_team.admission.missing_read_policy")
-            };
-            assert!(held, "{out}");
+            let unk = rx(&tc, "unknown[a-z]{4,10}");
+            let (raw, ok0) = check_with_red_team(&format!(r#"[{{"{unk}":true}}]"#), "{}")?;
+            let gone = !raw.contains("redTeam") && !raw.contains("obligations");
+            assert!(!ok0 && raw.contains(r#""admitted":false"#) && gone, "{raw}");
+            let (prop, ty) = (rx(&tc, "owner_[a-z]{3,8}"), rx(&tc, "[A-Z][a-z]{3,8}"));
+            let wp = flag(&tc);
+            let full = format!("acme.{ty}");
+            let ent = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":ty,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
+            let br = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
+            let ctx = wp.then(|| format!(r#"{{"base":[{br}]}}"#));
+            let (out, ok) =
+                check_with_red_team(&format!("[{ent}]"), ctx.as_deref().unwrap_or("{}"))?;
+            let msg = wp.then_some(r#""missingReadPolicies":[]"#);
+            assert!(ok == wp && out.contains(msg.unwrap_or("missing_read_policy")));
             Ok(())
         });
+        let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
+        let tmpl = it.next().ok_or("tmpl")?;
+        let mut opts = EnvelopeOptions::default();
+        opts.scope.insert("orgId".into(), "org_demo".into());
+        opts.scope.insert("environmentId".into(), "dev".into());
+        for i in [1usize, 2, 3] {
+            let mut seg = it.next().ok_or("case")?.trim().splitn(3, '|');
+            let (want, msg) = (seg.next() == Some("1"), seg.next().ok_or("m")?);
+            let src = tmpl.replace("__SOD__", seg.next().ok_or("s")?);
+            let res = v2::compile_source("sod.ts", &src, &v2::Options::default())?;
+            let v2::Outcome::Ok(out) = res else {
+                return Err("compile".into());
+            };
+            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let (rep, ok) = check_with_red_team(&envs, "{}")?;
+            assert!(ok == want && rep.contains(msg), "{i}: {rep}");
+            assert!(!want || envs.contains(r#""requesterField":"created_by""#));
+        }
+        Ok(())
     }
 }

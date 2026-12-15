@@ -459,6 +459,10 @@ impl<'a> Module<'a> {
         if !effects.is_empty() {
             set(&mut extension, "quantityEffects", Value::Array(effects));
         }
+        let sod_makers = ext::action_sod_makers(&self.access, action);
+        if !sod_makers.is_empty() {
+            set(&mut extension, "makerChecker", Value::Array(sod_makers));
+        }
         let mut extensions = Map::new();
         extensions.insert(EXTENSION_KEY.to_owned(), extension);
         if !action.distinct_from.is_empty() {
@@ -607,12 +611,21 @@ impl<'a> Module<'a> {
                     self.carry(namespace, &mut extension);
                 }
             }
-            let payload = json!({
+            let mut payload = json!({
                 "accessVersion": "0.1",
                 "policyId": policy_id,
                 "rules": rules,
                 "extensions": { EXTENSION_KEY: extension },
             });
+            if let Some(access) = access
+                && !access.separation_of_duties.is_empty()
+            {
+                set(
+                    &mut payload,
+                    "separationOfDuties",
+                    json!(access.separation_of_duties),
+                );
+            }
             out.push((
                 policy_id.to_owned(),
                 self.policy_version(policy_id),
@@ -701,7 +714,15 @@ impl<'a> Module<'a> {
                 continue;
             }
             let mut all_of = vec![json!({ "role": { "anyOf": roles } })];
-            all_of.extend(ext::maker_checker(access, action_id));
+            let mut seen_conds: BTreeSet<String> = all_of.iter().map(Value::to_string).collect();
+            for cond in ext::maker_checker(access, action_id)
+                .into_iter()
+                .chain(ext::sod_primary_conditions(access, action))
+            {
+                if seen_conds.insert(cond.to_string()) {
+                    all_of.push(cond);
+                }
+            }
             rules.push(json!({
                 "ruleId": local_name(action_id),
                 "actions": [action_id],
@@ -710,46 +731,76 @@ impl<'a> Module<'a> {
                 "allOf": all_of,
             }));
         }
-        rules.extend(ext::abac_rules(access, &dimensions));
+        rules.extend(ext::abac_rules(access, &dimensions, &declared));
         let namespace = namespace_of(policy_id);
         let mut read_roles = ext::read_roles_by_object(namespace, access, &self.objects, &declared);
         ext::add_timer_read_roles(policy_id, &self.actions, &timer_targets, &mut read_roles);
-        for object in &self.objects {
-            let name = object.name.0.as_str();
-            if namespace_of(name) != namespace {
-                continue;
-            }
-            let readers = read_roles.remove(name).unwrap_or_default();
-            if readers.is_empty() {
-                continue;
-            }
-            rules.push(json!({
-                "ruleId": format!("read_{}", local_name(name)),
-                "actions": [norn_ir::access::READ_ACTION],
-                "resourceType": name,
-                "scope": { "dimensions": dimensions },
-                "allOf": [{ "role": { "anyOf": readers } }],
-            }));
-        }
-        for (role, markings) in &access.reveal {
-            rules.push(json!({
-                "ruleId": format!("reveal_{role}"),
-                "actions": [norn_ir::access::REVEAL_ACTION],
-                "resourceType": norn_ir::access::MARKING_RESOURCE_TYPE,
-                "scope": { "dimensions": dimensions },
-                "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
-            }));
-        }
-        for (role, markings) in &access.declassify {
-            rules.push(json!({
-                "ruleId": format!("declassify_{role}"),
-                "actions": [norn_ir::access::DECLASSIFY_ACTION],
-                "resourceType": norn_ir::access::MARKING_RESOURCE_TYPE,
-                "scope": { "dimensions": dimensions },
-                "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
-            }));
-        }
+        push_read_rules(
+            &mut rules,
+            &self.objects,
+            namespace,
+            &dimensions,
+            &mut read_roles,
+        );
+        push_marking_rules(
+            &mut rules,
+            &dimensions,
+            "reveal",
+            norn_ir::access::REVEAL_ACTION,
+            &access.reveal,
+        );
+        push_marking_rules(
+            &mut rules,
+            &dimensions,
+            "declassify",
+            norn_ir::access::DECLASSIFY_ACTION,
+            &access.declassify,
+        );
         Ok(rules)
+    }
+}
+
+fn push_read_rules(
+    rules: &mut Vec<Value>,
+    objects: &[&ObjectDecl],
+    namespace: &str,
+    dimensions: &[&str],
+    read_roles: &mut BTreeMap<&str, BTreeSet<&str>>,
+) {
+    for object in objects {
+        let name = object.name.0.as_str();
+        if namespace_of(name) != namespace {
+            continue;
+        }
+        let readers = read_roles.remove(name).unwrap_or_default();
+        if readers.is_empty() {
+            continue;
+        }
+        rules.push(json!({
+            "ruleId": format!("read_{}", local_name(name)),
+            "actions": [norn_ir::access::READ_ACTION],
+            "resourceType": name,
+            "scope": { "dimensions": dimensions },
+            "allOf": [{ "role": { "anyOf": readers } }],
+        }));
+    }
+}
+
+fn push_marking_rules(
+    rules: &mut Vec<Value>,
+    dimensions: &[&str],
+    prefix: &str,
+    action: &str,
+    entries: &BTreeMap<String, Vec<norn_ir::MarkingId>>,
+) {
+    for (role, markings) in entries {
+        rules.push(json!({
+            "ruleId": format!("{prefix}_{role}"),
+            "actions": [action],
+            "resourceType": norn_ir::access::MARKING_RESOURCE_TYPE,
+            "scope": { "dimensions": dimensions },
+            "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
+        }));
     }
 }
 

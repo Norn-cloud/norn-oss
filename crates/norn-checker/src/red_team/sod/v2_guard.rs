@@ -64,9 +64,7 @@ pub(super) fn v2_guarded_sod_transitions(
     if parsed.malformed {
         return BTreeSet::new();
     }
-    let Some(sys_ty) = host_actor_system_param_type(v2_action) else {
-        return BTreeSet::new();
-    };
+    let sys_ty = host_actor_system_param_type(v2_action);
     let Some(unaligned_lifecycles) = collect_state_transition_lifecycles(action, v2_action) else {
         return BTreeSet::new();
     };
@@ -75,8 +73,13 @@ pub(super) fn v2_guarded_sod_transitions(
     if transition_bindings.is_empty() {
         return BTreeSet::new();
     }
-    let guarded_bindings =
-        collect_guarded_bindings(v2_action, &parsed, &sys_ty, immutable_creator_props);
+    let guarded_bindings = collect_guarded_bindings(
+        action,
+        v2_action,
+        &parsed,
+        sys_ty.as_ref(),
+        immutable_creator_props,
+    );
     let mut out = BTreeSet::new();
     for (key, req_bindings) in transition_bindings {
         if BTreeSet::contains(&unaligned_lifecycles, &(key.0.clone(), key.1.clone()))
@@ -213,7 +216,7 @@ fn mark_unaligned_transitions(
     }
 }
 
-fn matching_lifecycle_transitions(
+pub(super) fn matching_lifecycle_transitions(
     set: &ExtractedSet,
     object_type: &str,
     property: &str,
@@ -247,7 +250,123 @@ fn matching_lifecycle_transitions(
     out
 }
 
+/// Returns every non-produce binding of pure v2 `action` that is
+/// unconditionally guarded against self-ratification by either a sound
+/// `refuseIf` actor-equality precondition or a verified v2 `makerChecker`
+/// clause on an immutable host-stamped creator property.
+pub(super) fn v2_guarded_bindings_for_action(
+    action: &ActionRoot,
+    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let Some(v2_action) = is_pure_v2_action(action) else {
+        return BTreeSet::new();
+    };
+    let parsed = parse_v2_bindings(v2_action);
+    if parsed.malformed {
+        return BTreeSet::new();
+    }
+    let mut guarded = collect_maker_checker_bindings(action, &parsed, immutable_creator_props);
+    if let Some(sys_ty) = host_actor_system_param_type(v2_action) {
+        guarded.extend(collect_precondition_guarded_bindings(
+            v2_action,
+            &parsed,
+            &sys_ty,
+            immutable_creator_props,
+        ));
+    }
+    guarded
+}
+
+/// Returns `true` when `action` attempts a v2 actor comparison or `makerChecker`
+/// on a non-produce binding of `object_type` (even if soundness failed).
+pub(super) fn v2_attempted_actor_guard(action: &ActionRoot, object_type: &str) -> bool {
+    let Some(v2_action) = is_pure_v2_action(action) else {
+        return false;
+    };
+    let parsed = parse_v2_bindings(v2_action);
+    if let Some(ext) = action_v2_ext(action)
+        && v2_json_array(ext, "makerChecker").iter().any(|mc| {
+            v2_json_str(mc, "binding")
+                .and_then(|name| parsed.by_name.get(name))
+                .is_some_and(|b| b.mode != V2BindingMode::Produce && b.object_type == object_type)
+        })
+    {
+        return true;
+    }
+    let Some(sys_ty) = host_actor_system_param_type(v2_action) else {
+        return false;
+    };
+    v2_json_array(v2_action, "preconditions")
+        .iter()
+        .filter_map(|g| v2_json_get(g, "rule").and_then(decode_v3_rule))
+        .any(|rule| {
+            rule.params.get(HOST_ACTOR_PARAM) == Some(&sys_ty)
+                && rule.program.body.lets.iter().any(|entry| {
+                    matches!(
+                        &entry.op,
+                        Op::Read { path }
+                            if path.hops.is_empty()
+                                && parsed.by_name.get(&path.alias).is_some_and(|b| {
+                                    b.mode != V2BindingMode::Produce
+                                        && b.object_type == object_type
+                                })
+                    )
+                })
+        })
+}
+
 fn collect_guarded_bindings(
+    action: &ActionRoot,
+    v2_action: &JsonValue,
+    parsed: &ParsedBindings,
+    sys_ty: Option<&CoreType>,
+    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut guarded = collect_maker_checker_bindings(action, parsed, immutable_creator_props);
+    if let Some(sys_ty) = sys_ty {
+        guarded.extend(collect_precondition_guarded_bindings(
+            v2_action,
+            parsed,
+            sys_ty,
+            immutable_creator_props,
+        ));
+    }
+    guarded
+}
+
+fn collect_maker_checker_bindings(
+    action: &ActionRoot,
+    parsed: &ParsedBindings,
+    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut guarded = BTreeSet::new();
+    let Some(ext) = action_v2_ext(action) else {
+        return guarded;
+    };
+    for mc in v2_json_array(ext, "makerChecker") {
+        let (Some(name), Some(field)) = (
+            v2_json_str(mc, "binding"),
+            v2_json_str(mc, "requesterField"),
+        ) else {
+            continue;
+        };
+        let Some(binding) = parsed.by_name.get(name) else {
+            continue;
+        };
+        if binding.mode == V2BindingMode::Produce {
+            continue;
+        }
+        if immutable_creator_props
+            .get(&binding.object_type)
+            .is_some_and(|props| BTreeSet::contains(props, field))
+        {
+            guarded.insert(name.to_owned());
+        }
+    }
+    guarded
+}
+
+fn collect_precondition_guarded_bindings(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,
     sys_ty: &CoreType,
@@ -350,7 +469,7 @@ fn guard_rule_is_sound(
         })
 }
 
-fn is_allowed_guard_op(op: &Op) -> bool {
+pub(super) fn is_allowed_guard_op(op: &Op) -> bool {
     match op {
         Op::Const { .. } | Op::Param { .. } | Op::Un { .. } | Op::Bin { .. } => true,
         Op::Read { path } => path.hops.is_empty(),

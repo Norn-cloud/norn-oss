@@ -31,6 +31,7 @@ use super::super::{
 };
 
 pub(super) const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
+const HOST_SYSTEM_AUDIT_PARAMS: [&str; 3] = ["__norn_actor_id", "__norn_now", "__norn_today"];
 const V2_GUARD_FUEL_BUDGET: u64 = 10_000;
 pub(super) const MAX_GUARD_BINDINGS: usize = 64;
 
@@ -62,12 +63,15 @@ pub(super) struct V2CreatorAnalysis {
     /// kept in `protected_creator` so overwrites and caller-supplied stamps
     /// cannot silence `self_ratifiable_transition`.
     pub(super) actor_tracked_types: BTreeSet<String>,
+    /// Object types whose immutability is unproven due to observed/source mappings.
+    pub(super) observed_poisoned_types: BTreeSet<String>,
 }
 
 struct CreatorAccumulator<'a> {
     set: &'a ExtractedSet,
     related: BTreeMap<String, BTreeSet<String>>,
     poisoned_types: BTreeSet<String>,
+    observed_poisoned_types: BTreeSet<String>,
     poisoned_props: BTreeSet<(String, String)>,
     producers: BTreeMap<String, Vec<(String, String)>>,
     stamped_producers: BTreeMap<(String, String), BTreeSet<(String, String)>>,
@@ -80,6 +84,7 @@ impl<'a> CreatorAccumulator<'a> {
             set,
             related: related_object_types(set),
             poisoned_types: BTreeSet::new(),
+            observed_poisoned_types: BTreeSet::new(),
             poisoned_props: BTreeSet::new(),
             producers: BTreeMap::new(),
             stamped_producers: BTreeMap::new(),
@@ -169,7 +174,7 @@ impl<'a> CreatorAccumulator<'a> {
 
     fn inspect_v2_action(&mut self, action: &ActionRoot, v2_action: &JsonValue, ambiguous: bool) {
         let parsed = parse_v2_bindings(v2_action);
-        collect_guard_tracked_types(v2_action, &parsed, &mut self.actor_tracked_types);
+        collect_guard_tracked_types(action, v2_action, &parsed, &mut self.actor_tracked_types);
         if parsed.malformed || ambiguous {
             self.poison_malformed_v2_action(action, v2_action, &parsed);
             return;
@@ -429,6 +434,7 @@ impl<'a> CreatorAccumulator<'a> {
         V2CreatorAnalysis {
             immutable_creator_props,
             actor_tracked_types: self.actor_tracked_types,
+            observed_poisoned_types: self.observed_poisoned_types,
         }
     }
 }
@@ -442,9 +448,15 @@ pub(super) fn analyze_v2_creators(
     if let Some(targets) = &set.observed_types {
         for target in targets {
             acc.poison_related_type(target);
+            acc.observed_poisoned_types.insert(target.clone());
+            if let Some(rel) = acc.related.get(target) {
+                acc.observed_poisoned_types.extend(rel.iter().cloned());
+            }
         }
     } else {
         acc.poison_all_types();
+        acc.observed_poisoned_types
+            .extend(set.object_types.keys().cloned());
     }
     for action in &set.actions {
         if let Some(v2_action) = is_pure_v2_action(action) {
@@ -626,7 +638,68 @@ fn eligible_creator_props(set: &ExtractedSet, ty: &norn_ir::ObjectTypeDef) -> BT
         .collect()
 }
 
-fn related_object_types(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
+/// Returns `true` when `rule_json` is a total direct copy of a verified host
+/// system audit parameter (`__norn_actor_id`, `__norn_now`, or `__norn_today`).
+pub(super) fn is_exact_host_audit_stamp_rule(
+    v2_action: &JsonValue,
+    parsed: &ParsedBindings,
+    rule_json: &JsonValue,
+) -> bool {
+    let input_keys = v2_json_get(v2_action, "inputSchema").and_then(JsonValue::as_object);
+    let Some(sys_map) = v2_json_get(v2_action, "systemParams").and_then(JsonValue::as_object)
+    else {
+        return false;
+    };
+    let Some(rule) = decode_v3_rule(rule_json) else {
+        return false;
+    };
+    if !rule.program.tables.is_empty() || rule.program.body.lets.len() > MAX_GUARD_BINDINGS {
+        return false;
+    }
+    let Ok(facts) = ProgramFacts::admit_rule(&rule, &v2_core_env(parsed)) else {
+        return false;
+    };
+    let admitted = facts.admitted();
+    let prefetch = &admitted.footprints().prefetch;
+    if !matches!(admitted.totality(), norn_core::Totality::Total)
+        || !admitted.settings().is_empty()
+        || !prefetch.whole_aliases.is_empty()
+        || !prefetch.link_hops.is_empty()
+        || !prefetch.by_source.is_empty()
+    {
+        return false;
+    }
+    let Some(result_let) = rule
+        .program
+        .body
+        .lets
+        .iter()
+        .find(|entry| entry.id == rule.program.body.result)
+    else {
+        return false;
+    };
+    let Op::Param { param } = &result_let.op else {
+        return false;
+    };
+    let Some(param_def) = rule.program.params.get(*param) else {
+        return false;
+    };
+    let name = param_def.name.as_str();
+    if !HOST_SYSTEM_AUDIT_PARAMS.contains(&name)
+        || input_keys.is_some_and(|map| map.contains_key(name))
+    {
+        return false;
+    }
+    let Some(sys_ty) = sys_map
+        .get(name)
+        .and_then(|raw| raw.decode::<CoreType>().ok())
+    else {
+        return false;
+    };
+    param_def.ty == sys_ty && rule.params.get(name) == Some(&sys_ty)
+}
+
+pub(super) fn related_object_types(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
     let mut related: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (type_name, ty) in &set.object_types {
         related
@@ -656,10 +729,21 @@ fn related_object_types(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>
 }
 
 fn collect_guard_tracked_types(
+    action: &ActionRoot,
     v2_action: &JsonValue,
     parsed: &ParsedBindings,
     tracked: &mut BTreeSet<String>,
 ) {
+    if let Some(ext) = action_v2_ext(action) {
+        for mc in v2_json_array(ext, "makerChecker") {
+            if let Some(name) = v2_json_str(mc, "binding")
+                && let Some(binding) = parsed.by_name.get(name)
+                && binding.mode != V2BindingMode::Produce
+            {
+                tracked.insert(binding.object_type.clone());
+            }
+        }
+    }
     let Some(sys_ty) = host_actor_system_param_type(v2_action) else {
         return;
     };

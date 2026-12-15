@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use norn_api::scope::CellScope;
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot};
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, IrVersion01, RuleRoot, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, RuleRoot, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::V2_EXTENSION;
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
@@ -275,14 +275,7 @@ fn compiled(
     roots: &[ActionRoot],
     rules: Vec<AccessRule>,
 ) -> Result<Compiled, SeedError> {
-    let policy = AccessIr {
-        access_version: IrVersion01::V0_1,
-        policy_id: ACTION_POLICY_ID.into(),
-        rules,
-        generic_rules: vec![],
-        principal_catalog: vec![],
-        extensions: None,
-    };
+    let policy = AccessIr::with_rules(ACTION_POLICY_ID, rules);
     let plain = norn_projections::cedar::project_action_policy_schema(
         types,
         interfaces,

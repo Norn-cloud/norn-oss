@@ -53,6 +53,7 @@ export type {
   RowWrites,
   ScopeDimension,
   SemVer,
+  SeparationOfDutiesSpec,
   SettingDef,
   SettingValue,
   Timer,

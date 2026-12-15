@@ -20,19 +20,7 @@ const PACKED: &str = "norn.cell.payload-storage/1:";
 
 #[allow(clippy::expect_used, reason = "test fixture")]
 fn item_type() -> ObjectTypeDef {
-    serde_json::from_value(json!({
-        "name": "residue.Item",
-        "properties": [
-            {"id": "qty", "type": {"kind": "integer"}},
-            {"id": "label", "type": {"kind": "text"}, "default": "item"}
-        ],
-        "links": [{
-            "id": "related",
-            "target": "residue.Item",
-            "cardinality": { "to": "many", "from": "many" }
-        }]
-    }))
-    .expect("object type")
+    serde_json::from_str(r#"{"name":"residue.Item","properties":[{"id":"qty","type":{"kind":"integer"}},{"id":"label","type":{"kind":"text"},"default":"item"}],"links":[{"id":"related","target":"residue.Item","cardinality":{"to":"many","from":"many"}}]}"#).expect("object type")
 }
 
 #[allow(clippy::expect_used, reason = "test fixture")]

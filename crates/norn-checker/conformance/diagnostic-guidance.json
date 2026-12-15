@@ -2657,7 +2657,7 @@
   },
   {
     "code": "red_team.admission.self_ratifiable_transition",
-    "fix": "Add `independentOf` on the transition action or a per-rule separation-of-duties resource guard, or add an auditable waiver `acknowledge: [{ rule: \"self_ratifiable_transitions\", subject: \"<actionId>\", reason: \"<why>\" }]`."
+    "fix": "Declare a typed `separationOfDuties` entry (`independentActor`, `priorApproval`, or `emergencyStop`), add `independentOf` or a per-rule/v2 actor-inequality guard, or add an auditable waiver `acknowledge: [{ rule: \"self_ratifiable_transitions\", subject: \"<actionId>\", reason: \"<why>\" }]`."
   },
   {
     "code": "red_team.admission.unauthenticated_settlement",

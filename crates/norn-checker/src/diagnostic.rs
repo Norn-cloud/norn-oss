@@ -338,6 +338,20 @@ pub enum CounterexampleWitness {
         site: String,
         subject: String,
     },
+    /// Separation-of-duties admission finding classified as an unspecified
+    /// policy, conservative unproven path, or demonstrated violation witness.
+    SeparationOfDuties {
+        classification: String,
+        role: String,
+        action_id: String,
+        object_type: String,
+        lifecycle: String,
+        transition_id: String,
+        unguarded_prefix: Option<Vec<String>>,
+        state_path: Vec<String>,
+        sensitivity: String,
+        reason: String,
+    },
 }
 
 /// One step of a [`DiagnosticWitness`].
@@ -425,6 +439,30 @@ impl CounterexampleWitness {
                 "lawId": law_id,
                 "site": site,
                 "subject": subject,
+            }),
+            Self::SeparationOfDuties {
+                classification,
+                role,
+                action_id,
+                object_type,
+                lifecycle,
+                transition_id,
+                unguarded_prefix,
+                state_path,
+                sensitivity,
+                reason,
+            } => serde_json::json!({
+                "kind": "separation_of_duties",
+                "classification": classification,
+                "role": role,
+                "actionId": action_id,
+                "objectType": object_type,
+                "lifecycle": lifecycle,
+                "transitionId": transition_id,
+                "unguardedPrefix": unguarded_prefix,
+                "statePath": state_path,
+                "sensitivity": sensitivity,
+                "reason": reason,
             }),
         }
     }
@@ -525,6 +563,15 @@ impl DiagnosticWitness {
                 site: site.into(),
                 subject: subject.into(),
             })),
+        }
+    }
+
+    /// Build a witness wrapping one structured [`CounterexampleWitness`].
+    #[must_use]
+    pub fn from_counterexample(counterexample: CounterexampleWitness) -> Self {
+        Self {
+            steps: Vec::new(),
+            counterexample: Some(Box::new(counterexample)),
         }
     }
 

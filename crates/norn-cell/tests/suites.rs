@@ -97,6 +97,9 @@ mod retained_definitions;
 )]
 #[path = "single_currency_clearing.rs"]
 mod single_currency_clearing;
+#[cfg(feature = "native")]
+#[path = "sod_typed_paths.rs"]
+mod sod_typed_paths;
 #[path = "synchronous_action.rs"]
 mod synchronous_action;
 #[cfg(not(target_arch = "wasm32"))]

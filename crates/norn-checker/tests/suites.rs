@@ -40,6 +40,7 @@ mod quantity_ledger_boundary;
 mod quantity_ledger_expression;
 mod quantity_ledger_properties;
 mod restatement;
+mod sod_typed_paths;
 mod transform;
 mod transform_sql;
 mod v2_extension;
