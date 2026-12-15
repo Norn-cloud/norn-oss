@@ -1,48 +1,37 @@
 //! Seeded multi-entity stateful DST over any admitted pack.
-//!
-//! Generates seeded, shrinkable operation sequences (`Create`, `Transition`,
-//! `MutateNonLifecycle`, `AdvanceClock`, `CleanReopen`) via hegel, drives
-//! a real [`PackHost`], predicts guard/immutability/law outcomes, checks full
-//! facts/versions/links/clock after every step, and verifies the ledger on reopen.
-//! Evidence level: [`EvidenceLevel::Sampled`] (or [`EvidenceLevel::Unknown`] when empty).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_kernel::cell_host::{
-    FactKey, FactMutation, FactVersion, FactWrite, JsonObject, JsonValue, LinkKey,
-};
-use norn_kernel::pack_mbt_support::{
-    DecisionOutput, FactChange, Lifecycle, ObjectTypeDef, ObjectTypeName, PropertyId, Transition,
-    TransitionId,
-};
-use norn_kernel::{
-    CellCommit, CommitError, DecisionRefusal, DecisionTurn, TypeCatalog, World, commit_decision,
-    load_slice,
-};
+use hegel::TestCase;
+use norn_kernel::cell_host::{FactKey, FactState, FactVersion, JsonObject, JsonValue, LinkKey};
+use norn_kernel::pack_mbt_support::{CoreProgram, FactChange, Lifecycle, ObjectTypeDef};
+use norn_kernel::{CellCommit, CommitError, DecisionRefusal};
 
-use super::coverage::{DomainCoverage, DomainTransition};
+use super::coverage::{DomainCoverage, DomainTransition, is_effectively_immutable_with_catalog};
+use super::law_parity::{
+    OracleGraph, immutable_lifecycle_state, predict_linked_create_law_violation,
+    predict_oracle_law_violation, predict_setup_writes,
+};
 use super::seed::{ensure_unchanged, entity_id, seed_stamped, stamp_link_targets};
 use super::synth::{
-    GuardEval, collect_required_link_graph, evaluate_guards, pick_non_lifecycle_mutation,
-    synthesize_guard_satisfying,
+    GuardEval, RequiredLinkGraph, collect_required_link_graph, evaluate_guards,
+    pick_non_lifecycle_mutation, synthesize_guard_satisfying,
 };
-use super::{AdmittedPack, EvidenceLevel, PackHost, action_call_object_type};
+use super::{
+    AdmittedPack, EvidenceLevel, PackEnv, PackHost, action_call_object_type, bail, commit_facts,
+    commit_graph, effective_invariants, ensure, fire_transition_decision, load_err, put_fact,
+    set_property_decision,
+};
+use crate::draw;
 use crate::runner::{Failure, Settings, drive};
-
-mod sequence;
-use sequence::dst_sequence;
 
 /// Configuration for a seeded multi-entity DST run over an [`AdmittedPack`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackDstConfig {
-    /// Deterministic RNG seed.
     pub seed: [u8; 32],
-    /// Number of randomized multi-entity cases.
     pub cases: u32,
-    /// Maximum operations per case.
     pub max_steps: usize,
-    /// Number of entity instances per lifecycle-bearing type.
     pub entities_per_type: u8,
 }
 
@@ -60,68 +49,53 @@ impl Default for PackDstConfig {
 /// One shrinkable operation step in a multi-entity DST sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackDstStep {
-    /// Create entity `(type_idx, slot)` in its initial lifecycle state.
     Create {
-        /// Index into the pack's lifecycle-bearing object types.
         type_idx: usize,
-        /// Instance slot id.
         slot: u8,
-        /// Deterministic synthesis nonce.
         nonce: u64,
     },
-    /// Attempt to fire `transition_idx` on entity `(type_idx, slot)`.
     FireTransition {
-        /// Index into the pack's lifecycle-bearing object types.
         type_idx: usize,
-        /// Instance slot id.
         slot: u8,
-        /// Index into the lifecycle's declared transitions.
         transition_idx: usize,
-        /// Deterministic turn nonce.
         nonce: u64,
     },
-    /// Attempt a non-lifecycle property mutation on `(type_idx, slot)`.
     MutateNonLifecycle {
-        /// Index into the pack's lifecycle-bearing object types.
         type_idx: usize,
-        /// Instance slot id.
         slot: u8,
-        /// Deterministic mutation nonce.
         nonce: u64,
     },
-    /// Advance the cell's virtual clock by `delta_millis`.
     AdvanceClock {
-        /// Milliseconds to advance.
         delta_millis: u64,
     },
-    /// Perform a clean close and reopen of durable storage, verify the ledger,
-    /// and re-check all persisted facts, versions, and links.
     CleanReopen,
 }
 
 /// Summary of a seeded multi-entity DST execution.
 #[derive(Debug, Clone)]
 pub struct PackDstReport {
-    /// Honest evidence label ([`EvidenceLevel::Sampled`]).
     pub evidence: EvidenceLevel,
-    /// Number of hegel cases completed.
     pub cases_run: u32,
-    /// Total steps executed across all cases.
     pub steps_run: usize,
-    /// Total clean-reopen + ledger-verification cycles executed.
     pub reopens_verified: usize,
-    /// Object-level immutable refusals hit on transitions (including wrong-source / guarded).
     pub immutable_object_transition_refusals: usize,
-    /// Object-level immutable refusals hit on property mutations.
     pub immutable_object_mutation_refusals: usize,
-    /// Aggregate domain coverage hit during random walks.
     pub coverage: DomainCoverage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mutability {
+    Mutable,
+    Immutable,
 }
 
 #[derive(Clone)]
 struct TargetSpec<'a> {
     object_type: &'a ObjectTypeDef,
     lifecycle: Lifecycle,
+    guards: Vec<CoreProgram>,
+    mutability: Mutability,
+    has_invariants: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -133,8 +107,7 @@ struct RefEntity {
 }
 
 struct DstCaseState<'a, H: PackHost> {
-    pack: &'a AdmittedPack,
-    catalog: &'a TypeCatalog<'a>,
+    env: PackEnv<'a>,
     targets: &'a [TargetSpec<'a>],
     entities_per_type: u8,
     host: &'a mut H,
@@ -147,27 +120,6 @@ struct DstCaseState<'a, H: PackHost> {
     imm_obj_mut_refusals: usize,
 }
 
-struct CreateStepOutcome<'a> {
-    id_pair: (usize, u8),
-    ty_name: &'a str,
-    key: &'a FactKey,
-    init_state: &'a str,
-    values: JsonObject,
-    required_links: Vec<LinkKey>,
-    already_exists: bool,
-    before: usize,
-}
-
-struct TransitionCheck<'a> {
-    id_pair: (usize, u8),
-    ty_name: &'a str,
-    prop: &'a str,
-    key: &'a FactKey,
-    transition: &'a Transition,
-    entry: RefEntity,
-    before: usize,
-}
-
 #[derive(Default)]
 struct DstRunAccum {
     cases_run: u32,
@@ -178,41 +130,108 @@ struct DstRunAccum {
     coverage: DomainCoverage,
 }
 
-/// Runs seeded, shrinkable multi-entity stateful DST on `pack`.
-///
-/// # Errors
-///
-/// Returns the minimized failing step sequence and divergence reason if the host
-/// disagrees with the independent reference model or fails `verify_ledger()`.
-pub fn run_pack_dst<H, F>(
-    pack: &AdmittedPack,
-    config: PackDstConfig,
-    make_host: F,
-) -> Result<PackDstReport, String>
-where
-    H: PackHost,
-    F: FnMut(u32) -> Result<H, String>,
-{
-    if config.cases == 0 {
-        return Err("pack DST requires config.cases >= 1".to_owned());
-    }
-    let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    let targets: Vec<TargetSpec<'_>> = pack
-        .object_types
+fn dst_sequence(
+    tc: &TestCase,
+    targets: &[TargetSpec<'_>],
+    per_ty: u8,
+    max_steps: usize,
+) -> Vec<PackDstStep> {
+    let max_tr = targets
+        .iter()
+        .map(|s| s.lifecycle.transitions.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let last_slot = per_ty.max(1).saturating_sub(1);
+    let ent = |tc: &TestCase| (draw::below(tc, targets.len()), draw::int(tc, 0, last_slot));
+    let nonce = |tc: &TestCase| draw::int(tc, 1_u64, 9_999);
+    draw::many(tc, 1, max_steps.max(1), |tc| {
+        match draw::pick(tc, &[3, 5, 3, 1, 1]) {
+            0 => {
+                let (type_idx, slot) = ent(tc);
+                PackDstStep::Create {
+                    type_idx,
+                    slot,
+                    nonce: nonce(tc),
+                }
+            }
+            1 => {
+                let (type_idx, slot) = ent(tc);
+                PackDstStep::FireTransition {
+                    type_idx,
+                    slot,
+                    transition_idx: draw::below(tc, max_tr),
+                    nonce: nonce(tc),
+                }
+            }
+            2 => {
+                let (type_idx, slot) = ent(tc);
+                PackDstStep::MutateNonLifecycle {
+                    type_idx,
+                    slot,
+                    nonce: nonce(tc),
+                }
+            }
+            3 => PackDstStep::AdvanceClock {
+                delta_millis: draw::int(tc, 1_000_u64, 86_399_999),
+            },
+            _ => PackDstStep::CleanReopen,
+        }
+    })
+}
+
+fn build_targets<'a>(
+    pack: &'a AdmittedPack,
+    catalog: &norn_kernel::TypeCatalog<'a>,
+) -> Vec<TargetSpec<'a>> {
+    pack.object_types
         .iter()
         .flat_map(|ty| {
+            let has_invariants = !effective_invariants(pack, ty).is_empty();
+            let mutability = if is_effectively_immutable_with_catalog(pack, catalog, ty) {
+                Mutability::Immutable
+            } else {
+                Mutability::Mutable
+            };
             catalog
                 .lifecycles(&ty.name)
                 .into_values()
                 .filter(|lc| !lc.initial.is_empty() && !lc.transitions.is_empty())
-                .map(move |lifecycle| TargetSpec {
-                    object_type: ty,
-                    lifecycle,
+                .map(move |lifecycle| {
+                    let guards = lifecycle
+                        .transitions
+                        .iter()
+                        .flat_map(|t| t.guards.iter().cloned())
+                        .collect();
+                    TargetSpec {
+                        object_type: ty,
+                        lifecycle,
+                        guards,
+                        mutability,
+                        has_invariants,
+                    }
                 })
         })
-        .collect();
+        .collect()
+}
 
+/// Runs seeded, shrinkable multi-entity stateful DST on `pack`.
+///
+/// # Errors
+/// Returns the minimized failing step sequence and divergence reason on any oracle mismatch.
+pub fn run_pack_dst<H: PackHost, F: FnMut(u32) -> Result<H, String>>(
+    pack: &AdmittedPack,
+    config: PackDstConfig,
+    make_host: F,
+) -> Result<PackDstReport, String> {
+    ensure!(config.cases > 0, "pack DST requires config.cases >= 1");
+    let extra = [action_call_object_type()];
+    let catalog = pack.type_catalog(&extra);
+    let env = PackEnv {
+        pack,
+        catalog: &catalog,
+    };
+    let targets = build_targets(pack, &catalog);
     if targets.is_empty() {
         return Ok(PackDstReport {
             evidence: EvidenceLevel::Unknown,
@@ -224,29 +243,28 @@ where
             coverage: DomainCoverage::default(),
         });
     }
-
     let mut seed = [0_u8; 8];
     seed.copy_from_slice(config.seed.get(..8).unwrap_or(&[0; 8]));
     let settings = Settings::new(file!())
         .cases(config.cases)
         .seed(u64::from_le_bytes(seed));
-    let factory = RefCell::new(make_host);
-    let accum = RefCell::new(DstRunAccum::default());
-
-    let run_result = drive(&settings, |tc, recording| {
+    let (factory, accum) = (
+        RefCell::new(make_host),
+        RefCell::new(DstRunAccum::default()),
+    );
+    let res = drive(&settings, |tc, rec| {
         let steps = dst_sequence(tc, &targets, config.entities_per_type, config.max_steps);
-        recording.borrow_mut().transitions.clone_from(&steps);
+        rec.borrow_mut().transitions.clone_from(&steps);
         let case_id = {
-            let mut acc = accum.borrow_mut();
-            acc.cases_run = acc.cases_run.saturating_add(1);
-            acc.cases_run
+            let mut a = accum.borrow_mut();
+            a.cases_run = a.cases_run.saturating_add(1);
+            a.cases_run
         };
         let outcome = (factory.borrow_mut())(case_id)
-            .map_err(|err| format!("host factory: {err}"))
+            .map_err(|e| format!("host factory: {e}"))
             .and_then(|mut host| {
-                let mut state = DstCaseState {
-                    pack,
-                    catalog: &catalog,
+                let mut st = DstCaseState {
+                    env,
                     targets: &targets,
                     entities_per_type: config.entities_per_type,
                     host: &mut host,
@@ -258,26 +276,24 @@ where
                     imm_obj_tr_refusals: 0,
                     imm_obj_mut_refusals: 0,
                 };
-                state.execute_all(&steps)?;
-                let mut acc = accum.borrow_mut();
-                acc.steps_run = acc.steps_run.saturating_add(steps.len());
-                acc.reopens_verified = acc.reopens_verified.saturating_add(state.reopens);
-                acc.imm_obj_tr_refusals = acc
-                    .imm_obj_tr_refusals
-                    .saturating_add(state.imm_obj_tr_refusals);
-                acc.imm_obj_mut_refusals = acc
+                st.execute_all(&steps)?;
+                let mut a = accum.borrow_mut();
+                a.steps_run = a.steps_run.saturating_add(steps.len());
+                a.reopens_verified = a.reopens_verified.saturating_add(st.reopens);
+                a.imm_obj_tr_refusals =
+                    a.imm_obj_tr_refusals.saturating_add(st.imm_obj_tr_refusals);
+                a.imm_obj_mut_refusals = a
                     .imm_obj_mut_refusals
-                    .saturating_add(state.imm_obj_mut_refusals);
-                acc.coverage.merge(&state.coverage);
+                    .saturating_add(st.imm_obj_mut_refusals);
+                a.coverage.merge(&st.coverage);
                 Ok(())
             });
         if let Err(reason) = outcome {
             std::panic::resume_unwind(Box::new(reason));
         }
     });
-
     let acc = accum.into_inner();
-    match run_result {
+    match res {
         Ok(()) => Ok(PackDstReport {
             evidence: EvidenceLevel::Sampled,
             cases_run: acc.cases_run,
@@ -290,27 +306,16 @@ where
         Err(Failure {
             reason,
             transitions,
-        }) => Err(format!(
-            "pack DST failed on pack '{}': {reason}; minimal sequence: {transitions:?}",
-            pack.name
-        )),
+        }) => {
+            bail!(
+                "pack DST failed on pack '{}': {reason}; minimal sequence: {transitions:?}",
+                pack.name
+            )
+        }
     }
 }
 
 impl<H: PackHost> DstCaseState<'_, H> {
-    fn verify_clock_advance(&mut self, delta_millis: u64) -> Result<(), String> {
-        let before = self.host.logical_now().as_millis();
-        self.host.advance_clock(delta_millis);
-        let after = self.host.logical_now().as_millis();
-        let expected = before.saturating_add(delta_millis);
-        if after != expected {
-            return Err(format!(
-                "virtual clock did not advance by exact delta {delta_millis}: before={before}, after={after}, expected={expected}"
-            ));
-        }
-        Ok(())
-    }
-
     fn execute_all(&mut self, steps: &[PackDstStep]) -> Result<(), String> {
         for (idx, step) in steps.iter().enumerate() {
             let n = u64::try_from(idx).unwrap_or(0).saturating_add(1);
@@ -319,9 +324,7 @@ impl<H: PackHost> DstCaseState<'_, H> {
                     type_idx,
                     slot,
                     nonce,
-                } => {
-                    self.step_create(type_idx, slot, nonce.wrapping_add(n))?;
-                }
+                } => self.step_create(type_idx, slot, nonce.wrapping_add(n))?,
                 PackDstStep::FireTransition {
                     type_idx,
                     slot,
@@ -338,7 +341,16 @@ impl<H: PackHost> DstCaseState<'_, H> {
                     self.step_mutate(type_idx, slot, nonce.wrapping_add(n))?;
                 }
                 PackDstStep::AdvanceClock { delta_millis } => {
-                    self.verify_clock_advance(delta_millis)?;
+                    let before = self.host.logical_now().as_millis();
+                    self.host.advance_clock(delta_millis);
+                    let (after, exp) = (
+                        self.host.logical_now().as_millis(),
+                        before.saturating_add(delta_millis),
+                    );
+                    ensure!(
+                        after == exp,
+                        "virtual clock did not advance by exact delta {delta_millis}: before={before}, after={after}, expected={exp}"
+                    );
                 }
                 PackDstStep::CleanReopen => {
                     self.host.reopen()?;
@@ -350,373 +362,303 @@ impl<H: PackHost> DstCaseState<'_, H> {
         self.host.verify_ledger()
     }
 
+    fn verify_bump(
+        &self,
+        before: usize,
+        key: &FactKey,
+        prev: FactVersion,
+        what: &str,
+    ) -> Result<FactState, String> {
+        ensure!(
+            self.host.ledger_len() == before.saturating_add(1),
+            "valid {what} did not append 1 ledger entry"
+        );
+        let persisted = load_err(self.host, key)?;
+        ensure!(
+            persisted.version.0 == prev.0.saturating_add(1),
+            "{what} did not bump version of {key}: before={prev:?}, after={:?}",
+            persisted.version
+        );
+        Ok(persisted)
+    }
+
     fn step_create(&mut self, type_idx: usize, slot: u8, nonce: u64) -> Result<(), String> {
         let Some(target) = self.targets.get(type_idx) else {
             return Ok(());
         };
-        let ty_name = target.object_type.name.as_str();
-        let prop = target.lifecycle.property.as_str();
         let Some(init_state) = target.lifecycle.initial.first() else {
             return Ok(());
         };
+        let (ty, prop) = (target.object_type, target.lifecycle.property.as_str());
+        let ty_name = ty.name.as_str();
         let id = entity_id(type_idx, slot);
-        let all_guards: Vec<_> = target
-            .lifecycle
-            .transitions
-            .iter()
-            .flat_map(|tr| tr.guards.iter().cloned())
-            .collect();
         let mut values = synthesize_guard_satisfying(
-            self.pack,
-            target.object_type,
+            self.env.pack,
+            ty,
             &target.lifecycle,
-            &all_guards,
+            &target.guards,
             &id,
             nonce,
         );
         values.insert(prop.to_owned(), JsonValue::String(init_state.clone()));
         let key = FactKey::new(ty_name, &id);
-        let (pack, catalog, ty) = (self.pack, self.catalog, target.object_type);
-        let already_exists = self.model.contains_key(&(type_idx, slot));
-        let mut graph = collect_required_link_graph(pack, ty, &key, nonce)?;
-        if !already_exists {
-            stamp_link_targets(self.host, pack, catalog, &mut graph.setup_writes, nonce)?;
+        let exists = self.model.contains_key(&(type_idx, slot));
+        let mut graph = collect_required_link_graph(self.env.pack, ty, &key, nonce)?;
+        let mut visiting = BTreeSet::new();
+        if !exists {
+            stamp_link_targets(
+                self.host,
+                self.env,
+                &mut graph.setup_writes,
+                nonce,
+                &mut visiting,
+            )?;
         }
         let before = self.host.ledger_len();
-        let meta = CreateStepOutcome {
-            id_pair: (type_idx, slot),
-            ty_name,
-            key: &key,
-            init_state,
-            values: values.clone(),
-            required_links: Vec::new(),
-            already_exists,
-            before,
-        };
-        if let Some(outcome) = seed_stamped(self.host, pack, catalog, ty, &id, &values, nonce)? {
-            return self.finish_create_step(
-                meta,
-                outcome.result,
-                outcome.before_commit,
-                outcome.commits,
+        if let Some(out) =
+            seed_stamped(self.host, self.env, ty, &id, &values, nonce, &mut visiting)?
+        {
+            return self.finish_create(
+                (type_idx, slot),
+                (ty_name, &key, init_state, exists),
+                &values,
+                out.result,
+                (out.before_commit, out.commits),
             );
-        } else if graph.direct_links.is_empty() {
-            let res = self.commit_single_fact(
-                &key,
+        }
+        if graph.direct_links.is_empty() {
+            let ch = FactChange::Create {
+                object_type: ty.name.clone(),
+                key: id,
+                values: values.clone(),
+            };
+            let res = commit_facts(
+                self.host,
+                self.env.catalog,
+                key.clone(),
+                vec![ch],
                 format!("dst-create-{nonce}"),
-                FactChange::Create {
-                    object_type: target.object_type.name.clone(),
-                    key: id,
-                    values,
-                },
-            )?;
-            return self.finish_create_step(meta, res, before, 1);
+            );
+            return self.finish_create(
+                (type_idx, slot),
+                (ty_name, &key, init_state, exists),
+                &values,
+                res,
+                (before, 1),
+            );
         }
-
-        self.step_create_linked(meta, graph)
-    }
-
-    fn commit_single_fact(
-        &mut self,
-        key: &FactKey,
-        turn_id: String,
-        change: FactChange,
-    ) -> Result<Result<(), DecisionRefusal<H::Error>>, String> {
-        let slice = load_slice(self.host, [key.clone()]).map_err(|e| format!("load_slice: {e}"))?;
-        let output = DecisionOutput {
-            facts: vec![change],
-            links: Vec::new(),
-            commands: Vec::new(),
-            timers: Vec::new(),
-        };
-        let turn = DecisionTurn {
-            id: turn_id,
-            now: self.host.logical_now(),
-            world: World::Main,
-            consumes: None,
-        };
-        Ok(commit_decision(self.host, self.catalog, &slice, &turn, &output).map(|_| ()))
-    }
-
-    fn refuse_duplicate_linked_create(
-        &mut self,
-        ty_name: &str,
-        key: &FactKey,
-        values: JsonObject,
-        before: usize,
-    ) -> Result<(), String> {
-        let loaded = self.host.load(key).map_err(|e| format!("load: {e}"))?;
-        let res = self.host.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put { values },
-            }],
-            ..CellCommit::empty()
-        });
-        match res {
-            Err(CommitError::Conflict { .. }) => {
-                if !loaded.exists() {
-                    return Err(format!("expected {key} to exist on duplicate create"));
-                }
-                ensure_unchanged(self.host, before, "duplicate linked create refusal")
-            }
-            other => Err(format!(
-                "duplicate linked create for {ty_name} returned {other:?}"
-            )),
-        }
-    }
-
-    fn step_create_linked(
-        &mut self,
-        meta: CreateStepOutcome<'_>,
-        mut graph: super::synth::RequiredLinkGraph,
-    ) -> Result<(), String> {
-        let CreateStepOutcome {
-            id_pair,
-            ty_name,
-            key,
-            init_state,
+        self.step_create_linked(
+            (type_idx, slot),
+            (ty_name, &key, init_state, exists),
             values,
-            already_exists,
             before,
-            ..
-        } = meta;
-        if already_exists {
-            return self.refuse_duplicate_linked_create(ty_name, key, values, before);
-        }
-
-        let predicted_subject = self
-            .catalog
-            .effective_object_values(&key.object_type, &values)
-            .map_err(|err| format!("predict effective values for {key}: {err}"))?;
-        let predicted_setup =
-            super::law_parity::predict_setup_writes(self.catalog, &graph.setup_writes)?;
-        let direct_link_keys: Vec<LinkKey> =
-            graph.direct_links.iter().map(|lw| lw.key.clone()).collect();
-        let all_link_keys: Vec<LinkKey> = graph
-            .setup_links
-            .iter()
-            .chain(graph.direct_links.iter())
-            .map(|lw| lw.key.clone())
-            .collect();
-        let expected_law_violation = super::law_parity::predict_linked_create_law_violation(
-            self.pack,
-            self.catalog,
-            &self.snapshot_facts(),
-            &self.extra_links,
-            &predicted_setup,
-            (key, &predicted_subject),
-            &all_link_keys,
-        );
-        graph.setup_writes.push(FactWrite {
-            key: key.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put { values },
-        });
-        graph.setup_links.extend(graph.direct_links);
-        let res = self.host.commit(CellCommit {
-            writes: graph.setup_writes,
-            links: graph.setup_links,
-            ..CellCommit::empty()
-        });
-        match (expected_law_violation, res) {
-            (false, Ok(_)) => {
-                if self.host.ledger_len() != before.saturating_add(1) {
-                    return Err("linked create did not append 1 ledger entry".to_owned());
-                }
-                for (setup_key, effective) in predicted_setup {
-                    self.extra_facts
-                        .insert(setup_key, (effective, FactVersion(1)));
-                }
-                for link_key in all_link_keys {
-                    self.extra_links.insert(link_key);
-                }
-                self.model.insert(
-                    id_pair,
-                    RefEntity {
-                        state: init_state.to_owned(),
-                        values: predicted_subject,
-                        version: FactVersion(1),
-                        required_links: direct_link_keys,
-                    },
-                );
-                Ok(())
-            }
-            (true, Err(CommitError::Law { .. } | CommitError::InvariantViolation { .. })) => {
-                ensure_unchanged(self.host, before, "law/invariant refusal on linked create")
-            }
-            (law_viol, other) => Err(format!(
-                "linked create mismatch for {ty_name} (law_violated={law_viol}): {other:?}"
-            )),
-        }
+            graph,
+        )
     }
 
-    fn finish_create_step(
+    fn finish_create(
         &mut self,
-        meta: CreateStepOutcome<'_>,
+        id_pair: (usize, u8),
+        (ty_name, key, init_state, exists): (&str, &FactKey, &str, bool),
+        values: &JsonObject,
         res: Result<(), DecisionRefusal<H::Error>>,
-        before: usize,
-        commits: usize,
+        (before, commits): (usize, usize),
     ) -> Result<(), String> {
-        let CreateStepOutcome {
-            id_pair,
-            ty_name,
-            key,
-            init_state,
-            values,
-            required_links,
-            already_exists,
-            ..
-        } = meta;
-        match (already_exists, res) {
+        match (exists, res) {
             (false, Ok(())) => {
-                if self.host.ledger_len() != before.saturating_add(commits) {
-                    return Err(format!("create did not append {commits} ledger entry(s)"));
-                }
-                let expected_values = self
-                    .catalog
-                    .effective_object_values(&key.object_type, &values)
-                    .map_err(|err| format!("predict effective values for {key}: {err}"))?;
-                self.model.insert(
-                    id_pair,
-                    RefEntity {
-                        state: init_state.to_owned(),
-                        values: expected_values,
-                        version: FactVersion(u64::try_from(commits).unwrap_or(1)),
-                        required_links,
-                    },
+                ensure!(
+                    self.host.ledger_len() == before.saturating_add(commits),
+                    "create did not append {commits} ledger entry(s)"
                 );
+                let eff = self
+                    .env
+                    .catalog
+                    .effective_object_values(&key.object_type, values)
+                    .map_err(|e| format!("predict effective values for {key}: {e}"))?;
+                let ent = RefEntity {
+                    state: init_state.into(),
+                    values: eff,
+                    version: FactVersion(u64::try_from(commits).unwrap_or(1)),
+                    required_links: Vec::new(),
+                };
+                self.model.insert(id_pair, ent);
                 Ok(())
             }
             (true, Err(DecisionRefusal::ObjectExists { .. })) => {
                 ensure_unchanged(self.host, before, "duplicate create refusal")
             }
-            (exists, other) => Err(format!(
-                "create mismatch for {ty_name} (exists={exists}): {other:?}"
-            )),
+            (ex, other) => bail!("create mismatch for {ty_name} (exists={ex}): {other:?}"),
         }
+    }
+
+    fn step_create_linked(
+        &mut self,
+        id_pair: (usize, u8),
+        (ty_name, key, init_state, exists): (&str, &FactKey, &str, bool),
+        values: JsonObject,
+        before: usize,
+        graph: RequiredLinkGraph,
+    ) -> Result<(), String> {
+        if exists {
+            let loaded = load_err(self.host, key)?;
+            let c = CellCommit {
+                writes: vec![put_fact(key.clone(), FactVersion::ABSENT, values)],
+                ..CellCommit::empty()
+            };
+            return match self.host.commit(c) {
+                Err(CommitError::Conflict { .. }) => {
+                    ensure!(
+                        loaded.exists(),
+                        "expected {key} to exist on duplicate create"
+                    );
+                    ensure_unchanged(self.host, before, "duplicate linked create refusal")
+                }
+                other => bail!("duplicate linked create for {ty_name} returned {other:?}"),
+            };
+        }
+        let pred_subj = self
+            .env
+            .catalog
+            .effective_object_values(&key.object_type, &values)
+            .map_err(|e| format!("predict effective values for {key}: {e}"))?;
+        let pred_setup = predict_setup_writes(self.env.catalog, &graph.setup_writes)?;
+        let direct_keys: Vec<_> = graph.direct_links.iter().map(|lw| lw.key.clone()).collect();
+        let all_links: Vec<_> = graph
+            .setup_links
+            .iter()
+            .chain(&graph.direct_links)
+            .map(|lw| lw.key.clone())
+            .collect();
+        let law_viol = predict_linked_create_law_violation(
+            self.env,
+            &self.snapshot_facts(),
+            &self.extra_links,
+            &pred_setup,
+            (key, &pred_subj),
+            &all_links,
+        );
+        match (
+            law_viol,
+            commit_graph(self.host, graph, key.clone(), values, Vec::new()),
+        ) {
+            (false, Ok(_)) => {
+                ensure!(
+                    self.host.ledger_len() == before.saturating_add(1),
+                    "linked create did not append 1 ledger entry"
+                );
+                for (sk, eff) in pred_setup {
+                    self.extra_facts.insert(sk, (eff, FactVersion(1)));
+                }
+                self.extra_links.extend(all_links);
+                let ent = RefEntity {
+                    state: init_state.into(),
+                    values: pred_subj,
+                    version: FactVersion(1),
+                    required_links: direct_keys,
+                };
+                self.model.insert(id_pair, ent);
+                Ok(())
+            }
+            (true, Err(CommitError::Law { .. } | CommitError::InvariantViolation { .. })) => {
+                ensure_unchanged(self.host, before, "law/invariant refusal on linked create")
+            }
+            (lv, other) => {
+                bail!("linked create mismatch for {ty_name} (law_violated={lv}): {other:?}")
+            }
+        }
+    }
+
+    fn record_imm_obj_refusal(
+        &mut self,
+        res: Result<(), DecisionRefusal<H::Error>>,
+        before: usize,
+        ty_name: &str,
+        kind: &str,
+    ) -> Result<(), String> {
+        let Err(DecisionRefusal::InvalidOutput { reason }) = res else {
+            bail!("expected immutable object refusal on {kind} for {ty_name}: {res:?}");
+        };
+        ensure!(
+            reason.ends_with(" is immutable"),
+            "expected immutable object refusal on {kind} for {ty_name}: {reason}"
+        );
+        ensure_unchanged(
+            self.host,
+            before,
+            &format!("immutable object {kind} refusal"),
+        )?;
+        self.coverage
+            .hit_immutable_refusal(ty_name, "<object>", "<immutable_object>");
+        Ok(())
     }
 
     fn step_transition(
         &mut self,
         type_idx: usize,
         slot: u8,
-        transition_idx: usize,
+        tr_idx: usize,
         nonce: u64,
     ) -> Result<(), String> {
         let Some(target) = self.targets.get(type_idx) else {
             return Ok(());
         };
-        let len = target.lifecycle.transitions.len();
-        let Some(transition) = transition_idx
-            .checked_rem(len)
-            .and_then(|idx| target.lifecycle.transitions.get(idx))
+        let Some(tr) = tr_idx
+            .checked_rem(target.lifecycle.transitions.len())
+            .and_then(|i| target.lifecycle.transitions.get(i))
         else {
             return Ok(());
         };
-        let ty_name = target.object_type.name.as_str();
-        let prop = target.lifecycle.property.as_str();
+        let (ty_name, prop) = (
+            target.object_type.name.as_str(),
+            target.lifecycle.property.as_str(),
+        );
         let id = entity_id(type_idx, slot);
         let key = FactKey::new(ty_name, &id);
         let before = self.host.ledger_len();
-        let res = self.commit_single_fact(
-            &key,
-            format!("dst-tr-{nonce}"),
-            FactChange::Transition {
-                object_type: ObjectTypeName(ty_name.to_owned()),
-                key: id,
-                lifecycle: PropertyId(prop.to_owned()),
-                transition: TransitionId(transition.id.as_str().to_owned()),
-            },
-        )?;
-        let current = self.model.get(&(type_idx, slot)).cloned();
-
-        let Some(entry) = current else {
+        let res = fire_transition_decision(
+            self.host,
+            self.env.catalog,
+            (ty_name, prop, &id),
+            tr.id.as_str(),
+            nonce,
+        );
+        let Some(entry) = self.model.get(&(type_idx, slot)).cloned() else {
             return match res {
                 Err(DecisionRefusal::ObjectMissing { .. }) => {
                     ensure_unchanged(self.host, before, "transition on missing entity")
                 }
-                other => Err(format!(
-                    "expected ObjectMissing on absent {ty_name}: {other:?}"
-                )),
+                other => bail!("expected ObjectMissing on absent {ty_name}: {other:?}"),
             };
         };
-
-        if super::coverage::is_effectively_immutable(self.pack, target.object_type) {
-            return match res {
-                Err(DecisionRefusal::InvalidOutput { reason })
-                    if reason.ends_with(" is immutable") =>
-                {
-                    ensure_unchanged(self.host, before, "immutable object transition refusal")?;
-                    self.imm_obj_tr_refusals = self.imm_obj_tr_refusals.saturating_add(1);
-                    self.coverage
-                        .hit_immutable_refusal(ty_name, "<object>", "<immutable_object>");
-                    Ok(())
-                }
-                other => Err(format!(
-                    "expected immutable object refusal on transition for {ty_name}: {other:?}"
-                )),
-            };
+        let dt = DomainTransition::new(ty_name, prop, tr.id.as_str(), &entry.state, &tr.to);
+        if target.mutability == Mutability::Immutable {
+            self.record_imm_obj_refusal(res, before, ty_name, "transition")?;
+            self.imm_obj_tr_refusals = self.imm_obj_tr_refusals.saturating_add(1);
+            return Ok(());
         }
-
-        let allowed_from = transition.from.iter().any(|src| src == &entry.state);
-        if !allowed_from {
-            return match res {
-                Err(refusal @ DecisionRefusal::NotFromState { .. }) => {
-                    self.host.record_decision_refusal(&refusal);
-                    ensure_unchanged(self.host, before, "disallowed transition")?;
-                    self.coverage.hit_disallowed_transition(DomainTransition {
-                        object_type: ty_name.to_owned(),
-                        lifecycle: prop.to_owned(),
-                        transition: transition.id.as_str().to_owned(),
-                        from: entry.state,
-                        to: transition.to.clone(),
-                    });
-                    Ok(())
-                }
-                other => Err(format!(
-                    "expected NotFromState for {ty_name} '{}' from '{}': {other:?}",
-                    transition.id.as_str(),
+        if !tr.from.iter().any(|s| s == &entry.state) {
+            let Err(refusal @ DecisionRefusal::NotFromState { .. }) = res else {
+                bail!(
+                    "expected NotFromState for {ty_name} '{}' from '{}': {res:?}",
+                    tr.id.as_str(),
                     entry.state
-                )),
+                );
             };
+            self.host.record_decision_refusal(&refusal);
+            ensure_unchanged(self.host, before, "disallowed transition")?;
+            self.coverage.hit_disallowed_transition(dt);
+            return Ok(());
         }
-
-        self.verify_transition_outcome(
-            TransitionCheck {
-                id_pair: (type_idx, slot),
-                ty_name,
-                prop,
-                key: &key,
-                transition,
-                entry,
-                before,
-            },
-            res,
-        )
-    }
-
-    fn verify_transition_outcome(
-        &mut self,
-        check: TransitionCheck<'_>,
-        res: Result<(), DecisionRefusal<H::Error>>,
-    ) -> Result<(), String> {
-        let TransitionCheck {
-            id_pair,
-            ty_name,
-            prop,
-            key,
-            transition,
-            entry,
-            before,
-        } = check;
-        let guard_eval = evaluate_guards(&transition.guards, &entry.values);
-        let mut proposed_values = entry.values.clone();
-        proposed_values.insert(prop.to_owned(), JsonValue::String(transition.to.clone()));
-        let expected_law_violation = self.predict_law_violation(key, &proposed_values);
-
-        match (guard_eval, expected_law_violation, res) {
+        let guard = evaluate_guards(&tr.guards, &entry.values);
+        let (proposed, lv) = if guard == GuardEval::True {
+            let mut p = entry.values.clone();
+            p.insert(prop.to_owned(), JsonValue::String(tr.to.clone()));
+            let lv = self.predict_law_violation(target.has_invariants, &key, &p);
+            (Some(p), lv)
+        } else {
+            (None, false)
+        };
+        match (guard, lv, res) {
             (GuardEval::False, _, Err(DecisionRefusal::GuardFalse { .. })) => {
                 ensure_unchanged(self.host, before, "guard false refusal")
             }
@@ -729,35 +671,20 @@ impl<H: PackHost> DstCaseState<'_, H> {
                 Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. }),
             ) => ensure_unchanged(self.host, before, "post-transition law refusal"),
             (GuardEval::True, false, Ok(())) => {
-                if self.host.ledger_len() != before.saturating_add(1) {
-                    return Err("valid transition did not append 1 ledger entry".to_owned());
+                let p = self.verify_bump(before, &key, entry.version, "transition")?;
+                if let (Some(s), Some(vals)) = (self.model.get_mut(&(type_idx, slot)), proposed) {
+                    s.state.clone_from(&tr.to);
+                    s.values = vals;
+                    s.version = p.version;
                 }
-                let persisted = self.host.load(key).map_err(|e| format!("load: {e}"))?;
-                if persisted.version.0 != entry.version.0.saturating_add(1) {
-                    return Err(format!(
-                        "transition did not bump version of {key}: before={:?}, after={:?}",
-                        entry.version, persisted.version
-                    ));
-                }
-                if let Some(slot_entry) = self.model.get_mut(&id_pair) {
-                    slot_entry.state.clone_from(&transition.to);
-                    slot_entry.values = proposed_values;
-                    slot_entry.version = persisted.version;
-                }
-                self.coverage.hit_transition(DomainTransition {
-                    object_type: ty_name.to_owned(),
-                    lifecycle: prop.to_owned(),
-                    transition: transition.id.as_str().to_owned(),
-                    from: entry.state,
-                    to: transition.to.clone(),
-                });
+                self.coverage.hit_transition(dt);
                 Ok(())
             }
-            (guard, law_viol, other) => Err(format!(
-                "transition oracle mismatch for {ty_name} '{}' from '{}' (guard={guard:?}, law_violated={law_viol}): {other:?}",
-                transition.id.as_str(),
+            (g, lv, other) => bail!(
+                "transition oracle mismatch for {ty_name} '{}' from '{}' (guard={g:?}, law_violated={lv}): {other:?}",
+                tr.id.as_str(),
                 entry.state
-            )),
+            ),
         }
     }
 
@@ -768,8 +695,8 @@ impl<H: PackHost> DstCaseState<'_, H> {
         let Some(existing) = self.model.get(&(type_idx, slot)).cloned() else {
             return Ok(());
         };
-        let Some((mut_prop, mut_val)) =
-            pick_non_lifecycle_mutation(self.pack, target.object_type, &existing.values, nonce)
+        let Some((mp, mv)) =
+            pick_non_lifecycle_mutation(self.env.pack, target.object_type, &existing.values, nonce)
         else {
             return Ok(());
         };
@@ -777,116 +704,85 @@ impl<H: PackHost> DstCaseState<'_, H> {
         let id = entity_id(type_idx, slot);
         let key = FactKey::new(ty_name, &id);
         let before = self.host.ledger_len();
-        let res = self.commit_single_fact(
-            &key,
-            format!("dst-mut-{nonce}"),
-            FactChange::Set {
-                object_type: ObjectTypeName(ty_name.to_owned()),
-                key: id,
-                property: PropertyId(mut_prop.clone()),
-                value: mut_val.clone(),
-            },
-        )?;
-        let imm_lc = super::law_parity::immutable_lifecycle_state(
-            self.catalog,
-            &target.object_type.name,
-            &existing.values,
+        let res = set_property_decision(
+            self.host,
+            self.env.catalog,
+            (ty_name, &id, &mp),
+            mv.clone(),
+            nonce,
         );
-        let obj_immutable =
-            super::coverage::is_effectively_immutable(self.pack, target.object_type);
-        let mut proposed_values = existing.values.clone();
-        proposed_values.insert(mut_prop.clone(), mut_val.clone());
-        let expected_law_violation = self.predict_law_violation(&key, &proposed_values);
-
-        match (obj_immutable, imm_lc, expected_law_violation, res) {
-            (true, _, _, Err(DecisionRefusal::InvalidOutput { reason }))
-                if reason.ends_with(" is immutable") =>
-            {
-                ensure_unchanged(self.host, before, "immutable object mutation refusal")?;
-                self.imm_obj_mut_refusals = self.imm_obj_mut_refusals.saturating_add(1);
-                self.coverage
-                    .hit_immutable_refusal(ty_name, "<object>", "<immutable_object>");
-                Ok(())
-            }
+        if target.mutability == Mutability::Immutable {
+            self.record_imm_obj_refusal(res, before, ty_name, "mutation")?;
+            self.imm_obj_mut_refusals = self.imm_obj_mut_refusals.saturating_add(1);
+            return Ok(());
+        }
+        let imm_lc =
+            immutable_lifecycle_state(self.env.catalog, &target.object_type.name, &existing.values);
+        if let Some((p, s)) = imm_lc {
+            let Err(refusal @ DecisionRefusal::ImmutableStateWrite { .. }) = res else {
+                bail!(
+                    "mutation oracle mismatch for {ty_name}.{mp} (obj_immutable=false, immutable_state={p:?}/{s:?}): {res:?}"
+                );
+            };
+            self.host.record_decision_refusal(&refusal);
+            ensure_unchanged(self.host, before, "immutable state mutation refusal")?;
+            self.coverage.hit_immutable_refusal(ty_name, p, s);
+            return Ok(());
+        }
+        let mut proposed = existing.values.clone();
+        proposed.insert(mp.clone(), mv.clone());
+        let lv = self.predict_law_violation(target.has_invariants, &key, &proposed);
+        match (lv, res) {
             (
-                false,
-                Some((imm_prop, imm_state)),
-                _,
-                Err(refusal @ DecisionRefusal::ImmutableStateWrite { .. }),
-            ) => {
-                self.host.record_decision_refusal(&refusal);
-                ensure_unchanged(self.host, before, "immutable state mutation refusal")?;
-                self.coverage
-                    .hit_immutable_refusal(ty_name, imm_prop, imm_state);
-                Ok(())
-            }
-            (
-                false,
-                None,
                 true,
                 Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. }),
             ) => ensure_unchanged(self.host, before, "law/invariant violation on mutate"),
-            (false, None, false, Ok(())) => {
-                if self.host.ledger_len() != before.saturating_add(1) {
-                    return Err("valid mutation did not append 1 ledger entry".to_owned());
-                }
-                let persisted = self.host.load(&key).map_err(|e| format!("load: {e}"))?;
-                if persisted.version.0 != existing.version.0.saturating_add(1) {
-                    return Err(format!(
-                        "mutation did not bump version of {key}: before={:?}, after={:?}",
-                        existing.version, persisted.version
-                    ));
-                }
-                let actual_val = persisted
-                    .values
-                    .as_ref()
-                    .and_then(|vals| vals.get(&mut_prop));
-                if actual_val != Some(&mut_val) {
-                    return Err(format!(
-                        "mutation of {key}.{mut_prop} did not persist: expected {mut_val:?}, got {actual_val:?}"
-                    ));
-                }
+            (false, Ok(())) => {
+                let p = self.verify_bump(before, &key, existing.version, "mutation")?;
+                let actual = p.values.as_ref().and_then(|v| v.get(&mp));
+                ensure!(
+                    actual == Some(&mv),
+                    "mutation of {key}.{mp} did not persist: expected {mv:?}, got {actual:?}"
+                );
                 if let Some(entry) = self.model.get_mut(&(type_idx, slot)) {
-                    entry.values = proposed_values;
-                    entry.version = persisted.version;
+                    entry.values = proposed;
+                    entry.version = p.version;
                 }
                 Ok(())
             }
-            (imm_obj, imm_state, law_viol, other) => Err(format!(
-                "mutation oracle mismatch for {ty_name}.{mut_prop} (obj_immutable={imm_obj}, immutable_state={imm_state:?}, law_violated={law_viol}): {other:?}"
-            )),
+            (lv, other) => bail!(
+                "mutation oracle mismatch for {ty_name}.{mp} (obj_immutable=false, immutable_state=None, law_violated={lv}): {other:?}"
+            ),
         }
     }
 
     fn snapshot_facts(&self) -> BTreeMap<FactKey, (JsonObject, FactVersion)> {
         let mut facts = self.extra_facts.clone();
-        for ((type_idx, slot), entity) in &self.model {
-            if let Some(target) = self.targets.get(*type_idx) {
-                let key = FactKey::new(
-                    target.object_type.name.as_str(),
-                    entity_id(*type_idx, *slot),
-                );
-                facts.insert(key, (entity.values.clone(), entity.version));
+        for (&(type_idx, slot), ent) in &self.model {
+            if let Some(t) = self.targets.get(type_idx) {
+                let k = FactKey::new(t.object_type.name.as_str(), entity_id(type_idx, slot));
+                facts.insert(k, (ent.values.clone(), ent.version));
             }
         }
         facts
     }
 
-    fn predict_law_violation(&self, key: &FactKey, proposed: &JsonObject) -> bool {
+    fn predict_law_violation(&self, has_inv: bool, key: &FactKey, proposed: &JsonObject) -> bool {
+        if self.env.pack.laws.is_empty() && !has_inv {
+            return false;
+        }
         let mut facts = self.snapshot_facts();
-        let next_ver = facts.get(key).map_or(FactVersion(1), |(_, ver)| {
-            FactVersion(ver.0.saturating_add(1))
-        });
-        facts.insert(key.clone(), (proposed.clone(), next_ver));
-        super::law_parity::predict_oracle_law_violation(
-            &super::law_parity::OracleGraph {
-                pack: self.pack,
-                catalog: self.catalog,
-                facts: &facts,
-                links: &self.extra_links,
-            },
-            std::slice::from_ref(key),
-        )
+        let next = facts
+            .get(key)
+            .map_or(FactVersion(1), |(_, v)| FactVersion(v.0.saturating_add(1)));
+        facts.insert(key.clone(), (proposed.clone(), next));
+        let g = OracleGraph {
+            pack: self.env.pack,
+            catalog: self.env.catalog,
+            facts: &facts,
+            links: &self.extra_links,
+        };
+        predict_oracle_law_violation(&g, std::slice::from_ref(key))
     }
 
     fn assert_complete_model_matches(&self) -> Result<(), String> {
@@ -897,31 +793,27 @@ impl<H: PackHost> DstCaseState<'_, H> {
                 let key = FactKey::new(ty_name, entity_id(type_idx, slot));
                 match self.model.get(&(type_idx, slot)) {
                     None => {
-                        let loaded = self
-                            .host
-                            .load(&key)
-                            .map_err(|e| format!("load {key}: {e}"))?;
-                        if loaded.exists() {
-                            return Err(format!(
-                                "oracle divergence: {key} unexpectedly exists in host (version={:?})",
-                                loaded.version
-                            ));
-                        }
+                        let loaded = load_err(self.host, &key)?;
+                        ensure!(
+                            !loaded.exists(),
+                            "oracle divergence: {key} unexpectedly exists in host (version={:?})",
+                            loaded.version
+                        );
                     }
-                    Some(expected) => {
-                        self.assert_fact_matches(&key, &expected.values, expected.version)?;
-                        for link_key in &expected.required_links {
-                            self.assert_link_exists(link_key)?;
+                    Some(exp) => {
+                        self.assert_fact_matches(&key, &exp.values, exp.version)?;
+                        for lk in &exp.required_links {
+                            self.assert_link_exists(lk)?;
                         }
                     }
                 }
             }
         }
-        for (key, (expected_values, expected_version)) in &self.extra_facts {
-            self.assert_fact_matches(key, expected_values, *expected_version)?;
+        for (k, (v, ver)) in &self.extra_facts {
+            self.assert_fact_matches(k, v, *ver)?;
         }
-        for link_key in &self.extra_links {
-            self.assert_link_exists(link_key)?;
+        for lk in &self.extra_links {
+            self.assert_link_exists(lk)?;
         }
         Ok(())
     }
@@ -929,37 +821,31 @@ impl<H: PackHost> DstCaseState<'_, H> {
     fn assert_fact_matches(
         &self,
         key: &FactKey,
-        expected_values: &JsonObject,
-        expected_version: FactVersion,
+        exp_vals: &JsonObject,
+        exp_ver: FactVersion,
     ) -> Result<(), String> {
-        let loaded = self
-            .host
-            .load(key)
-            .map_err(|e| format!("load {key}: {e}"))?;
-        if !loaded.exists()
-            || loaded.version != expected_version
-            || loaded.values.as_ref() != Some(expected_values)
-        {
-            return Err(format!(
-                "oracle divergence on {key}: expected (ver={expected_version:?}, values={expected_values:?}), got (exists={}, ver={:?}, values={:?})",
-                loaded.exists(),
-                loaded.version,
-                loaded.values
-            ));
-        }
+        let loaded = load_err(self.host, key)?;
+        ensure!(
+            loaded.exists()
+                && loaded.version == exp_ver
+                && loaded.values.as_ref() == Some(exp_vals),
+            "oracle divergence on {key}: expected (ver={exp_ver:?}, values={exp_vals:?}), got (exists={}, ver={:?}, values={:?})",
+            loaded.exists(),
+            loaded.version,
+            loaded.values
+        );
         Ok(())
     }
 
     fn assert_link_exists(&self, link_key: &LinkKey) -> Result<(), String> {
-        let state = self
+        let st = self
             .host
             .load_link(link_key)
             .map_err(|e| format!("load_link {link_key}: {e}"))?;
-        if !state.exists() {
-            return Err(format!(
-                "oracle divergence: link {link_key} missing from host"
-            ));
-        }
+        ensure!(
+            st.exists(),
+            "oracle divergence: link {link_key} missing from host"
+        );
         Ok(())
     }
 }

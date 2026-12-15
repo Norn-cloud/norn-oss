@@ -1,50 +1,42 @@
-//! ACTOR-STAMP-1 seeding: an object whose type has protected
-//! properties is created only through its governed create action.
-//!
-//! A protected property (FA-PROTECT-1) holds only the kernel's stamp of the
-//! verified principal on a governed `create_only` create, so a direct write of
-//! one is refused, as it must be. The generic MBT, Cedar matrix and DST create
-//! such an object the way a host does: through the pack's stamping create
-//! action (`commit_action`, with the action's slice and link targets seeded
-//! first), the principal being the synthesized value of the protected
-//! property, so the stored object equals what the harness predicted.
+//! ACTOR-STAMP-1 seeding: creates types with protected properties via their governed `create_only` action.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_kernel::cell_host::{
-    FactKey, FactMutation, FactVersion, FactWrite, JsonObject, JsonValue,
-};
+use norn_kernel::cell_host::{FactKey, FactMutation, FactWrite, JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::{
-    ActionEffectProgram, IrJsonValue, ObjectTypeDef, SliceKey, UpsertWriteMode,
+    ActionEffectProgram, FactChange, IrJsonValue, ObjectTypeDef, PropertyId, SliceKey,
+    UpsertWriteMode,
 };
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-    ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, DecisionRefusal,
-    DecisionTurn, TypeCatalog, World, commit_action,
+    ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
+    ActionReadTypeAuthzRequest, ActionRefusal, DecisionRefusal, TypeCatalog, commit_action,
 };
 
-use super::driver::{
-    SeedWalkSpec, bfs_paths_to_states, collect_prefix_guards, seed_and_walk_object_with_visiting,
+use super::driver::{LawMode, collect_prefix_guards, seed_and_walk};
+use super::seed_precond::{
+    PrecondOperand, apply_safe_overrides, prebind_input_literals_and_aggregates,
+    precondition_equalities, seed_aggregate_members, seed_update_target_via_creator,
+    should_seed_self_before_states, slice_input_overrides, update_self_slice,
+    walk_existing_object_to_state,
 };
+pub(crate) use super::seed_precond::{encode_action_wire_input, ensure_unchanged, entity_id};
 use super::synth::{collect_required_link_graph, synthesize_guard_satisfying, synthesize_object};
-use super::{AdmittedAction, AdmittedPack, PackHost};
+use super::{
+    AdmittedAction, AdmittedPack, PackEnv, PackHost, action_call, bail, bfs_from, commit_facts,
+    commit_graph, ensure, identity_props, is_decimal_schema_prop, load_err, mbt_scope, prop_map,
+    strip_server_derived,
+};
 
-/// A stamped create's outcome: committed, or the kernel's refusal.
 pub(crate) type Seeded<X> = Result<(), DecisionRefusal<X>>;
 
-/// Result of a governed stamped create together with the ledger length captured
-/// immediately before the create's own `commit_action` call (after any slice or
-/// link target seeding).
 pub(crate) struct StampedSeedOutcome<X> {
     pub(crate) before_commit: usize,
     pub(crate) commits: usize,
     pub(crate) result: Seeded<X>,
 }
 
-/// The principal a seeded create runs as when no protected value names one.
 const SEED_PRINCIPAL: &str = "mbt-seed-creator";
 
-/// Seeding is not an authorization test: every seeded call is allowed.
 pub(super) struct Seeder;
 
 impl ActionAuthorizer for Seeder {
@@ -59,367 +51,224 @@ impl ActionAuthorizer for Seeder {
     }
 }
 
-/// The protected properties of `object_type` and its ancestors.
-pub(crate) fn protected_properties(
-    pack: &AdmittedPack,
-    object_type: &ObjectTypeDef,
-) -> Vec<String> {
-    let mut protected = Vec::new();
-    for def in super::object_type_ancestors(pack, object_type) {
-        protected.extend(
-            def.properties
-                .iter()
-                .filter(|property| property.protected)
-                .map(|property| property.id.as_str().to_owned()),
-        );
-    }
-    protected
+pub(crate) fn protected_properties(pack: &AdmittedPack, ty: &ObjectTypeDef) -> Vec<String> {
+    super::object_type_ancestors(pack, ty)
+        .into_iter()
+        .flat_map(|d| d.properties.iter().filter(|p| p.protected))
+        .map(|p| p.id.as_str().to_owned())
+        .collect()
 }
 
-/// The `create_only` action creating `object_type` that stamps every one of
-/// its `protected` properties from the verified principal.
 fn stamping_creator<'p>(
     pack: &'p AdmittedPack,
-    object_type: &ObjectTypeDef,
-    protected: &[String],
+    ty: &ObjectTypeDef,
+    prot: &[String],
 ) -> Option<&'p AdmittedAction> {
-    pack.actions.iter().find(|action| {
+    pack.actions.iter().find(|a| {
         matches!(
-            &action.root.effect_program,
-            Some(ActionEffectProgram::UpsertInputObject { object_kind, write_mode, .. })
-                if object_kind == object_type.name.as_str()
-                    && matches!(write_mode, UpsertWriteMode::CreateOnly)
+            &a.root.effect_program,
+            Some(ActionEffectProgram::UpsertInputObject { object_kind, write_mode: UpsertWriteMode::CreateOnly, .. })
+                if object_kind == ty.name.as_str()
         ) && {
-            let stamped = action.root.actor_stamped_fields();
-            protected.iter().all(|property| stamped.contains(property))
+            let stamped = a.root.actor_stamped_fields();
+            prot.iter().all(|p| stamped.contains(p))
         }
     })
 }
 
-/// Create `id` of `object_type` with `values` through its stamping create
-/// action when the type has protected properties. `None` when it has none
-/// (seed it directly); otherwise the commit's outcome, a refused create being
-/// the kernel's refusal (a duplicate as [`DecisionRefusal::ObjectExists`]).
-///
-/// # Errors
-///
-/// A type with protected properties but no create action that stamps them
-/// all, a fixture target that cannot be seeded, or a host failure.
 pub(crate) fn seed_stamped<H: PackHost>(
     host: &mut H,
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    object_type: &ObjectTypeDef,
-    id: &str,
-    values: &JsonObject,
-    seq: u64,
-) -> Result<Option<StampedSeedOutcome<H::Error>>, String> {
-    seed_stamped_with_visiting(
-        host,
-        (pack, catalog),
-        object_type,
-        id,
-        values,
-        seq,
-        &mut BTreeSet::new(),
-    )
-}
-
-pub(crate) fn seed_stamped_with_visiting<H: PackHost>(
-    host: &mut H,
-    (pack, catalog): (&AdmittedPack, &TypeCatalog<'_>),
-    object_type: &ObjectTypeDef,
+    env: PackEnv<'_>,
+    ty: &ObjectTypeDef,
     id: &str,
     values: &JsonObject,
     seq: u64,
     visiting: &mut BTreeSet<String>,
 ) -> Result<Option<StampedSeedOutcome<H::Error>>, String> {
-    let protected = protected_properties(pack, object_type);
-    if protected.is_empty() {
+    let prot = protected_properties(env.pack, ty);
+    if prot.is_empty() {
         return Ok(None);
     }
-    let name = object_type.name.as_str();
-    let creator = stamping_creator(pack, object_type, &protected).ok_or_else(|| {
-        format!("{name} has protected properties {protected:?}, but no create_only action stamps them all")
+    let name = ty.name.as_str();
+    let creator = stamping_creator(env.pack, ty, &prot).ok_or_else(|| {
+        format!(
+            "{name} has protected properties {prot:?}, but no create_only action stamps them all"
+        )
     })?;
     let Some(ActionEffectProgram::UpsertInputObject {
         object_id_field, ..
     }) = &creator.root.effect_program
     else {
-        return Err(format!("{}: not an upsert", creator.artifact_id));
+        bail!("{}: not an upsert", creator.artifact_id);
     };
-    let principal = protected
+    let principal = prot
         .first()
-        .and_then(|property| values.get(property))
-        .and_then(JsonValue::as_str)
+        .and_then(|p| values.get(p)?.as_str())
         .unwrap_or(SEED_PRINCIPAL)
         .to_owned();
     let mut input = values.clone();
     input.insert(object_id_field.clone(), JsonValue::String(id.to_owned()));
     fill_missing_action_input_fields(&creator.root.input_schema, &mut input, id, seq);
-    seed_create_links_and_slice_targets_with_visiting(
-        pack, catalog, creator, &mut input, host, seq, visiting,
-    )?;
+    seed_create_links_and_slice_targets(env, creator, &mut input, host, seq, visiting)?;
     encode_action_wire_input(&creator.root.input_schema, &mut input);
-    for field in norn_kernel::pack_mbt_support::server_derived_input_fields(&creator.root) {
-        input.remove(&field);
-    }
-    let before_commit = host.ledger_len();
-    let key = format!("seed-{name}-{id}-{before_commit}");
-    let call = ActionCall {
-        action: &creator.root,
-        action_artifact_id: &creator.artifact_id,
-        action_version: &creator.version,
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "mbt-org".to_owned()),
-            ("environmentId".to_owned(), "mbt-env".to_owned()),
-        ]),
-        actor: principal,
-        approved_intent: None,
+    strip_server_derived(&creator.root, &mut input);
+    let before = host.ledger_len();
+    let key = format!("seed-{name}-{id}-{before}");
+    let call = action_call(
+        creator,
+        mbt_scope(),
+        principal,
         input,
-        idempotency_key: key.clone(),
-        object_type: None,
-        turn: DecisionTurn {
-            id: key,
-            now: host.logical_now(),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
-    };
-    let (result, commits) = match commit_action(host, catalog, &call, &Seeder) {
+        (key.clone(), key),
+        host.logical_now(),
+    );
+    let (result, commits) = match commit_action(host, env.catalog, &call, &Seeder) {
         Ok(ActionOutcome::Committed { .. }) => {
-            let (synced_res, synced) =
-                sync_post_stamp_fields(host, catalog, object_type, &protected, id, values)?;
-            (synced_res, if synced { 2 } else { 1 })
+            let (res, synced) = sync_post_stamp_fields(host, env.catalog, ty, &prot, id, values)?;
+            (res, if synced { 2 } else { 1 })
         }
-        Ok(ActionOutcome::Replayed { .. }) => {
-            return Err(format!("seed {name}/{id}: replayed a fresh call key"));
-        }
-        Err(ActionRefusal::Decision(refusal)) => (Err(refusal), 0),
+        Ok(ActionOutcome::Replayed { .. }) => bail!("seed {name}/{id}: replayed a fresh call key"),
+        Err(ActionRefusal::Decision(r)) => (Err(r), 0),
         Err(ActionRefusal::WriteModeFailed { .. }) => (
             Err(DecisionRefusal::ObjectExists {
                 key: FactKey::new(name, id),
             }),
             0,
         ),
-        Err(other) => {
-            return Err(format!(
-                "seed {name}/{id} via {}: {other}",
-                creator.artifact_id
-            ));
-        }
+        Err(other) => bail!("seed {name}/{id} via {}: {other}", creator.artifact_id),
     };
     Ok(Some(StampedSeedOutcome {
-        before_commit,
+        before_commit: before,
         commits,
         result,
     }))
 }
 
-/// Applies non-protected, non-lifecycle synthesized properties (such as
-/// receipt-bound fields omitted from a create action's input schema) onto a
-/// freshly stamped object so guard-satisfying and guard-violating fixtures
-/// hold the exact state the harness synthesized.
 fn sync_post_stamp_fields<H: PackHost>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
-    object_type: &ObjectTypeDef,
+    ty: &ObjectTypeDef,
     protected: &[String],
     id: &str,
     values: &JsonObject,
 ) -> Result<(Seeded<H::Error>, bool), String> {
-    if object_type.immutable {
+    if ty.immutable {
         return Ok((Ok(()), false));
     }
-    let name = object_type.name.as_str();
-    let fact_key = FactKey::new(name, id);
-    let state = host
-        .load(&fact_key)
-        .map_err(|err| format!("load seeded {name}/{id}: {err}"))?;
+    let name = ty.name.as_str();
+    let key = FactKey::new(name, id);
+    let state = load_err(host, &key)?;
     let Some(stored) = state.values.as_ref() else {
         return Ok((Ok(()), false));
     };
-    let immutable_state = object_type.lifecycles.iter().any(|lc| {
+    let imm = ty.lifecycles.iter().any(|lc| {
         stored
             .get(lc.property.as_str())
             .and_then(JsonValue::as_str)
             .is_some_and(|cur| lc.immutable.iter().any(|s| s == cur))
     });
-    if immutable_state {
+    if imm {
         return Ok((Ok(()), false));
     }
-    let protected_set: BTreeSet<&str> = protected.iter().map(String::as_str).collect();
-    let lifecycle_props: BTreeSet<&str> = object_type
-        .lifecycles
+    let skip: BTreeSet<&str> = protected
         .iter()
-        .map(|lc| lc.property.as_str())
+        .map(String::as_str)
+        .chain(ty.lifecycles.iter().map(|lc| lc.property.as_str()))
+        .chain(identity_props(ty))
         .collect();
-    let key_props: BTreeSet<&str> = object_type
-        .identity
+    let changes: Vec<_> = values
         .iter()
-        .flat_map(|spec| {
-            spec.properties
-                .iter()
-                .map(norn_kernel::pack_mbt_support::PropertyId::as_str)
+        .filter(|(p, v)| {
+            !skip.contains(p.as_str()) && stored.get(p.as_str()).unwrap_or(&JsonValue::Null) != *v
+        })
+        .map(|(p, v)| FactChange::Set {
+            object_type: ty.name.clone(),
+            key: id.into(),
+            property: PropertyId(p.clone()),
+            value: v.clone(),
         })
         .collect();
-    let mut changes = Vec::new();
-    for (prop, val) in values {
-        let prop_str = prop.as_str();
-        if protected_set.contains(prop_str)
-            || lifecycle_props.contains(prop_str)
-            || key_props.contains(prop_str)
-        {
-            continue;
-        }
-        let current = stored.get(prop_str).unwrap_or(&JsonValue::Null);
-        if current != val {
-            changes.push(norn_kernel::pack_mbt_support::FactChange::Set {
-                object_type: object_type.name.clone(),
-                key: id.to_owned(),
-                property: norn_kernel::pack_mbt_support::PropertyId(prop.clone()),
-                value: val.clone(),
-            });
-        }
-    }
     if changes.is_empty() {
         return Ok((Ok(()), false));
     }
-    let slice =
-        norn_kernel::load_slice(host, [fact_key]).map_err(|err| format!("load_slice: {err}"))?;
-    let turn = DecisionTurn {
-        id: format!("seed-sync-{name}-{id}-{}", host.ledger_len()),
-        now: host.logical_now(),
-        world: World::Main,
-        consumes: None,
-    };
-    let output = norn_kernel::pack_mbt_support::DecisionOutput {
-        facts: changes,
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let res = norn_kernel::commit_decision(host, catalog, &slice, &turn, &output).map(|_| ());
-    let committed = res.is_ok();
-    Ok((res, committed))
+    let res = commit_facts(
+        host,
+        catalog,
+        key,
+        changes,
+        format!("seed-sync-{name}-{id}-{}", host.ledger_len()),
+    );
+    let ok = res.is_ok();
+    Ok((res, ok))
 }
 
-/// Arguments for [`try_fire_receipt_transition_action`].
-pub(crate) struct ReceiptTransitionSpec<'a> {
-    pub(crate) pack: &'a AdmittedPack,
-    pub(crate) catalog: &'a TypeCatalog<'a>,
-    pub(crate) object_type: &'a ObjectTypeDef,
-    pub(crate) prop: &'a str,
-    pub(crate) id: &'a str,
-    pub(crate) transition_id: &'a str,
-    pub(crate) turn_nonce: u64,
-}
-
-/// If `pack` declares a `fire_transition` action with `acceptReceipt` for
-/// `(object_type, prop, transition_id)` and `host` supports seeding an
-/// authenticated receipt, executes that transition through `commit_action`
-/// (exercising real `RECEIPT-CONSUME-1` resolution and consumption during
-/// lifecycle MBT) and returns the ledger length immediately before the action
-/// commit. Returns `Ok(None)` when the transition is not receipt-bound or the
-/// host declines receipt seeding.
 pub(crate) fn try_fire_receipt_transition_action<H: PackHost>(
     host: &mut H,
-    spec: &ReceiptTransitionSpec<'_>,
+    env: PackEnv<'_>,
+    ty: &ObjectTypeDef,
+    (prop, id, tr_id): (&str, &str, &str),
+    turn_nonce: u64,
 ) -> Result<Option<usize>, String> {
-    let ty_name = spec.object_type.name.as_str();
-    let Some((admitted, object_id_field, binding)) = spec.pack.actions.iter().find_map(|action| {
+    let ty_name = ty.name.as_str();
+    let Some((admitted, id_field, binding)) = env.pack.actions.iter().find_map(|a| {
         let Some(ActionEffectProgram::FireTransition {
             object_id_field,
             object_kind,
             lifecycle,
             transition,
-            accept_receipt: Some(binding),
+            accept_receipt: Some(b),
             ..
-        }) = &action.root.effect_program
+        }) = &a.root.effect_program
         else {
             return None;
         };
-        (object_kind == ty_name
-            && lifecycle.as_str() == spec.prop
-            && transition.as_str() == spec.transition_id)
-            .then_some((action, object_id_field.as_str(), binding))
+        (object_kind == ty_name && lifecycle.as_str() == prop && transition.as_str() == tr_id)
+            .then_some((a, object_id_field.as_str(), b))
     }) else {
         return Ok(None);
     };
-    let stored = host
-        .load(&FactKey::new(ty_name, spec.id))
-        .map_err(|err| {
-            format!(
-                "load {ty_name}/{} before receipt transition: {err}",
-                spec.id
-            )
-        })?
-        .values;
-    let synthesized = synthesize_object(spec.pack, spec.object_type, spec.id, spec.turn_nonce);
-    let mut summary = JsonObject::new();
-    for (target_prop, member) in &binding.result_bindings {
-        let value = stored
-            .as_ref()
-            .and_then(|vals| vals.get(target_prop.as_str()))
-            .filter(|val| !matches!(val, JsonValue::Null))
-            .cloned()
-            .or_else(|| synthesized.get(target_prop.as_str()).cloned());
-        if let Some(value) = value {
-            summary.insert(member.as_str().to_owned(), value);
-        }
-    }
-    let Some(receipt_digest) =
-        host.seed_accepted_receipt(spec.id, binding.manifest_digest.as_str(), summary)?
+    let stored = load_err(host, &FactKey::new(ty_name, id))?.values;
+    let synth = synthesize_object(env.pack, ty, id, turn_nonce);
+    let summary = binding
+        .result_bindings
+        .iter()
+        .filter_map(|(tp, m)| {
+            let v = stored
+                .as_ref()
+                .and_then(|vals| vals.get(tp.as_str()))
+                .filter(|v| !matches!(v, JsonValue::Null))
+                .cloned()
+                .or_else(|| synth.get(tp.as_str()).cloned())?;
+            Some((m.as_str().to_owned(), v))
+        })
+        .collect();
+    let Some(digest) = host.seed_accepted_receipt(id, binding.manifest_digest.as_str(), summary)?
     else {
         return Ok(None);
     };
     let before = host.ledger_len();
-    let key = format!(
-        "mbt-receipt-tr-{}-{}-{}-{before}",
-        spec.id, spec.transition_id, spec.turn_nonce
-    );
+    let key = format!("mbt-receipt-tr-{id}-{tr_id}-{turn_nonce}-{before}");
     let input = JsonObject::from([
-        (
-            object_id_field.to_owned(),
-            JsonValue::String(spec.id.to_owned()),
-        ),
-        (
-            binding.reference_field.clone(),
-            JsonValue::String(receipt_digest),
-        ),
+        (id_field.to_owned(), JsonValue::String(id.into())),
+        (binding.reference_field.clone(), JsonValue::String(digest)),
     ]);
-    let call = ActionCall {
-        action: &admitted.root,
-        action_artifact_id: &admitted.artifact_id,
-        action_version: &admitted.version,
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "mbt-org".to_owned()),
-            ("environmentId".to_owned(), "mbt-env".to_owned()),
-        ]),
-        actor: "mbt-receipt-actor".to_owned(),
-        approved_intent: None,
+    let call = action_call(
+        admitted,
+        mbt_scope(),
+        "mbt-receipt-actor".into(),
         input,
-        idempotency_key: key.clone(),
-        object_type: None,
-        turn: DecisionTurn {
-            id: key,
-            now: host.logical_now(),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
-    };
-    match commit_action(host, spec.catalog, &call, &Seeder) {
+        (key.clone(), key),
+        host.logical_now(),
+    );
+    match commit_action(host, env.catalog, &call, &Seeder) {
         Ok(ActionOutcome::Committed { .. }) => Ok(Some(before)),
-        Ok(ActionOutcome::Replayed { .. }) => Err(format!(
-            "{ty_name}.{}.{}: receipt transition replayed a fresh key",
-            spec.prop, spec.transition_id
-        )),
-        Err(err) => Err(format!(
-            "{ty_name}.{}.{} via {}: {err}",
-            spec.prop, spec.transition_id, admitted.artifact_id
-        )),
+        Ok(ActionOutcome::Replayed { .. }) => {
+            bail!("{ty_name}.{prop}.{tr_id}: receipt transition replayed a fresh key")
+        }
+        Err(err) => bail!(
+            "{ty_name}.{prop}.{tr_id} via {}: {err}",
+            admitted.artifact_id
+        ),
     }
 }
 
@@ -429,543 +278,317 @@ pub(crate) fn fill_missing_action_input_fields(
     obj_id: &str,
     seq: u64,
 ) {
-    let Some(props) = schema.get("properties").and_then(IrJsonValue::as_object) else {
+    let Some(props) = prop_map(schema) else {
         return;
     };
-    for (name, prop_schema) in props {
+    for (name, ps) in props {
         if values.contains_key(name) {
             continue;
         }
-        let prop_obj = prop_schema.as_object();
-        let is_decimal = prop_obj
-            .and_then(|obj| obj.get("nornType"))
-            .and_then(IrJsonValue::as_object)
-            .and_then(|nt| nt.get("kind"))
-            .and_then(IrJsonValue::as_string)
-            == Some("decimal");
-        let synthesized = if is_decimal {
-            JsonValue::String("10.00".to_owned())
+        let synth = if is_decimal_schema_prop(ps) {
+            JsonValue::String("10.00".into())
         } else {
-            match prop_obj
-                .and_then(|obj| obj.get("type"))
-                .and_then(IrJsonValue::as_string)
-            {
+            match ps.as_object().and_then(|o| o.get("type")?.as_string()) {
                 Some("boolean") => JsonValue::Bool(true),
                 Some("integer") => JsonValue::from(10_i64),
-                Some("number") => JsonValue::String("10.00".to_owned()),
+                Some("number") => JsonValue::String("10.00".into()),
                 Some(_) | None => JsonValue::String(format!("{name}-{obj_id}-{seq}")),
             }
         };
-        values.insert(name.clone(), synthesized);
+        values.insert(name.clone(), synth);
     }
-}
-
-pub(crate) use super::seed_precond::{encode_action_wire_input, ensure_unchanged, entity_id};
-
-fn seed_create_link_targets<H: PackHost>(
-    (pack, catalog): (&AdmittedPack, &TypeCatalog<'_>),
-    admitted: &AdmittedAction,
-    input: &JsonObject,
-    host: &mut H,
-    seq: u64,
-    seeded_keys: &mut BTreeSet<(String, String)>,
-    visiting: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    for link in &admitted.root.create_links {
-        if let Some(JsonValue::String(target_id)) = input.get(&link.target_id_field) {
-            let target_ty_name = link.target_type.as_str();
-            if seeded_keys.insert((target_ty_name.to_owned(), target_id.clone())) {
-                seed_related_target_with_overrides(
-                    (pack, catalog),
-                    host,
-                    (target_ty_name, target_id),
-                    None,
-                    &[],
-                    seq,
-                    visiting,
-                )?;
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn seed_create_links_and_slice_targets<H: PackHost>(
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    admitted: &AdmittedAction,
-    input: &mut JsonObject,
-    host: &mut H,
-    seq: u64,
-) -> Result<(), String> {
-    seed_create_links_and_slice_targets_with_visiting(
-        pack,
-        catalog,
-        admitted,
-        input,
-        host,
-        seq,
-        &mut BTreeSet::new(),
-    )
-}
-
-pub(super) fn seed_create_links_and_slice_targets_with_visiting<H: PackHost>(
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
+    env: PackEnv<'_>,
     admitted: &AdmittedAction,
     input: &mut JsonObject,
     host: &mut H,
     seq: u64,
     visiting: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let action_key = admitted.artifact_id.as_str().to_owned();
-    if !visiting.insert(action_key.clone()) {
-        return Err(format!(
-            "cyclic creator seeding dependency involving action '{action_key}'"
-        ));
-    }
-    let result = seed_action_dependencies(pack, catalog, admitted, input, host, seq, visiting);
-    visiting.remove(&action_key);
-    result
-}
-
-fn seed_action_dependencies<H: PackHost>(
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    admitted: &AdmittedAction,
-    input: &mut JsonObject,
-    host: &mut H,
-    seq: u64,
-    visiting: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    super::seed_precond::prebind_input_literals_and_aggregates(admitted, input);
-    let mut seeded_keys: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut seeded_slices: BTreeMap<String, FactKey> = BTreeMap::new();
-    let desired_states =
-        super::seed_precond::parse_slice_precondition_states(&admitted.root.preconditions);
-    let overrides = super::seed_precond::slice_input_overrides(&admitted.root.preconditions, input);
-    let self_slice = super::seed_precond::update_self_slice(admitted);
-    let self_before_states = super::seed_precond::should_seed_self_before_states(
-        pack,
-        admitted,
-        self_slice,
-        input,
-        &desired_states,
+    let key = admitted.artifact_id.clone();
+    ensure!(
+        visiting.insert(key.clone()),
+        "cyclic creator seeding dependency involving action '{key}'"
     );
-    let deferred_self =
-        self_slice.and_then(|(idx, can_defer)| (can_defer && !self_before_states).then_some(idx));
+    let res = seed_action_deps(env, admitted, input, host, seq, visiting);
+    visiting.remove(&key);
+    res
+}
 
-    if self_before_states && let Some((self_idx, _)) = self_slice {
-        seed_self_via_creator_first(
-            (pack, catalog),
-            admitted,
-            self_idx,
-            input,
-            host,
-            seq,
-            (&mut seeded_keys, &mut seeded_slices),
-            visiting,
-        )?;
-    }
+struct SeedState<'a> {
+    env: PackEnv<'a>,
+    admitted: &'a AdmittedAction,
+    desired: BTreeMap<String, (String, String)>,
+    overrides: BTreeMap<String, Vec<(String, JsonValue)>>,
+    seeded_keys: BTreeSet<(String, String)>,
+    seeded_slices: BTreeMap<String, FactKey>,
+    seq: u64,
+}
 
-    let mut slice_ctx = SliceSeedCtx {
-        pack,
-        catalog,
+fn seed_action_deps<H: PackHost>(
+    env: PackEnv<'_>,
+    admitted: &AdmittedAction,
+    input: &mut JsonObject,
+    host: &mut H,
+    seq: u64,
+    visiting: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    prebind_input_literals_and_aggregates(admitted, input);
+    let desired =
+        super::seed_precond::parse_slice_precondition_states(&admitted.root.preconditions);
+    let overrides = slice_input_overrides(&admitted.root.preconditions, input);
+    let self_slice = update_self_slice(admitted);
+    let self_first =
+        should_seed_self_before_states(env.pack, admitted, self_slice, input, &desired);
+    let deferred = self_slice.and_then(|(idx, defer)| (defer && !self_first).then_some(idx));
+    let mut st = SeedState {
+        env,
         admitted,
-        desired_states: &desired_states,
-        overrides: &overrides,
-        idx: 0,
+        desired,
+        overrides,
+        seeded_keys: BTreeSet::new(),
+        seeded_slices: BTreeMap::new(),
         seq,
     };
+    if self_first && let Some((idx, _)) = self_slice {
+        seed_self_via_creator_first(&mut st, idx, input, host, visiting)?;
+    }
     for idx in 0..admitted.root.slice.len() {
-        if deferred_self == Some(idx)
-            || (self_before_states && self_slice.is_some_and(|(s, _)| s == idx))
-        {
+        if deferred == Some(idx) || (self_first && self_slice.is_some_and(|(s, _)| s == idx)) {
             continue;
         }
-        slice_ctx.idx = idx;
-        seed_slice_entry(
-            &slice_ctx,
-            host,
-            input,
-            &mut seeded_keys,
-            &mut seeded_slices,
-            visiting,
-        )?;
+        seed_slice_entry(&mut st, idx, host, input, visiting)?;
     }
-    seed_create_link_targets(
-        (pack, catalog),
-        admitted,
-        input,
-        host,
-        seq,
-        &mut seeded_keys,
-        visiting,
-    )?;
-    bind_input_to_preconditions(admitted, input, &seeded_slices, host)?;
-    if let Some(idx) = deferred_self {
-        slice_ctx.idx = idx;
-        seed_slice_entry(
-            &slice_ctx,
-            host,
-            input,
-            &mut seeded_keys,
-            &mut seeded_slices,
-            visiting,
-        )?;
-        bind_input_to_preconditions(admitted, input, &seeded_slices, host)?;
+    for link in &admitted.root.create_links {
+        if let Some(JsonValue::String(tid)) = input.get(&link.target_id_field) {
+            let tty = link.target_type.as_str();
+            if st.seeded_keys.insert((tty.to_owned(), tid.clone())) {
+                seed_related_target(env, host, (tty, tid), None, &[], seq, visiting)?;
+            }
+        }
     }
-    super::seed_precond::seed_aggregate_members(
-        pack, catalog, admitted, input, host, seq, visiting,
-    )?;
-    Ok(())
+    bind_input_to_preconditions(admitted, input, &st.seeded_slices, host)?;
+    if let Some(idx) = deferred {
+        seed_slice_entry(&mut st, idx, host, input, visiting)?;
+        bind_input_to_preconditions(admitted, input, &st.seeded_slices, host)?;
+    }
+    seed_aggregate_members(env, admitted, input, host, seq, visiting)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "seeds update_only target via create_only creator before advancing sibling slice states"
-)]
 fn seed_self_via_creator_first<H: PackHost>(
-    (pack, catalog): (&AdmittedPack, &TypeCatalog<'_>),
-    admitted: &AdmittedAction,
-    self_idx: usize,
+    st: &mut SeedState<'_>,
+    idx: usize,
     input: &JsonObject,
     host: &mut H,
-    seq: u64,
-    (seeded_keys, seeded_slices): (
-        &mut BTreeSet<(String, String)>,
-        &mut BTreeMap<String, FactKey>,
-    ),
     visiting: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let Some(spec) = admitted.root.slice.get(self_idx) else {
+    let Some(spec) = st.admitted.root.slice.get(idx) else {
         return Ok(());
     };
-    let Some(target_id) = resolve_slice_target_id(&spec.key, input, seeded_slices, host)? else {
+    let Some(tid) = resolve_slice_target_id(&spec.key, input, &st.seeded_slices, host)? else {
         return Ok(());
     };
-    let ty_name = spec.object_type.as_str();
-    if super::seed_precond::seed_update_target_via_creator(
-        pack, catalog, host, ty_name, &target_id, input, seq, visiting,
-    )? {
-        seeded_keys.insert((ty_name.to_owned(), target_id.clone()));
-        seeded_slices.insert(spec.name.clone(), FactKey::new(ty_name, &target_id));
+    let ty = spec.object_type.as_str();
+    if seed_update_target_via_creator(st.env, host, (ty, &tid), input, st.seq, visiting)? {
+        st.seeded_keys.insert((ty.to_owned(), tid.clone()));
+        st.seeded_slices
+            .insert(spec.name.clone(), FactKey::new(ty, &tid));
     }
     Ok(())
-}
-
-struct SliceSeedCtx<'a> {
-    pack: &'a AdmittedPack,
-    catalog: &'a TypeCatalog<'a>,
-    admitted: &'a AdmittedAction,
-    desired_states: &'a BTreeMap<String, (String, String)>,
-    overrides: &'a BTreeMap<String, Vec<(String, JsonValue)>>,
-    idx: usize,
-    seq: u64,
 }
 
 fn seed_slice_entry<H: PackHost>(
-    ctx: &SliceSeedCtx<'_>,
+    st: &mut SeedState<'_>,
+    idx: usize,
     host: &mut H,
     input: &JsonObject,
-    seeded_keys: &mut BTreeSet<(String, String)>,
-    seeded_slices: &mut BTreeMap<String, FactKey>,
     visiting: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let Some(slice_spec) = ctx.admitted.root.slice.get(ctx.idx) else {
+    let Some(spec) = st.admitted.root.slice.get(idx) else {
         return Ok(());
     };
-    let Some(target_id) = resolve_slice_target_id(&slice_spec.key, input, seeded_slices, host)?
-    else {
+    let Some(tid) = resolve_slice_target_id(&spec.key, input, &st.seeded_slices, host)? else {
         return Ok(());
     };
-    let target_ty_name = slice_spec.object_type.as_str();
-    if seeded_keys.insert((target_ty_name.to_owned(), target_id.clone())) {
-        let slice_overrides = ctx
-            .overrides
-            .get(&slice_spec.name)
-            .map_or(&[][..], Vec::as_slice);
-        let desired_state = ctx.desired_states.get(&slice_spec.name);
-        let direct = seed_related_target_with_overrides(
-            (ctx.pack, ctx.catalog),
-            host,
-            (target_ty_name, &target_id),
-            desired_state,
-            slice_overrides,
-            ctx.seq,
-            visiting,
-        );
-        if let Err(err) = direct {
-            if !super::seed_precond::seed_update_target_via_creator(
-                ctx.pack,
-                ctx.catalog,
-                host,
-                target_ty_name,
-                &target_id,
-                input,
-                ctx.seq,
-                visiting,
-            )? {
+    let ty = spec.object_type.as_str();
+    if st.seeded_keys.insert((ty.to_owned(), tid.clone())) {
+        let ovs = st.overrides.get(&spec.name).map_or(&[][..], Vec::as_slice);
+        let desired = st.desired.get(&spec.name);
+        if let Err(err) =
+            seed_related_target(st.env, host, (ty, &tid), desired, ovs, st.seq, visiting)
+        {
+            if !seed_update_target_via_creator(st.env, host, (ty, &tid), input, st.seq, visiting)? {
                 return Err(err);
             }
-            if let Some((lc_prop, target_state)) = desired_state
-                && let Some(target_ty) = ctx
-                    .pack
-                    .object_types
-                    .iter()
-                    .find(|ty| ty.name.as_str() == target_ty_name)
+            if let Some((lc_prop, state)) = desired
+                && let Some(tty) = st.env.pack.object_type(ty)
             {
-                let loaded = host
-                    .load(&FactKey::new(target_ty_name, &target_id))
-                    .map_err(|load_err| format!("load {target_ty_name}/{target_id}: {load_err}"))?;
-                super::seed_precond::walk_existing_object_to_state(
+                let loaded = load_err(host, &FactKey::new(ty, &tid))?;
+                walk_existing_object_to_state(
                     host,
-                    ctx.catalog,
-                    target_ty,
-                    lc_prop,
-                    &target_id,
+                    st.env.catalog,
+                    tty,
+                    (lc_prop, &tid, state),
                     loaded.values.as_ref(),
-                    target_state,
                 )?;
             }
         }
     }
-    seeded_slices.insert(
-        slice_spec.name.clone(),
-        FactKey::new(target_ty_name, &target_id),
-    );
+    st.seeded_slices
+        .insert(spec.name.clone(), FactKey::new(ty, &tid));
     Ok(())
 }
 
 fn resolve_slice_target_id<H: PackHost>(
     key: &SliceKey,
     input: &JsonObject,
-    seeded_slices: &BTreeMap<String, FactKey>,
+    seeded: &BTreeMap<String, FactKey>,
     host: &H,
 ) -> Result<Option<String>, String> {
-    match key {
-        SliceKey::Property { from, property } if from == "input" => Ok(input
+    let SliceKey::Property { from, property } = key else {
+        return Ok(None);
+    };
+    if from == "input" {
+        return Ok(input
             .get(property.as_str())
             .and_then(JsonValue::as_str)
-            .map(str::to_owned)),
-        SliceKey::Property { from, property } => seeded_slices
-            .get(from.as_str())
-            .map(|parent| {
-                host.load(parent)
-                    .map_err(|err| format!("load {parent}: {err}"))
-                    .map(|loaded| {
-                        loaded
-                            .values
-                            .as_ref()
-                            .and_then(|values| values.get(property.as_str()))
-                            .and_then(JsonValue::as_str)
-                            .map(str::to_owned)
-                    })
-            })
-            .transpose()
-            .map(Option::flatten),
-        SliceKey::Parameter { .. }
-        | SliceKey::TriggerObject
-        | SliceKey::TriggerBefore
-        | SliceKey::TriggerAfter
-        | SliceKey::TriggerChanges
-        | SliceKey::Link { .. }
-        | SliceKey::Predicate { .. } => Ok(None),
+            .map(str::to_owned));
     }
+    let Some(parent) = seeded.get(from.as_str()) else {
+        return Ok(None);
+    };
+    let loaded = load_err(host, parent)?;
+    Ok(loaded
+        .values
+        .as_ref()
+        .and_then(|v| v.get(property.as_str())?.as_str())
+        .map(str::to_owned))
 }
 
-/// Bind the input to what the preconditions compare it with, once the slice
-/// targets exist: `input.X == slice.S.P` takes the seeded target's value, and
-/// `input.X == <literal>` the literal (a unit or currency that must match the
-/// target's, a cumulative quantity that starts at zero).
 fn bind_input_to_preconditions<H: PackHost>(
     admitted: &AdmittedAction,
     input: &mut JsonObject,
-    seeded_slices: &BTreeMap<String, FactKey>,
+    seeded: &BTreeMap<String, FactKey>,
     host: &H,
 ) -> Result<(), String> {
-    use super::seed_precond::PrecondOperand;
-
-    for (lhs, rhs) in super::seed_precond::precondition_equalities(&admitted.root.preconditions) {
-        let ((PrecondOperand::InputField(field), other)
-        | (other, PrecondOperand::InputField(field))) = (lhs, rhs)
+    for (lhs, rhs) in precondition_equalities(&admitted.root.preconditions) {
+        let ((PrecondOperand::InputField(f), other) | (other, PrecondOperand::InputField(f))) =
+            (lhs, rhs)
         else {
             continue;
         };
         let value = match other {
             PrecondOperand::SliceProp { slice, prop } => {
-                let Some(target) = seeded_slices.get(&slice) else {
+                let Some(target) = seeded.get(&slice) else {
                     continue;
                 };
-                host.load(target)
-                    .map_err(|err| format!("load {target}: {err}"))?
+                load_err(host, target)?
                     .values
-                    .and_then(|values| values.get(&prop).cloned())
+                    .and_then(|v| v.get(&prop).cloned())
             }
             PrecondOperand::Literal(lit) => Some(lit),
             PrecondOperand::InputField(_)
             | PrecondOperand::Aggregate(_)
             | PrecondOperand::MulInput(_) => None,
         };
-        if let Some(value) = value {
-            input.insert(field, value);
+        if let Some(v) = value {
+            input.insert(f, v);
         }
     }
     Ok(())
 }
 
-fn seed_related_target_with_overrides<H: PackHost>(
-    (pack, catalog): (&AdmittedPack, &TypeCatalog<'_>),
+fn seed_related_target<H: PackHost>(
+    env: PackEnv<'_>,
     host: &mut H,
-    (target_ty_name, target_id): (&str, &str),
-    desired_state: Option<&(String, String)>,
+    (ty_name, tid): (&str, &str),
+    desired: Option<&(String, String)>,
     overrides: &[(String, JsonValue)],
     seq: u64,
     visiting: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let existing = FactKey::new(target_ty_name, target_id);
-    let loaded = host
-        .load(&existing)
-        .map_err(|err| format!("load {existing}: {err}"))?;
-    let target_ty = pack
-        .object_types
-        .iter()
-        .find(|ty| ty.name.as_str() == target_ty_name);
+    let existing = FactKey::new(ty_name, tid);
+    let loaded = load_err(host, &existing)?;
+    let target_ty = env.pack.object_type(ty_name);
     if loaded.exists() {
-        if let (Some((lc_prop, target_state)), Some(ty)) = (desired_state, target_ty) {
-            super::seed_precond::walk_existing_object_to_state(
+        if let (Some((lc_prop, state)), Some(ty)) = (desired, target_ty) {
+            walk_existing_object_to_state(
                 host,
-                catalog,
+                env.catalog,
                 ty,
-                lc_prop,
-                target_id,
+                (lc_prop, tid, state),
                 loaded.values.as_ref(),
-                target_state,
             )?;
         }
         return Ok(());
     }
-    let target_ty = target_ty
-        .ok_or_else(|| format!("Cedar fixture: related type '{target_ty_name}' not in pack"))?;
-    if let Some((lc_prop, target_state)) = desired_state
-        && let Some(lc) = catalog
-            .lifecycles(&target_ty.name)
+    let ty =
+        target_ty.ok_or_else(|| format!("Cedar fixture: related type '{ty_name}' not in pack"))?;
+    if let Some((lc_prop, state)) = desired
+        && let Some(lc) = env
+            .catalog
+            .lifecycles(&ty.name)
             .into_values()
             .find(|l| l.property.as_str() == lc_prop)
-        && let Some((init_state, prefix)) = bfs_paths_to_states(&lc).remove(target_state)
+        && let Some((init, prefix)) = bfs_from(&lc, &lc.initial).remove(state)
     {
         let guards = collect_prefix_guards(&lc, &prefix);
-        let mut vals = synthesize_guard_satisfying(pack, target_ty, &lc, &guards, target_id, seq);
-        vals.insert(lc_prop.clone(), JsonValue::String(init_state));
-        super::seed_precond::apply_safe_overrides(pack, target_ty, &mut vals, overrides);
-        return seed_and_walk_object_with_visiting(
+        let mut vals = synthesize_guard_satisfying(env.pack, ty, &lc, &guards, tid, seq);
+        vals.insert(lc_prop.clone(), JsonValue::String(init));
+        apply_safe_overrides(env.pack, ty, &mut vals, overrides);
+        seed_and_walk(
             host,
-            SeedWalkSpec {
-                pack,
-                catalog,
-                object_type: target_ty,
-                prop: lc_prop,
-                id: target_id,
-                values: vals,
-                path: &prefix,
-            },
+            env,
+            (ty, lc_prop, tid),
+            vals,
+            &prefix,
+            LawMode::Strict,
             visiting,
-        );
+        )?;
+        return Ok(());
     }
-    let mut vals = synthesize_object(pack, target_ty, target_id, seq);
-    super::seed_precond::apply_safe_overrides(pack, target_ty, &mut vals, overrides);
-    if let Some(created) = seed_stamped_with_visiting(
-        host,
-        (pack, catalog),
-        target_ty,
-        target_id,
-        &vals,
-        seq,
-        visiting,
-    )? {
+    let mut vals = synthesize_object(env.pack, ty, tid, seq);
+    apply_safe_overrides(env.pack, ty, &mut vals, overrides);
+    if let Some(created) = seed_stamped(host, env, ty, tid, &vals, seq, visiting)? {
         return created
             .result
-            .map_err(|err| format!("Cedar fixture: seed {target_ty_name}: {err}"));
+            .map_err(|e| format!("Cedar fixture: seed {ty_name}: {e}"));
     }
-    let mut graph = collect_required_link_graph(pack, target_ty, &existing, seq)?;
-    stamp_link_targets_with_visiting(
-        host,
-        (pack, catalog),
-        &mut graph.setup_writes,
-        seq,
-        visiting,
-    )?;
-    graph.setup_writes.push(FactWrite {
-        key: existing,
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put { values: vals },
-    });
-    graph.setup_links.extend(graph.direct_links);
-    host.commit(CellCommit {
-        writes: graph.setup_writes,
-        links: graph.setup_links,
-        ..CellCommit::empty()
-    })
-    .map(|_| ())
-    .map_err(|err| format!("Cedar fixture: seed related {target_ty_name}/{target_id}: {err}"))
+    let mut graph = collect_required_link_graph(env.pack, ty, &existing, seq)?;
+    stamp_link_targets(host, env, &mut graph.setup_writes, seq, visiting)?;
+    commit_graph(host, graph, existing, vals, Vec::new())
+        .map(|_| ())
+        .map_err(|e| format!("Cedar fixture: seed related {ty_name}/{tid}: {e}"))
 }
 
-/// ACTOR-STAMP-1 for required-link targets: each fixture write `writes` would
-/// make directly of a type with protected creators is made by its governed
-/// create instead (or skipped when the target already exists), and removed
-/// from `writes`; every other write is kept for the direct fixture commit.
 pub(crate) fn stamp_link_targets<H: PackHost>(
     host: &mut H,
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    writes: &mut Vec<FactWrite>,
-    seq: u64,
-) -> Result<(), String> {
-    stamp_link_targets_with_visiting(host, (pack, catalog), writes, seq, &mut BTreeSet::new())
-}
-
-pub(crate) fn stamp_link_targets_with_visiting<H: PackHost>(
-    host: &mut H,
-    (pack, catalog): (&AdmittedPack, &TypeCatalog<'_>),
+    env: PackEnv<'_>,
     writes: &mut Vec<FactWrite>,
     seq: u64,
     visiting: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let mut kept = Vec::new();
     for write in std::mem::take(writes) {
-        let protected_type = pack.object_types.iter().find(|ty| {
-            ty.name == write.key.object_type && !protected_properties(pack, ty).is_empty()
+        let prot_ty = env.pack.object_types.iter().find(|t| {
+            t.name == write.key.object_type && !protected_properties(env.pack, t).is_empty()
         });
-        let (Some(object_type), FactMutation::Put { values }) = (protected_type, &write.mutation)
-        else {
+        let (Some(ty), FactMutation::Put { values }) = (prot_ty, &write.mutation) else {
             kept.push(write);
             continue;
         };
-        if host
-            .load(&write.key)
-            .map_err(|err| format!("load {}: {err}", write.key))?
-            .exists()
-        {
+        if load_err(host, &write.key)?.exists() {
             continue;
         }
         let key = write.key.key.clone();
-        match seed_stamped_with_visiting(
-            host,
-            (pack, catalog),
-            object_type,
-            &key,
-            values,
-            seq,
-            visiting,
-        )? {
+        match seed_stamped(host, env, ty, &key, values, seq, visiting)? {
             Some(StampedSeedOutcome {
                 result: Ok(()) | Err(DecisionRefusal::ObjectExists { .. }),
                 ..
             }) => {}
-            Some(StampedSeedOutcome {
-                result: Err(refusal),
-                ..
-            }) => return Err(format!("seed {}: {refusal}", write.key)),
+            Some(StampedSeedOutcome { result: Err(r), .. }) => bail!("seed {}: {r}", write.key),
             None => kept.push(write),
         }
     }

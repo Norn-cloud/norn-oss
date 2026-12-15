@@ -1,6 +1,5 @@
 //! Self-tests for the harness: a correct toy decider passes with full kernel
-//! coverage and a reproducible seed, and three deliberate mutants are each
-//! caught and shrunk to their minimal counterexample.
+//! coverage and a reproducible seed, and deliberate mutants are each caught and shrunk.
 
 use std::cell::Cell;
 use std::fmt;
@@ -19,26 +18,21 @@ enum Input {
     Dec,
     Ping,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Event {
     Incremented,
     Decremented,
     Pinged,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pong;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BelowZero;
-
 impl fmt::Display for BelowZero {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("counter is already zero")
     }
 }
-
 impl std::error::Error for BelowZero {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,18 +41,12 @@ struct State {
     pings: u32,
 }
 
-/// Which deliberate bug the counter carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mutant {
     None,
-    /// `evolve` ignores `Decremented` once the count reaches 3.
     EvolveDropsDecrementAtThree,
-    /// `decide` alternates between one and two events for `Ping`.
     NondeterministicPing,
-    /// `decide` accepts `Dec` at zero with an empty decision.
     AcceptsDecrementAtZero,
-    /// `decide` alternates its answer, but only for historical observations
-    /// (which `step` refuses before consulting `decide`).
     NondeterministicWhenHistorical,
 }
 
@@ -102,26 +90,28 @@ impl Decider for Counter {
             Input::Dec => Ok(Decision::events(vec![Event::Decremented])),
             Input::Ping => {
                 let id = format!("ping-{}", state.pings);
-                let mut decision = Decision::events(vec![Event::Pinged])
-                    .with_effect(Effect::Perform(Command {
-                        id: CommandId(id.clone()),
-                        generation: Generation::default(),
-                        idempotency_key: IdempotencyKey(id.clone()),
-                        freshness: FreshnessPolicy::AppendOnly,
-                        deadline: None,
-                        payload: Pong,
-                    }))
-                    .with_effect(Effect::Schedule(Timer {
-                        id: TimerId(id),
-                        due: obs.now,
-                        payload: Input::Ping,
-                    }));
+                let cmd = Command {
+                    id: CommandId(id.clone()),
+                    generation: Generation::default(),
+                    idempotency_key: IdempotencyKey(id.clone()),
+                    freshness: FreshnessPolicy::AppendOnly,
+                    deadline: None,
+                    payload: Pong,
+                };
+                let timer = Timer {
+                    id: TimerId(id),
+                    due: obs.now,
+                    payload: Input::Ping,
+                };
+                let mut dec = Decision::events(vec![Event::Pinged])
+                    .with_effect(Effect::Perform(cmd))
+                    .with_effect(Effect::Schedule(timer));
                 if self.mutant == Mutant::NondeterministicPing
                     && self.flip.replace(!self.flip.get())
                 {
-                    decision = decision.with_event(Event::Pinged);
+                    dec = dec.with_event(Event::Pinged);
                 }
-                Ok(decision)
+                Ok(dec)
             }
         }
     }
@@ -139,7 +129,6 @@ impl Decider for Counter {
     }
 }
 
-/// The reference model: just the count. `M` selects the mutant.
 struct CounterModel<const M: u8>;
 
 const fn mutant(tag: u8) -> Mutant {
@@ -161,18 +150,15 @@ const ONE_EVENT: DecisionShape = DecisionShape {
 impl<const M: u8> DeciderModel for CounterModel<M> {
     type Decider = Counter;
     type Model = u32;
-
     fn decider() -> Counter {
         Counter {
             mutant: mutant(M),
             flip: Cell::new(false),
         }
     }
-
     fn initial_model() -> u32 {
         0
     }
-
     fn inputs(_: &u32, tc: &TestCase) -> Input {
         match tc.draw_silent(integers::<u8>().max_value(2)) {
             0 => Input::Dec,
@@ -180,7 +166,6 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
             _ => Input::Ping,
         }
     }
-
     fn predict(count: &u32, input: &Input, _: &Observations) -> Prediction<u32> {
         match input {
             Input::Inc => Prediction::Accept {
@@ -202,11 +187,9 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
             },
         }
     }
-
     fn project(state: &StateOf<Self>) -> u32 {
         state.count
     }
-
     fn input_label(input: &Input) -> &'static str {
         match input {
             Input::Inc => "inc",
@@ -214,7 +197,6 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
             Input::Ping => "ping",
         }
     }
-
     fn event_label(event: &Event) -> &'static str {
         match event {
             Event::Incremented => "incremented",
@@ -222,6 +204,13 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
             Event::Pinged => "pinged",
         }
     }
+}
+
+fn catch_mutant<const M: u8>()
+-> Result<norn_testkit::Failure<norn_testkit::TurnOf<CounterModel<M>>>, &'static str> {
+    norn_testkit::run::<CounterModel<M>>(&Settings::new(file!()).without_persistence())
+        .err()
+        .ok_or("mutant must be caught")
 }
 
 #[test]
@@ -243,59 +232,48 @@ fn correct_decider_passes_with_full_kernel_coverage() {
     ]);
 }
 
-fn inputs_of(failure: &norn_testkit::Failure<norn_testkit::TurnOf<CounterModel<1>>>) -> Vec<Input> {
-    failure
-        .transitions
-        .iter()
-        .map(|turn| turn.input.clone())
-        .collect()
-}
-
 #[test]
-fn mutant_evolve_is_caught_and_shrunk_to_minimal_sequence() {
-    let failure =
-        norn_testkit::run::<CounterModel<1>>(&Settings::new(file!()).without_persistence())
-            .expect_err("mutant 1 must be caught");
+fn mutant_evolve_is_caught_and_shrunk_to_minimal_sequence() -> Result<(), &'static str> {
+    let f = catch_mutant::<1>()?;
+    let inputs: Vec<_> = f.transitions.iter().map(|t| t.input.clone()).collect();
     assert_eq!(
-        inputs_of(&failure),
+        inputs,
         [Input::Inc, Input::Inc, Input::Inc, Input::Dec],
-        "{failure}"
+        "{f}"
     );
-    assert!(failure.reason.contains("refine the model"), "{failure}");
+    assert!(f.reason.contains("refine the model"), "{f}");
+    Ok(())
 }
 
 #[test]
-fn mutant_nondeterministic_decide_is_caught() {
-    let failure =
-        norn_testkit::run::<CounterModel<2>>(&Settings::new(file!()).without_persistence())
-            .expect_err("mutant 2 must be caught");
-    assert_eq!(failure.transitions.len(), 1, "{failure}");
-    assert_eq!(failure.transitions[0].input, Input::Ping, "{failure}");
-    assert!(failure.reason.contains("not deterministic"), "{failure}");
+fn mutant_nondeterministic_decide_is_caught() -> Result<(), &'static str> {
+    let f = catch_mutant::<2>()?;
+    assert_eq!(f.transitions.len(), 1, "{f}");
+    assert_eq!(f.transitions[0].input, Input::Ping, "{f}");
+    assert!(f.reason.contains("not deterministic"), "{f}");
+    Ok(())
 }
 
 #[test]
-fn mutant_accepting_a_rejection_is_caught() {
-    let failure =
-        norn_testkit::run::<CounterModel<3>>(&Settings::new(file!()).without_persistence())
-            .expect_err("mutant 3 must be caught");
-    assert_eq!(failure.transitions.len(), 1, "{failure}");
-    assert_eq!(failure.transitions[0].input, Input::Dec, "{failure}");
-    assert!(failure.reason.contains("disagree on the verdict"));
+fn mutant_accepting_a_rejection_is_caught() -> Result<(), &'static str> {
+    let f = catch_mutant::<3>()?;
+    assert_eq!(f.transitions.len(), 1, "{f}");
+    assert_eq!(f.transitions[0].input, Input::Dec, "{f}");
+    assert!(f.reason.contains("disagree on the verdict"));
+    Ok(())
 }
 
 #[test]
-fn mutant_nondeterministic_only_in_historical_world_is_caught() {
-    let failure =
-        norn_testkit::run::<CounterModel<4>>(&Settings::new(file!()).without_persistence())
-            .expect_err("mutant 4 must be caught");
-    assert_eq!(failure.transitions.len(), 1, "{failure}");
+fn mutant_nondeterministic_only_in_historical_world_is_caught() -> Result<(), &'static str> {
+    let f = catch_mutant::<4>()?;
+    assert_eq!(f.transitions.len(), 1, "{f}");
     assert!(
         matches!(
-            failure.transitions[0].observations.world,
+            f.transitions[0].observations.world,
             norn_kernel::World::Historical { .. }
         ),
-        "{failure}"
+        "{f}"
     );
-    assert!(failure.reason.contains("decide is not deterministic"));
+    assert!(f.reason.contains("decide is not deterministic"));
+    Ok(())
 }

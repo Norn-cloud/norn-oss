@@ -1,14 +1,6 @@
 //! Full Cedar authorization and Separation-of-Duties (`SoD`) matrix driver.
-//!
-//! Compiles an [`AdmittedPack`]'s `AccessIR` policies through `norn-authz` and
-//! drives real `commit_action` calls against a [`PackHost`] with attributes
-//! derived directly from the committed fixture (`ActionAuthzRequest::target_values`):
-//! 1. **Authorized control** (`Ok(_)` + ledger +1 + `verify_ledger()`),
-//! 2. **Unauthorized role** (`Err(ActionRefusal::PermissionDenied)` + zero writes),
-//! 3. **Foreign scope** (`Err(ActionRefusal::PermissionDenied)` + zero writes),
-//! 4. **Self-approver `SoD`** (`Err(ActionRefusal::PermissionDenied)` + zero writes).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use norn_kernel::authz::{
@@ -22,37 +14,26 @@ use norn_kernel::pack_mbt_support::cedar_projection::{
     project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
 };
 use norn_kernel::pack_mbt_support::{
-    AccessCondition, AccessIr, AccessLiteral, AccessRule, ActionEffectProgram, ObjectTypeDef,
-    PdpExplanation, PropertyId, ResourceCompareOp, ResourceCondition, ResourceOperand,
-    ScopeDimension, TransitionId, ValidatedPolicySet,
+    AccessCondition, AccessLiteral, AccessRule, ActionEffectProgram, ObjectTypeDef, PdpExplanation,
+    PropertyId, ResourceCompareOp, ResourceCondition, ResourceOperand, ScopeDimension,
+    TransitionId, ValidatedPolicySet,
 };
-use norn_kernel::{ActionCall, ActionRefusal, DecisionTurn, TypeCatalog, World, commit_action};
+use norn_kernel::{ActionOutcome, ActionRefusal, commit_action};
 
 use super::coverage::{DomainCoverage, ObservedPdpAuthorizer, PolicyRuleTarget};
-use super::driver::{
-    SeedWalkSpec, assert_zero_ledger_writes, bfs_paths_to_states, collect_prefix_guards,
-    seed_and_walk_object,
-};
+use super::driver::{LawMode, assert_zero_ledger_writes, collect_prefix_guards, seed_and_walk};
 use super::seed::{
     encode_action_wire_input, fill_missing_action_input_fields, seed_create_links_and_slice_targets,
 };
 use super::synth::{synthesize_guard_satisfying, synthesize_object};
-use super::{AdmittedAction, AdmittedPack, PackHost};
+use super::{
+    AdmittedAction, PackEnv, PackHost, action_call, bail, bfs_from, ensure, strip_server_derived,
+};
 
 const READ_ACTION: &str = "norn.read";
 
-fn pack_declares_read_policies(pack: &AdmittedPack) -> bool {
-    pack.access_policies.iter().any(|policy| {
-        policy
-            .rules
-            .iter()
-            .any(|rule| rule.actions.iter().any(|action| action == READ_ACTION))
-    })
-}
-
 struct CedarCtx<'a> {
-    pack: &'a AdmittedPack,
-    catalog: &'a TypeCatalog<'a>,
+    env: PackEnv<'a>,
     policy_set: &'a ValidatedPolicySet,
     projected_attrs: &'a BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     principal_attrs: &'a BTreeMap<String, CedarPrincipalAttribute>,
@@ -60,13 +41,20 @@ struct CedarCtx<'a> {
     has_read_policies: bool,
 }
 
-struct RuleActionCtx<'a> {
+struct RuleCtx<'a> {
     cedar: &'a CedarCtx<'a>,
     rule: &'a AccessRule,
     scope: &'a ScopeKey,
     foreign_scope: &'a ScopeKey,
     allowed_roles: &'a [String],
     hint: &'a PolicyRuleTarget,
+}
+
+struct ActionTarget<'a> {
+    admitted: &'a AdmittedAction,
+    effect: &'a ActionEffectProgram,
+    object_type: &'a ObjectTypeDef,
+    pdp: &'a Arc<Pdp>,
 }
 
 struct ActionAttempt<'a> {
@@ -78,177 +66,95 @@ struct ActionAttempt<'a> {
     expect_allow: bool,
 }
 
-/// Runs the exhaustive Cedar & `SoD` matrix across every `AccessIR` rule in `pack`.
-///
-/// # Errors
-///
-/// Returns an error if Cedar compilation fails, fixture setup fails, an
-/// authorized control fails, an unauthorized/foreign-scope/self-approver call
-/// does not fail with typed `ActionRefusal::PermissionDenied`, or a denial
-/// writes to the ledger.
-pub(crate) fn run_cedar_and_sod_phase<H, F>(
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    make_host: &mut F,
+pub(crate) fn run_cedar_and_sod_phase<H: PackHost>(
+    env: PackEnv<'_>,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     coverage: &Arc<Mutex<DomainCoverage>>,
-) -> Result<usize, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
+) -> Result<usize, String> {
+    let pack = env.pack;
     if pack.access_policies.is_empty() {
         return Ok(0);
     }
-    let action_roots: Vec<_> = pack.actions.iter().map(|a| a.root.clone()).collect();
+    let roots: Vec<_> = pack.actions.iter().map(|a| a.root.clone()).collect();
     let plain = project_cedar_schema_with_catalog(
         &pack.object_types,
         &pack.interfaces,
         &pack.property_types,
-        &action_roots,
+        &roots,
     );
     let inferred = infer_principal_attributes(&pack.access_policies, &plain)
-        .map_err(|err| format!("infer_principal_attributes: {err}"))?;
-    let projection = project_cedar_schema_with_catalog_and_principal_attributes(
+        .map_err(|e| format!("infer_principal_attributes: {e}"))?;
+    let proj = project_cedar_schema_with_catalog_and_principal_attributes(
         &pack.object_types,
         &pack.interfaces,
         &pack.property_types,
-        &action_roots,
+        &roots,
         &inferred,
     );
     let host_schema = project_host_access_schema(&pack.object_types);
-    let schema =
-        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host_schema])
-            .map_err(|err| format!("AuthzSchema: {err}"))?;
-    let policy_set = compile_all_projected(&schema, &pack.access_policies, &projection)
-        .map_err(|err| format!("compile_all_projected: {err}"))?;
-
+    let schema = AuthzSchema::from_projected_cedarschema_fragments(&[&proj.schema, &host_schema])
+        .map_err(|e| format!("AuthzSchema: {e}"))?;
+    let policy_set = compile_all_projected(&schema, &pack.access_policies, &proj)
+        .map_err(|e| format!("compile_all_projected: {e}"))?;
+    let has_read = pack
+        .access_policies
+        .iter()
+        .flat_map(|p| &p.rules)
+        .any(|r| r.actions.iter().any(|a| a == READ_ACTION));
     let ctx = CedarCtx {
-        pack,
-        catalog,
+        env,
         policy_set: &policy_set,
-        projected_attrs: &projection.attributes,
+        projected_attrs: &proj.attributes,
         principal_attrs: &inferred,
         coverage,
-        has_read_policies: pack_declares_read_policies(pack),
+        has_read_policies: has_read,
     };
-    let mut checks = 0usize;
-    let mut seq = 0u64;
+    let (mut checks, mut seq) = (0usize, 0u64);
     for policy in &pack.access_policies {
         for rule in &policy.rules {
-            checks = checks.saturating_add(verify_access_rule_matrix(
-                &ctx, policy, rule, make_host, &mut seq,
-            )?);
+            let allowed_roles: Vec<_> = rule
+                .all_of
+                .iter()
+                .filter_map(|c| {
+                    if let AccessCondition::Role(rc) = c {
+                        rc.any_of.first().cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let hint = PolicyRuleTarget {
+                policy_id: policy.policy_id.clone(),
+                rule_id: rule.rule_id.clone(),
+            };
+            for aid in rule.actions.iter().filter(|a| a.as_str() != READ_ACTION) {
+                let act = pack.actions.iter().find(|a| a.root.action_id == *aid);
+                let req = act.map(|a| a.root.scope_required.as_slice());
+                let scope = build_effective_scope(&rule.scope.dimensions, req, "org-mbt");
+                let foreign = build_effective_scope(&rule.scope.dimensions, req, "org-foreign");
+                let rc = RuleCtx {
+                    cedar: &ctx,
+                    rule,
+                    scope: &scope,
+                    foreign_scope: &foreign,
+                    allowed_roles: &allowed_roles,
+                    hint: &hint,
+                };
+                checks =
+                    checks.saturating_add(verify_rule_action(&rc, aid, act, make_host, &mut seq)?);
+            }
         }
     }
     Ok(checks)
 }
 
-fn verify_access_rule_matrix<H, F>(
-    ctx: &CedarCtx<'_>,
-    policy: &AccessIr,
-    rule: &AccessRule,
-    make_host: &mut F,
-    seq: &mut u64,
-) -> Result<usize, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let allowed_roles = allowed_roles_for_rule(rule);
-    let hint = PolicyRuleTarget {
-        policy_id: policy.policy_id.clone(),
-        rule_id: rule.rule_id.clone(),
-    };
-    let mut count = 0usize;
-    for action_id in &rule.actions {
-        if action_id == READ_ACTION {
-            continue;
-        }
-        let action_opt = ctx
-            .pack
-            .actions
-            .iter()
-            .find(|a| a.root.action_id == *action_id);
-        let scope = build_effective_scope(
-            &rule.scope.dimensions,
-            action_opt.map(|a| a.root.scope_required.as_slice()),
-            "org-mbt",
-        );
-        let foreign_scope = build_effective_scope(
-            &rule.scope.dimensions,
-            action_opt.map(|a| a.root.scope_required.as_slice()),
-            "org-foreign",
-        );
-        let rc = RuleActionCtx {
-            cedar: ctx,
-            rule,
-            scope: &scope,
-            foreign_scope: &foreign_scope,
-            allowed_roles: &allowed_roles,
-            hint: &hint,
-        };
-        let checked = verify_rule_action_matrix(&rc, action_id, action_opt, make_host, seq)?;
-        count = count.saturating_add(checked);
-    }
-    Ok(count)
-}
-
-struct ActionTarget<'a> {
-    admitted: &'a AdmittedAction,
-    effect: &'a ActionEffectProgram,
-    object_type: &'a ObjectTypeDef,
-    pdp: &'a Arc<Pdp>,
-}
-
-fn resolve_action_target<'a>(
-    rc: &'a RuleActionCtx<'a>,
-    action_id: &str,
-    action_opt: Option<&'a AdmittedAction>,
-    pdp: &'a Arc<Pdp>,
-) -> Result<ActionTarget<'a>, String> {
-    let Some(admitted) = action_opt else {
-        return Err(format!(
-            "Cedar matrix: policy rule {}/{} references undeclared action '{action_id}'",
-            rc.hint.policy_id, rc.hint.rule_id
-        ));
-    };
-    let Some(effect) = &admitted.root.effect_program else {
-        return Err(format!(
-            "Cedar matrix: action '{action_id}' in {}/{} has no effectProgram for runtime verification",
-            rc.hint.policy_id, rc.hint.rule_id
-        ));
-    };
-    let object_type = rc
-        .cedar
-        .pack
-        .object_types
-        .iter()
-        .find(|ty| ty.name.as_str() == effect.target().object_kind)
-        .ok_or_else(|| {
-            format!(
-                "Cedar matrix: action '{action_id}' targets unknown entity '{}'",
-                effect.target().object_kind
-            )
-        })?;
-    Ok(ActionTarget {
-        admitted,
-        effect,
-        object_type,
-        pdp,
-    })
-}
-
-fn verify_rule_action_matrix<H, F>(
-    rc: &RuleActionCtx<'_>,
+fn verify_rule_action<H: PackHost>(
+    rc: &RuleCtx<'_>,
     action_id: &str,
     action_opt: Option<&AdmittedAction>,
-    make_host: &mut F,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     seq: &mut u64,
-) -> Result<usize, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
+) -> Result<usize, String> {
     let pdp = build_rule_pdp(
         rc.cedar.policy_set,
         action_id,
@@ -256,52 +162,81 @@ where
         rc.scope,
         rc.foreign_scope,
     )?;
-    let target = resolve_action_target(rc, action_id, action_opt, &pdp)?;
-    let unauth_roles = vec!["__mbt_unauthorized_role__".to_owned()];
-    let mut attempts = vec![ActionAttempt {
-        actor: "actor-allowed",
-        roles: rc.allowed_roles,
-        caller_scope: rc.scope,
+    let (pid, rid) = (&rc.hint.policy_id, &rc.hint.rule_id);
+    let admitted = action_opt.ok_or_else(|| {
+        format!("Cedar matrix: policy rule {pid}/{rid} references undeclared action '{action_id}'")
+    })?;
+    let effect = admitted.root.effect_program.as_ref()
+        .ok_or_else(|| format!("Cedar matrix: action '{action_id}' in {pid}/{rid} has no effectProgram for runtime verification"))?;
+    let ty = rc
+        .cedar
+        .env
+        .pack
+        .object_type(effect.target().object_kind)
+        .ok_or_else(|| {
+            format!(
+                "Cedar matrix: action '{action_id}' targets unknown entity '{}'",
+                effect.target().object_kind
+            )
+        })?;
+    let target = ActionTarget {
+        admitted,
+        effect,
+        object_type: ty,
+        pdp: &pdp,
+    };
+    let unauth = vec!["__mbt_unauthorized_role__".to_owned()];
+    let att = |actor, roles, caller_scope, label, expect_allow| ActionAttempt {
+        actor,
+        roles,
+        caller_scope,
         resource_scope: rc.scope,
-        label: "authorized control",
-        expect_allow: true,
-    }];
+        label,
+        expect_allow,
+    };
+    let mut attempts = vec![att(
+        "actor-allowed",
+        rc.allowed_roles,
+        rc.scope,
+        "authorized control",
+        true,
+    )];
     if !rc.allowed_roles.is_empty() {
-        attempts.push(ActionAttempt {
-            actor: "actor-allowed",
-            roles: &unauth_roles,
-            caller_scope: rc.scope,
-            resource_scope: rc.scope,
-            label: "unauthorized role",
-            expect_allow: false,
-        });
+        attempts.push(att(
+            "actor-allowed",
+            &unauth,
+            rc.scope,
+            "unauthorized role",
+            false,
+        ));
     }
-    attempts.push(ActionAttempt {
-        actor: "actor-allowed",
-        roles: rc.allowed_roles,
-        caller_scope: rc.foreign_scope,
-        resource_scope: rc.scope,
-        label: "foreign scope",
-        expect_allow: false,
+    attempts.push(att(
+        "actor-allowed",
+        rc.allowed_roles,
+        rc.foreign_scope,
+        "foreign scope",
+        false,
+    ));
+    let has_sod = rc.rule.all_of.iter().any(|c| {
+        matches!(c, AccessCondition::Resource(r) if r.op == ResourceCompareOp::Ne && matches!(r.value, ResourceOperand::PrincipalAttribute(_)))
     });
-    if has_sod_condition(rc.rule) {
-        attempts.push(ActionAttempt {
-            actor: "actor-requester",
-            roles: rc.allowed_roles,
-            caller_scope: rc.scope,
-            resource_scope: rc.scope,
-            label: "self-approver SoD",
-            expect_allow: false,
-        });
+    if has_sod {
+        attempts.push(att(
+            "actor-requester",
+            rc.allowed_roles,
+            rc.scope,
+            "self-approver SoD",
+            false,
+        ));
     }
     let fixture_seq = seq.saturating_add(1);
-    for attempt in &attempts {
-        run_action_attempt(rc, &target, attempt, fixture_seq, make_host, seq)?;
+    for a in &attempts {
+        run_action_attempt(rc, &target, a, fixture_seq, make_host, seq)?;
     }
     Ok(attempts.len())
 }
 
-struct AccessRequestTemplate {
+struct ReqTemplate {
     projected_attrs: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     prin_schema: BTreeMap<String, CedarPrincipalAttribute>,
     rule: AccessRule,
@@ -310,61 +245,56 @@ struct AccessRequestTemplate {
     resource_scope: ScopeKey,
 }
 
-impl AccessRequestTemplate {
+impl ReqTemplate {
     fn build(
         &self,
         actor: &str,
         action_id: &str,
-        object_type: &str,
-        resource_id: &str,
-        target_values: Option<&JsonObject>,
+        ty: &str,
+        id: &str,
+        values: Option<&JsonObject>,
     ) -> AccessRequest {
-        let res_attrs = self
+        let schema = self
             .projected_attrs
-            .get(object_type)
-            .or_else(|| self.projected_attrs.get(self.rule.resource_type.as_str()))
-            .map_or_else(BTreeMap::new, |schema| {
-                project_resource_attrs_from_values(target_values, schema)
-            });
-        let prin_attrs = build_principal_attrs_for_actor(actor, &self.rule, &self.prin_schema);
+            .get(ty)
+            .or_else(|| self.projected_attrs.get(self.rule.resource_type.as_str()));
+        let res_attrs = schema.map_or_else(BTreeMap::new, |s| project_resource_attrs(values, s));
+        let prin_attrs = build_principal_attrs(actor, &self.rule, &self.prin_schema);
+        let prin =
+            VerifiedPrincipal::new(actor, ActorKind::User, None, self.roles.clone(), prin_attrs);
+        let res = ResourceInput {
+            object_type: ty.into(),
+            id: id.into(),
+            scope: self.resource_scope.clone(),
+            attributes: res_attrs,
+        };
         AccessRequest::new(
-            &VerifiedPrincipal::new(actor, ActorKind::User, None, self.roles.clone(), prin_attrs),
+            &prin,
             Some(self.caller_scope.clone()),
             action_id,
             action_id,
-            ResourceInput {
-                object_type: object_type.to_owned(),
-                id: resource_id.to_owned(),
-                scope: self.resource_scope.clone(),
-                attributes: res_attrs,
-            },
+            res,
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedAction),
         )
     }
 }
 
-fn run_action_attempt<H, F>(
-    rc: &RuleActionCtx<'_>,
+fn run_action_attempt<H: PackHost>(
+    rc: &RuleCtx<'_>,
     target: &ActionTarget<'_>,
     attempt: &ActionAttempt<'_>,
     fixture_seq: u64,
-    make_host: &mut F,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     seq: &mut u64,
-) -> Result<(), String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
+) -> Result<(), String> {
     *seq = seq.saturating_add(1);
-    let action_id = target.admitted.root.action_id.as_str();
-    let mut host = make_host(&format!("cedar-{action_id}-{}", *seq))?;
+    let aid = target.admitted.root.action_id.as_str();
+    let mut host = make_host(&format!("cedar-{aid}-{}", *seq))?;
     let obj_id = format!("cedar-obj-{fixture_seq}");
     let input = prepare_action_fixture(rc, target, &mut host, &obj_id, fixture_seq)?;
-
-    let ledger_before = host.ledger_len();
-    let scope_map = scope_key_to_map(attempt.caller_scope);
-    let template = Arc::new(AccessRequestTemplate {
+    let before = host.ledger_len();
+    let tpl = Arc::new(ReqTemplate {
         projected_attrs: rc.cedar.projected_attrs.clone(),
         prin_schema: rc.cedar.principal_attrs.clone(),
         rule: rc.rule.clone(),
@@ -372,425 +302,330 @@ where
         caller_scope: attempt.caller_scope.clone(),
         resource_scope: attempt.resource_scope.clone(),
     });
-    let action_tpl = Arc::clone(&template);
-    let base_authorizer = ObservedPdpAuthorizer::new(
+    let act_tpl = Arc::clone(&tpl);
+    let base = ObservedPdpAuthorizer::new(
         Arc::clone(target.pdp),
         Arc::clone(rc.cedar.coverage),
         Some(rc.hint.clone()),
-        move |auth_req| {
-            Ok(action_tpl.build(
-                auth_req.actor,
-                &auth_req.action.action_id,
-                auth_req.target.object_type.as_str(),
-                &auth_req.target.key,
-                auth_req.target_values,
+        move |r| {
+            Ok(act_tpl.build(
+                r.actor,
+                &r.action.action_id,
+                r.target.object_type.as_str(),
+                &r.target.key,
+                r.target_values,
             ))
         },
     );
-    let authorizer = if rc.cedar.has_read_policies {
-        let read_tpl = Arc::clone(&template);
-        let read_type_tpl = Arc::clone(&template);
-        base_authorizer.with_read_authorizers(
-            move |read_req| {
+    let authz = if rc.cedar.has_read_policies {
+        let (read_tpl, type_tpl) = (Arc::clone(&tpl), Arc::clone(&tpl));
+        base.with_read_authorizers(
+            move |r| {
                 Ok(read_tpl.build(
-                    read_req.actor,
+                    r.actor,
                     READ_ACTION,
-                    read_req.target.object_type.as_str(),
-                    &read_req.target.key,
-                    read_req.target_values,
+                    r.target.object_type.as_str(),
+                    &r.target.key,
+                    r.target_values,
                 ))
             },
-            move |read_type_req| {
-                Ok(read_type_tpl.build(
-                    read_type_req.actor,
-                    READ_ACTION,
-                    read_type_req.object_type.as_str(),
-                    "*",
-                    None,
-                ))
-            },
+            move |r| Ok(type_tpl.build(r.actor, READ_ACTION, r.object_type.as_str(), "*", None)),
         )
     } else {
-        base_authorizer.allow_action_only_slice_reads()
+        base.allow_action_only_slice_reads()
     };
-
-    let call = ActionCall {
-        action: &target.admitted.root,
-        action_artifact_id: &target.admitted.artifact_id,
-        action_version: &target.admitted.version,
-        scope: scope_map,
-        actor: attempt.actor.to_owned(),
-        approved_intent: None,
+    let call = action_call(
+        target.admitted,
+        scope_key_to_map(attempt.caller_scope),
+        attempt.actor.to_owned(),
         input,
-        idempotency_key: format!("cedar-call-{}", *seq),
-        object_type: None,
-        turn: DecisionTurn {
-            id: format!("cedar-turn-{}", *seq),
-            now: host.logical_now(),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
-    };
-
-    let outcome = commit_action(&mut host, rc.cedar.catalog, &call, &authorizer);
-    let explanation = authorizer.last_explanation();
-    let read_explanation = authorizer.last_read_explanation();
-    check_action_attempt_outcome(
-        rc,
-        &host,
-        action_id,
-        attempt,
-        ledger_before,
-        explanation.as_ref(),
-        read_explanation.as_ref(),
-        outcome,
-    )
+        (
+            format!("cedar-call-{}", *seq),
+            format!("cedar-turn-{}", *seq),
+        ),
+        host.logical_now(),
+    );
+    let outcome = commit_action(&mut host, rc.cedar.env.catalog, &call, &authz);
+    let exps = (authz.last_explanation(), authz.last_read_explanation());
+    check_outcome(rc, &host, aid, attempt, before, &exps, outcome)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal test-matrix outcome verifier"
-)]
-fn check_action_attempt_outcome<H: PackHost>(
-    rc: &RuleActionCtx<'_>,
+fn verify_deny<H: PackHost>(
     host: &H,
-    action_id: &str,
-    attempt: &ActionAttempt<'_>,
-    ledger_before: usize,
-    explanation: Option<&PdpExplanation>,
-    read_explanation: Option<&PdpExplanation>,
-    outcome: Result<norn_kernel::ActionOutcome, ActionRefusal<H::Error>>,
+    before: usize,
+    aid: &str,
+    (pid, rid, lbl): (&str, &str, &str),
+    exp: Option<&PdpExplanation>,
+    kind: &str,
 ) -> Result<(), String> {
+    ensure!(
+        exp.is_some_and(|e| e.decision == PdpDecision::Deny(DenyReason::Access)),
+        "Cedar matrix ({lbl}): expected {kind}DenyReason::Access for {pid}/{rid} action '{aid}', got explanation={exp:?}"
+    );
+    assert_zero_ledger_writes(host, before, aid, lbl)?;
+    host.verify_ledger()
+}
+
+fn check_outcome<H: PackHost>(
+    rc: &RuleCtx<'_>,
+    host: &H,
+    aid: &str,
+    attempt: &ActionAttempt<'_>,
+    before: usize,
+    (exp, read_exp): &(Option<PdpExplanation>, Option<PdpExplanation>),
+    outcome: Result<ActionOutcome, ActionRefusal<H::Error>>,
+) -> Result<(), String> {
+    let (pid, rid, lbl) = (
+        rc.hint.policy_id.as_str(),
+        rc.hint.rule_id.as_str(),
+        attempt.label,
+    );
     if attempt.expect_allow {
-        match outcome {
+        return match outcome {
             Ok(_) => {
-                if host.ledger_len() <= ledger_before {
-                    return Err(format!(
-                        "Cedar matrix ({}): authorized control for '{action_id}' did not append to ledger",
-                        attempt.label
-                    ));
-                }
-                let determined_by_rule = explanation.is_some_and(|exp| {
-                    exp.decision == PdpDecision::Allow
-                        && exp.determining_policies.iter().any(|p| {
-                            p.policy_id.as_deref() == Some(rc.hint.policy_id.as_str())
-                                && p.rule_id.as_deref() == Some(rc.hint.rule_id.as_str())
+                ensure!(
+                    host.ledger_len() > before,
+                    "Cedar matrix ({lbl}): authorized control for '{aid}' did not append to ledger"
+                );
+                let ok_rule = exp.as_ref().is_some_and(|e| {
+                    e.decision == PdpDecision::Allow
+                        && e.determining_policies.iter().any(|p| {
+                            p.policy_id.as_deref() == Some(pid) && p.rule_id.as_deref() == Some(rid)
                         })
                 });
-                if !determined_by_rule {
-                    return Err(format!(
-                        "Cedar matrix ({}): authorized control for '{action_id}' was not determined by {}/{}: explanation={explanation:?}",
-                        attempt.label, rc.hint.policy_id, rc.hint.rule_id
-                    ));
-                }
-                if let Some(read_exp) = read_explanation
-                    && read_exp.decision != PdpDecision::Allow
-                {
-                    return Err(format!(
-                        "Cedar matrix ({}): authorized control for '{action_id}' recorded non-allow read explanation: {read_exp:?}",
-                        attempt.label
-                    ));
+                ensure!(
+                    ok_rule,
+                    "Cedar matrix ({lbl}): authorized control for '{aid}' was not determined by {pid}/{rid}: explanation={exp:?}"
+                );
+                if let Some(re) = read_exp {
+                    ensure!(
+                        re.decision == PdpDecision::Allow,
+                        "Cedar matrix ({lbl}): authorized control for '{aid}' recorded non-allow read explanation: {re:?}"
+                    );
                 }
                 host.verify_ledger()
             }
-            Err(err) => Err(format!(
-                "Cedar matrix ({}): authorized control for {}/{} action '{action_id}' failed: {err}",
-                attempt.label, rc.hint.policy_id, rc.hint.rule_id
-            )),
+            Err(err) => bail!(
+                "Cedar matrix ({lbl}): authorized control for {pid}/{rid} action '{aid}' failed: {err}"
+            ),
+        };
+    }
+    match outcome {
+        Err(ActionRefusal::PermissionDenied { .. }) => {
+            verify_deny(host, before, aid, (pid, rid, lbl), exp.as_ref(), "")
         }
-    } else {
-        match outcome {
-            Err(ActionRefusal::PermissionDenied { .. }) => {
-                let denied_by_access_policy = explanation
-                    .is_some_and(|exp| exp.decision == PdpDecision::Deny(DenyReason::Access));
-                if !denied_by_access_policy {
-                    return Err(format!(
-                        "Cedar matrix ({}): expected DenyReason::Access for {}/{} action '{action_id}', got explanation={explanation:?}",
-                        attempt.label, rc.hint.policy_id, rc.hint.rule_id
-                    ));
-                }
-                assert_zero_ledger_writes(host, ledger_before, action_id, attempt.label)?;
-                host.verify_ledger()
-            }
-            Err(ActionRefusal::TargetNotFound) if rc.cedar.has_read_policies => {
-                let denied_by_read_policy = read_explanation
-                    .is_some_and(|exp| exp.decision == PdpDecision::Deny(DenyReason::Access));
-                if !denied_by_read_policy {
-                    return Err(format!(
-                        "Cedar matrix ({}): expected read-policy DenyReason::Access for {}/{} action '{action_id}', got read_explanation={read_explanation:?}",
-                        attempt.label, rc.hint.policy_id, rc.hint.rule_id
-                    ));
-                }
-                assert_zero_ledger_writes(host, ledger_before, action_id, attempt.label)?;
-                host.verify_ledger()
-            }
-            Err(other) => Err(format!(
-                "Cedar matrix ({}): expected PermissionDenied for {}/{} action '{action_id}', got non-authz error: {other}",
-                attempt.label, rc.hint.policy_id, rc.hint.rule_id
-            )),
-            Ok(_) => Err(format!(
-                "Cedar matrix ({}): action '{action_id}' in {}/{} unexpectedly succeeded",
-                attempt.label, rc.hint.policy_id, rc.hint.rule_id
-            )),
+        Err(ActionRefusal::TargetNotFound) if rc.cedar.has_read_policies => verify_deny(
+            host,
+            before,
+            aid,
+            (pid, rid, lbl),
+            read_exp.as_ref(),
+            "read-policy ",
+        ),
+        Err(other) => bail!(
+            "Cedar matrix ({lbl}): expected PermissionDenied for {pid}/{rid} action '{aid}', got non-authz error: {other}"
+        ),
+        Ok(_) => {
+            bail!("Cedar matrix ({lbl}): action '{aid}' in {pid}/{rid} unexpectedly succeeded")
         }
     }
 }
 
 fn prepare_action_fixture<H: PackHost>(
-    rc: &RuleActionCtx<'_>,
+    rc: &RuleCtx<'_>,
     target: &ActionTarget<'_>,
     host: &mut H,
     obj_id: &str,
     seq: u64,
 ) -> Result<JsonObject, String> {
-    let ctx = rc.cedar;
-    let rule = rc.rule;
-    let admitted = target.admitted;
-    let effect = target.effect;
-    let object_type = target.object_type;
-    let eff_target = effect.target();
-    let mut values = synthesize_object(ctx.pack, object_type, obj_id, seq);
-    values.insert(
-        eff_target.object_id_field.to_owned(),
-        JsonValue::String(obj_id.to_owned()),
-    );
-    apply_rule_conditions_to_object(rule, &mut values);
-    fill_missing_action_input_fields(&admitted.root.input_schema, &mut values, obj_id, seq);
-
-    match effect {
+    let id_field = target.effect.target().object_id_field;
+    let mut vals = synthesize_object(rc.cedar.env.pack, target.object_type, obj_id, seq);
+    vals.insert(id_field.to_owned(), JsonValue::String(obj_id.to_owned()));
+    apply_rule_conditions(rc.rule, &mut vals);
+    fill_missing_action_input_fields(&target.admitted.root.input_schema, &mut vals, obj_id, seq);
+    match target.effect {
         ActionEffectProgram::FireTransition {
-            lifecycle: lc_prop,
-            transition: tr_id,
+            lifecycle,
+            transition,
             accept_receipt,
             ..
         } => {
             seed_transition_fixture(
                 rc,
                 target,
-                &TransitionFixtureSpec {
-                    lc_prop,
-                    tr_id,
-                    object_id_field: eff_target.object_id_field,
-                    obj_id,
-                    seq,
-                },
+                (lifecycle, transition, id_field, obj_id, seq),
                 host,
             )?;
-            if let Some(binding) = accept_receipt {
-                let mut summary = JsonObject::new();
-                for (prop, member) in &binding.result_bindings {
-                    if let Some(val) = values.get(prop.as_str()).cloned() {
-                        summary.insert(member.as_str().to_owned(), val);
-                    }
-                }
+            if let Some(b) = accept_receipt {
+                let summary = b
+                    .result_bindings
+                    .iter()
+                    .filter_map(|(p, m)| {
+                        Some((m.as_str().to_owned(), vals.get(p.as_str())?.clone()))
+                    })
+                    .collect();
                 if let Some(digest) =
-                    host.seed_accepted_receipt(obj_id, binding.manifest_digest.as_str(), summary)?
+                    host.seed_accepted_receipt(obj_id, b.manifest_digest.as_str(), summary)?
                 {
-                    values.insert(binding.reference_field.clone(), JsonValue::String(digest));
+                    vals.insert(b.reference_field.clone(), JsonValue::String(digest));
                 }
             }
         }
         ActionEffectProgram::UpsertInputObject { .. }
         | ActionEffectProgram::MutateParentWithRows { .. } => {
             seed_create_links_and_slice_targets(
-                ctx.pack,
-                ctx.catalog,
-                admitted,
-                &mut values,
+                rc.cedar.env,
+                target.admitted,
+                &mut vals,
                 host,
                 seq,
+                &mut BTreeSet::new(),
             )?;
         }
     }
-
-    encode_action_wire_input(&admitted.root.input_schema, &mut values);
-    let server_derived = norn_kernel::pack_mbt_support::server_derived_input_fields(&admitted.root);
-    values.retain(|field, _| !server_derived.contains(field));
-    Ok(values)
-}
-
-struct TransitionFixtureSpec<'a> {
-    lc_prop: &'a PropertyId,
-    tr_id: &'a TransitionId,
-    object_id_field: &'a str,
-    obj_id: &'a str,
-    seq: u64,
+    encode_action_wire_input(&target.admitted.root.input_schema, &mut vals);
+    strip_server_derived(&target.admitted.root, &mut vals);
+    Ok(vals)
 }
 
 fn seed_transition_fixture<H: PackHost>(
-    rc: &RuleActionCtx<'_>,
+    rc: &RuleCtx<'_>,
     target: &ActionTarget<'_>,
-    spec: &TransitionFixtureSpec<'_>,
+    (lc_prop, tr_id, id_field, obj_id, seq): (&PropertyId, &TransitionId, &str, &str, u64),
     host: &mut H,
 ) -> Result<(), String> {
-    let ctx = rc.cedar;
-    let object_type = target.object_type;
-    let lifecycles = ctx.catalog.lifecycles(&object_type.name);
-    let lc = lifecycles.get(spec.lc_prop).ok_or_else(|| {
+    let ty = target.object_type;
+    let ty_name = ty.name.as_str();
+    let lifecycles = rc.cedar.env.catalog.lifecycles(&ty.name);
+    let lc = lifecycles.get(lc_prop).ok_or_else(|| {
         format!(
-            "Cedar fixture: {}.{} lifecycle not found for '{}'",
-            object_type.name.as_str(),
-            spec.lc_prop.as_str(),
+            "Cedar fixture: {ty_name}.{} lifecycle not found for '{}'",
+            lc_prop.as_str(),
             target.admitted.root.action_id
         )
     })?;
     let tr = lc
         .transitions
         .iter()
-        .find(|t| t.id == *spec.tr_id)
+        .find(|t| t.id == *tr_id)
         .ok_or_else(|| {
             format!(
-                "Cedar fixture: transition '{}' not found on {}.{}",
-                spec.tr_id.as_str(),
-                object_type.name.as_str(),
-                spec.lc_prop.as_str()
+                "Cedar fixture: transition '{}' not found on {ty_name}.{}",
+                tr_id.as_str(),
+                lc_prop.as_str()
             )
         })?;
-    let paths = bfs_paths_to_states(lc);
-    let (init_state, prefix) = tr
+    let paths = bfs_from(lc, &lc.initial);
+    let (init, prefix) = tr
         .from
         .iter()
-        .find_map(|from| paths.get(from).cloned())
+        .find_map(|f| paths.get(f).cloned())
         .ok_or_else(|| {
             format!(
-                "Cedar fixture: no reachable source state for {}.{}",
-                object_type.name.as_str(),
-                spec.tr_id.as_str()
+                "Cedar fixture: no reachable source state for {ty_name}.{}",
+                tr_id.as_str()
             )
         })?;
-    let mut path_guards = collect_prefix_guards(lc, &prefix);
-    path_guards.extend(tr.guards.iter().cloned());
-    let mut seeded = synthesize_guard_satisfying(
-        ctx.pack,
-        object_type,
-        lc,
-        &path_guards,
-        spec.obj_id,
-        spec.seq,
-    );
-    seeded.insert(
-        spec.object_id_field.to_owned(),
-        JsonValue::String(spec.obj_id.to_owned()),
-    );
-    seeded.insert(
-        spec.lc_prop.as_str().to_owned(),
-        JsonValue::String(init_state),
-    );
-    apply_rule_conditions_to_object(rc.rule, &mut seeded);
-    seed_and_walk_object(
+    let mut guards = collect_prefix_guards(lc, &prefix);
+    guards.extend(tr.guards.iter().cloned());
+    let mut seeded = synthesize_guard_satisfying(rc.cedar.env.pack, ty, lc, &guards, obj_id, seq);
+    seeded.insert(id_field.to_owned(), JsonValue::String(obj_id.to_owned()));
+    seeded.insert(lc_prop.as_str().to_owned(), JsonValue::String(init));
+    apply_rule_conditions(rc.rule, &mut seeded);
+    seed_and_walk(
         host,
-        SeedWalkSpec {
-            pack: ctx.pack,
-            catalog: ctx.catalog,
-            object_type,
-            prop: spec.lc_prop.as_str(),
-            id: spec.obj_id,
-            values: seeded,
-            path: &prefix,
-        },
-    )
+        rc.cedar.env,
+        (ty, lc_prop.as_str(), obj_id),
+        seeded,
+        &prefix,
+        LawMode::Strict,
+        &mut BTreeSet::new(),
+    )?;
+    Ok(())
 }
 
-fn apply_rule_conditions_to_object(rule: &AccessRule, values: &mut JsonObject) {
+fn apply_rule_conditions(rule: &AccessRule, values: &mut JsonObject) {
     for cond in &rule.all_of {
         let AccessCondition::Resource(rc) = cond else {
             continue;
         };
-        match &rc.value {
-            ResourceOperand::Literal(lit) => {
-                let val = match lit {
-                    AccessLiteral::Bool(b) => JsonValue::Bool(if rc.op == ResourceCompareOp::Ne {
-                        !*b
-                    } else {
-                        *b
-                    }),
-                    AccessLiteral::Long(n) => {
-                        let adjusted = match rc.op {
-                            ResourceCompareOp::Eq
-                            | ResourceCompareOp::Le
-                            | ResourceCompareOp::Ge
-                            | ResourceCompareOp::In => *n,
-                            ResourceCompareOp::Ne | ResourceCompareOp::Gt => n.saturating_add(1),
-                            ResourceCompareOp::Lt => n.saturating_sub(1),
-                        };
-                        JsonValue::from(adjusted)
-                    }
-                    AccessLiteral::String(s) => {
-                        JsonValue::String(if rc.op == ResourceCompareOp::Ne {
-                            format!("not-{s}")
-                        } else {
-                            s.clone()
-                        })
-                    }
-                };
-                values.insert(rc.name.clone(), val);
+        let ne = rc.op == ResourceCompareOp::Ne;
+        let val = match &rc.value {
+            ResourceOperand::Literal(AccessLiteral::Bool(b)) => {
+                JsonValue::Bool(if ne { !*b } else { *b })
+            }
+            ResourceOperand::Literal(AccessLiteral::Long(n)) => JsonValue::from(match rc.op {
+                ResourceCompareOp::Eq
+                | ResourceCompareOp::Le
+                | ResourceCompareOp::Ge
+                | ResourceCompareOp::In => *n,
+                ResourceCompareOp::Ne | ResourceCompareOp::Gt => n.saturating_add(1),
+                ResourceCompareOp::Lt => n.saturating_sub(1),
+            }),
+            ResourceOperand::Literal(AccessLiteral::String(s)) => {
+                JsonValue::String(if ne { format!("not-{s}") } else { s.clone() })
             }
             ResourceOperand::PrincipalAttribute(_) => {
-                let text = if rc.op == ResourceCompareOp::Ne {
-                    "actor-requester"
-                } else {
-                    "shared-attr"
-                };
-                values.insert(rc.name.clone(), JsonValue::String(text.to_owned()));
+                JsonValue::String(if ne { "actor-requester" } else { "shared-attr" }.into())
             }
-        }
+        };
+        values.insert(rc.name.clone(), val);
     }
 }
 
-fn project_resource_attrs_from_values(
-    target_values: Option<&JsonObject>,
+fn project_resource_attrs(
+    target: Option<&JsonObject>,
     schema: &BTreeMap<String, CedarAttribute>,
 ) -> BTreeMap<String, AttrValue> {
-    let mut out = BTreeMap::new();
-    let Some(values) = target_values else {
-        return out;
+    let Some(vals) = target else {
+        return BTreeMap::new();
     };
-    for (name, kind) in schema {
-        let Some(val) = values.get(name) else {
-            continue;
-        };
-        let converted = match (kind, val) {
-            (CedarAttribute::Bool, JsonValue::Bool(b)) => Some(AttrValue::Bool(*b)),
-            (CedarAttribute::Long, JsonValue::Number(d)) => {
-                d.to_string().parse::<i64>().ok().map(AttrValue::Long)
-            }
-            (CedarAttribute::String, JsonValue::String(s)) => Some(AttrValue::String(s.clone())),
-            (
-                CedarAttribute::Bool
-                | CedarAttribute::Long
-                | CedarAttribute::String
-                | CedarAttribute::Decimal
-                | CedarAttribute::Link { .. },
-                _,
-            ) => None,
-        };
-        if let Some(attr) = converted {
-            out.insert(name.clone(), attr);
-        }
-    }
-    out
+    schema
+        .iter()
+        .filter_map(|(name, kind)| {
+            let attr = match (kind, vals.get(name)?) {
+                (CedarAttribute::Bool, JsonValue::Bool(b)) => AttrValue::Bool(*b),
+                (CedarAttribute::Long, JsonValue::Number(d)) => {
+                    AttrValue::Long(d.to_string().parse::<i64>().ok()?)
+                }
+                (CedarAttribute::String, JsonValue::String(s)) => AttrValue::String(s.clone()),
+                (
+                    CedarAttribute::Bool
+                    | CedarAttribute::Long
+                    | CedarAttribute::String
+                    | CedarAttribute::Decimal
+                    | CedarAttribute::Link { .. },
+                    _,
+                ) => {
+                    return None;
+                }
+            };
+            Some((name.clone(), attr))
+        })
+        .collect()
 }
 
-fn build_principal_attrs_for_actor(
+fn build_principal_attrs(
     actor: &str,
     rule: &AccessRule,
-    principal_attrs: &BTreeMap<String, CedarPrincipalAttribute>,
+    schema: &BTreeMap<String, CedarPrincipalAttribute>,
 ) -> BTreeMap<String, AttrValue> {
-    let mut prin = BTreeMap::new();
-    for (name, kind) in principal_attrs {
-        let val = match kind {
-            CedarPrincipalAttribute::Bool => AttrValue::Bool(true),
-            CedarPrincipalAttribute::Long => AttrValue::Long(10),
-            CedarPrincipalAttribute::String => AttrValue::String(actor.to_owned()),
-            CedarPrincipalAttribute::BoolSet => AttrValue::Set(vec![AttrValue::Bool(true)]),
-            CedarPrincipalAttribute::LongSet => AttrValue::Set(vec![AttrValue::Long(10)]),
-            CedarPrincipalAttribute::StringSet => {
-                AttrValue::Set(vec![AttrValue::String(actor.to_owned())])
-            }
-        };
-        prin.insert(name.clone(), val);
-    }
+    let mut prin: BTreeMap<_, _> = schema
+        .iter()
+        .map(|(name, kind)| {
+            let v = match kind {
+                CedarPrincipalAttribute::Bool => AttrValue::Bool(true),
+                CedarPrincipalAttribute::Long => AttrValue::Long(10),
+                CedarPrincipalAttribute::String => AttrValue::String(actor.into()),
+                CedarPrincipalAttribute::BoolSet => AttrValue::Set(vec![AttrValue::Bool(true)]),
+                CedarPrincipalAttribute::LongSet => AttrValue::Set(vec![AttrValue::Long(10)]),
+                CedarPrincipalAttribute::StringSet => {
+                    AttrValue::Set(vec![AttrValue::String(actor.into())])
+                }
+            };
+            (name.clone(), v)
+        })
+        .collect();
     for cond in &rule.all_of {
         if let AccessCondition::Resource(ResourceCondition {
             op,
@@ -799,18 +634,14 @@ fn build_principal_attrs_for_actor(
         }) = cond
             && *op != ResourceCompareOp::Ne
         {
-            let p_name = pa.principal_attribute.clone();
-            if matches!(
-                principal_attrs.get(&p_name),
-                Some(CedarPrincipalAttribute::StringSet)
-            ) {
-                prin.insert(
-                    p_name,
-                    AttrValue::Set(vec![AttrValue::String("shared-attr".to_owned())]),
-                );
+            let name = pa.principal_attribute.clone();
+            let shared = AttrValue::String("shared-attr".into());
+            let val = if matches!(schema.get(&name), Some(CedarPrincipalAttribute::StringSet)) {
+                AttrValue::Set(vec![shared])
             } else {
-                prin.insert(p_name, AttrValue::String("shared-attr".to_owned()));
-            }
+                shared
+            };
+            prin.insert(name, val);
         }
     }
     prin
@@ -819,89 +650,55 @@ fn build_principal_attrs_for_actor(
 fn build_rule_pdp(
     policy_set: &ValidatedPolicySet,
     action_id: &str,
-    include_read_capability: bool,
+    include_read: bool,
     scope: &ScopeKey,
-    foreign_scope: &ScopeKey,
+    foreign: &ScopeKey,
 ) -> Result<Arc<Pdp>, String> {
-    let mut capabilities = vec![action_id.to_owned()];
-    if include_read_capability {
-        capabilities.push(READ_ACTION.to_owned());
+    let mut caps = vec![action_id.to_owned()];
+    if include_read {
+        caps.push(READ_ACTION.to_owned());
     }
-    let grant = |subject: &str, grant_scope: &ScopeKey| CapabilityGrant {
-        subject_id: subject.to_owned(),
+    let grant = |sub: &str, sc: &ScopeKey| CapabilityGrant {
+        subject_id: sub.into(),
         actor_kind: ActorKind::User,
         agent_session_id: None,
-        scope: Some(grant_scope.clone()),
-        capabilities: capabilities.clone(),
+        scope: Some(sc.clone()),
+        capabilities: caps.clone(),
         binding: None,
     };
-    let grants = vec![
+    let grants = [
         grant("actor-allowed", scope),
         grant("actor-requester", scope),
-        grant("actor-allowed", foreign_scope),
+        grant("actor-allowed", foreign),
     ];
     Pdp::new(policy_set.clone(), &grants)
         .map(Arc::new)
-        .map_err(|err| format!("Pdp: {err}"))
+        .map_err(|e| format!("Pdp: {e}"))
 }
 
-fn build_effective_scope(
-    dimensions: &[ScopeDimension],
-    action_scope_required: Option<&[String]>,
-    org: &str,
-) -> ScopeKey {
-    let has_dim = |dim: ScopeDimension, key: &str| {
-        dimensions.contains(&dim)
-            || action_scope_required.is_some_and(|req| req.iter().any(|s| s == key))
-    };
+fn build_effective_scope(dims: &[ScopeDimension], req: Option<&[String]>, org: &str) -> ScopeKey {
+    let has =
+        |dim, key: &str| dims.contains(&dim) || req.is_some_and(|r| r.iter().any(|s| s == key));
     ScopeKey {
-        org: org.to_owned(),
-        tenant: has_dim(ScopeDimension::Tenant, "tenantId").then(|| "tenant-mbt".to_owned()),
-        workspace: has_dim(ScopeDimension::Workspace, "workspaceId").then(|| "ws-mbt".to_owned()),
-        environment: has_dim(ScopeDimension::Environment, "environmentId")
-            .then(|| "dev".to_owned()),
-        business_unit: has_dim(ScopeDimension::BusinessUnit, "businessUnitId")
-            .then(|| "bu-mbt".to_owned()),
+        org: org.into(),
+        tenant: has(ScopeDimension::Tenant, "tenantId").then(|| "tenant-mbt".into()),
+        workspace: has(ScopeDimension::Workspace, "workspaceId").then(|| "ws-mbt".into()),
+        environment: has(ScopeDimension::Environment, "environmentId").then(|| "dev".into()),
+        business_unit: has(ScopeDimension::BusinessUnit, "businessUnitId").then(|| "bu-mbt".into()),
     }
 }
 
 fn scope_key_to_map(scope: &ScopeKey) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    map.insert("orgId".to_owned(), scope.org.clone());
-    if let Some(v) = &scope.tenant {
-        map.insert("tenantId".to_owned(), v.clone());
-    }
-    if let Some(v) = &scope.workspace {
-        map.insert("workspaceId".to_owned(), v.clone());
-    }
-    if let Some(v) = &scope.environment {
-        map.insert("environmentId".to_owned(), v.clone());
-    }
-    if let Some(v) = &scope.business_unit {
-        map.insert("businessUnitId".to_owned(), v.clone());
-    }
-    map
-}
-
-fn allowed_roles_for_rule(rule: &AccessRule) -> Vec<String> {
-    let mut roles = Vec::new();
-    for cond in &rule.all_of {
-        if let AccessCondition::Role(role_cond) = cond
-            && let Some(first) = role_cond.any_of.first()
-        {
-            roles.push(first.clone());
+    let mut map = BTreeMap::from([("orgId".into(), scope.org.clone())]);
+    for (k, v) in [
+        ("tenantId", &scope.tenant),
+        ("workspaceId", &scope.workspace),
+        ("environmentId", &scope.environment),
+        ("businessUnitId", &scope.business_unit),
+    ] {
+        if let Some(val) = v {
+            map.insert(k.into(), val.clone());
         }
     }
-    roles
-}
-
-fn has_sod_condition(rule: &AccessRule) -> bool {
-    rule.all_of.iter().any(|cond| {
-        matches!(
-            cond,
-            AccessCondition::Resource(res)
-                if res.op == ResourceCompareOp::Ne
-                    && matches!(res.value, ResourceOperand::PrincipalAttribute(_))
-        )
-    })
+    map
 }

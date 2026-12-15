@@ -13,15 +13,14 @@ macro_rules! law_eq {
     ($left:expr, $right:expr, $($message:tt)+) => {{
         let (left, right) = (&$left, &$right);
         if left != right {
-            let message = format!($($message)+);
-            return Err(format!("{message}\n  left: {left:?}\n right: {right:?}"));
+            return Err(format!("{}\n  left: {left:?}\n right: {right:?}", format!($($message)+)));
         }
     }};
 }
 
 macro_rules! law {
-    ($condition:expr, $($message:tt)+) => {
-        if !$condition {
+    ($cond:expr, $($message:tt)+) => {
+        if !$cond {
             return Err(format!($($message)+));
         }
     };
@@ -65,13 +64,12 @@ pub type StepFn<D> = fn(
 pub type EffectOf<D> = Effect<<D as Decider>::Command, <D as Decider>::Input>;
 
 pub(crate) fn exceeds(actual: usize, limit: u32) -> bool {
-    u32::try_from(actual).map_or(true, |actual| actual > limit)
+    u32::try_from(actual).map_or(true, |n| n > limit)
 }
 
-/// Independent oracle for [`norn_kernel::step`]: world, rejection, envelope caps, and `evolve`.
+/// Independent oracle for [`norn_kernel::step`].
 ///
 /// # Errors
-///
 /// Returns the [`StepError`] `step` must return for this turn.
 pub fn kernel_rules<D: Decider + ?Sized>(
     decider: &D,
@@ -105,10 +103,9 @@ pub fn kernel_rules<D: Decider + ?Sized>(
         });
     }
     let Decision { events, effects } = decision;
-    let mut state = before.clone();
-    for event in &events {
-        state = decider.evolve(&state, event);
-    }
+    let state = events
+        .iter()
+        .fold(before.clone(), |s, e| decider.evolve(&s, e));
     Ok(norn_kernel::Step {
         state,
         events,
@@ -119,31 +116,21 @@ pub fn kernel_rules<D: Decider + ?Sized>(
 /// What one driven turn did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
-    /// Whether `step` accepted the turn.
     pub accepted: bool,
-    /// Ledger length after the turn.
     pub ledger_len: usize,
-    /// Effect-queue length after the turn.
     pub effects_len: usize,
 }
 
-/// The committed result of driving a turn sequence through `step`, as a host
-/// would record it: the ledger, the effect queue, and each turn's state.
+/// The committed result of driving a turn sequence through `step`.
 pub struct Trace<D: Decider> {
-    /// The state the sequence started from.
     pub initial: D::State,
-    /// State after each turn (refused turns repeat the previous state).
     pub states: Vec<D::State>,
-    /// Per-turn outcome.
     pub turns: Vec<TurnRecord>,
-    /// Every accepted event, in commit order.
     pub ledger: Vec<D::Event>,
-    /// Every accepted effect, in enqueue order.
     pub effects: Vec<EffectOf<D>>,
 }
 
 impl<D: Decider> Trace<D> {
-    /// The state after the last turn.
     pub fn last_state(&self) -> &D::State {
         self.states.last().unwrap_or(&self.initial)
     }
@@ -161,32 +148,23 @@ impl<D: Checkable> fmt::Debug for Trace<D> {
     }
 }
 
-/// Drives `turns` through `step` from `initial` and records what a host
-/// would commit. Checks nothing; see [`step_law`].
+/// Drives `turns` through `step` from `initial` and records what a host would commit.
 pub fn drive<D: Decider>(
     step: StepFn<D>,
     decider: &D,
     initial: D::State,
     turns: &[Turn<D::Input>],
 ) -> Trace<D> {
-    let checked: Result<_, Infallible> =
-        drive_checked(step, decider, initial, turns, |_, _, _| Ok(()));
-    match checked {
+    match drive_checked::<D, Infallible>(step, decider, initial, turns, |_, _, _| Ok(())) {
         Ok(trace) => trace,
         Err(never) => match never {},
     }
 }
 
-/// **Step law**, checked on every turn while driving: the result of `step`
-/// equals `decide` followed by [`kernel_rules`]. So a refusal (rejection,
-/// read-only world, envelope cap, perform outside main) commits zero events
-/// and zero effects and leaves state untouched, and an accepted turn commits
-/// exactly `decide`'s events and effects, in order, with `fold(evolve)` as
-/// its state.
+/// **Step law**: `step` equals `decide` followed by [`kernel_rules`].
 ///
 /// # Errors
-///
-/// The first turn whose `step` result differs from the oracle.
+/// Returns the first turn whose `step` result differs from the oracle.
 pub fn step_law<D: Checkable>(
     step: StepFn<D>,
     decider: &D,
@@ -199,9 +177,7 @@ pub fn step_law<D: Checkable>(
         law_eq!(
             actual,
             &expected,
-            "law violated (step): step differs from decide → world check → caps → perform-outside-main → evolve\nstate: {:?}\nturn: {:?}",
-            before,
-            turn
+            "law violated (step): step differs from decide → world check → caps → perform-outside-main → evolve\nstate: {before:?}\nturn: {turn:?}"
         );
         Ok(())
     })
@@ -233,10 +209,10 @@ fn drive_checked<D: Decider, X>(
         check(&before, turn, &actual)?;
         let accepted = actual.is_ok();
         let after = match actual {
-            Ok(accepted) => {
-                trace.ledger.extend(accepted.events);
-                trace.effects.extend(accepted.effects);
-                accepted.state
+            Ok(ok) => {
+                trace.ledger.extend(ok.events);
+                trace.effects.extend(ok.effects);
+                ok.state
             }
             Err(_) => before,
         };
@@ -250,25 +226,21 @@ fn drive_checked<D: Decider, X>(
     Ok(trace)
 }
 
-/// **Replay law**: materialized state is `fold(evolve)` over the ledger.
-///
-/// After every turn, the state equals `fold(initial, ledger[..n])`; and for
-/// every split `k` of the ledger, `fold(fold(initial, ledger[..k]),
-/// ledger[k..]) == fold(initial, ledger)` (folding is a monoid action of the
-/// event sequence on states).
+/// **Replay law**: materialized state is `fold(evolve)` over the ledger and splits commute.
 ///
 /// # Errors
-///
-/// The first turn or split where the equation fails.
+/// Returns the first turn or split where the equation fails.
 pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(), String> {
-    for (ix, (state, record)) in trace.states.iter().zip(&trace.turns).enumerate() {
-        let prefix = trace.ledger.get(..record.ledger_len).unwrap_or_default();
-        let replayed = fold(decider, trace.initial.clone(), prefix);
+    for (ix, (state, rec)) in trace.states.iter().zip(&trace.turns).enumerate() {
+        let replayed = fold(
+            decider,
+            trace.initial.clone(),
+            trace.ledger.get(..rec.ledger_len).unwrap_or_default(),
+        );
         law_eq!(
             &replayed,
             state,
-            "law violated (replay): fold(evolve) over the ledger != materialized state after turn {}",
-            ix
+            "law violated (replay): fold(evolve) over the ledger != materialized state after turn {ix}"
         );
     }
     let whole = fold(decider, trace.initial.clone(), &trace.ledger);
@@ -287,23 +259,16 @@ pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(),
         law_eq!(
             &resumed,
             &whole,
-            "law violated (replay): fold(fold(s, ledger[..{}]), ledger[{}..]) != fold(s, ledger)",
-            split,
-            split
+            "law violated (replay): fold(fold(s, ledger[..{split}]), ledger[{split}..]) != fold(s, ledger)"
         );
     }
     Ok(())
 }
 
-/// **Purity law**: `decide` is a function of `(state, input, observations)`.
-///
-/// Two fresh decider instances, and a repeated call on one instance, return
-/// equal results for every turn — historical worlds included, although
-/// `step` refuses those before consulting `decide`.
+/// **Purity law**: `decide` is a pure function of `(state, input, observations)`.
 ///
 /// # Errors
-///
-/// The first turn with differing results.
+/// Returns the first turn with differing results.
 pub fn decide_is_pure<D: Checkable>(
     make: &dyn Fn() -> D,
     state: &D::State,
@@ -317,14 +282,12 @@ pub fn decide_is_pure<D: Checkable>(
         law_eq!(
             &a,
             &again,
-            "law violated (purity): decide is not deterministic on one instance\nturn: {:?}",
-            turn
+            "law violated (purity): decide is not deterministic on one instance\nturn: {turn:?}"
         );
         law_eq!(
             &a,
             &b,
-            "law violated (purity): decide differs between fresh instances\nturn: {:?}",
-            turn
+            "law violated (purity): decide differs between fresh instances\nturn: {turn:?}"
         );
     }
     Ok(())
@@ -332,14 +295,8 @@ pub fn decide_is_pure<D: Checkable>(
 
 /// **Rejection law**: a refused turn is invisible.
 ///
-/// Driving `turns` and driving only the turns that were accepted — each on a
-/// fresh decider — commit the same ledger and effects and reach the same
-/// state, and every accepted turn is accepted again. A refusal therefore
-/// leaves no trace in state, ledger, effect queue, or hidden decider state.
-///
 /// # Errors
-///
-/// Any difference between the two runs.
+/// Returns any difference between the full and accepted-only runs.
 pub fn rejection_is_transparent<D: Checkable>(
     step: StepFn<D>,
     make: &dyn Fn() -> D,
@@ -350,15 +307,13 @@ pub fn rejection_is_transparent<D: Checkable>(
     let kept: Vec<_> = turns
         .iter()
         .zip(&full.turns)
-        .filter(|(_, record)| record.accepted)
-        .map(|(turn, _)| turn.clone())
+        .filter(|(_, r)| r.accepted)
+        .map(|(t, _)| t.clone())
         .collect();
     let filtered = drive(step, &make(), initial.clone(), &kept);
     law!(
-        filtered.turns.iter().all(|record| record.accepted),
-        "law violated (rejection): an accepted turn is refused once the refused turns are removed\nfull: {:?}\nfiltered: {:?}",
-        full,
-        filtered
+        filtered.turns.iter().all(|r| r.accepted),
+        "law violated (rejection): an accepted turn is refused once the refused turns are removed\nfull: {full:?}\nfiltered: {filtered:?}"
     );
     law_eq!(
         &full.ledger,

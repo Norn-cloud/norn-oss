@@ -1,40 +1,37 @@
-//! Concrete hegel state-machine execution and fault/network application for
-//! [`CellHostMachine`].
+//! Concrete hegel state-machine execution and fault/network application for [`CellHostMachine`].
 
 use std::convert::Infallible;
 
 use norn_kernel::{CommitError, Consumed, LogicalTime};
 
 use super::{
-    ArmedFault, CellHostMachine, CellOp, CellReference, Dispatching, Exchange, Expect, FaultKind,
-    FaultTarget, Faulted, Firing, LawCommit, Reinjecting, ReissueAuth, Route, SimulatedCell,
+    ArmedFault, CellHostMachine, CellOp, CellReference, DeliverKind, Expect, FaultKind,
+    FaultTarget, Faulted, Firing, InjectKind, LawCommit, ReissueAuth, Route, SimulatedCell,
     law_observed, snapshot,
 };
 use crate::coverage;
 use crate::runner::MachineTest;
 
-/// Rebuild every listed field-only variant with an uninhabited host error.
-/// The generated `match` is exhaustive, so a new [`CommitError`] variant
-/// fails to compile until it is listed here.
 macro_rules! rehost {
-    ($error:expr; $($variant:ident $({ $($field:ident),* })?),* $(,)?) => {
-        match $error {
-            $(norn_kernel::CommitError::$variant $({ $($field),* })? =>
-                norn_kernel::CommitError::$variant $({ $($field),* })?,)*
-            norn_kernel::CommitError::Host(error) => return Err(error),
+    ($e:expr; $($v:ident $({ $($f:ident),* })?),* $(,)?) => {
+        match $e {
+            $(norn_kernel::CommitError::$v $({ $($f),* })? => norn_kernel::CommitError::$v $({ $($f),* })?,)*
+            norn_kernel::CommitError::Host(e) => return Err(e),
         }
     };
 }
 
-/// The refusal without its host error, or the host error itself.
+fn hit(label: &str) {
+    coverage::hit_prefixed("cell", label);
+}
+
 fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> {
     Ok(rehost!(error;
-        ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
-        LifecycleInitialization { key, refusal },
-        Law { key, reason }, IdentityCollision { owner, key, conflicts },
-        OwnedRowsProtected { key }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
-        Conflict { key, expected, current }, DuplicateLink { key },
-        IdentifierTooLong { field, actual_bytes, max_bytes },
+        ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed },
+        ImmutableObject { key }, LifecycleInitialization { key, refusal }, Law { key, reason },
+        IdentityCollision { owner, key, conflicts }, OwnedRowsProtected { key }, DuplicateKey { key },
+        NotPending { consumed }, ReceiptNotAccepted { consumed }, Conflict { key, expected, current },
+        DuplicateLink { key }, IdentifierTooLong { field, actual_bytes, max_bytes },
         LinkConflict { key, expected, current }, LinkReadConflict { source_key, link },
         UnsupportedLinkRead { source_key, link }, DuplicateLinkRead { source_key, link },
         LinkReadTooLarge { source_key, link, actual, max }, InvalidLinkRead { source_key, link },
@@ -49,8 +46,8 @@ fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> 
     ))
 }
 
-fn consumed_label(consumed: Option<&Consumed>) -> &'static str {
-    match consumed {
+const fn consumed_label(c: Option<&Consumed>) -> &'static str {
+    match c {
         None => "commit.accepted",
         Some(Consumed::Timer { .. }) => "commit.accepted.consumed_timer",
         Some(Consumed::Result { .. }) => "commit.accepted.consumed_result",
@@ -58,25 +55,22 @@ fn consumed_label(consumed: Option<&Consumed>) -> &'static str {
     }
 }
 
-/// Disarms the host's fault and checks it fired exactly when the model says
-/// the operation runs the faulted write transaction (law 6).
 fn fault_fired<H: SimulatedCell>(host: &mut H, fault: ArmedFault) -> bool {
     let fired = host.sim_disarm_fault();
+    let plan = fault.plan;
     match fault.firing {
         Firing::Fires => assert!(
             fired,
-            "law violated: a fault armed for a write transaction the operation runs did not fire\nfault: {:?}",
-            fault.plan
+            "law violated: a fault armed for a write transaction the operation runs did not fire\nfault: {plan:?}"
         ),
         Firing::Never => assert!(
             !fired,
-            "law violated: a fault fired in a write transaction the operation must not run (a commit is one transaction, a fresh perform two)\nfault: {:?}",
-            fault.plan
+            "law violated: a fault fired in a write transaction the operation must not run (a commit is one transaction, a fresh perform two)\nfault: {plan:?}"
         ),
         Firing::Either => {}
     }
     let label = if fired {
-        match fault.plan.kind {
+        match plan.kind {
             FaultKind::Crash => "fault.crash",
             FaultKind::IoError => "fault.io_error",
             FaultKind::CommitFails => "fault.commit_failed",
@@ -84,7 +78,7 @@ fn fault_fired<H: SimulatedCell>(host: &mut H, fault: ArmedFault) -> bool {
     } else {
         "fault.unfired"
     };
-    coverage::hit_prefixed("cell", label);
+    hit(label);
     fired
 }
 
@@ -95,17 +89,15 @@ fn apply_commit<H: SimulatedCell>(
     fault: Option<ArmedFault>,
 ) {
     let before = snapshot(host);
-    if let Some(fault) = fault {
-        host.sim_arm_fault(fault.plan);
+    if let Some(f) = fault {
+        host.sim_arm_fault(f.plan);
     }
     let actual = match host.commit(commit.clone()) {
         Ok(receipt) => Ok(Ok(receipt)),
-        Err(error) => without_host(error)
-            .map(Err)
-            .map_err(|error| error.to_string()),
+        Err(error) => without_host(error).map(Err).map_err(|e| e.to_string()),
     };
-    if fault.is_some_and(|fault| fault_fired(host, fault)) {
-        coverage::hit_prefixed("cell", "fault.commit");
+    if fault.is_some_and(|f| fault_fired(host, f)) {
+        hit("fault.commit");
         assert!(
             actual.is_err(),
             "law violated: a faulted commit did not fail with a host error\ncommit: {commit:?}\noutcome: {actual:?}"
@@ -119,15 +111,18 @@ fn apply_commit<H: SimulatedCell>(
     );
     match actual {
         Ok(Ok(receipt)) => {
-            coverage::hit_prefixed("cell", consumed_label(commit.consumes.as_ref()));
+            hit(consumed_label(commit.consumes.as_ref()));
             if !receipt.linked.is_empty() {
-                coverage::hit_prefixed("cell", "commit.accepted.linked");
+                hit("commit.accepted.linked");
             }
-            let published = host.publish(&receipt).map_err(|error| error.to_string());
-            assert_eq!(published, Ok(()), "publish of an accepted commit failed");
+            assert_eq!(
+                host.publish(&receipt).map_err(|e| e.to_string()),
+                Ok(()),
+                "publish of an accepted commit failed"
+            );
         }
         Ok(Err(refusal)) => {
-            coverage::hit_prefixed("cell", refusal.code());
+            hit(refusal.code());
             assert_eq!(
                 snapshot(host),
                 before,
@@ -141,13 +136,8 @@ fn apply_commit<H: SimulatedCell>(
 #[derive(Debug, Clone, Default)]
 pub(super) struct TransitionExpectations {
     pub(super) expected: Option<Expect>,
-    /// The expectation for the preparing commit of the most recently
-    /// applied [`Faulted`] transition.
     pub(super) prepared: Option<Expect>,
-    /// The fault the most recently applied operation ran under.
     pub(super) fault: Option<ArmedFault>,
-    /// The expectations of the most recently applied [`Dispatching`], in
-    /// order.
     pub(super) chain: Vec<Expect>,
 }
 
@@ -161,81 +151,85 @@ pub(super) struct ReissueAuthorizations {
 impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
     type SystemUnderTest = H;
     type Reference = Self;
-
     fn init_test(_: &CellReference) -> H {
         H::sim_new()
     }
-
     fn apply(mut host: H, reference: &CellReference, op: CellOp) -> H {
-        let state = &reference.transition;
-        let auth = &reference.authorizations;
-        let expected = state.expected.clone().unwrap_or(Expect::Nothing);
+        let (st, auth) = (&reference.transition, &reference.authorizations);
+        let exp = st.expected.clone().unwrap_or(Expect::Nothing);
+        let mut it = st.chain.iter().cloned();
+        let mut next = || it.next().unwrap_or(Expect::Nothing);
         match op {
-            CellOp::Commit(commit) => {
+            CellOp::Commit(c) => {
                 authorize_reissue(&mut host, auth.commit.as_ref());
-                apply_commit(&mut host, &commit, &expected, None);
+                apply_commit(&mut host, &c, &exp, None);
             }
-            CellOp::Perform => apply_perform(&mut host, expected, None),
+            CellOp::Perform => apply_perform(&mut host, exp, None),
             CellOp::Observe => {
-                let observed = host.observe().map_err(|error| error.to_string());
-                if matches!(observed, Ok(Some(_))) {
-                    coverage::hit_prefixed("cell", "observe.delivered");
+                let obs = host.observe().map_err(|e| e.to_string());
+                if matches!(obs, Ok(Some(_))) {
+                    hit("observe.delivered");
                 }
                 assert_eq!(
-                    observed.map(Expect::Observe),
-                    Ok(expected),
+                    obs.map(Expect::Observe),
+                    Ok(exp),
                     "law violated: observe delivered the wrong observation"
                 );
             }
             CellOp::Clock => {
-                let due = host.clock().map_err(|error| error.to_string());
+                let due = host.clock().map_err(|e| e.to_string());
                 if matches!(due, Ok(Some(_))) {
-                    coverage::hit_prefixed("cell", "clock.due");
+                    hit("clock.due");
                 }
                 assert_eq!(
                     due.map(Expect::Clock),
-                    Ok(expected),
+                    Ok(exp),
                     "law violated: clock delivered the wrong timer"
                 );
             }
             CellOp::Advance(_) => {
                 host.sim_advance_to(LogicalTime::from_millis(reference.model.now));
             }
-            CellOp::Inject { id, payload } => apply_inject(&mut host, id, payload, &expected),
-            CellOp::Reinject(reinjecting) => {
-                apply_reinjecting(&mut host, &reinjecting, &state.chain);
+            CellOp::Inject { id, payload } => apply_inject(&mut host, id, payload, &exp),
+            CellOp::Reinject(r) => {
+                apply_inject(&mut host, r.id, r.payload, &next());
+                apply_inject(&mut host, r.id, r.payload, &next());
+                apply_commit(&mut host, &r.consume, &next(), None);
+                apply_inject(&mut host, r.id, r.payload, &next());
             }
-            CellOp::Exchange(exchange) => apply_exchange(
-                &mut host,
-                &exchange,
-                &state.chain,
-                auth.prepare.as_ref(),
-                auth.reissue.as_ref(),
-            ),
-            CellOp::Dispatch(dispatching) => {
-                apply_dispatching(
+            CellOp::Exchange(ex) => {
+                apply_dispatch_chain(
                     &mut host,
-                    &dispatching,
-                    &state.chain,
-                    auth.prepare.as_ref(),
-                    auth.reissue.as_ref(),
+                    ex.prepare.as_ref(),
+                    Some(&ex.reissue),
+                    auth,
+                    &mut next,
                 );
+                for step in ex.tail() {
+                    let step_op = step.map_or(CellOp::Lose(0), |d| CellOp::Deliver(Box::new(d)));
+                    apply_network(&mut host, &step_op, &next());
+                }
             }
-            CellOp::Deliver(_) | CellOp::Lose(_) => apply_network(&mut host, &op, &expected),
-            CellOp::Faulted(faulted) => {
+            CellOp::Dispatch(d) => apply_dispatch_chain(
+                &mut host,
+                d.prepare.as_ref(),
+                d.reissue.as_ref(),
+                auth,
+                &mut next,
+            ),
+            CellOp::Deliver(_) | CellOp::Lose(_) => apply_network(&mut host, &op, &exp),
+            CellOp::Faulted(f) => {
                 let Faulted {
                     prepare, target, ..
-                } = *faulted;
-                if let Some(commit) = prepare {
+                } = *f;
+                if let Some(c) = prepare {
                     authorize_reissue(&mut host, auth.prepare.as_ref());
-                    let prepared = state.prepared.clone().unwrap_or(Expect::Nothing);
-                    apply_commit(&mut host, &commit, &prepared, None);
+                    let prep = st.prepared.clone().unwrap_or(Expect::Nothing);
+                    apply_commit(&mut host, &c, &prep, None);
                 }
                 match target {
-                    FaultTarget::Commit(commit) => {
-                        apply_commit(&mut host, &commit, &expected, state.fault);
-                    }
-                    FaultTarget::Perform => apply_perform(&mut host, expected, state.fault),
+                    FaultTarget::Commit(c) => apply_commit(&mut host, &c, &exp, st.fault),
+                    FaultTarget::Perform => apply_perform(&mut host, exp, st.fault),
                 }
             }
         }
@@ -243,108 +237,55 @@ impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
     }
 }
 
-/// One observation arrives: ingested once; a seen id, before or after its
-/// consumption, is ignored (law 3; law 7 redelivers them).
 fn apply_inject<H: SimulatedCell>(host: &mut H, id: u8, payload: u8, expected: &Expect) {
     host.sim_inject(law_observed(id, payload));
-    if let Expect::Inject {
-        duplicate: true,
-        late,
-    } = *expected
-    {
-        let label = if late {
-            "observe.late_ignored"
-        } else {
-            "observe.duplicate_ignored"
-        };
-        coverage::hit_prefixed("cell", label);
+    if let Expect::Inject(InjectKind::Late) = *expected {
+        hit("observe.late_ignored");
+    } else if let Expect::Inject(InjectKind::Duplicate) = *expected {
+        hit("observe.duplicate_ignored");
     }
 }
 
-/// A [`Reinjecting`] (law 7): each arrival ingested at most once, the
-/// consumption as a commit.
-fn apply_reinjecting<H: SimulatedCell>(host: &mut H, reinjecting: &Reinjecting, chain: &[Expect]) {
-    let mut expected = chain.iter().cloned();
-    let mut next = || expected.next().unwrap_or(Expect::Nothing);
-    let (id, payload) = (reinjecting.id, reinjecting.payload);
-    apply_inject(host, id, payload, &next());
-    apply_inject(host, id, payload, &next());
-    apply_commit(host, &reinjecting.consume, &next(), None);
-    apply_inject(host, id, payload, &next());
-}
-
 fn authorize_reissue<H: SimulatedCell>(host: &mut H, target: Option<&ReissueAuth>) {
-    if let Some(auth) = target {
-        let authorized = host.sim_authorize_reissue(&auth.command, auth.from, auth.next);
+    if let Some(a) = target {
+        let res = host.sim_authorize_reissue(&a.command, a.from, a.next);
         assert_eq!(
-            authorized,
+            res,
             Ok(()),
             "law violated: durable reissue authorization failed for {:?} {:?} -> {:?}",
-            auth.command,
-            auth.from,
-            auth.next
+            a.command,
+            a.from,
+            a.next
         );
     }
 }
 
-/// An [`Exchange`] (law 7): its commits as commits, each dispatch and
-/// delivery as the model predicts.
-fn apply_exchange<H: SimulatedCell>(
+fn apply_dispatch_chain<H: SimulatedCell>(
     host: &mut H,
-    exchange: &Exchange,
-    chain: &[Expect],
-    auth_prepare: Option<&ReissueAuth>,
-    auth_reissue: Option<&ReissueAuth>,
+    prepare: Option<&LawCommit>,
+    reissue: Option<&LawCommit>,
+    auth: &ReissueAuthorizations,
+    next: &mut impl FnMut() -> Expect,
 ) {
-    let mut expected = chain.iter().cloned();
-    let mut next = || expected.next().unwrap_or(Expect::Nothing);
-    if let Some(commit) = &exchange.prepare {
-        authorize_reissue(host, auth_prepare);
-        apply_commit(host, commit, &next(), None);
+    if let Some(c) = prepare {
+        authorize_reissue(host, auth.prepare.as_ref());
+        apply_commit(host, c, &next(), None);
     }
     dispatch_once(host, next());
-    authorize_reissue(host, auth_reissue);
-    apply_commit(host, &exchange.reissue, &next(), None);
-    dispatch_once(host, next());
-    for step in exchange.tail() {
-        let op = step.map_or(CellOp::Lose(0), |delivery| {
-            CellOp::Deliver(Box::new(delivery))
-        });
-        apply_network(host, &op, &next());
-    }
-}
-
-/// A [`Dispatching`] (law 7): its commits as commits, and each dispatch
-/// claims exactly what the model predicts.
-fn apply_dispatching<H: SimulatedCell>(
-    host: &mut H,
-    dispatching: &Dispatching,
-    chain: &[Expect],
-    auth_prepare: Option<&ReissueAuth>,
-    auth_reissue: Option<&ReissueAuth>,
-) {
-    let mut expected = chain.iter().cloned();
-    let mut next = || expected.next().unwrap_or(Expect::Nothing);
-    if let Some(commit) = &dispatching.prepare {
-        authorize_reissue(host, auth_prepare);
-        apply_commit(host, commit, &next(), None);
-    }
-    dispatch_once(host, next());
-    if let Some(commit) = &dispatching.reissue {
-        authorize_reissue(host, auth_reissue);
-        apply_commit(host, commit, &next(), None);
+    if let Some(c) = reissue {
+        authorize_reissue(host, auth.reissue.as_ref());
+        apply_commit(host, c, &next(), None);
         dispatch_once(host, next());
     }
 }
 
 fn dispatch_once<H: SimulatedCell>(host: &mut H, expected: Expect) {
     let dispatched = host.sim_dispatch();
-    let label = if matches!(dispatched, Ok(Some(_))) {
+    hit(if matches!(dispatched, Ok(Some(_))) {
         "network.dispatched"
     } else {
         "network.dispatch_idle"
-    };
-    coverage::hit_prefixed("cell", label);
+    });
     assert_eq!(
         dispatched.map(Expect::Dispatch),
         Ok(expected),
@@ -352,83 +293,72 @@ fn dispatch_once<H: SimulatedCell>(host: &mut H, expected: Expect) {
     );
 }
 
-/// One network transition (law 7): a delivery is recorded exactly when the
-/// model records it, and a loss is the network's alone.
 fn apply_network<H: SimulatedCell>(host: &mut H, op: &CellOp, expected: &Expect) {
-    match op {
-        CellOp::Deliver(delivery) => {
-            let recorded = host.sim_deliver(&delivery.command, &delivery.input);
-            if let Expect::Deliver { stale, delayed, .. } = *expected {
-                let outcome = match (&recorded, stale) {
-                    (Ok(true), _) => "network.delivered",
-                    (_, true) => "result.stale_refused",
-                    (_, false) => "network.duplicate_ignored",
-                };
-                coverage::hit_prefixed("cell", outcome);
-                if delayed {
-                    coverage::hit_prefixed("cell", "network.delayed");
-                }
-            }
-            match delivery.route {
-                Route::InOrder => {}
-                Route::OutOfOrder => coverage::hit_prefixed("cell", "network.out_of_order"),
-                Route::Duplicate => coverage::hit_prefixed("cell", "network.duplicate"),
-            }
-            let expected_recorded = matches!(expected, Expect::Deliver { recorded: true, .. });
-            assert_eq!(
-                recorded,
-                Ok(expected_recorded),
-                "law violated: a result is recorded only as the current head's first result at its generation\ndelivery: {delivery:?}"
-            );
-        }
-        CellOp::Lose(_) => coverage::hit_prefixed("cell", "network.dropped"),
-        CellOp::Dispatch(_)
-        | CellOp::Reinject(_)
-        | CellOp::Exchange(_)
-        | CellOp::Commit(_)
-        | CellOp::Perform
-        | CellOp::Observe
-        | CellOp::Clock
-        | CellOp::Advance(_)
-        | CellOp::Inject { .. }
-        | CellOp::Faulted(_) => {}
+    if let CellOp::Lose(_) = op {
+        hit("network.dropped");
+        return;
     }
+    let CellOp::Deliver(d) = op else { return };
+    let recorded = host.sim_deliver(&d.command, &d.input);
+    if let Expect::Deliver { kind, delayed } = *expected {
+        hit(match (&recorded, kind) {
+            (Ok(true), _) => "network.delivered",
+            (_, DeliverKind::Stale) => "result.stale_refused",
+            (_, DeliverKind::Recorded | DeliverKind::Duplicate) => "network.duplicate_ignored",
+        });
+        if delayed {
+            hit("network.delayed");
+        }
+    }
+    match d.route {
+        Route::InOrder => {}
+        Route::OutOfOrder => hit("network.out_of_order"),
+        Route::Duplicate => hit("network.duplicate"),
+    }
+    let exp = Ok(matches!(
+        expected,
+        Expect::Deliver {
+            kind: DeliverKind::Recorded,
+            ..
+        }
+    ));
+    assert_eq!(
+        recorded, exp,
+        "law violated: a result is recorded only as the current head's first result at its generation\ndelivery: {d:?}"
+    );
 }
 
-/// One `perform`, under `fault` if armed: exactly once per generation, and
-/// never delivered or executed when the model expects it to fail.
 fn apply_perform<H: SimulatedCell>(host: &mut H, expected: Expect, fault: Option<ArmedFault>) {
     let executions = host.sim_executions();
-    if let Some(fault) = fault {
-        host.sim_arm_fault(fault.plan);
+    if let Some(f) = fault {
+        host.sim_arm_fault(f.plan);
     }
-    let delivered = host.perform().map_err(|error| error.to_string());
-    let fired = fault.is_some_and(|fault| fault_fired(host, fault));
+    let delivered = host.perform().map_err(|e| e.to_string());
+    let fired = fault.is_some_and(|f| fault_fired(host, f));
     let executed = host.sim_executions() != executions;
     if expected == Expect::Failed {
-        let label = match fault {
-            Some(fault) if fired && fault.plan.transaction == 0 => "fault.perform.claim",
+        hit(match fault {
+            Some(f) if fired && f.plan.transaction == 0 => "fault.perform.claim",
             Some(_) if fired => "fault.perform.result",
             Some(_) | None => "perform.outcome_unknown",
-        };
-        coverage::hit_prefixed("cell", label);
+        });
         assert!(
             delivered.is_err() && !executed,
             "law violated: a perform whose claim or result is lost delivered or executed\noutcome: {delivered:?}, executed: {executed}"
         );
         return;
     }
-    let label = match (&delivered, executed) {
+    hit(match (&delivered, executed) {
         (Ok(None), _) => "perform.empty",
         (_, true) => "perform.executed",
         (_, false) => "perform.redelivered",
-    };
-    coverage::hit_prefixed("cell", label);
+    });
+    let actual = delivered.map(|delivered| Expect::Perform {
+        delivered,
+        executed,
+    });
     assert_eq!(
-        delivered.map(|delivered| Expect::Perform {
-            delivered,
-            executed
-        }),
+        actual,
         Ok(expected),
         "law violated: perform is not exactly-once per generation"
     );

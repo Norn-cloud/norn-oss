@@ -253,14 +253,29 @@ fn dec_run<H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObje
     commit_decision(h, cat, &sl, &turn, &out)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaultMode {
+    None,
+    DropSet,
+    CorruptLink,
+}
+
+macro_rules! fwd_host {
+    ($($f:ident(&$s:ident $(, $a:ident: $t:ty)*) -> $r:ty => $e:expr;)*) => {
+        $(fn $f(&$s $(, $a: $t)*) -> $r { $e })*
+    };
+    (mut $($f:ident(&mut $s:ident $(, $a:ident: $t:ty)*) -> $r:ty => $e:expr;)*) => {
+        $(fn $f(&mut $s $(, $a: $t)*) -> $r { $e })*
+    };
+}
+
 struct BareHost {
     _dir: TempDir,
     db_path: PathBuf,
     model: Model,
     cell: Option<ObsFact>,
     recorder: Arc<DomainCoverageRecorder>,
-    drop_set: bool,
-    corrupt_link: bool,
+    fault: FaultMode,
 }
 
 impl BareHost {
@@ -271,14 +286,14 @@ impl BareHost {
         .map_err(err)
     }
 
-    fn open(p: &AdmittedPack, with_laws: bool, drop_set: bool) -> Result<Self, String> {
+    fn open(p: &AdmittedPack, with_laws: bool, fault: FaultMode) -> Result<Self, String> {
         let l: &[ArtifactEnvelope] = if with_laws { &p.law_envelopes } else { &[] };
-        Self::open_with(p, l, drop_set, Arc::new(DomainCoverageRecorder::new()))
+        Self::open_with(p, l, fault, Arc::new(DomainCoverageRecorder::new()))
     }
     fn open_with(
         p: &AdmittedPack,
         laws: &[ArtifactEnvelope],
-        drop_set: bool,
+        fault: FaultMode,
         rec: Arc<DomainCoverageRecorder>,
     ) -> Result<Self, String> {
         let dir = tempfile::tempdir().map_err(err)?;
@@ -299,24 +314,15 @@ impl BareHost {
             model,
             cell: Some(c.into_observed(Arc::clone(&rec))),
             recorder: rec,
-            drop_set,
-            corrupt_link: false,
+            fault,
         })
     }
-    fn corrupt_linked(mut self) -> Self {
-        self.corrupt_link = true;
-        self
-    }
-    fn cref(&self) -> Result<&ObsFact, CellError> {
-        self.cell
-            .as_ref()
-            .ok_or_else(|| CellError::Engine("closed".into()))
-    }
-    fn cmut(&mut self) -> Result<&mut ObsFact, CellError> {
-        self.cell
-            .as_mut()
-            .ok_or_else(|| CellError::Engine("closed".into()))
-    }
+    fwd_host!(
+        cref(&self) -> Result<&ObsFact, CellError> => self.cell.as_ref().ok_or_else(|| CellError::Engine("closed".into()));
+    );
+    fwd_host!(mut
+        cmut(&mut self) -> Result<&mut ObsFact, CellError> => self.cell.as_mut().ok_or_else(|| CellError::Engine("closed".into()));
+    );
 }
 
 impl CellHost for BareHost {
@@ -324,22 +330,28 @@ impl CellHost for BareHost {
     type Command = JsonObject;
     type Input = JsonObject;
     type Error = CellError;
-    fn load(&self, k: &FactKey) -> Result<FactState, CellError> {
-        self.cref()?.load(k)
-    }
-    fn load_link(&self, k: &LinkKey) -> Result<LinkState, CellError> {
-        self.cref()?.load_link(k)
-    }
+    fwd_host!(
+        load(&self, k: &FactKey) -> Result<FactState, CellError> => self.cref()?.load(k);
+        load_link(&self, k: &LinkKey) -> Result<LinkState, CellError> => self.cref()?.load_link(k);
+    );
+    fwd_host!(mut
+        perform(&mut self) -> Result<Option<Performed<JsonObject>>, CellError> => self.cmut()?.perform();
+        observe(&mut self) -> Result<Option<Observed<JsonObject>>, CellError> => self.cmut()?.observe();
+        clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, CellError> => self.cmut()?.clock();
+        publish(&mut self, r: &CommitReceipt) -> Result<(), CellError> => self.cmut()?.publish(r);
+    );
     fn commit(
         &mut self,
         mut c: CellCommit<FactEvent, JsonObject, JsonObject>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        if self.drop_set && c.events.iter().any(|e| matches!(e, FactEvent::Set { .. })) {
+        if self.fault == FaultMode::DropSet
+            && c.events.iter().any(|e| matches!(e, FactEvent::Set { .. }))
+        {
             c.writes.clear();
             c.events
                 .retain(|e| !matches!(e, FactEvent::Modified { .. }));
         }
-        if self.corrupt_link && !c.links.is_empty() {
+        if self.fault == FaultMode::CorruptLink && !c.links.is_empty() {
             for w in &mut c.writes {
                 if w.key.object_type.as_str() == "lnk.Child"
                     && let FactMutation::Put { values } = &mut w.mutation
@@ -350,39 +362,20 @@ impl CellHost for BareHost {
         }
         self.cmut().map_err(CommitError::Host)?.commit(c)
     }
-    fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, CellError> {
-        self.cmut()?.perform()
-    }
-    fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, CellError> {
-        self.cmut()?.observe()
-    }
-    fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, CellError> {
-        self.cmut()?.clock()
-    }
-    fn publish(&mut self, r: &CommitReceipt) -> Result<(), CellError> {
-        self.cmut()?.publish(r)
-    }
 }
 
 impl PackHost for BareHost {
-    fn ledger_len(&self) -> usize {
-        self.cref()
-            .ok()
-            .and_then(|c| c.inner().owner().read().receipts().ok())
-            .map_or(0, |r| r.len())
-    }
-    fn logical_now(&self) -> LogicalTime {
-        self.cref().map_or(LogicalTime::EPOCH, |c| c.inner().now())
-    }
+    fwd_host!(
+        ledger_len(&self) -> usize => self.cref().ok().and_then(|c| c.inner().owner().read().receipts().ok()).map_or(0, |r| r.len());
+        logical_now(&self) -> LogicalTime => self.cref().map_or(LogicalTime::EPOCH, |c| c.inner().now());
+        verify_ledger(&self) -> Result<(), String> => self.cref().map_err(err)?.inner().owner().read().verify_ledger().map(|_| ()).map_err(err);
+        governing_law_pin(&self, ty: &str, aid: &str) -> Option<String> => { let l = self.cref().ok()?.inner().owner().model().governing_laws(ty).ok()?; law_content_pin(&l.iter().find(|e| e.artifact_id == aid)?.payload.to_json_value().decode::<LawIR>().ok()?).ok() };
+    );
     fn advance_clock(&mut self, d: u64) {
         if let Some(c) = self.cell.as_mut() {
             let next = c.inner().now().as_millis().saturating_add(d);
             c.inner_mut().advance_to(LogicalTime::from_millis(next));
         }
-    }
-    fn verify_ledger(&self) -> Result<(), String> {
-        let cell = self.cref().map_err(err)?.inner();
-        cell.owner().read().verify_ledger().map(|_| ()).map_err(err)
     }
     fn reopen(&mut self) -> Result<(), String> {
         let prev = self.logical_now();
@@ -392,14 +385,6 @@ impl PackHost for BareHost {
         re.owner().read().verify_ledger().map_err(err)?;
         self.cell = Some(re.into_observed(Arc::clone(&self.recorder)));
         Ok(())
-    }
-    fn governing_law_pin(&self, ty: &str, aid: &str) -> Option<String> {
-        let model = self.cref().ok()?.inner().owner().model();
-        let laws = model.governing_laws(ty).ok()?;
-        let env = laws.iter().find(|e| e.artifact_id == aid)?;
-        let law: LawIR =
-            serde_json::from_slice(&serde_json::to_vec(&env.payload.to_json_value()).ok()?).ok()?;
-        law_content_pin(&law).ok()
     }
 }
 
@@ -516,11 +501,14 @@ fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), Stri
     if refused {
         assert!(!coverage.law_holds.contains_key(positive_amount));
     }
+    check_order_invariants(&extra, totals)
+}
 
+fn check_order_invariants(extra: &[norn_ir::ObjectTypeDef], totals: &[i64]) -> Result<(), String> {
     let inv = pack_spec(
         r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
     )?;
-    let icat = inv.type_catalog(&extra);
+    let icat = inv.type_catalog(extra);
     let (mut icell, irec) = open_obs(&inv)?;
     let mut held = 0_u64;
     for (at, total) in totals.iter().enumerate() {
@@ -529,7 +517,11 @@ fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), Stri
             r#"{{"order_id":"{k}","total":"{}","status":"open"}}"#,
             money(*total)
         );
-        let f = vec![cr("obs.Order", &k, &jv, &["total"])];
+        let f = vec![FactChange::Create {
+            object_type: ObjectTypeName("obs.Order".into()),
+            key: k.clone(),
+            values: rv(&jv, &["total"]),
+        }];
         let ok = dec_run(&mut icell, &icat, &[fk("obs.Order", &k)], f, vec![]).is_ok();
         assert_eq!(ok, *total > 0);
         held = held.saturating_add(u64::from(ok));
@@ -574,7 +566,12 @@ fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String
             let p = pack_spec(TICKET)?.with_law_examples(ex);
             let laws: &[ArtifactEnvelope] = if use_stale { &stale.law_envelopes } else { &[] };
             let m = run_pack_mbt(&p, |_| {
-                BareHost::open_with(&p, laws, false, Arc::new(DomainCoverageRecorder::new()))
+                BareHost::open_with(
+                    &p,
+                    laws,
+                    FaultMode::None,
+                    Arc::new(DomainCoverageRecorder::new()),
+                )
             })
             .err()
             .ok_or(name)?;
@@ -582,7 +579,7 @@ fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String
         }
         let pd = pack_spec(TICKET)?;
         let m4 = run_pack_dst(&pd, dst_cfg(seed, 24, 12), |_| {
-            BareHost::open(&pd, true, true)
+            BareHost::open(&pd, true, FaultMode::DropSet)
         })
         .err()
         .ok_or("dst")?;
@@ -591,7 +588,7 @@ fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String
 
         let extra = [action_call_object_type()];
         let cat = pd.type_catalog(&extra);
-        let mut host = BareHost::open(&pd, false, false)?;
+        let mut host = BareHost::open(&pd, false, FaultMode::None)?;
         let cr = vec![FactChange::Create {
             object_type: ObjectTypeName("obs.Ticket".into()),
             key: "t-timer".into(),
@@ -646,7 +643,7 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
         let fb = pack_spec(
             r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ready"}}}],"result":0}}]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","status":"mid"}]"#,
         )?;
-        let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, false))?;
+        let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, FaultMode::None))?;
         assert_eq!(fbr.uncovered_guard_refusals, Vec::<String>::new());
         let ev = (
             "lifecycle_walks_and_refusals",
@@ -658,7 +655,7 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
             r#"linked_fault_dst|[{"k":"e","ns":"lnk","n":"Parent","o":{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}},{"k":"e","ns":"lnk","n":"Child","o":{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}}]"#,
         )?;
         let lm = run_pack_dst(&lnk, dst_cfg(seed, 16, 8), |_| {
-            Ok(BareHost::open(&lnk, false, false)?.corrupt_linked())
+            BareHost::open(&lnk, false, FaultMode::CorruptLink)
         })
         .err()
         .ok_or("corrupt")?;
@@ -724,7 +721,7 @@ fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(),
         let inh = pack_spec(
             r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder"},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
         )?;
-        let open = || BareHost::open(&inh, true, false);
+        let open = || BareHost::open(&inh, true, FaultMode::None);
         let walk = run_pack_mbt(&inh, |_| open())?;
         let dst = run_pack_dst(&inh, dst_cfg(seed, 12, 10), |_| open())?;
         assert!(walk.valid_transitions_run >= 2);
@@ -736,7 +733,7 @@ fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(),
         )?;
         let srec = Arc::new(DomainCoverageRecorder::new());
         let sdst = run_pack_dst(&shd, dst_cfg(0x44, 24, 18), |_| {
-            BareHost::open_with(&shd, &shd.law_envelopes, false, Arc::clone(&srec))
+            BareHost::open_with(&shd, &shd.law_envelopes, FaultMode::None, Arc::clone(&srec))
         })?;
         assert!(sdst.cases_run == 24 && sdst.steps_run >= 24);
         assert!(cnt(&srec, "shd.Order.has_account_id").0 >= 1);

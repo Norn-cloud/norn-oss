@@ -15,26 +15,21 @@ use crate::model::{DeciderModel, EventOf, InputOf, Prediction, StateOf, Turn};
 /// A value from the left or the right component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Either<L, R> {
-    /// The left component's.
     Left(L),
-    /// The right component's.
     Right(R),
 }
 
 impl<L, R> Either<L, R> {
-    /// The left value, if any.
     pub fn left(self) -> Option<L> {
         match self {
-            Self::Left(left) => Some(left),
+            Self::Left(l) => Some(l),
             Self::Right(_) => None,
         }
     }
-
-    /// The right value, if any.
     pub fn right(self) -> Option<R> {
         match self {
             Self::Left(_) => None,
-            Self::Right(right) => Some(right),
+            Self::Right(r) => Some(r),
         }
     }
 }
@@ -42,8 +37,8 @@ impl<L, R> Either<L, R> {
 impl<L: fmt::Display, R: fmt::Display> fmt::Display for Either<L, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Left(left) => write!(f, "left: {left}"),
-            Self::Right(right) => write!(f, "right: {right}"),
+            Self::Left(l) => write!(f, "left: {l}"),
+            Self::Right(r) => write!(f, "right: {r}"),
         }
     }
 }
@@ -53,9 +48,7 @@ impl<L: std::error::Error, R: std::error::Error> std::error::Error for Either<L,
 /// Which side of a [`Product`] a value belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// The left component.
     Left,
-    /// The right component.
     Right,
 }
 
@@ -75,31 +68,29 @@ pub fn lift_effect<C, I, PC, PI>(
     command: impl FnOnce(C) -> PC,
     input: impl FnOnce(I) -> PI,
 ) -> Effect<PC, PI> {
-    let prefix = side.prefix();
+    let p = side.prefix();
     match effect {
-        Effect::Perform(cmd) => Effect::Perform(Command {
-            id: CommandId(format!("{prefix}{}", cmd.id.0)),
-            generation: cmd.generation,
-            idempotency_key: cmd.idempotency_key,
-            freshness: cmd.freshness,
-            deadline: cmd.deadline,
-            payload: command(cmd.payload),
+        Effect::Perform(c) => Effect::Perform(Command {
+            id: CommandId(format!("{p}{}", c.id.0)),
+            generation: c.generation,
+            idempotency_key: c.idempotency_key,
+            freshness: c.freshness,
+            deadline: c.deadline,
+            payload: command(c.payload),
         }),
-        Effect::Schedule(timer) => Effect::Schedule(Timer {
-            id: TimerId(format!("{prefix}{}", timer.id.0)),
-            due: timer.due,
-            payload: input(timer.payload),
+        Effect::Schedule(t) => Effect::Schedule(Timer {
+            id: TimerId(format!("{p}{}", t.id.0)),
+            due: t.due,
+            payload: input(t.payload),
         }),
-        Effect::CancelTimer(id) => Effect::CancelTimer(TimerId(format!("{prefix}{}", id.0))),
+        Effect::CancelTimer(id) => Effect::CancelTimer(TimerId(format!("{p}{}", id.0))),
     }
 }
 
-/// A left-component effect as a product effect.
 pub fn lift_left<A: Decider, B: Decider>(effect: EffectOf<A>) -> EffectOf<Product<A, B>> {
     lift_effect(Side::Left, effect, Either::Left, Either::Left)
 }
 
-/// A right-component effect as a product effect.
 pub fn lift_right<A: Decider, B: Decider>(effect: EffectOf<B>) -> EffectOf<Product<A, B>> {
     lift_effect(Side::Right, effect, Either::Right, Either::Right)
 }
@@ -123,24 +114,20 @@ impl<A: Decider, B: Decider> Decider for Product<A, B> {
         &self,
         state: &Self::State,
         input: &Self::Input,
-        observations: &Observations,
+        obs: &Observations,
     ) -> Result<DecisionOf<Self>, Self::Rejection> {
         match input {
-            Either::Left(input) => {
-                let Decision { events, effects } = self
-                    .0
-                    .decide(&state.0, input, observations)
-                    .map_err(Either::Left)?;
+            Either::Left(i) => {
+                let Decision { events, effects } =
+                    self.0.decide(&state.0, i, obs).map_err(Either::Left)?;
                 Ok(Decision {
                     events: events.into_iter().map(Either::Left).collect(),
                     effects: effects.into_iter().map(lift_left::<A, B>).collect(),
                 })
             }
-            Either::Right(input) => {
-                let Decision { events, effects } = self
-                    .1
-                    .decide(&state.1, input, observations)
-                    .map_err(Either::Right)?;
+            Either::Right(i) => {
+                let Decision { events, effects } =
+                    self.1.decide(&state.1, i, obs).map_err(Either::Right)?;
                 Ok(Decision {
                     events: events.into_iter().map(Either::Right).collect(),
                     effects: effects.into_iter().map(lift_right::<A, B>).collect(),
@@ -151,8 +138,8 @@ impl<A: Decider, B: Decider> Decider for Product<A, B> {
 
     fn evolve(&self, state: &Self::State, event: &Self::Event) -> Self::State {
         match event {
-            Either::Left(event) => (self.0.evolve(&state.0, event), state.1.clone()),
-            Either::Right(event) => (state.0.clone(), self.1.evolve(&state.1, event)),
+            Either::Left(e) => (self.0.evolve(&state.0, e), state.1.clone()),
+            Either::Right(e) => (state.0.clone(), self.1.evolve(&state.1, e)),
         }
     }
 }
@@ -169,7 +156,6 @@ impl Decider for Neutral {
     type Rejection = Infallible;
 
     fn initial_state(&self) {}
-
     fn decide(
         &self,
         (): &(),
@@ -178,14 +164,12 @@ impl Decider for Neutral {
     ) -> Result<DecisionOf<Self>, Infallible> {
         match *input {}
     }
-
     fn evolve(&self, (): &(), event: &Infallible) {
         match *event {}
     }
 }
 
-/// The reference model of `Product<MA::Decider, MB::Decider>`: the pair of
-/// component models, each predicting its own side.
+/// The reference model of `Product<MA::Decider, MB::Decider>`.
 pub struct ProductModel<MA, MB>(std::marker::PhantomData<fn() -> (MA, MB)>);
 
 impl<MA: DeciderModel, MB: DeciderModel> DeciderModel for ProductModel<MA, MB>
@@ -201,11 +185,9 @@ where
     fn decider() -> Self::Decider {
         Product(MA::decider(), MB::decider())
     }
-
     fn initial_model() -> Self::Model {
         (MA::initial_model(), MB::initial_model())
     }
-
     fn inputs(model: &Self::Model, tc: &TestCase) -> InputOf<Self> {
         if draw::pick(tc, &[1, 1]) == 0 {
             Either::Left(MA::inputs(&model.0, tc))
@@ -213,21 +195,20 @@ where
             Either::Right(MB::inputs(&model.1, tc))
         }
     }
-
     fn predict(
         model: &Self::Model,
         input: &InputOf<Self>,
-        observations: &Observations,
+        obs: &Observations,
     ) -> Prediction<Self::Model> {
         match input {
-            Either::Left(input) => match MA::predict(&model.0, input, observations) {
+            Either::Left(i) => match MA::predict(&model.0, i, obs) {
                 Prediction::Accept { next, shape } => Prediction::Accept {
                     next: (next, model.1.clone()),
                     shape,
                 },
                 Prediction::Reject => Prediction::Reject,
             },
-            Either::Right(input) => match MB::predict(&model.1, input, observations) {
+            Either::Right(i) => match MB::predict(&model.1, i, obs) {
                 Prediction::Accept { next, shape } => Prediction::Accept {
                     next: (model.0.clone(), next),
                     shape,
@@ -236,22 +217,19 @@ where
             },
         }
     }
-
     fn project(state: &StateOf<Self>) -> Self::Model {
         (MA::project(&state.0), MB::project(&state.1))
     }
-
     fn input_label(input: &InputOf<Self>) -> &'static str {
         match input {
-            Either::Left(input) => MA::input_label(input),
-            Either::Right(input) => MB::input_label(input),
+            Either::Left(i) => MA::input_label(i),
+            Either::Right(i) => MB::input_label(i),
         }
     }
-
     fn event_label(event: &EventOf<Self>) -> &'static str {
         match event {
-            Either::Left(event) => MA::event_label(event),
-            Either::Right(event) => MB::event_label(event),
+            Either::Left(e) => MA::event_label(e),
+            Either::Right(e) => MB::event_label(e),
         }
     }
 }
@@ -259,56 +237,42 @@ where
 fn component_turns<I: Clone, T>(turns: &[Turn<I>], pick: impl Fn(&I) -> Option<T>) -> Vec<Turn<T>> {
     turns
         .iter()
-        .filter_map(|turn| {
-            pick(&turn.input).map(|input| Turn {
+        .filter_map(|t| {
+            pick(&t.input).map(|input| Turn {
                 input,
-                observations: turn.observations.clone(),
-                limits: turn.limits,
+                observations: t.observations.clone(),
+                limits: t.limits,
             })
         })
         .collect()
 }
 
-/// A component trace after its first `done` turns: its state and ledger.
 fn component_prefix<D: Decider>(trace: &Trace<D>, done: usize) -> (&D::State, &[D::Event]) {
     let Some(last) = done.checked_sub(1) else {
         return (&trace.initial, &[]);
     };
     let state = trace.states.get(last).unwrap_or(&trace.initial);
-    let len = trace.turns.get(last).map_or(0, |record| record.ledger_len);
+    let len = trace.turns.get(last).map_or(0, |r| r.ledger_len);
     (state, trace.ledger.get(..len).unwrap_or_default())
 }
 
-/// Per-turn committed effects of a component trace, in turn order.
 fn effects_per_turn<D: Decider>(trace: &Trace<D>) -> Vec<&[EffectOf<D>]> {
     let mut start = 0;
     trace
         .turns
         .iter()
-        .map(|record| {
-            let slice = trace
-                .effects
-                .get(start..record.effects_len)
-                .unwrap_or_default();
-            start = record.effects_len;
+        .map(|r| {
+            let slice = trace.effects.get(start..r.effects_len).unwrap_or_default();
+            start = r.effects_len;
             slice
         })
         .collect()
 }
 
-/// **Composition (monoid) law**: `product` behaves as `a` and `b` run
-/// independently.
-///
-/// Drives `product` over `turns` and each component over the turns tagged
-/// for it, all through [`norn_kernel::step`]. Then, after **every** turn:
-/// the product accepted exactly when the component did; its state is the
-/// pair of the components' states; its ledger so far is the interleaving of
-/// the components' ledgers so far; and its effect queue so far is the
-/// interleaving of their re-tagged ([`lift_effect`]) effects.
+/// **Composition (monoid) law**: `product` behaves as `a` and `b` run independently.
 ///
 /// # Errors
-///
-/// The first difference.
+/// Returns the first difference.
 pub fn product_is_interleaving<A, B, P>(
     product: &P,
     a: &A,
@@ -334,74 +298,64 @@ where
         step::<A>,
         a,
         initial.0.clone(),
-        &component_turns(turns, |input| input.clone().left()),
+        &component_turns(turns, |i| i.clone().left()),
     );
     let right = drive(
         step::<B>,
         b,
         initial.1.clone(),
-        &component_turns(turns, |input| input.clone().right()),
+        &component_turns(turns, |i| i.clone().right()),
     );
-
-    let mut left_turns = left.turns.iter().zip(effects_per_turn(&left));
-    let mut right_turns = right.turns.iter().zip(effects_per_turn(&right));
-    let (mut left_done, mut right_done) = (0_usize, 0_usize);
-    let mut expected_effects = Vec::new();
-    for (ix, ((turn, record), state)) in turns
+    let mut lt = left.turns.iter().zip(effects_per_turn(&left));
+    let mut rt = right.turns.iter().zip(effects_per_turn(&right));
+    let (mut ldone, mut rdone, mut exp_eff) = (0_usize, 0_usize, Vec::new());
+    for (ix, ((turn, rec), state)) in turns
         .iter()
         .zip(&whole.turns)
         .zip(&whole.states)
         .enumerate()
     {
-        let component = match &turn.input {
-            Either::Left(_) => left_turns.next().map(|(component, effects)| {
-                left_done = left_done.saturating_add(1);
-                expected_effects.extend(effects.iter().cloned().map(lift_left::<A, B>));
-                component.accepted
+        let comp = match &turn.input {
+            Either::Left(_) => lt.next().map(|(c, eff)| {
+                ldone = ldone.saturating_add(1);
+                exp_eff.extend(eff.iter().cloned().map(lift_left::<A, B>));
+                c.accepted
             }),
-            Either::Right(_) => right_turns.next().map(|(component, effects)| {
-                right_done = right_done.saturating_add(1);
-                expected_effects.extend(effects.iter().cloned().map(lift_right::<A, B>));
-                component.accepted
+            Either::Right(_) => rt.next().map(|(c, eff)| {
+                rdone = rdone.saturating_add(1);
+                exp_eff.extend(eff.iter().cloned().map(lift_right::<A, B>));
+                c.accepted
             }),
         };
         law_eq!(
-            Some(record.accepted),
-            component,
-            "law violated (composition): the product and its component disagree on turn {} ({:?})",
-            ix,
-            turn
+            Some(rec.accepted),
+            comp,
+            "law violated (composition): the product and its component disagree on turn {ix} ({turn:?})"
         );
-
-        let (left_state, left_ledger) = component_prefix(&left, left_done);
-        let (right_state, right_ledger) = component_prefix(&right, right_done);
+        let (ls, ll) = component_prefix(&left, ldone);
+        let (rs, rl) = component_prefix(&right, rdone);
         law_eq!(
             state,
-            &(left_state.clone(), right_state.clone()),
-            "law violated (composition): after turn {} the product's state is not the pair of component states ({:?})",
-            ix,
-            turn
+            &(ls.clone(), rs.clone()),
+            "law violated (composition): after turn {ix} the product's state is not the pair of component states ({turn:?})"
         );
-        let ledger = whole.ledger.get(..record.ledger_len).unwrap_or_default();
-        let ledger_left: Vec<_> = ledger.iter().cloned().filter_map(Either::left).collect();
-        let ledger_right: Vec<_> = ledger.iter().cloned().filter_map(Either::right).collect();
+        let ledger = whole.ledger.get(..rec.ledger_len).unwrap_or_default();
+        let l_left: Vec<_> = ledger.iter().cloned().filter_map(Either::left).collect();
+        let l_right: Vec<_> = ledger.iter().cloned().filter_map(Either::right).collect();
         law_eq!(
-            ledger_left.as_slice(),
-            left_ledger,
-            "law violated (composition): after turn {} the product's left ledger differs from the left component's",
-            ix
+            l_left.as_slice(),
+            ll,
+            "law violated (composition): after turn {ix} the product's left ledger differs from the left component's"
         );
         law_eq!(
-            ledger_right.as_slice(),
-            right_ledger,
-            "law violated (composition): after turn {} the product's right ledger differs from the right component's",
-            ix
+            l_right.as_slice(),
+            rl,
+            "law violated (composition): after turn {ix} the product's right ledger differs from the right component's"
         );
         law_eq!(
-            whole.effects.get(..record.effects_len).unwrap_or_default(),
-            expected_effects.as_slice(),
-            "law violated (composition): after turn {} the product's effects are not the components' re-tagged effects",
-            ix
+            whole.effects.get(..rec.effects_len).unwrap_or_default(),
+            exp_eff.as_slice(),
+            "law violated (composition): after turn {ix} the product's effects are not the components' re-tagged effects"
         );
     }
     Ok(())

@@ -13,32 +13,22 @@ use crate::model::{DeciderModel, DecisionShape, Outcome, Prediction, Turn, TurnO
 use crate::runner::{MachineTest, ReferenceMachine};
 
 /// The reference and concrete machine for model `M`.
-///
-/// The reference side advances `M::Model` with [`DeciderModel::predict`] plus the kernel rules,
-/// and the concrete side runs the real decider through
-/// [`step`](norn_kernel::step) and checks the Decider laws (crate docs).
 pub struct DeciderMachine<M>(PhantomData<fn() -> M>);
 
-/// What the reference side expects of the last applied turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Expected {
     outcome: Outcome,
-    /// The decision shape when the world is writable and the model accepts;
-    /// `None` when the model rejects (or `decide` is never consulted).
     shape: Option<DecisionShape>,
 }
 
-/// Reference-machine state: the abstract model plus the expectation for the
-/// most recent turn.
+/// Reference-machine state: the abstract model plus the expectation for the most recent turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceState<S> {
-    /// The abstract model state after the applied turns.
     pub model: S,
     expected: Option<Expected>,
 }
 
-/// The concrete side: the decider, its materialized state, and the ledger of
-/// every accepted event.
+/// The concrete side: the decider, its materialized state, and its ledger.
 pub struct SystemUnderTest<D: Decider> {
     decider: D,
     state: D::State,
@@ -46,18 +36,14 @@ pub struct SystemUnderTest<D: Decider> {
 }
 
 impl<D: Decider> SystemUnderTest<D> {
-    /// Materialized state after the accepted turns.
     pub const fn state(&self) -> &D::State {
         &self.state
     }
-
-    /// Every accepted event, in commit order.
     pub fn ledger(&self) -> &[D::Event] {
         &self.ledger
     }
 }
 
-/// Kernel rules applied to a model prediction: the expected outcome of `turn`.
 fn expect<S>(turn: &Turn<impl Sized>, prediction: &Prediction<S>) -> Expected {
     let world = &turn.observations.world;
     if !world.is_writable() {
@@ -72,14 +58,14 @@ fn expect<S>(turn: &Turn<impl Sized>, prediction: &Prediction<S>) -> Expected {
             shape: None,
         };
     };
-    let limits = &turn.limits;
+    let lim = &turn.limits;
     let over = [
-        (EnvelopeKind::Events, shape.events, limits.max_events),
-        (EnvelopeKind::Commands, shape.performs, limits.max_commands),
-        (EnvelopeKind::Timers, shape.timers, limits.max_timers),
+        (EnvelopeKind::Events, shape.events, lim.max_events),
+        (EnvelopeKind::Commands, shape.performs, lim.max_commands),
+        (EnvelopeKind::Timers, shape.timers, lim.max_timers),
     ]
     .into_iter()
-    .find(|(_, actual, limit)| laws::exceeds(*actual, *limit));
+    .find(|(_, a, l)| laws::exceeds(*a, *l));
     let outcome = match over {
         Some((kind, _, _)) => Outcome::EnvelopeExceeded(kind),
         None if shape.performs > 0 && !world.may_perform() => Outcome::PerformOutsideMain,
@@ -101,15 +87,13 @@ impl<M: DeciderModel> ReferenceMachine for DeciderMachine<M> {
             expected: None,
         }
     }
-
     fn transitions(state: &Self::State, tc: &TestCase) -> Self::Transition {
         M::turns(&state.model, tc)
     }
-
     fn apply(state: Self::State, turn: &Self::Transition) -> Self::State {
-        let prediction = M::predict(&state.model, &turn.input, &turn.observations);
-        let expected = expect(turn, &prediction);
-        let model = match prediction {
+        let pred = M::predict(&state.model, &turn.input, &turn.observations);
+        let expected = expect(turn, &pred);
+        let model = match pred {
             Prediction::Accept { next, .. } if expected.outcome == Outcome::Accepted => next,
             Prediction::Accept { .. } | Prediction::Reject => state.model,
         };
@@ -120,12 +104,6 @@ impl<M: DeciderModel> ReferenceMachine for DeciderMachine<M> {
     }
 }
 
-/// An independent oracle for [`step`]: [`laws::kernel_rules`] applied to one
-/// `decide` call.
-///
-/// Also asserts `decide` is deterministic for every turn (historical worlds
-/// included, even though `step` never consults it there) and, in writable
-/// worlds, agrees with the model's verdict and decision shape.
 fn oracle<M: DeciderModel>(
     decider: &M::Decider,
     before: &<M::Decider as Decider>::State,
@@ -148,7 +126,7 @@ fn oracle<M: DeciderModel>(
     laws::kernel_rules(decider, before, turn, first)
 }
 
-fn outcome_of<R>(result: &Result<impl Sized, StepError<R>>) -> Outcome {
+const fn outcome_of<R>(result: &Result<impl Sized, StepError<R>>) -> Outcome {
     match result {
         Ok(_) => Outcome::Accepted,
         Err(StepError::Rejected(_)) => Outcome::Rejected,
@@ -198,7 +176,6 @@ impl<M: DeciderModel> MachineTest for DeciderMachine<M> {
         let Some(expected) = reference.expected else {
             unreachable!("the reference machine records an expectation for every applied turn")
         };
-
         let before = sut.state.clone();
         let actual = step(
             &sut.decider,
@@ -229,32 +206,29 @@ impl<M: DeciderModel> MachineTest for DeciderMachine<M> {
             "kernel outcome differs from the model's expectation\nstate: {before:?}\nturn: {turn:?}"
         );
         coverage::hit(outcome.label());
-
         match actual {
-            Ok(accepted) => {
-                for event in &accepted.events {
-                    coverage::hit_prefixed("event", M::event_label(event));
+            Ok(ok) => {
+                for ev in &ok.events {
+                    coverage::hit_prefixed("event", M::event_label(ev));
                 }
-                for effect in &accepted.effects {
-                    coverage::hit_prefixed("effect", effect_label(effect));
+                for eff in &ok.effects {
+                    coverage::hit_prefixed("effect", effect_label(eff));
                 }
-                sut.state = accepted.state;
-                sut.ledger.extend(accepted.events);
+                sut.state = ok.state;
+                sut.ledger.extend(ok.events);
             }
-            Err(_) => {
-                assert_eq!(
-                    sut.state, before,
-                    "law violated: a refused turn changed state"
-                );
-            }
+            Err(_) => assert_eq!(
+                sut.state, before,
+                "law violated: a refused turn changed state"
+            ),
         }
         sut
     }
 
     fn check_invariants(sut: &Self::SystemUnderTest, reference: &ReferenceState<M::Model>) {
-        let replayed = replay(&sut.decider, &sut.ledger);
         assert_eq!(
-            replayed, sut.state,
+            replay(&sut.decider, &sut.ledger),
+            sut.state,
             "law violated: replay(ledger) != materialized state"
         );
         for split in 0..=sut.ledger.len() {

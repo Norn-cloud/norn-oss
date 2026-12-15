@@ -1,63 +1,49 @@
-//! Generic IR-driven Model-Based Testing (MBT) driver.
-//!
-//! Executes four phases over any [`AdmittedPack`] and [`PackHost`] factory:
-//! 1. **Lifecycle walk** (`exhaustive-finite` / `bounded`): reachable states,
-//!    valid transitions, and `GuardFalse` refusals with zero ledger writes.
-//! 2. **Disallowed & immutable refusals**: `NotFromState`,
-//!    `LifecyclePropertySet`, `ImmutableStateWrite`, and `ImmutableObject`.
-//! 3. **Cedar & `SoD` matrix**: authorized controls plus unauthorized-role,
-//!    foreign-scope, and self-approver denials through real `commit_action`.
-//! 4. **`LAW-EXAMPLE-1` runtime parity** (`runtime-enforced` when examples ran,
-//!    else `unknown`): checker vs. `PackHost::commit` parity.
+//! Generic IR-driven Model-Based Testing (MBT) driver over any [`AdmittedPack`] and [`PackHost`].
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use norn_kernel::cell_host::{
-    FactKey, FactMutation, FactVersion, FactWrite, JsonObject, JsonValue,
-};
+use norn_kernel::cell_host::{FactKey, JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::{
-    CoreProgram, DecisionOutput, FactChange, Lifecycle, ObjectTypeDef, Transition,
+    CoreProgram, FactChange, Lifecycle, ObjectTypeDef, Transition,
 };
-use norn_kernel::{
-    CellCommit, CommitError, DecisionRefusal, DecisionTurn, TypeCatalog, World, commit_decision,
-    load_slice,
-};
+use norn_kernel::{CellCommit, CommitError, DecisionRefusal};
 
 use super::cedar::run_cedar_and_sod_phase;
-use super::coverage::{DomainCoverage, DomainCoveragePlan, DomainCoverageReport, DomainTransition};
+use super::coverage::{
+    DomainCoverage, DomainCoveragePlan, DomainCoverageReport, DomainTransition,
+    distinct_lifecycle_state, is_effectively_immutable_with_catalog,
+};
 use super::law_parity::run_law_example_parity_phase;
+use super::seed::{seed_stamped, stamp_link_targets, try_fire_receipt_transition_action};
 use super::synth::{
-    collect_required_link_graph, pick_non_lifecycle_mutation, synthesize_guard_satisfying,
-    synthesize_guard_violating_at_state, synthesize_object,
+    collect_required_link_graph, guards_hold, pick_non_lifecycle_mutation,
+    synthesize_guard_satisfying, synthesize_guard_violating_at_state, synthesize_object,
 };
 use super::{
-    AdmittedPack, EvidenceLevel, PackHost, action_call_object_type, fire_transition_decision,
+    AdmittedPack, EvidenceLevel, PackEnv, PackHost, action_call_object_type, bail, bfs_from,
+    commit_facts, commit_graph, ensure, fire_transition_decision, load_err, lock, put_fact,
     set_property_decision,
 };
 
 /// Summary of one full IR-driven MBT execution against a [`PackHost`].
 #[derive(Debug, Clone)]
 pub struct PackMbtReport {
-    /// Pack identifier.
     pub pack_name: String,
-    /// Honest evidence levels achieved across executed phases.
     pub evidence: Vec<(&'static str, EvidenceLevel)>,
-    /// Number of valid lifecycle transitions executed.
     pub valid_transitions_run: usize,
-    /// Number of disallowed transitions and guard refusals verified with zero ledger writes.
     pub disallowed_transitions_checked: usize,
-    /// Number of immutable-state and immutable-entity refusals verified.
     pub immutable_refusals_checked: usize,
-    /// Number of Cedar allow/deny/`SoD` matrix checks executed through `commit_action`.
     pub cedar_checks_run: usize,
-    /// Number of `LAW-EXAMPLE-1` examples replayed for checker-vs-runtime parity.
     pub law_examples_checked: usize,
-    /// Guarded transitions for which no valid false-guard witness at the source
-    /// state could be constructed (withholds `exhaustive-finite` when non-empty).
     pub uncovered_guard_refusals: Vec<String>,
-    /// Unified domain-model coverage report.
     pub coverage: DomainCoverageReport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LawMode {
+    Strict,
+    AllowRefusal,
 }
 
 #[derive(Default)]
@@ -69,80 +55,68 @@ struct LifecycleStats {
 }
 
 struct LifecycleCtx<'a> {
-    pack: &'a AdmittedPack,
-    catalog: &'a TypeCatalog<'a>,
+    env: PackEnv<'a>,
     object_type: &'a ObjectTypeDef,
     lifecycle: &'a Lifecycle,
     coverage: &'a Arc<Mutex<DomainCoverage>>,
 }
 
-struct GuardCheckSpec<'a> {
-    transition: &'a Transition,
-    from_state: &'a str,
-    init_state: &'a str,
-    prefix: &'a [String],
-    id: &'a str,
-    seq: u64,
-}
-
-/// Runs the complete generic IR-driven MBT suite on `pack` using `make_host` to
-/// open fresh isolated cells per verification phase.
+/// Runs the complete generic IR-driven MBT suite on `pack` using `make_host`.
 ///
 /// # Errors
-///
-/// Returns a detailed error if any lifecycle walk, guard refusal, immutability
-/// invariant, Cedar/`SoD` action check, ledger-zero-write check, `verify_ledger()`,
-/// or `LAW-EXAMPLE-1` parity assertion fails.
-pub fn run_pack_mbt<H, F>(pack: &AdmittedPack, mut make_host: F) -> Result<PackMbtReport, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
+/// Returns a detailed error if any lifecycle, immutability, Cedar/`SoD`, ledger, or law check fails.
+pub fn run_pack_mbt<H: PackHost, F: FnMut(&str) -> Result<H, String>>(
+    pack: &AdmittedPack,
+    mut make_host: F,
+) -> Result<PackMbtReport, String> {
     let plan = DomainCoveragePlan::from_pack(pack);
     let driver_cov = Arc::new(Mutex::new(DomainCoverage::default()));
     let extra = [action_call_object_type()];
     let catalog = pack.type_catalog(&extra);
+    let env = PackEnv {
+        pack,
+        catalog: &catalog,
+    };
 
-    let lc = run_lifecycle_and_immutability_phase(pack, &catalog, &mut make_host, &driver_cov)?;
-    let cedar_checks_run = run_cedar_and_sod_phase(pack, &catalog, &mut make_host, &driver_cov)?;
-    let law_examples_checked =
-        run_law_example_parity_phase(pack, &catalog, &mut make_host, &driver_cov)?;
+    let lc = run_lifecycle_phase(env, &mut make_host, &driver_cov)?;
+    let cedar_checks_run = run_cedar_and_sod_phase(env, &mut make_host, &driver_cov)?;
+    let law_examples_checked = run_law_example_parity_phase(env, &mut make_host, &driver_cov)?;
 
-    let probe_host = make_host("coverage-probe")?;
-    let unified = build_unified_coverage(&driver_cov, probe_host.read_observed_coverage());
+    let probe = make_host("coverage-probe")?;
+    let unified = build_unified_coverage(&driver_cov, probe.read_observed_coverage());
     let report = unified.report(pack.name.clone(), &plan);
-
-    let lc_evidence =
-        if report.uncovered_transitions.is_empty() && lc.uncovered_guard_refusals.is_empty() {
+    let ev = |ok: bool| {
+        if ok {
             EvidenceLevel::ExhaustiveFinite
         } else {
             EvidenceLevel::Bounded
-        };
-    let imm_evidence = if report.uncovered_immutable_refusals.is_empty() {
-        EvidenceLevel::ExhaustiveFinite
-    } else {
-        EvidenceLevel::Bounded
+        }
     };
-    let cedar_evidence =
-        if report.uncovered_cedar_allows.is_empty() && report.uncovered_cedar_denies.is_empty() {
-            EvidenceLevel::ExhaustiveFinite
-        } else {
-            EvidenceLevel::Bounded
-        };
-
-    let law_evidence = if law_examples_checked == 0 {
-        EvidenceLevel::Unknown
-    } else {
-        EvidenceLevel::RuntimeEnforced
-    };
-
     Ok(PackMbtReport {
         pack_name: pack.name.clone(),
         evidence: vec![
-            ("lifecycle_walks_and_refusals", lc_evidence),
-            ("immutable_state_refusals", imm_evidence),
-            ("cedar_and_sod_matrix", cedar_evidence),
-            ("law_example_runtime_parity", law_evidence),
+            (
+                "lifecycle_walks_and_refusals",
+                ev(report.uncovered_transitions.is_empty()
+                    && lc.uncovered_guard_refusals.is_empty()),
+            ),
+            (
+                "immutable_state_refusals",
+                ev(report.uncovered_immutable_refusals.is_empty()),
+            ),
+            (
+                "cedar_and_sod_matrix",
+                ev(report.uncovered_cedar_allows.is_empty()
+                    && report.uncovered_cedar_denies.is_empty()),
+            ),
+            (
+                "law_example_runtime_parity",
+                if law_examples_checked == 0 {
+                    EvidenceLevel::Unknown
+                } else {
+                    EvidenceLevel::RuntimeEnforced
+                },
+            ),
         ],
         valid_transitions_run: lc.valid,
         disallowed_transitions_checked: lc.disallowed,
@@ -156,51 +130,39 @@ where
 
 fn build_unified_coverage(
     driver_cov: &Arc<Mutex<DomainCoverage>>,
-    host_observed: Option<DomainCoverage>,
+    host_obs: Option<DomainCoverage>,
 ) -> DomainCoverage {
-    let driver_snap = match driver_cov.lock() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
-    let Some(mut observed) = host_observed else {
-        return driver_snap;
-    };
-    for (rule, count) in driver_snap.cedar_allows {
-        let entry = observed.cedar_allows.entry(rule).or_insert(0);
-        *entry = entry.saturating_add(count);
+    let snap = lock(driver_cov).clone();
+    let Some(mut obs) = host_obs else { return snap };
+    for (r, n) in snap.cedar_allows {
+        let e = obs.cedar_allows.entry(r).or_insert(0);
+        *e = e.saturating_add(n);
     }
-    for (rule, count) in driver_snap.cedar_denies {
-        let entry = observed.cedar_denies.entry(rule).or_insert(0);
-        *entry = entry.saturating_add(count);
+    for (r, n) in snap.cedar_denies {
+        let e = obs.cedar_denies.entry(r).or_insert(0);
+        *e = e.saturating_add(n);
     }
-    observed
+    obs
 }
 
-fn run_lifecycle_and_immutability_phase<H, F>(
-    pack: &AdmittedPack,
-    catalog: &TypeCatalog<'_>,
-    make_host: &mut F,
+fn run_lifecycle_phase<H: PackHost>(
+    env: PackEnv<'_>,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     coverage: &Arc<Mutex<DomainCoverage>>,
-) -> Result<LifecycleStats, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let mut totals = LifecycleStats::default();
-    let mut seq = 0u64;
-    for object_type in &pack.object_types {
-        if super::coverage::is_effectively_immutable(pack, object_type) {
+) -> Result<LifecycleStats, String> {
+    let (mut totals, mut seq) = (LifecycleStats::default(), 0u64);
+    for ty in &env.pack.object_types {
+        if is_effectively_immutable_with_catalog(env.pack, env.catalog, ty) {
             seq = seq.saturating_add(1);
-            verify_immutable_entity(pack, object_type, make_host, coverage, seq)?;
+            verify_immutable_entity(env.pack, ty, make_host, coverage, seq)?;
             totals.immutable = totals.immutable.saturating_add(1);
             continue;
         }
-        for lifecycle in catalog.lifecycles(&object_type.name).into_values() {
-            let paths = bfs_paths_to_states(&lifecycle);
+        for lifecycle in env.catalog.lifecycles(&ty.name).into_values() {
+            let paths = bfs_from(&lifecycle, &lifecycle.initial);
             let ctx = LifecycleCtx {
-                pack,
-                catalog,
-                object_type,
+                env,
+                object_type: ty,
                 lifecycle: &lifecycle,
                 coverage,
             };
@@ -211,683 +173,411 @@ where
     Ok(totals)
 }
 
-fn verify_immutable_entity<H, F>(
+fn verify_immutable_entity<H: PackHost>(
     pack: &AdmittedPack,
-    object_type: &ObjectTypeDef,
-    make_host: &mut F,
+    ty: &ObjectTypeDef,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     coverage: &Arc<Mutex<DomainCoverage>>,
     seq: u64,
-) -> Result<(), String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let ty_name = object_type.name.as_str();
+) -> Result<(), String> {
+    let ty_name = ty.name.as_str();
     let mut host = make_host(&format!("immutable-entity-{ty_name}-{seq}"))?;
     let id = format!("imm-entity-{seq}");
-    let values = synthesize_object(pack, object_type, &id, seq);
+    let mut vals = synthesize_object(pack, ty, &id, seq);
     let key = FactKey::new(ty_name, &id);
-    let mut graph = collect_required_link_graph(pack, object_type, &key, seq)?;
-    graph.setup_writes.push(FactWrite {
-        key: key.clone(),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: values.clone(),
-        },
-    });
-    graph.setup_links.extend(graph.direct_links);
-    host.commit(CellCommit {
-        writes: graph.setup_writes,
-        links: graph.setup_links,
-        ..CellCommit::empty()
-    })
-    .map_err(|err| format!("immutable entity {ty_name}: seed commit failed: {err}"))?;
-
-    let mut mutated = values;
-    if let Some((prop_id, alt)) = pick_non_lifecycle_mutation(pack, object_type, &mutated, seq) {
-        mutated.insert(prop_id, alt);
+    let graph = collect_required_link_graph(pack, ty, &key, seq)?;
+    commit_graph(&mut host, graph, key.clone(), vals.clone(), Vec::new())
+        .map_err(|e| format!("immutable entity {ty_name}: seed commit failed: {e}"))?;
+    if let Some((p, alt)) = pick_non_lifecycle_mutation(pack, ty, &vals, seq) {
+        vals.insert(p, alt);
     }
-    let loaded = host
-        .load(&key)
-        .map_err(|err| format!("load immutable entity {ty_name}: {err}"))?;
-    let ledger_before = host.ledger_len();
-    let update_commit = CellCommit {
-        writes: vec![FactWrite {
-            key,
-            expected: loaded.version,
-            mutation: FactMutation::Put { values: mutated },
-        }],
+    let loaded = load_err(&host, &key)?;
+    let before = host.ledger_len();
+    let upd = CellCommit {
+        writes: vec![put_fact(key, loaded.version, vals)],
         ..CellCommit::empty()
     };
-    match host.commit(update_commit) {
+    match host.commit(upd) {
         Err(CommitError::ImmutableObject { .. }) => {
-            assert_zero_ledger_writes(&host, ledger_before, ty_name, "immutable entity write")?;
-            with_cov(coverage, |cov| {
-                cov.hit_immutable_refusal(ty_name, "<object>", "<immutable_object>");
-            });
+            assert_zero_ledger_writes(&host, before, ty_name, "immutable entity write")?;
+            lock(coverage).hit_immutable_refusal(ty_name, "<object>", "<immutable_object>");
             host.verify_ledger()
         }
-        other => Err(format!(
+        other => bail!(
             "immutable entity {ty_name} did not refuse mutation with ImmutableObject: {other:?}"
-        )),
+        ),
     }
 }
 
-pub(crate) fn bfs_paths_to_states(
-    lifecycle: &Lifecycle,
-) -> BTreeMap<String, (String, Vec<String>)> {
-    let mut paths: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-    let mut queue = VecDeque::new();
-    for init in &lifecycle.initial {
-        if !paths.contains_key(init) {
-            paths.insert(init.clone(), (init.clone(), Vec::new()));
-            queue.push_back(init.clone());
-        }
-    }
-    while let Some(state) = queue.pop_front() {
-        let Some((init, prefix)) = paths.get(&state).cloned() else {
-            continue;
-        };
-        for transition in &lifecycle.transitions {
-            if transition.from.iter().any(|src| src == &state)
-                && !paths.contains_key(&transition.to)
-            {
-                let mut next_path = prefix.clone();
-                next_path.push(transition.id.as_str().to_owned());
-                paths.insert(transition.to.clone(), (init.clone(), next_path));
-                queue.push_back(transition.to.clone());
-            }
-        }
-    }
-    paths
+pub(crate) fn collect_prefix_guards(lc: &Lifecycle, prefix: &[String]) -> Vec<CoreProgram> {
+    prefix
+        .iter()
+        .filter_map(|id| lc.transitions.iter().find(|t| t.id.as_str() == id))
+        .flat_map(|t| t.guards.iter().cloned())
+        .collect()
 }
 
-pub(crate) fn collect_prefix_guards(lifecycle: &Lifecycle, prefix: &[String]) -> Vec<CoreProgram> {
-    let mut guards = Vec::new();
-    for tr_id in prefix {
-        if let Some(tr) = lifecycle
-            .transitions
-            .iter()
-            .find(|t| t.id.as_str() == tr_id)
-        {
-            guards.extend(tr.guards.iter().cloned());
-        }
-    }
-    guards
+fn seed_with_guards<H: PackHost>(
+    host: &mut H,
+    ctx: &LifecycleCtx<'_>,
+    id: &str,
+    init_state: &str,
+    guards: &[CoreProgram],
+    prefix: &[String],
+    seq: u64,
+) -> Result<JsonObject, String> {
+    let prop = ctx.lifecycle.property.as_str();
+    let mut vals = synthesize_guard_satisfying(
+        ctx.env.pack,
+        ctx.object_type,
+        ctx.lifecycle,
+        guards,
+        id,
+        seq,
+    );
+    vals.insert(prop.to_owned(), JsonValue::String(init_state.to_owned()));
+    seed_and_walk(
+        host,
+        ctx.env,
+        (ctx.object_type, prop, id),
+        vals.clone(),
+        prefix,
+        LawMode::Strict,
+        &mut BTreeSet::new(),
+    )?;
+    Ok(vals)
 }
 
-fn exercise_valid_transitions<H, F>(
+fn exercise_valid_transitions<H: PackHost>(
     ctx: &LifecycleCtx<'_>,
     paths: &BTreeMap<String, (String, Vec<String>)>,
-    make_host: &mut F,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     seq: &mut u64,
     totals: &mut LifecycleStats,
-) -> Result<(), String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-
-    for transition in &ctx.lifecycle.transitions {
-        for from in &transition.from {
+) -> Result<(), String> {
+    let (ty_name, prop) = (
+        ctx.object_type.name.as_str(),
+        ctx.lifecycle.property.as_str(),
+    );
+    for tr in &ctx.lifecycle.transitions {
+        for from in &tr.from {
             let Some((init_state, prefix)) = paths.get(from) else {
                 continue;
             };
             *seq = seq.saturating_add(1);
             let mut host = make_host(&format!("lc-{ty_name}-{prop}-{}", *seq))?;
             let id = format!("mbt-{}", *seq);
-            let mut path_guards = collect_prefix_guards(ctx.lifecycle, prefix);
-            path_guards.extend(transition.guards.iter().cloned());
-            let mut init_vals = synthesize_guard_satisfying(
-                ctx.pack,
-                ctx.object_type,
-                ctx.lifecycle,
-                &path_guards,
-                &id,
-                *seq,
-            );
-            init_vals.insert(prop.to_owned(), JsonValue::String(init_state.clone()));
-            seed_and_walk(&mut host, ctx, &id, init_vals, prefix)?;
+            let mut guards = collect_prefix_guards(ctx.lifecycle, prefix);
+            guards.extend(tr.guards.iter().cloned());
+            seed_with_guards(&mut host, ctx, &id, init_state, &guards, prefix, *seq)?;
             fire_transition_expect_ok(
                 &mut host,
                 ctx,
                 &id,
-                transition.id.as_str(),
-                &transition.to,
+                tr.id.as_str(),
+                &tr.to,
                 seq.saturating_add(1000),
             )?;
-            with_cov(ctx.coverage, |cov| {
-                cov.hit_transition(DomainTransition {
-                    object_type: ty_name.to_owned(),
-                    lifecycle: prop.to_owned(),
-                    transition: transition.id.as_str().to_owned(),
-                    from: from.clone(),
-                    to: transition.to.clone(),
-                });
-            });
+            lock(ctx.coverage).hit_transition(DomainTransition::new(
+                ty_name,
+                prop,
+                tr.id.as_str(),
+                from,
+                &tr.to,
+            ));
             totals.valid = totals.valid.saturating_add(1);
             host.verify_ledger()?;
-            let spec = GuardCheckSpec {
-                transition,
-                from_state: from,
-                init_state,
-                prefix,
-                id: &id,
-                seq: *seq,
-            };
-            exercise_guard_refusal(ctx, &spec, make_host, totals)?;
+            exercise_guard_refusal(
+                ctx,
+                (tr, from, init_state, prefix, &id, *seq),
+                make_host,
+                totals,
+            )?;
         }
     }
     Ok(())
 }
 
-fn exercise_guard_refusal<H, F>(
+fn exercise_guard_refusal<H: PackHost>(
     ctx: &LifecycleCtx<'_>,
-    spec: &GuardCheckSpec<'_>,
-    make_host: &mut F,
+    (tr, from, init_state, prefix, id, seq): (&Transition, &str, &str, &[String], &str, u64),
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     totals: &mut LifecycleStats,
-) -> Result<(), String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    if spec.transition.guards.is_empty() {
+) -> Result<(), String> {
+    if tr.guards.is_empty() {
         return Ok(());
     }
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let tr_id = spec.transition.id.as_str();
-    let label = format!("{ty_name}.{prop}.{tr_id}@{}", spec.from_state);
-
-    let Some((mut bad_values, single_mutation)) = synthesize_guard_violating_at_state(
-        ctx.pack,
+    let (ty_name, prop, tr_id) = (
+        ctx.object_type.name.as_str(),
+        ctx.lifecycle.property.as_str(),
+        tr.id.as_str(),
+    );
+    let label = format!("{ty_name}.{prop}.{tr_id}@{from}");
+    let Some((mut bad, single_mut)) = synthesize_guard_violating_at_state(
+        ctx.env.pack,
         ctx.object_type,
         ctx.lifecycle,
-        spec.from_state,
-        &spec.transition.guards,
-        spec.id,
-        spec.seq,
+        from,
+        &tr.guards,
+        id,
+        seq,
     ) else {
         totals.uncovered_guard_refusals.push(label);
         return Ok(());
     };
-
-    let mut neg_host = if spec.prefix.is_empty() {
-        let mut host = make_host(&format!("lc-guard-{ty_name}-{}", spec.seq))?;
-        bad_values.insert(
-            prop.to_owned(),
-            JsonValue::String(spec.init_state.to_owned()),
-        );
-        if !seed_and_walk_law_aware(&mut host, ctx, spec.id, bad_values, &[])? {
+    let mut neg = if prefix.is_empty() {
+        let mut h = make_host(&format!("lc-guard-{ty_name}-{seq}"))?;
+        bad.insert(prop.to_owned(), JsonValue::String(init_state.to_owned()));
+        if !seed_and_walk(
+            &mut h,
+            ctx.env,
+            (ctx.object_type, prop, id),
+            bad,
+            &[],
+            LawMode::AllowRefusal,
+            &mut BTreeSet::new(),
+        )? {
             totals.uncovered_guard_refusals.push(label);
             return Ok(());
         }
-        host
+        h
+    } else if let Some(h) = reach_guard_violating_source(
+        make_host,
+        ctx,
+        (from, init_state, prefix, id, seq),
+        &bad,
+        single_mut.as_ref(),
+    )? {
+        h
     } else {
-        let Some(host) = reach_guard_violating_source_state(
-            make_host,
-            ctx,
-            spec,
-            &bad_values,
-            single_mutation.as_ref(),
-        )?
-        else {
-            totals.uncovered_guard_refusals.push(label);
-            return Ok(());
-        };
-        host
+        totals.uncovered_guard_refusals.push(label);
+        return Ok(());
     };
-
-    let before = neg_host.ledger_len();
-    let res = fire_transition_decision(
-        &mut neg_host,
-        ctx.catalog,
-        ty_name,
-        prop,
-        spec.id,
+    let before = neg.ledger_len();
+    match fire_transition_decision(
+        &mut neg,
+        ctx.env.catalog,
+        (ty_name, prop, id),
         tr_id,
-        spec.seq.saturating_add(2000),
-    );
-    match res {
+        seq.saturating_add(2000),
+    ) {
         Err(DecisionRefusal::GuardFalse { .. }) => {
-            assert_zero_ledger_writes(&neg_host, before, ty_name, "guard refusal")?;
+            assert_zero_ledger_writes(&neg, before, ty_name, "guard refusal")?;
             totals.disallowed = totals.disallowed.saturating_add(1);
-            neg_host.verify_ledger()
+            neg.verify_ledger()
         }
-        Err(other) => Err(format!(
-            "{label}: expected typed DecisionRefusal::GuardFalse, got {other:?}"
-        )),
-        Ok(()) => Err(format!(
-            "{label}: transition unexpectedly committed despite false guard witness"
-        )),
+        Err(other) => bail!("{label}: expected typed DecisionRefusal::GuardFalse, got {other:?}"),
+        Ok(()) => bail!("{label}: transition unexpectedly committed despite false guard witness"),
     }
 }
 
-fn reach_guard_violating_source_state<H, F>(
-    make_host: &mut F,
+fn reach_guard_violating_source<H: PackHost>(
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     ctx: &LifecycleCtx<'_>,
-    spec: &GuardCheckSpec<'_>,
-    bad_values: &JsonObject,
-    single_mutation: Option<&(String, JsonValue)>,
-) -> Result<Option<H>, String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let is_immutable_source = ctx
-        .lifecycle
-        .immutable
-        .iter()
-        .any(|state| state == spec.from_state);
-
-    let prefix_guards = collect_prefix_guards(ctx.lifecycle, spec.prefix);
-    let mut seed_bad = bad_values.clone();
-    seed_bad.insert(
-        prop.to_owned(),
-        JsonValue::String(spec.init_state.to_owned()),
+    (from, init_state, prefix, id, seq): (&str, &str, &[String], &str, u64),
+    bad: &JsonObject,
+    single_mut: Option<&(String, JsonValue)>,
+) -> Result<Option<H>, String> {
+    let (ty_name, prop) = (
+        ctx.object_type.name.as_str(),
+        ctx.lifecycle.property.as_str(),
     );
-    if prefix_guards.is_empty() || super::synth::guards_hold(&prefix_guards, &seed_bad) {
-        let mut direct_host = make_host(&format!("lc-guard-direct-{ty_name}-{}", spec.seq))?;
-        if seed_and_walk_law_aware(&mut direct_host, ctx, spec.id, seed_bad, spec.prefix)? {
-            return Ok(Some(direct_host));
+    let pguards = collect_prefix_guards(ctx.lifecycle, prefix);
+    let mut seed_bad = bad.clone();
+    seed_bad.insert(prop.to_owned(), JsonValue::String(init_state.to_owned()));
+    if pguards.is_empty() || guards_hold(&pguards, &seed_bad) {
+        let mut h = make_host(&format!("lc-guard-direct-{ty_name}-{seq}"))?;
+        if seed_and_walk(
+            &mut h,
+            ctx.env,
+            (ctx.object_type, prop, id),
+            seed_bad,
+            prefix,
+            LawMode::AllowRefusal,
+            &mut BTreeSet::new(),
+        )? {
+            return Ok(Some(h));
         }
     }
-    if is_immutable_source {
+    if ctx.lifecycle.immutable.iter().any(|s| s == from) {
         return Ok(None);
     }
-    let Some((mut_prop, mut_val)) = single_mutation else {
+    let Some((mp, mv)) = single_mut else {
         return Ok(None);
     };
-    let mut fallback_host = make_host(&format!("lc-guard-fallback-{ty_name}-{}", spec.seq))?;
-    let mut good_init = synthesize_guard_satisfying(
-        ctx.pack,
-        ctx.object_type,
-        ctx.lifecycle,
-        &prefix_guards,
-        spec.id,
-        spec.seq,
-    );
-    good_init.insert(
-        prop.to_owned(),
-        JsonValue::String(spec.init_state.to_owned()),
-    );
-    seed_and_walk(&mut fallback_host, ctx, spec.id, good_init, spec.prefix)?;
+    let mut h = make_host(&format!("lc-guard-fallback-{ty_name}-{seq}"))?;
+    seed_with_guards(&mut h, ctx, id, init_state, &pguards, prefix, seq)?;
     match set_property_decision(
-        &mut fallback_host,
-        ctx.catalog,
-        ty_name,
-        spec.id,
-        mut_prop,
-        mut_val.clone(),
-        spec.seq.saturating_add(1500),
+        &mut h,
+        ctx.env.catalog,
+        (ty_name, id, mp),
+        mv.clone(),
+        seq.saturating_add(1500),
     ) {
-        Ok(()) => Ok(Some(fallback_host)),
+        Ok(()) => Ok(Some(h)),
         Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. }) => Ok(None),
-        Err(err) => Err(format!(
-            "failed setting guard-violating property {ty_name}.{mut_prop}: {err}"
-        )),
+        Err(err) => bail!("failed setting guard-violating property {ty_name}.{mp}: {err}"),
     }
 }
 
-fn exercise_negative_and_immutable<H, F>(
+fn exercise_negative_and_immutable<H: PackHost>(
     ctx: &LifecycleCtx<'_>,
     paths: &BTreeMap<String, (String, Vec<String>)>,
-    make_host: &mut F,
+    make_host: &mut impl FnMut(&str) -> Result<H, String>,
     seq: &mut u64,
     totals: &mut LifecycleStats,
-) -> Result<(), String>
-where
-    H: PackHost,
-    F: FnMut(&str) -> Result<H, String>,
-{
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let immutable_set: BTreeSet<&str> =
-        ctx.lifecycle.immutable.iter().map(String::as_str).collect();
+) -> Result<(), String> {
+    let (ty_name, prop) = (
+        ctx.object_type.name.as_str(),
+        ctx.lifecycle.property.as_str(),
+    );
+    let imm: BTreeSet<&str> = ctx.lifecycle.immutable.iter().map(String::as_str).collect();
     for (state, (init_state, prefix)) in paths {
         *seq = seq.saturating_add(1);
         let mut host = make_host(&format!("lc-neg-{ty_name}-{state}-{}", *seq))?;
         let id = format!("neg-{}", *seq);
-        let prefix_guards = collect_prefix_guards(ctx.lifecycle, prefix);
-        let mut init_values = synthesize_guard_satisfying(
-            ctx.pack,
-            ctx.object_type,
-            ctx.lifecycle,
-            &prefix_guards,
-            &id,
-            *seq,
-        );
-        init_values.insert(prop.to_owned(), JsonValue::String(init_state.clone()));
-        seed_and_walk(&mut host, ctx, &id, init_values.clone(), prefix)?;
+        let guards = collect_prefix_guards(ctx.lifecycle, prefix);
+        let init_vals = seed_with_guards(&mut host, ctx, &id, init_state, &guards, prefix, *seq)?;
 
-        check_disallowed_transitions(&mut host, ctx, state, &id, *seq, totals)?;
-        check_direct_lifecycle_write(&mut host, ctx, state, &id, *seq, totals)?;
-        if immutable_set.contains(state.as_str()) {
-            check_immutable_state_write(&mut host, ctx, state, &id, &init_values, *seq, totals)?;
+        for tr in &ctx.lifecycle.transitions {
+            if tr.from.iter().any(|src| src == state) {
+                continue;
+            }
+            let before = host.ledger_len();
+            match fire_transition_decision(
+                &mut host,
+                ctx.env.catalog,
+                (ty_name, prop, &id),
+                tr.id.as_str(),
+                seq.saturating_add(3000),
+            ) {
+                Err(refusal @ DecisionRefusal::NotFromState { .. }) => {
+                    host.record_decision_refusal(&refusal);
+                    assert_zero_ledger_writes(&host, before, ty_name, "disallowed transition")?;
+                    lock(ctx.coverage).hit_disallowed_transition(DomainTransition::new(
+                        ty_name,
+                        prop,
+                        tr.id.as_str(),
+                        state,
+                        &tr.to,
+                    ));
+                    totals.disallowed = totals.disallowed.saturating_add(1);
+                }
+                other => bail!(
+                    "{ty_name}.{prop}: disallowed transition '{}' from '{state}' returned {other:?}",
+                    tr.id.as_str()
+                ),
+            }
+        }
+        let before = host.ledger_len();
+        let alt = JsonValue::String(distinct_lifecycle_state(ctx.lifecycle, state));
+        match set_property_decision(
+            &mut host,
+            ctx.env.catalog,
+            (ty_name, &id, prop),
+            alt,
+            seq.saturating_add(4000),
+        ) {
+            Err(DecisionRefusal::LifecyclePropertySet { .. }) => {
+                assert_zero_ledger_writes(&host, before, ty_name, "direct lifecycle set")?;
+                totals.disallowed = totals.disallowed.saturating_add(1);
+            }
+            other => bail!("{ty_name}.{prop}: direct write in '{state}' returned {other:?}"),
+        }
+        if imm.contains(state.as_str()) {
+            let Some((mp, mv)) =
+                pick_non_lifecycle_mutation(ctx.env.pack, ctx.object_type, &init_vals, *seq)
+            else {
+                bail!(
+                    "{ty_name}.{prop}: immutable state '{state}' has no writable non-lifecycle property to verify IMMUTABLE_STATE_WRITE"
+                );
+            };
+            let before = host.ledger_len();
+            match set_property_decision(
+                &mut host,
+                ctx.env.catalog,
+                (ty_name, &id, &mp),
+                mv,
+                seq.saturating_add(5000),
+            ) {
+                Err(refusal @ DecisionRefusal::ImmutableStateWrite { .. }) => {
+                    host.record_decision_refusal(&refusal);
+                    assert_zero_ledger_writes(&host, before, ty_name, "immutable state write")?;
+                    lock(ctx.coverage).hit_immutable_refusal(ty_name, prop, state);
+                    totals.immutable = totals.immutable.saturating_add(1);
+                }
+                other => bail!(
+                    "{ty_name}.{prop}: mutation in immutable state '{state}' returned {other:?}"
+                ),
+            }
         }
         host.verify_ledger()?;
     }
     Ok(())
 }
 
-fn check_disallowed_transitions<H: PackHost>(
-    host: &mut H,
-    ctx: &LifecycleCtx<'_>,
-    state: &str,
-    id: &str,
-    seq: u64,
-    totals: &mut LifecycleStats,
-) -> Result<(), String> {
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    for transition in &ctx.lifecycle.transitions {
-        if transition.from.iter().any(|src| src == state) {
-            continue;
-        }
-        let before = host.ledger_len();
-        let result = fire_transition_decision(
-            host,
-            ctx.catalog,
-            ty_name,
-            prop,
-            id,
-            transition.id.as_str(),
-            seq.saturating_add(3000),
-        );
-        match result {
-            Err(refusal @ DecisionRefusal::NotFromState { .. }) => {
-                host.record_decision_refusal(&refusal);
-                assert_zero_ledger_writes(host, before, ty_name, "disallowed transition")?;
-                with_cov(ctx.coverage, |cov| {
-                    cov.hit_disallowed_transition(DomainTransition {
-                        object_type: ty_name.to_owned(),
-                        lifecycle: prop.to_owned(),
-                        transition: transition.id.as_str().to_owned(),
-                        from: state.to_owned(),
-                        to: transition.to.clone(),
-                    });
-                });
-                totals.disallowed = totals.disallowed.saturating_add(1);
-            }
-            other => {
-                return Err(format!(
-                    "{ty_name}.{prop}: disallowed transition '{}' from '{state}' returned {other:?}",
-                    transition.id.as_str()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn check_direct_lifecycle_write<H: PackHost>(
-    host: &mut H,
-    ctx: &LifecycleCtx<'_>,
-    state: &str,
-    id: &str,
-    seq: u64,
-    totals: &mut LifecycleStats,
-) -> Result<(), String> {
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let before = host.ledger_len();
-    let direct = set_property_decision(
-        host,
-        ctx.catalog,
-        ty_name,
-        id,
-        prop,
-        JsonValue::String(super::coverage::distinct_lifecycle_state(
-            ctx.lifecycle,
-            state,
-        )),
-        seq.saturating_add(4000),
-    );
-    match direct {
-        Err(DecisionRefusal::LifecyclePropertySet { .. }) => {
-            assert_zero_ledger_writes(host, before, ty_name, "direct lifecycle set")?;
-            totals.disallowed = totals.disallowed.saturating_add(1);
-            Ok(())
-        }
-        other => Err(format!(
-            "{ty_name}.{prop}: direct write in '{state}' returned {other:?}"
-        )),
-    }
-}
-
-fn check_immutable_state_write<H: PackHost>(
-    host: &mut H,
-    ctx: &LifecycleCtx<'_>,
-    state: &str,
-    id: &str,
-    init_values: &JsonObject,
-    seq: u64,
-    totals: &mut LifecycleStats,
-) -> Result<(), String> {
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let Some((mut_prop, mut_val)) =
-        pick_non_lifecycle_mutation(ctx.pack, ctx.object_type, init_values, seq)
-    else {
-        return Err(format!(
-            "{ty_name}.{prop}: immutable state '{state}' has no writable non-lifecycle property to verify IMMUTABLE_STATE_WRITE"
-        ));
-    };
-    let before = host.ledger_len();
-    let res = set_property_decision(
-        host,
-        ctx.catalog,
-        ty_name,
-        id,
-        &mut_prop,
-        mut_val,
-        seq.saturating_add(5000),
-    );
+fn check_decision<E: std::fmt::Display>(
+    res: Result<(), DecisionRefusal<E>>,
+    allow_law: bool,
+    ctx: &str,
+) -> Result<bool, String> {
     match res {
-        Err(refusal @ DecisionRefusal::ImmutableStateWrite { .. }) => {
-            host.record_decision_refusal(&refusal);
-            assert_zero_ledger_writes(host, before, ty_name, "immutable state write")?;
-            with_cov(ctx.coverage, |cov| {
-                cov.hit_immutable_refusal(ty_name, prop, state);
-            });
-            totals.immutable = totals.immutable.saturating_add(1);
-            Ok(())
+        Ok(()) => Ok(true),
+        Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. })
+            if allow_law =>
+        {
+            Ok(false)
         }
-        other => Err(format!(
-            "{ty_name}.{prop}: mutation in immutable state '{state}' returned {other:?}"
-        )),
+        Err(err) => bail!("{ctx}: {err}"),
     }
 }
 
-pub(crate) struct SeedWalkSpec<'a> {
-    pub(crate) pack: &'a AdmittedPack,
-    pub(crate) catalog: &'a TypeCatalog<'a>,
-    pub(crate) object_type: &'a ObjectTypeDef,
-    pub(crate) prop: &'a str,
-    pub(crate) id: &'a str,
-    pub(crate) values: JsonObject,
-    pub(crate) path: &'a [String],
-}
-
-fn seed_and_walk<H: PackHost>(
+pub(crate) fn seed_and_walk<H: PackHost>(
     host: &mut H,
-    ctx: &LifecycleCtx<'_>,
-    id: &str,
+    env: PackEnv<'_>,
+    (ty, prop, id): (&ObjectTypeDef, &str, &str),
     values: JsonObject,
     path: &[String],
-) -> Result<(), String> {
-    seed_and_walk_object(
-        host,
-        SeedWalkSpec {
-            pack: ctx.pack,
-            catalog: ctx.catalog,
-            object_type: ctx.object_type,
-            prop: ctx.lifecycle.property.as_str(),
-            id,
-            values,
-            path,
-        },
-    )
-}
-
-pub(crate) fn seed_and_walk_object<H: PackHost>(
-    host: &mut H,
-    spec: SeedWalkSpec<'_>,
-) -> Result<(), String> {
-    let mut visiting = std::collections::BTreeSet::new();
-    seed_and_walk_inner(host, spec, false, &mut visiting).map(|_| ())
-}
-
-pub(crate) fn seed_and_walk_object_with_visiting<H: PackHost>(
-    host: &mut H,
-    spec: SeedWalkSpec<'_>,
-    visiting: &mut std::collections::BTreeSet<String>,
-) -> Result<(), String> {
-    seed_and_walk_inner(host, spec, false, visiting).map(|_| ())
-}
-
-fn seed_and_walk_law_aware<H: PackHost>(
-    host: &mut H,
-    ctx: &LifecycleCtx<'_>,
-    id: &str,
-    values: JsonObject,
-    path: &[String],
+    law_mode: LawMode,
+    visiting: &mut BTreeSet<String>,
 ) -> Result<bool, String> {
-    let mut visiting = std::collections::BTreeSet::new();
-    seed_and_walk_inner(
-        host,
-        SeedWalkSpec {
-            pack: ctx.pack,
-            catalog: ctx.catalog,
-            object_type: ctx.object_type,
-            prop: ctx.lifecycle.property.as_str(),
-            id,
-            values,
-            path,
-        },
-        true,
-        &mut visiting,
-    )
-}
-
-fn seed_and_walk_inner<H: PackHost>(
-    host: &mut H,
-    spec: SeedWalkSpec<'_>,
-    allow_law_refusal: bool,
-    visiting: &mut std::collections::BTreeSet<String>,
-) -> Result<bool, String> {
-    let SeedWalkSpec {
-        pack,
-        catalog,
-        object_type,
-        prop,
-        id,
-        values,
-        path,
-    } = spec;
-    let ty_name = object_type.name.as_str();
+    let allow = law_mode == LawMode::AllowRefusal;
+    let ty_name = ty.name.as_str();
     let key = FactKey::new(ty_name, id);
-    let mut graph = collect_required_link_graph(pack, object_type, &key, 1)?;
-    if let Some(created) = super::seed::seed_stamped_with_visiting(
-        host,
-        (pack, catalog),
-        object_type,
-        id,
-        &values,
-        1,
-        visiting,
-    )? {
-        match created.result {
-            Ok(()) => {}
-            Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. })
-                if allow_law_refusal =>
-            {
-                return Ok(false);
-            }
-            Err(err) => return Err(format!("seed {ty_name}/{id}: {err}")),
+    let mut graph = collect_required_link_graph(env.pack, ty, &key, 1)?;
+    let ctx = format!("seed {ty_name}/{id}");
+    if let Some(created) = seed_stamped(host, env, ty, id, &values, 1, visiting)? {
+        if !check_decision(created.result, allow, &ctx)? {
+            return Ok(false);
         }
     } else if graph.direct_links.is_empty() {
-        let slice = load_slice(host, [key]).map_err(|err| format!("load_slice: {err}"))?;
-        let create = DecisionOutput {
-            facts: vec![FactChange::Create {
-                object_type: object_type.name.clone(),
-                key: id.to_owned(),
-                values,
-            }],
-            links: Vec::new(),
-            commands: Vec::new(),
-            timers: Vec::new(),
+        let ch = FactChange::Create {
+            object_type: ty.name.clone(),
+            key: id.into(),
+            values,
         };
-        let turn = DecisionTurn {
-            id: format!("seed-{id}"),
-            now: host.logical_now(),
-            world: World::Main,
-            consumes: None,
-        };
-        match commit_decision(host, catalog, &slice, &turn, &create) {
-            Ok(_) => {}
-            Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. })
-                if allow_law_refusal =>
-            {
-                return Ok(false);
-            }
-            Err(err) => return Err(format!("seed {ty_name}/{id}: {err}")),
+        if !check_decision(
+            commit_facts(host, env.catalog, key, vec![ch], format!("seed-{id}")),
+            allow,
+            &ctx,
+        )? {
+            return Ok(false);
         }
     } else {
-        super::seed::stamp_link_targets_with_visiting(
-            host,
-            (pack, catalog),
-            &mut graph.setup_writes,
-            1,
-            visiting,
-        )?;
-        graph.setup_writes.push(FactWrite {
-            key,
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put { values },
-        });
-        graph.setup_links.extend(graph.direct_links);
-        match host.commit(CellCommit {
-            writes: graph.setup_writes,
-            links: graph.setup_links,
-            ..CellCommit::empty()
-        }) {
+        stamp_link_targets(host, env, &mut graph.setup_writes, 1, visiting)?;
+        match commit_graph(host, graph, key, values, Vec::new()) {
             Ok(_) => {}
-            Err(CommitError::Law { .. } | CommitError::InvariantViolation { .. })
-                if allow_law_refusal =>
-            {
+            Err(CommitError::Law { .. } | CommitError::InvariantViolation { .. }) if allow => {
                 return Ok(false);
             }
-            Err(err) => return Err(format!("seed {ty_name}/{id} with required links: {err}")),
+            Err(err) => bail!("seed {ty_name}/{id} with required links: {err}"),
         }
     }
-    walk_transition_path(host, catalog, (ty_name, prop, id), path, allow_law_refusal)
-}
-
-fn walk_transition_path<H: PackHost>(
-    host: &mut H,
-    catalog: &TypeCatalog<'_>,
-    (ty_name, prop, id): (&str, &str, &str),
-    path: &[String],
-    allow_law_refusal: bool,
-) -> Result<bool, String> {
-    for (step_idx, transition_id) in path.iter().enumerate() {
-        let turn_nonce = u64::try_from(step_idx).unwrap_or(0).saturating_add(1);
-        match fire_transition_decision(host, catalog, ty_name, prop, id, transition_id, turn_nonce)
-        {
-            Ok(()) => {}
-            Err(DecisionRefusal::Law { .. } | DecisionRefusal::InvariantViolation { .. })
-                if allow_law_refusal =>
-            {
-                return Ok(false);
-            }
-            Err(err) => {
-                return Err(format!("walk {ty_name}/{id} via {transition_id}: {err}"));
-            }
+    for (idx, tr_id) in path.iter().enumerate() {
+        let n = u64::try_from(idx).unwrap_or(0).saturating_add(1);
+        let res = fire_transition_decision(host, env.catalog, (ty_name, prop, id), tr_id, n);
+        if !check_decision(res, allow, &format!("walk {ty_name}/{id} via {tr_id}"))? {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -897,57 +587,38 @@ fn fire_transition_expect_ok<H: PackHost>(
     host: &mut H,
     ctx: &LifecycleCtx<'_>,
     id: &str,
-    transition_id: &str,
+    tr_id: &str,
     expected_to: &str,
-    turn_nonce: u64,
+    nonce: u64,
 ) -> Result<(), String> {
-    let ty_name = ctx.object_type.name.as_str();
-    let prop = ctx.lifecycle.property.as_str();
-    let receipt_spec = super::seed::ReceiptTransitionSpec {
-        pack: ctx.pack,
-        catalog: ctx.catalog,
-        object_type: ctx.object_type,
-        prop,
-        id,
-        transition_id,
-        turn_nonce,
-    };
-    let before = if let Some(before) =
-        super::seed::try_fire_receipt_transition_action(host, &receipt_spec)?
-    {
-        before
+    let (ty_name, prop) = (
+        ctx.object_type.name.as_str(),
+        ctx.lifecycle.property.as_str(),
+    );
+    let before = if let Some(b) = try_fire_receipt_transition_action(
+        host,
+        ctx.env,
+        ctx.object_type,
+        (prop, id, tr_id),
+        nonce,
+    )? {
+        b
     } else {
-        let before = host.ledger_len();
-        fire_transition_decision(
-            host,
-            ctx.catalog,
-            ty_name,
-            prop,
-            id,
-            transition_id,
-            turn_nonce,
-        )
-        .map_err(|err| format!("{ty_name}.{prop}.{transition_id} failed: {err}"))?;
-        before
+        let b = host.ledger_len();
+        fire_transition_decision(host, ctx.env.catalog, (ty_name, prop, id), tr_id, nonce)
+            .map_err(|e| format!("{ty_name}.{prop}.{tr_id} failed: {e}"))?;
+        b
     };
-    if host.ledger_len() != before.saturating_add(1) {
-        return Err(format!(
-            "{ty_name}.{prop}.{transition_id} did not append exactly 1 ledger entry"
-        ));
-    }
-    let loaded = host
-        .load(&FactKey::new(ty_name, id))
-        .map_err(|err| format!("load after transition: {err}"))?;
-    let actual = loaded
-        .values
-        .as_ref()
-        .and_then(|vals| vals.get(prop))
-        .and_then(JsonValue::as_str);
-    if actual != Some(expected_to) {
-        return Err(format!(
-            "{ty_name}.{prop}.{transition_id}: expected state '{expected_to}', got {actual:?}"
-        ));
-    }
+    ensure!(
+        host.ledger_len() == before.saturating_add(1),
+        "{ty_name}.{prop}.{tr_id} did not append exactly 1 ledger entry"
+    );
+    let loaded = load_err(host, &FactKey::new(ty_name, id))?;
+    let actual = loaded.values.as_ref().and_then(|v| v.get(prop)?.as_str());
+    ensure!(
+        actual == Some(expected_to),
+        "{ty_name}.{prop}.{tr_id}: expected state '{expected_to}', got {actual:?}"
+    );
     Ok(())
 }
 
@@ -958,18 +629,9 @@ pub(crate) fn assert_zero_ledger_writes<H: PackHost>(
     context: &str,
 ) -> Result<(), String> {
     let after = host.ledger_len();
-    if after != before {
-        return Err(format!(
-            "{subject} ({context}): expected zero ledger writes, ledger grew from {before} to {after}"
-        ));
-    }
+    ensure!(
+        after == before,
+        "{subject} ({context}): expected zero ledger writes, ledger grew from {before} to {after}"
+    );
     Ok(())
-}
-
-pub(crate) fn with_cov(coverage: &Arc<Mutex<DomainCoverage>>, f: impl FnOnce(&mut DomainCoverage)) {
-    let mut guard = match coverage.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    f(&mut guard);
 }

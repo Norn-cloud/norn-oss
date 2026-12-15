@@ -1,11 +1,4 @@
-//! Domain Model Coverage Observer (José Valim style).
-//!
-//! Computes the exact expected coverage surface directly from an
-//! [`AdmittedPack`] — every declared `(object_type, lifecycle, from -> to)`
-//! transition, every `immutable` state and `immutable: true` entity refusal,
-//! every governing `LawIR` (`holds` and `violated`), and every `AccessIR` Cedar
-//! rule (`allow` and `deny`) — and compares it against hits recorded during a
-//! test run.
+//! Domain Model Coverage Observer (expected-vs-hit coverage tracking for packs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,60 +8,67 @@ use norn_kernel::authz::{AccessRequest, DenyReason, Pdp, PdpDecision};
 use norn_kernel::pack_mbt_support::{LawResponse, Lifecycle, ObjectTypeDef, PdpExplanation};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest,
+    ActionReadTypeAuthzRequest, TypeCatalog,
 };
 
-use super::{AdmittedPack, action_call_object_type};
+use super::{AdmittedPack, action_call_object_type, lock, object_type_ancestors};
+
+macro_rules! cov_api {
+    (hits $($f:ident($($a:ident: $t:ty),*) => |$s:ident| $e:expr;)*) => {
+        $(pub fn $f(&mut $s $(, $a: $t)*) { $e })*
+    };
+    (checks $($f:ident => $msg:literal, |$s:ident| $e:expr;)*) => {
+        $(
+            /// # Errors
+            #[doc = $msg]
+            pub fn $f(&$s) -> Result<(), String> { $e }
+        )*
+    };
+}
 
 /// Key for one expected or observed lifecycle transition.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DomainTransition {
-    /// Owning object type name.
     pub object_type: String,
-    /// Lifecycle property name.
     pub lifecycle: String,
-    /// Declared transition id.
     pub transition: String,
-    /// Source state.
     pub from: String,
-    /// Target state.
     pub to: String,
 }
 
+impl DomainTransition {
+    pub(crate) fn new(ty: &str, lc: &str, tr: &str, from: &str, to: &str) -> Self {
+        Self {
+            object_type: ty.into(),
+            lifecycle: lc.into(),
+            transition: tr.into(),
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+}
+
 /// Key for one immutable target `(object_type, lifecycle, state)`.
-///
-/// For entity-level `immutable: true` types, `lifecycle` is `"<object>"` and
-/// `state` is `"<immutable_object>"`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ImmutableTarget {
-    /// Owning object type name.
     pub object_type: String,
-    /// Lifecycle property name, or `"<object>"` for entity-level immutability.
     pub lifecycle: String,
-    /// Immutable lifecycle state name, or `"<immutable_object>"` for entity-level immutability.
     pub state: String,
 }
 
 /// Key for one `AccessIR` rule `(policy_id, rule_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PolicyRuleTarget {
-    /// Policy artifact id.
     pub policy_id: String,
-    /// Rule id within the policy.
     pub rule_id: String,
 }
 
-/// Expected coverage targets derived mechanically from an [`AdmittedPack`]'s
-/// resolved [`norn_kernel::TypeCatalog`].
+/// Expected coverage targets derived mechanically from an [`AdmittedPack`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomainCoveragePlan {
-    /// All effective `(object_type, lifecycle, transition, from -> to)` edges.
     pub transitions: BTreeSet<DomainTransition>,
-    /// All effective immutable lifecycle states and immutable entity types.
     pub immutable_targets: BTreeSet<ImmutableTarget>,
-    /// All governing predicate/invariant law ids.
     pub laws: BTreeSet<String>,
-    /// All `AccessIR` `(policy_id, rule_id)` entries.
     pub cedar_rules: BTreeSet<PolicyRuleTarget>,
 }
 
@@ -78,52 +78,53 @@ impl DomainCoveragePlan {
     pub fn from_pack(pack: &AdmittedPack) -> Self {
         let mut plan = Self::default();
         let extra = [action_call_object_type()];
-        let catalog = pack.type_catalog(&extra);
-        for object_type in &pack.object_types {
-            let ty = object_type.name.as_str();
-            if is_effectively_immutable(pack, object_type) {
-                plan.immutable_targets.insert(ImmutableTarget {
-                    object_type: ty.to_owned(),
-                    lifecycle: "<object>".to_owned(),
-                    state: "<immutable_object>".to_owned(),
-                });
+        let cat = pack.type_catalog(&extra);
+        let mk_imm = |ty: &str, lc: &str, st: &str| ImmutableTarget {
+            object_type: ty.into(),
+            lifecycle: lc.into(),
+            state: st.into(),
+        };
+        for ty in &pack.object_types {
+            let name = ty.name.as_str();
+            if is_effectively_immutable_with_catalog(pack, &cat, ty) {
+                plan.immutable_targets
+                    .insert(mk_imm(name, "<object>", "<immutable_object>"));
                 continue;
             }
-            for lifecycle in catalog.lifecycles(&object_type.name).into_values() {
-                let prop = lifecycle.property.as_str();
-                for state in &lifecycle.immutable {
-                    plan.immutable_targets.insert(ImmutableTarget {
-                        object_type: ty.to_owned(),
-                        lifecycle: prop.to_owned(),
-                        state: state.clone(),
-                    });
+            for lc in cat.lifecycles(&ty.name).into_values() {
+                let prop = lc.property.as_str();
+                for st in &lc.immutable {
+                    plan.immutable_targets.insert(mk_imm(name, prop, st));
                 }
-                for transition in &lifecycle.transitions {
-                    for from in &transition.from {
-                        plan.transitions.insert(DomainTransition {
-                            object_type: ty.to_owned(),
-                            lifecycle: prop.to_owned(),
-                            transition: transition.id.as_str().to_owned(),
-                            from: from.clone(),
-                            to: transition.to.clone(),
-                        });
+                for tr in &lc.transitions {
+                    for from in &tr.from {
+                        plan.transitions.insert(DomainTransition::new(
+                            name,
+                            prop,
+                            tr.id.as_str(),
+                            from,
+                            &tr.to,
+                        ));
                     }
                 }
             }
         }
-        for law in &pack.laws {
-            if matches!(
-                law.response,
-                LawResponse::Predicate { .. } | LawResponse::Invariant { .. }
-            ) {
-                plan.laws.insert(law.id.clone());
-            }
-        }
-        for policy in &pack.access_policies {
-            for rule in &policy.rules {
+        let laws = pack
+            .laws
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.response,
+                    LawResponse::Predicate { .. } | LawResponse::Invariant { .. }
+                )
+            })
+            .map(|l| l.id.clone());
+        plan.laws.extend(laws);
+        for p in &pack.access_policies {
+            for r in &p.rules {
                 plan.cedar_rules.insert(PolicyRuleTarget {
-                    policy_id: policy.policy_id.clone(),
-                    rule_id: rule.rule_id.clone(),
+                    policy_id: p.policy_id.clone(),
+                    rule_id: r.rule_id.clone(),
                 });
             }
         }
@@ -134,83 +135,33 @@ impl DomainCoveragePlan {
 /// Live domain-model coverage tally collected across an MBT/DST run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomainCoverage {
-    /// Valid lifecycle transitions hit.
     pub transitions: BTreeMap<DomainTransition, u64>,
-    /// Disallowed transitions refused.
     pub disallowed_transitions: BTreeMap<DomainTransition, u64>,
-    /// Immutable state or entity mutation refusals hit.
     pub immutable_refusals: BTreeMap<ImmutableTarget, u64>,
-    /// Governing laws that held.
     pub law_holds: BTreeMap<String, u64>,
-    /// Governing laws that refused a write.
     pub law_violations: BTreeMap<String, u64>,
-    /// Cedar rules that allowed a call.
     pub cedar_allows: BTreeMap<PolicyRuleTarget, u64>,
-    /// Cedar denies by `(policy_id_or_action, rule_id_or_reason)`.
     pub cedar_denies: BTreeMap<PolicyRuleTarget, u64>,
 }
 
+fn missing<K: Ord + Clone>(expected: &BTreeSet<K>, seen: &BTreeMap<K, u64>) -> Vec<K> {
+    expected
+        .iter()
+        .filter(|k| !seen.contains_key(*k))
+        .cloned()
+        .collect()
+}
+
 impl DomainCoverage {
-    /// Increments a valid transition counter.
-    pub fn hit_transition(&mut self, key: DomainTransition) {
-        bump(&mut self.transitions, key);
-    }
-
-    /// Increments a disallowed transition refusal counter.
-    pub fn hit_disallowed_transition(&mut self, key: DomainTransition) {
-        bump(&mut self.disallowed_transitions, key);
-    }
-
-    /// Increments an immutable refusal counter.
-    pub fn hit_immutable_refusal(
-        &mut self,
-        object_type: impl Into<String>,
-        lifecycle: impl Into<String>,
-        state: impl Into<String>,
-    ) {
-        bump(
-            &mut self.immutable_refusals,
-            ImmutableTarget {
-                object_type: object_type.into(),
-                lifecycle: lifecycle.into(),
-                state: state.into(),
-            },
-        );
-    }
-
-    /// Increments a governing law `holds` counter.
-    pub fn hit_law_hold(&mut self, law_id: impl Into<String>) {
-        bump(&mut self.law_holds, law_id.into());
-    }
-
-    /// Increments a governing law `violated` counter.
-    pub fn hit_law_violation(&mut self, law_id: impl Into<String>) {
-        bump(&mut self.law_violations, law_id.into());
-    }
-
-    /// Increments a Cedar `allow` counter.
-    pub fn hit_cedar_allow(&mut self, policy_id: impl Into<String>, rule_id: impl Into<String>) {
-        bump(
-            &mut self.cedar_allows,
-            PolicyRuleTarget {
-                policy_id: policy_id.into(),
-                rule_id: rule_id.into(),
-            },
-        );
-    }
-
-    /// Increments a Cedar `deny` counter.
-    pub fn hit_cedar_deny(&mut self, policy_id: impl Into<String>, rule_id: impl Into<String>) {
-        bump(
-            &mut self.cedar_denies,
-            PolicyRuleTarget {
-                policy_id: policy_id.into(),
-                rule_id: rule_id.into(),
-            },
-        );
-    }
-
-    /// Merges another coverage tally into `self`.
+    cov_api!(hits
+        hit_transition(key: DomainTransition) => |self| bump(&mut self.transitions, key);
+        hit_disallowed_transition(key: DomainTransition) => |self| bump(&mut self.disallowed_transitions, key);
+        hit_immutable_refusal(ty: impl Into<String>, lc: impl Into<String>, st: impl Into<String>) => |self| bump(&mut self.immutable_refusals, ImmutableTarget { object_type: ty.into(), lifecycle: lc.into(), state: st.into() });
+        hit_law_hold(law_id: impl Into<String>) => |self| bump(&mut self.law_holds, law_id.into());
+        hit_law_violation(law_id: impl Into<String>) => |self| bump(&mut self.law_violations, law_id.into());
+        hit_cedar_allow(pid: impl Into<String>, rid: impl Into<String>) => |self| bump(&mut self.cedar_allows, PolicyRuleTarget { policy_id: pid.into(), rule_id: rid.into() });
+        hit_cedar_deny(pid: impl Into<String>, rid: impl Into<String>) => |self| bump(&mut self.cedar_denies, PolicyRuleTarget { policy_id: pid.into(), rule_id: rid.into() });
+    );
     pub fn merge(&mut self, other: &Self) {
         merge_counts(&mut self.transitions, &other.transitions);
         merge_counts(
@@ -223,61 +174,25 @@ impl DomainCoverage {
         merge_counts(&mut self.cedar_allows, &other.cedar_allows);
         merge_counts(&mut self.cedar_denies, &other.cedar_denies);
     }
-
-    /// Produces a structured gap report against `plan`.
     #[must_use]
     pub fn report(
         &self,
         pack_name: impl Into<String>,
         plan: &DomainCoveragePlan,
     ) -> DomainCoverageReport {
-        let uncovered_transitions = plan
-            .transitions
-            .iter()
-            .filter(|tr| !self.transitions.contains_key(*tr))
-            .cloned()
-            .collect();
-        let uncovered_immutable_refusals = plan
-            .immutable_targets
-            .iter()
-            .filter(|target| !self.immutable_refusals.contains_key(*target))
-            .cloned()
-            .collect();
-        let uncovered_law_holds = plan
-            .laws
-            .iter()
-            .filter(|law| !self.law_holds.contains_key(*law))
-            .cloned()
-            .collect();
-        let uncovered_law_violations = plan
-            .laws
-            .iter()
-            .filter(|law| !self.law_violations.contains_key(*law))
-            .cloned()
-            .collect();
-        let uncovered_cedar_allows = plan
-            .cedar_rules
-            .iter()
-            .filter(|rule| !self.cedar_allows.contains_key(*rule))
-            .cloned()
-            .collect();
-        let uncovered_cedar_denies = plan
-            .cedar_rules
-            .iter()
-            .filter(|rule| !self.cedar_denies.contains_key(*rule))
-            .cloned()
-            .collect();
-
         DomainCoverageReport {
             pack_name: pack_name.into(),
             plan: plan.clone(),
             observed: self.clone(),
-            uncovered_transitions,
-            uncovered_immutable_refusals,
-            uncovered_law_holds,
-            uncovered_law_violations,
-            uncovered_cedar_allows,
-            uncovered_cedar_denies,
+            uncovered_transitions: missing(&plan.transitions, &self.transitions),
+            uncovered_immutable_refusals: missing(
+                &plan.immutable_targets,
+                &self.immutable_refusals,
+            ),
+            uncovered_law_holds: missing(&plan.laws, &self.law_holds),
+            uncovered_law_violations: missing(&plan.laws, &self.law_violations),
+            uncovered_cedar_allows: missing(&plan.cedar_rules, &self.cedar_allows),
+            uncovered_cedar_denies: missing(&plan.cedar_rules, &self.cedar_denies),
         }
     }
 }
@@ -285,181 +200,108 @@ impl DomainCoverage {
 /// Structured coverage report highlighting hit vs uncovered domain elements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainCoverageReport {
-    /// Pack identifier.
     pub pack_name: String,
-    /// Expected coverage plan derived from the pack IR.
     pub plan: DomainCoveragePlan,
-    /// Observed hits.
     pub observed: DomainCoverage,
-    /// Declared lifecycle transitions never hit.
     pub uncovered_transitions: Vec<DomainTransition>,
-    /// Declared immutable states/entities whose mutation refusal was never hit.
     pub uncovered_immutable_refusals: Vec<ImmutableTarget>,
-    /// Governing laws whose `holds` path was never hit.
     pub uncovered_law_holds: Vec<String>,
-    /// Governing laws whose `violated` path was never hit.
     pub uncovered_law_violations: Vec<String>,
-    /// Cedar rules whose `allow` path was never hit.
     pub uncovered_cedar_allows: Vec<PolicyRuleTarget>,
-    /// Cedar rules whose `deny` path was never hit.
     pub uncovered_cedar_denies: Vec<PolicyRuleTarget>,
 }
 
+fn check_single<T: fmt::Debug>(pack: &str, what: &str, miss: &[T]) -> Result<(), String> {
+    if miss.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("uncovered {what} in {pack}: {miss:?}"))
+    }
+}
+
+fn check_pair<T: fmt::Debug>(
+    pack: &str,
+    what: &str,
+    (k1, m1): (&str, &[T]),
+    (k2, m2): (&str, &[T]),
+) -> Result<(), String> {
+    if m1.is_empty() && m2.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "uncovered {what} in {pack}: {k1}={m1:?}, {k2}={m2:?}"
+        ))
+    }
+}
+
 impl DomainCoverageReport {
-    /// Returns `Ok(())` when every declared transition was exercised at least once.
-    ///
-    /// # Errors
-    ///
-    /// Returns a formatted diagnostic listing uncovered transitions.
-    pub fn check_transitions_covered(&self) -> Result<(), String> {
-        if self.uncovered_transitions.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "uncovered lifecycle transitions in {}: {:?}",
-                self.pack_name, self.uncovered_transitions
-            ))
-        }
-    }
-
-    /// Returns `Ok(())` when every declared immutable state and immutable entity
-    /// had its refusal exercised at least once.
-    ///
-    /// # Errors
-    ///
-    /// Returns a formatted diagnostic listing uncovered immutable targets.
-    pub fn check_immutable_refusals_covered(&self) -> Result<(), String> {
-        if self.uncovered_immutable_refusals.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "uncovered immutable refusals in {}: {:?}",
-                self.pack_name, self.uncovered_immutable_refusals
-            ))
-        }
-    }
-
-    /// Returns `Ok(())` when every Cedar rule had both an `allow` and a `deny` hit.
-    ///
-    /// # Errors
-    ///
-    /// Returns a formatted diagnostic listing uncovered Cedar rules.
-    pub fn check_cedar_covered(&self) -> Result<(), String> {
-        if self.uncovered_cedar_allows.is_empty() && self.uncovered_cedar_denies.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "uncovered Cedar rules in {}: allow={:?}, deny={:?}",
-                self.pack_name, self.uncovered_cedar_allows, self.uncovered_cedar_denies
-            ))
-        }
-    }
-
-    /// Returns `Ok(())` when every governing law had both `holds` and `violated` exercised.
-    ///
-    /// # Errors
-    ///
-    /// Returns a formatted diagnostic listing uncovered laws.
-    pub fn check_laws_covered(&self) -> Result<(), String> {
-        if self.uncovered_law_holds.is_empty() && self.uncovered_law_violations.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "uncovered laws in {}: holds={:?}, violated={:?}",
-                self.pack_name, self.uncovered_law_holds, self.uncovered_law_violations
-            ))
-        }
-    }
+    cov_api!(checks
+        check_transitions_covered => "Returns a diagnostic listing uncovered transitions.", |self| check_single(&self.pack_name, "lifecycle transitions", &self.uncovered_transitions);
+        check_immutable_refusals_covered => "Returns a diagnostic listing uncovered immutable targets.", |self| check_single(&self.pack_name, "immutable refusals", &self.uncovered_immutable_refusals);
+        check_cedar_covered => "Returns a diagnostic listing uncovered Cedar rules.", |self| check_pair(&self.pack_name, "Cedar rules", ("allow", &self.uncovered_cedar_allows), ("deny", &self.uncovered_cedar_denies));
+        check_laws_covered => "Returns a diagnostic listing uncovered laws.", |self| check_pair(&self.pack_name, "laws", ("holds", &self.uncovered_law_holds), ("violated", &self.uncovered_law_violations));
+    );
 }
 
 impl fmt::Display for DomainCoverageReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hit_tr = self
-            .plan
-            .transitions
-            .len()
-            .saturating_sub(self.uncovered_transitions.len());
-        let hit_imm = self
-            .plan
-            .immutable_targets
-            .len()
-            .saturating_sub(self.uncovered_immutable_refusals.len());
+        let (tr, imm) = (
+            self.plan.transitions.len(),
+            self.plan.immutable_targets.len(),
+        );
+        let (laws, cedar) = (self.plan.laws.len(), self.plan.cedar_rules.len());
+        let hit = |n: usize, u: usize| n.saturating_sub(u);
         writeln!(f, "DomainCoverageReport({})", self.pack_name)?;
         writeln!(
             f,
-            "  transitions: {hit_tr}/{} (disallowed refused: {})",
-            self.plan.transitions.len(),
+            "  transitions: {}/{tr} (disallowed refused: {})",
+            hit(tr, self.uncovered_transitions.len()),
             self.observed.disallowed_transitions.len()
         )?;
         writeln!(
             f,
-            "  immutable refusals: {hit_imm}/{}",
-            self.plan.immutable_targets.len()
+            "  immutable refusals: {}/{imm}",
+            hit(imm, self.uncovered_immutable_refusals.len())
         )?;
         writeln!(
             f,
-            "  laws: holds={}/{}, violated={}/{}",
-            self.plan
-                .laws
-                .len()
-                .saturating_sub(self.uncovered_law_holds.len()),
-            self.plan.laws.len(),
-            self.plan
-                .laws
-                .len()
-                .saturating_sub(self.uncovered_law_violations.len()),
-            self.plan.laws.len()
+            "  laws: holds={}/{laws}, violated={}/{laws}",
+            hit(laws, self.uncovered_law_holds.len()),
+            hit(laws, self.uncovered_law_violations.len())
         )?;
         writeln!(
             f,
-            "  cedar rules: allow={}/{}, deny={}/{}",
-            self.plan
-                .cedar_rules
-                .len()
-                .saturating_sub(self.uncovered_cedar_allows.len()),
-            self.plan.cedar_rules.len(),
-            self.plan
-                .cedar_rules
-                .len()
-                .saturating_sub(self.uncovered_cedar_denies.len()),
-            self.plan.cedar_rules.len()
-        )?;
-        Ok(())
+            "  cedar rules: allow={}/{cedar}, deny={}/{cedar}",
+            hit(cedar, self.uncovered_cedar_allows.len()),
+            hit(cedar, self.uncovered_cedar_denies.len())
+        )
     }
 }
 
-/// Returns whether `object_type` is immutable directly, via an `extends`
-/// ancestor, or via a single-state append-only lifecycle in `pack`.
-#[must_use]
-pub(crate) fn is_effectively_immutable(pack: &AdmittedPack, object_type: &ObjectTypeDef) -> bool {
-    if super::object_type_ancestors(pack, object_type)
+pub(crate) fn is_effectively_immutable_with_catalog(
+    pack: &AdmittedPack,
+    catalog: &TypeCatalog<'_>,
+    ty: &ObjectTypeDef,
+) -> bool {
+    let by_def = object_type_ancestors(pack, ty)
         .into_iter()
-        .any(|def| def.immutable)
-    {
-        return true;
-    }
-    let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    catalog.lifecycles(&object_type.name).values().any(|lc| {
-        lc.transitions.is_empty()
-            && !lc.initial.is_empty()
-            && lc
-                .initial
-                .iter()
-                .all(|state| lc.immutable.contains(state) && lc.terminal.contains(state))
-    })
+        .any(|d| d.immutable);
+    by_def
+        || catalog.lifecycles(&ty.name).values().any(|lc| {
+            lc.transitions.is_empty()
+                && !lc.initial.is_empty()
+                && lc.initial.iter().all(|s| {
+                    lc.immutable.iter().any(|i| i == s) && lc.terminal.iter().any(|t| t == s)
+                })
+        })
 }
 
-/// [`ActionAuthorizer`] backed by a real Cedar [`Pdp`] via [`Pdp::explain`]
-/// that records every `allow` and policy `Access` `deny` decision into a
-/// shared [`DomainCoverage`] and retains the last [`PdpExplanation`].
-type ReadRequestBuilder = Box<
+type ReadBuilder = Box<
     dyn for<'a> Fn(&ActionReadAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>
         + Send
         + Sync,
 >;
-
-type ReadTypeRequestBuilder = Box<
+type ReadTypeBuilder = Box<
     dyn for<'a> Fn(&ActionReadTypeAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>
         + Send
         + Sync,
@@ -469,20 +311,12 @@ enum ReadAuthzMode {
     DenyByDefault,
     AllowActionOnlySliceReads,
     Pdp {
-        build_read: ReadRequestBuilder,
-        build_read_type: ReadTypeRequestBuilder,
+        build_read: ReadBuilder,
+        build_read_type: ReadTypeBuilder,
     },
 }
 
-/// An [`ActionAuthorizer`] backed by a real `norn-authz` [`Pdp`] that records
-/// every determining policy rule allow and access denial directly into a
-/// [`DomainCoverage`] collector.
-///
-/// Slice reads (`authorize_read` and `authorize_read_type`) fail closed by
-/// default (`Err(ActionDenial::Invisible)`), matching `norn-kernel`'s own
-/// default. Call [`Self::with_read_authorizers`] to evaluate slice reads
-/// through the same [`Pdp`], or [`Self::allow_action_only_slice_reads`] when
-/// driving an action-only `AccessIR` policy that declares no read rules.
+/// [`ActionAuthorizer`] backed by a real Cedar [`Pdp`] that records allow/deny hits.
 pub struct ObservedPdpAuthorizer<F> {
     pdp: Arc<Pdp>,
     build_request: F,
@@ -493,13 +327,9 @@ pub struct ObservedPdpAuthorizer<F> {
     read_mode: ReadAuthzMode,
 }
 
-impl<F> ObservedPdpAuthorizer<F>
-where
-    F: for<'a> Fn(&ActionAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>,
+impl<F: for<'a> Fn(&ActionAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>>
+    ObservedPdpAuthorizer<F>
 {
-    /// Builds an observed Cedar authorizer whose slice reads fail closed until
-    /// configured with [`Self::with_read_authorizers`] or
-    /// [`Self::allow_action_only_slice_reads`].
     #[must_use]
     pub fn new(
         pdp: Arc<Pdp>,
@@ -517,10 +347,6 @@ where
             read_mode: ReadAuthzMode::DenyByDefault,
         }
     }
-
-    /// Evaluates `authorize_read` and `authorize_read_type` through the same
-    /// [`Pdp`], recording allow/deny hits and returning [`ActionDenial::Invisible`]
-    /// on any denial.
     #[must_use]
     pub fn with_read_authorizers<R, T>(mut self, build_read: R, build_read_type: T) -> Self
     where
@@ -539,117 +365,83 @@ where
         };
         self
     }
-
-    /// Explicitly permits slice reads when verifying action-only `AccessIR`
-    /// policies that declare no `norn.read` rules, so `commit_action` reaches
-    /// the action PDP decision under test.
     #[must_use]
     pub fn allow_action_only_slice_reads(mut self) -> Self {
         self.read_mode = ReadAuthzMode::AllowActionOnlySliceReads;
         self
     }
-
-    /// Returns the most recent action [`PdpExplanation`] produced by this authorizer.
     #[must_use]
     pub fn last_explanation(&self) -> Option<PdpExplanation> {
-        let guard = match self.last_explanation.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
+        lock(&self.last_explanation).clone()
     }
-
-    /// Returns the most recent slice-read [`PdpExplanation`] produced by this authorizer.
     #[must_use]
     pub fn last_read_explanation(&self) -> Option<PdpExplanation> {
-        let guard = match self.last_read_explanation.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
+        lock(&self.last_read_explanation).clone()
     }
 
     fn evaluate_pdp(
         &self,
-        access_request: &AccessRequest,
-        deny_hint: Option<&PolicyRuleTarget>,
-        fallback_action: &str,
+        req: &AccessRequest,
+        hint: Option<&PolicyRuleTarget>,
+        fallback: &str,
         is_read: bool,
     ) -> PdpDecision {
-        let explanation = self.pdp.explain(access_request);
-        {
-            let slot = if is_read {
-                &self.last_read_explanation
-            } else {
-                &self.last_explanation
-            };
-            let mut last = match slot.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *last = Some(explanation.clone());
-        }
-        let mut cov = match self.coverage.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        let exp = self.pdp.explain(req);
+        let slot = if is_read {
+            &self.last_read_explanation
+        } else {
+            &self.last_explanation
         };
-        match explanation.decision {
+        *lock(slot) = Some(exp.clone());
+        let mut cov = lock(&self.coverage);
+        match exp.decision {
             PdpDecision::Allow => {
-                for determining in &explanation.determining_policies {
-                    if let (Some(policy_id), Some(rule_id)) =
-                        (&determining.policy_id, &determining.rule_id)
-                    {
-                        cov.hit_cedar_allow(policy_id.clone(), rule_id.clone());
+                for d in &exp.determining_policies {
+                    if let (Some(p), Some(r)) = (&d.policy_id, &d.rule_id) {
+                        cov.hit_cedar_allow(p.clone(), r.clone());
                     }
                 }
             }
-            PdpDecision::Deny(reason) => {
-                if reason == DenyReason::Access {
-                    if let Some(hint) = deny_hint {
-                        cov.hit_cedar_deny(hint.policy_id.clone(), hint.rule_id.clone());
-                    } else {
-                        cov.hit_cedar_deny(fallback_action.to_owned(), reason.code());
-                    }
-                }
-            }
+            PdpDecision::Deny(DenyReason::Access) => match hint {
+                Some(h) => cov.hit_cedar_deny(h.policy_id.clone(), h.rule_id.clone()),
+                None => cov.hit_cedar_deny(fallback.to_owned(), DenyReason::Access.code()),
+            },
+            PdpDecision::Deny(_) => {}
         }
-        explanation.decision
+        exp.decision
+    }
+    fn eval_read(&self, req: &AccessRequest) -> Result<(), ActionDenial> {
+        match self.evaluate_pdp(req, None, req.action_id(), true) {
+            PdpDecision::Allow => Ok(()),
+            PdpDecision::Deny(_) => Err(ActionDenial::Invisible),
+        }
     }
 }
 
-impl<F> ActionAuthorizer for ObservedPdpAuthorizer<F>
-where
-    F: for<'a> Fn(&ActionAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>,
+impl<F: for<'a> Fn(&ActionAuthzRequest<'a>) -> Result<AccessRequest, ActionDenial>> ActionAuthorizer
+    for ObservedPdpAuthorizer<F>
 {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        let access_request = (self.build_request)(request)?;
+        let req = (self.build_request)(request)?;
         match self.evaluate_pdp(
-            &access_request,
+            &req,
             self.deny_rule_hint.as_ref(),
             &request.action.action_id,
             false,
         ) {
             PdpDecision::Allow => Ok(()),
-            PdpDecision::Deny(reason) => Err(ActionDenial::Forbidden {
-                reason: reason.code().to_owned(),
+            PdpDecision::Deny(r) => Err(ActionDenial::Forbidden {
+                reason: r.code().to_owned(),
             }),
         }
     }
-
     fn authorize_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         match &self.read_mode {
             ReadAuthzMode::DenyByDefault => Err(ActionDenial::Invisible),
             ReadAuthzMode::AllowActionOnlySliceReads => Ok(()),
-            ReadAuthzMode::Pdp { build_read, .. } => {
-                let access_request = build_read(request)?;
-                match self.evaluate_pdp(&access_request, None, access_request.action_id(), true) {
-                    PdpDecision::Allow => Ok(()),
-                    PdpDecision::Deny(_) => Err(ActionDenial::Invisible),
-                }
-            }
+            ReadAuthzMode::Pdp { build_read, .. } => self.eval_read(&build_read(request)?),
         }
     }
-
     fn authorize_read_type(
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
@@ -659,27 +451,18 @@ where
             ReadAuthzMode::AllowActionOnlySliceReads => Ok(()),
             ReadAuthzMode::Pdp {
                 build_read_type, ..
-            } => {
-                let access_request = build_read_type(request)?;
-                match self.evaluate_pdp(&access_request, None, access_request.action_id(), true) {
-                    PdpDecision::Allow => Ok(()),
-                    PdpDecision::Deny(_) => Err(ActionDenial::Invisible),
-                }
-            }
+            } => self.eval_read(&build_read_type(request)?),
         }
     }
 }
 
-/// Selects a lifecycle state distinct from `current` so direct lifecycle write
-/// refusal checks exercise a real state change instead of a same-state no-op.
-pub(crate) fn distinct_lifecycle_state(lifecycle: &Lifecycle, current: &str) -> String {
-    lifecycle
-        .initial
+pub(crate) fn distinct_lifecycle_state(lc: &Lifecycle, current: &str) -> String {
+    lc.initial
         .iter()
-        .chain(lifecycle.terminal.iter())
-        .chain(lifecycle.transitions.iter().map(|tr| &tr.to))
-        .chain(lifecycle.transitions.iter().flat_map(|tr| tr.from.iter()))
-        .find(|candidate| candidate.as_str() != current)
+        .chain(&lc.terminal)
+        .chain(lc.transitions.iter().map(|t| &t.to))
+        .chain(lc.transitions.iter().flat_map(|t| &t.from))
+        .find(|s| s.as_str() != current)
         .cloned()
         .unwrap_or_else(|| format!("{current}_illegal"))
 }

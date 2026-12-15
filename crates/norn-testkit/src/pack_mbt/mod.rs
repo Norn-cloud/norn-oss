@@ -1,30 +1,4 @@
-//! Generic IR-driven Model-Based Testing (MBT), Domain Model Coverage, and
-//! Static Structural Gap Detection over any admitted Norn pack.
-//!
-//! This module takes any pack's admitted IR (`ObjectTypeDef`, `InterfaceDef`,
-//! `PropertyTypeDef`, `ActionRoot`, `LawIR`, `AccessIr`, and optional
-//! `LAW-EXAMPLE-1` examples) and executes four complementary verification
-//! layers with honest evidence labels:
-//!
-//! 1. **Static Structural Gap Detection** ([`static_gaps`], `structural` /
-//!    `exhaustive-finite`): dead-end non-terminal states, unreachable states,
-//!    orphan fields, immutable financial/ledger types missing a compensating or
-//!    reversal action, and high-impact actions lacking separation-of-duties
-//!    (`requester != approver`) policies.
-//! 2. **Domain Model Coverage Observation** ([`coverage`]): José Valim-style
-//!    expected-vs-hit coverage tracking for every lifecycle transition,
-//!    immutable refusal, governing law (`holds` + `violated`), and Cedar policy
-//!    rule (`allow` + `deny`), plus gating assertions.
-//! 3. **Deterministic IR-Driven MBT** ([`driver`], `exhaustive-finite` over
-//!    declared lifecycles/policies + `runtime-enforced` `LAW-EXAMPLE-1` parity):
-//!    all-states and all-transitions walks, disallowed transitions, mutations on
-//!    every `immutable` state and entity (`IMMUTABLE_STATE_WRITE` + zero ledger
-//!    writes), full Cedar & `SoD` matrix (`PermissionDenied` + zero ledger
-//!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
-//! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
-//!    shrinkable hegel operation sequences with virtual clock steps
-//!    , random crash/reopen recovery, and `verify_ledger` integrity
-//!    checks (generalizing).
+//! Generic IR-driven MBT, Domain Model Coverage, and Static Structural Gap Detection over admitted Norn packs.
 
 pub(crate) mod cedar;
 pub mod coverage;
@@ -35,42 +9,53 @@ pub(crate) mod seed;
 mod seed_precond;
 pub mod static_gaps;
 pub mod synth;
-mod witness_seed;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, MutexGuard};
 
-use norn_kernel::cell_host::{FactKey, JsonObject, JsonValue};
-use norn_kernel::pack_mbt_support::MappingIr;
+use norn_kernel::cell_host::{
+    FactKey, FactMutation, FactState, FactVersion, FactWrite, JsonObject, JsonValue,
+};
 use norn_kernel::pack_mbt_support::{
     AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode, CoreProgram,
-    DecisionOutput, EntityRoot, FactChange, InterfaceDef, LawExampleVerdict as Verdict, LawIR,
-    Lifecycle, ObjectTypeDef, ObjectTypeName, PolicyRoot, Property, PropertyConstraints,
-    PropertyId, PropertyType, PropertyTypeDef, ResourceStatus, TransitionId,
+    DecisionOutput, EntityRoot, FactChange, InterfaceDef, IrJsonValue,
+    LawExampleVerdict as Verdict, LawIR, Lifecycle, MappingIr, ObjectTypeDef, ObjectTypeName,
+    PolicyRoot, Property, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef,
+    ResourceStatus, TransitionId,
 };
 use norn_kernel::{
-    CellHost, DecisionRefusal, DecisionTurn, FactEvent, LogicalTime, TransitionGuard, TypeCatalog,
-    World, commit_decision, load_slice, transition_guards,
+    ActionCall, CellCommit, CellHost, CommitError, CommitReceipt, DecisionRefusal, DecisionTurn,
+    FactEvent, LogicalTime, TransitionGuard, TypeCatalog, World, commit_decision, load_slice,
+    transition_guards,
 };
 
-/// Honest evidence classification for verification outputs (`AGENTS.md`).
+macro_rules! bail {
+    ($($arg:tt)+) => {
+        return Err(format!($($arg)+))
+    };
+}
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !($cond) {
+            return Err(format!($($arg)+));
+        }
+    };
+}
+pub(crate) use {bail, ensure};
+
+/// Honest evidence classification for verification outputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EvidenceLevel {
-    /// Derived purely from static IR structure without executing runtime paths.
     Structural,
-    /// Exhaustively covers a finite declared graph or policy/role matrix.
     ExhaustiveFinite,
-    /// Bounded exploration where some declared targets could not be witnessed.
     Bounded,
-    /// Verified by executing the real runtime commit path.
     RuntimeEnforced,
-    /// Explored through seeded randomized multi-entity walks.
     Sampled,
-    /// No runtime or static checks ran for this surface.
     Unknown,
 }
 
 impl EvidenceLevel {
-    /// Canonical lowercase label matching `AGENTS.md`.
+    /// Canonical lowercase evidence label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -87,63 +72,55 @@ impl EvidenceLevel {
 /// One authored `LAW-EXAMPLE-1` case paired with its expected checker verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LawExampleCase {
-    /// Human-readable example name.
     pub name: String,
-    /// Target `LawIR::id` inside the pack.
     pub law_id: String,
-    /// Exact subject object values bound to `self`.
     pub subject: JsonObject,
-    /// Verdict expected from both `norn-checker` and runtime replay.
     pub expected: Verdict,
 }
 
 /// Complete admitted pack IR consumed by static gap detection, MBT, and DST.
 #[derive(Debug, Clone, Default)]
 pub struct AdmittedPack {
-    /// Pack identifier for diagnostics and coverage reports.
     pub name: String,
-    /// Admitted `EntityIR` v2 object types.
     pub object_types: Vec<ObjectTypeDef>,
-    /// Admitted `EntityIR` v2 interfaces.
     pub interfaces: Vec<InterfaceDef>,
-    /// Shared named property types (`ref` targets).
     pub property_types: Vec<PropertyTypeDef>,
-    /// Admitted `ActionIR` definitions with their artifact pins `(artifact_id, version, root)`.
     pub actions: Vec<AdmittedAction>,
-    /// Retained governing law envelopes (passed directly to `TypeCatalog` / `Model`).
     pub law_envelopes: Vec<ArtifactEnvelope>,
-    /// Decoded `LawIR` documents matching `law_envelopes`.
     pub laws: Vec<LawIR>,
-    /// Admitted `AccessIR` policies lowered to Cedar.
     pub access_policies: Vec<AccessIr>,
-    /// Optional inline/registered `LAW-EXAMPLE-1` cases to replay for runtime parity.
     pub law_examples: Vec<LawExampleCase>,
-    /// ACTOR-INDEPENDENT-1: the transition guards of `actions`, bound to every
-    /// catalog [`Self::type_catalog`] builds, as a host binds them.
     pub guards: Vec<TransitionGuard>,
-    /// Admitted `Mapping` writers: each target object type and the properties
-    /// (and lifecycles) its object maps write from source evidence.
     pub mapping_writes: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One admitted action pinned with its artifact identity and version.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdmittedAction {
-    /// Artifact id of the action envelope.
     pub artifact_id: String,
-    /// Artifact version of the action envelope.
     pub version: String,
-    /// Decoded `ActionRoot` payload.
     pub root: ActionRoot,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PackEnv<'a> {
+    pub(crate) pack: &'a AdmittedPack,
+    pub(crate) catalog: &'a TypeCatalog<'a>,
+}
+
+fn decode_env<T: norn_kernel::serde::de::DeserializeOwned>(
+    env: &ArtifactEnvelope,
+    val: &IrJsonValue,
+) -> Result<T, String> {
+    val.decode()
+        .map_err(|e| format!("{}: {e}", env.artifact_id))
+}
+
 impl AdmittedPack {
-    /// Extracts entities, interfaces, property types, actions, laws, and
-    /// `AccessIR` policies from a slice of admitted [`ArtifactEnvelope`]s.
+    /// Extracts entities, interfaces, property types, actions, laws, and `AccessIR` policies.
     ///
     /// # Errors
-    ///
-    /// Returns a human-readable decode error if a strict payload fails decoding.
+    /// Returns a decode error if a strict payload fails decoding.
     pub fn from_envelopes(
         name: impl Into<String>,
         envelopes: &[ArtifactEnvelope],
@@ -152,90 +129,45 @@ impl AdmittedPack {
             name: name.into(),
             ..Self::default()
         };
-        let mut entity_types = BTreeMap::new();
-        let mut mapped: Vec<(String, BTreeSet<String>)> = Vec::new();
-        for envelope in envelopes {
-            match &envelope.payload {
-                ArtifactPayload::Entity(entity) => {
-                    if !entity.is_entity_ir_v2() {
-                        continue;
+        let (mut entity_types, mut mapped) = (BTreeMap::new(), Vec::new());
+        for env in envelopes {
+            if let ArtifactPayload::Entity(ent) = &env.payload
+                && ent.is_entity_ir_v2()
+            {
+                match decode_env::<EntityRoot>(env, &ent.to_json_value())? {
+                    EntityRoot::V2(v2) => {
+                        let n = v2.object_type.name.as_str().to_owned();
+                        entity_types.insert(env.artifact_id.clone(), n);
+                        pack.object_types.push(v2.object_type);
                     }
-                    let root: EntityRoot = entity
-                        .to_json_value()
-                        .decode()
-                        .map_err(|err| format!("{}: {err}", envelope.artifact_id))?;
-                    match root {
-                        EntityRoot::V2(v2) => {
-                            entity_types.insert(
-                                envelope.artifact_id.clone(),
-                                v2.object_type.name.as_str().to_owned(),
-                            );
-                            pack.object_types.push(v2.object_type);
-                        }
-                        EntityRoot::V2Interface(iface) => {
-                            pack.interfaces.push(iface.interface);
-                        }
-                        EntityRoot::V2PropertyTypes(pt) => {
-                            pack.property_types.extend(pt.property_types);
-                        }
-                        EntityRoot::V2Extension(_)
-                        | EntityRoot::V2Markings(_)
-                        | EntityRoot::V1(_) => {}
+                    EntityRoot::V2Interface(i) => pack.interfaces.push(i.interface),
+                    EntityRoot::V2PropertyTypes(pt) => {
+                        pack.property_types.extend(pt.property_types);
                     }
+                    EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
                 }
-                ArtifactPayload::Action(action) => {
-                    let root: ActionRoot = action
-                        .to_json_value()
-                        .decode()
-                        .map_err(|err| format!("{}: {err}", envelope.artifact_id))?;
-                    pack.actions.push(AdmittedAction {
-                        artifact_id: envelope.artifact_id.clone(),
-                        version: envelope.version.clone(),
-                        root,
-                    });
+            } else if let ArtifactPayload::Action(act) = &env.payload {
+                pack.actions.push(AdmittedAction {
+                    artifact_id: env.artifact_id.clone(),
+                    version: env.version.clone(),
+                    root: decode_env(env, &act.to_json_value())?,
+                });
+            } else if let ArtifactPayload::Law(law) = &env.payload {
+                pack.laws.push(decode_env(env, &law.to_json_value())?);
+                pack.law_envelopes.push(env.clone());
+            } else if let ArtifactPayload::Policy(pol) = &env.payload {
+                if let PolicyRoot::Access(a) = decode_env(env, &pol.to_json_value())? {
+                    pack.access_policies.push(a);
                 }
-                ArtifactPayload::Law(law) => {
-                    let decoded: LawIR = law
-                        .to_json_value()
-                        .decode()
-                        .map_err(|err| format!("{}: {err}", envelope.artifact_id))?;
-                    pack.law_envelopes.push(envelope.clone());
-                    pack.laws.push(decoded);
-                }
-                ArtifactPayload::Policy(policy) => {
-                    let root: PolicyRoot = policy
-                        .to_json_value()
-                        .decode()
-                        .map_err(|err| format!("{}: {err}", envelope.artifact_id))?;
-                    if let PolicyRoot::Access(access) = root {
-                        pack.access_policies.push(access);
-                    }
-                }
-                ArtifactPayload::Mapping(mapping) => {
-                    mapped.extend(mapped_fields(&mapping.to_json_value()));
-                }
-                ArtifactPayload::Relation(_)
-                | ArtifactPayload::Rule(_)
-                | ArtifactPayload::Connector(_)
-                | ArtifactPayload::Widget(_)
-                | ArtifactPayload::Customization(_)
-                | ArtifactPayload::Setting(_)
-                | ArtifactPayload::BusinessPack(_)
-                | ArtifactPayload::Derived(_)
-                | ArtifactPayload::SourceSchema(_)
-                | ArtifactPayload::DefinedConcept(_)
-                | ArtifactPayload::Labels(_)
-                | ArtifactPayload::Model(_) => {}
+            } else if let ArtifactPayload::Mapping(m) = &env.payload {
+                mapped.extend(mapped_fields(&m.to_json_value()));
             }
         }
-        for (entity, properties) in mapped {
-            let object_type = entity_types.get(&entity).cloned().unwrap_or(entity);
-            pack.mapping_writes
-                .entry(object_type)
-                .or_default()
-                .extend(properties);
+        for (entity, props) in mapped {
+            let ty = entity_types.get(&entity).cloned().unwrap_or(entity);
+            pack.mapping_writes.entry(ty).or_default().extend(props);
         }
-        pack.guards = transition_guards(pack.actions.iter().map(|action| &action.root));
+        pack.guards = transition_guards(pack.actions.iter().map(|a| &a.root));
         Ok(pack)
     }
 
@@ -245,117 +177,73 @@ impl AdmittedPack {
         self.law_examples = examples;
         self
     }
-
     /// Returns object types indexed by canonical name.
     #[must_use]
     pub fn object_type_map(&self) -> BTreeMap<&str, &ObjectTypeDef> {
         self.object_types
             .iter()
-            .map(|ty| (ty.name.as_str(), ty))
+            .map(|t| (t.name.as_str(), t))
             .collect()
     }
-
-    /// Returns a [`TypeCatalog`] wired with this pack's object types,
-    /// interfaces, property types, retained governing laws and transition
-    /// guards (ACTOR-INDEPENDENT-1), so no caller forgets to bind them.
-    ///
-    /// Pass `action_call_type` if the caller also registers `norn.ActionCall`
-    /// for governed `commit_action` execution.
+    /// Returns a [`TypeCatalog`] wired with this pack's types, interfaces, laws, and guards.
     #[must_use]
-    pub fn type_catalog<'a>(&'a self, extra_types: &'a [ObjectTypeDef]) -> TypeCatalog<'a> {
-        TypeCatalog::new(self.object_types.iter().chain(extra_types.iter()))
+    pub fn type_catalog<'a>(&'a self, extra: &'a [ObjectTypeDef]) -> TypeCatalog<'a> {
+        TypeCatalog::new(self.object_types.iter().chain(extra))
             .with_interfaces(&self.interfaces)
             .with_property_types(&self.property_types)
             .with_governing_laws(&self.law_envelopes)
             .with_transition_guards(&self.guards)
     }
+    pub(crate) fn object_type(&self, name: &str) -> Option<&ObjectTypeDef> {
+        self.object_types.iter().find(|t| t.name.as_str() == name)
+    }
+    pub(crate) fn shared_props(&self) -> BTreeMap<&str, &PropertyTypeDef> {
+        self.property_types
+            .iter()
+            .map(|d| (d.name.as_str(), d))
+            .collect()
+    }
 }
 
-/// Each object map of an admitted mapping: its target entity artifact and the
-/// properties and lifecycles it writes. A law-interpretation document (the
-/// other `mapping` format) maps no source rows, so it writes nothing.
-fn mapped_fields(
-    payload: &norn_kernel::pack_mbt_support::IrJsonValue,
-) -> Vec<(String, BTreeSet<String>)> {
-    let Ok(decoded) = payload.decode::<MappingIr>() else {
+fn mapped_fields(payload: &IrJsonValue) -> Vec<(String, BTreeSet<String>)> {
+    let Ok(dec) = payload.decode::<MappingIr>() else {
         return Vec::new();
     };
-    decoded
-        .maps
+    dec.maps
         .into_iter()
-        .map(|map| {
-            let written = map
+        .map(|m| {
+            let ps = m
                 .properties
                 .into_iter()
-                .map(|property| property.property.as_str().to_owned())
-                .chain(
-                    map.lifecycles
-                        .into_iter()
-                        .map(|lifecycle| lifecycle.property.as_str().to_owned()),
-                )
-                .collect();
-            (map.target.entity, written)
+                .map(|p| p.property.as_str().to_owned());
+            let ls = m
+                .lifecycles
+                .into_iter()
+                .map(|l| l.property.as_str().to_owned());
+            (m.target.entity, ps.chain(ls).collect())
         })
         .collect()
 }
 
 /// Host abstraction driven by the generic pack MBT and DST harnesses.
-///
-/// Implemented for `MemoryCell` (in-memory reference host) and for file-backed
-/// `SqliteCell` / `ObservedSqliteCell` (real SQLite durability, crash/reopen,
-/// and `verify_ledger()`).
 pub trait PackHost: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject> {
-    /// Current committed ledger entry count (used to prove zero ledger writes
-    /// on every refused transition, immutable write, law violation, or Cedar
-    /// denial).
     fn ledger_len(&self) -> usize;
-
-    /// Current logical clock of the cell (virtual time).
     fn logical_now(&self) -> LogicalTime;
-
-    /// Advances the cell's virtual clock by `delta_millis`.
     fn advance_clock(&mut self, delta_millis: u64);
-
-    /// Verifies the full ledger hash chain and receipt integrity.
-    ///
     /// # Errors
-    ///
     /// Returns a description if the host's ledger integrity check fails.
     fn verify_ledger(&self) -> Result<(), String>;
-
-    /// Performs a clean close and reopen of durable storage, then verifies the
-    /// ledger hash chain (clean-reopen persistence + integrity check).
-    ///
     /// # Errors
-    ///
     /// Returns a description if reopening or ledger verification fails.
     fn reopen(&mut self) -> Result<(), String>;
-
-    /// Feeds a typed pre-commit [`DecisionRefusal`] (such as
-    /// `ImmutableStateWrite` or `NotFromState`) into the host's domain-coverage
-    /// recorder when attached.
     fn record_decision_refusal(&self, _refusal: &DecisionRefusal<Self::Error>) {}
-
-    /// Reads the host's cell-level observed domain coverage when attached, so
-    /// MBT reports consume one unified observer rather than a disconnected tally.
     fn read_observed_coverage(&self) -> Option<coverage::DomainCoverage> {
         None
     }
-
-    /// Returns the canonical `sha256:...` content pin of the governing law
-    /// artifact `artifact_id` attached to `object_type` in this host's own
-    /// runtime model, or `None` if absent (fail-closed default: `None`).
-    fn governing_law_pin(&self, object_type: &str, artifact_id: &str) -> Option<String> {
-        let _ = (object_type, artifact_id);
+    fn governing_law_pin(&self, _object_type: &str, _artifact_id: &str) -> Option<String> {
         None
     }
-
-    /// Seeds a host-authenticated, retained `FunctionReceipt` for `target_key`
-    /// matching `manifest_digest` and carrying `summary`, returning its receipt
-    /// digest (`sha256:...`) to supply to an `acceptReceipt` action.
-    ///
     /// # Errors
-    ///
     /// Returns a description if receipt seeding fails.
     fn seed_accepted_receipt(
         &mut self,
@@ -367,23 +255,20 @@ pub trait PackHost: CellHost<Event = FactEvent, Command = JsonObject, Input = Js
     }
 }
 
-/// Builds the platform's synthetic `norn.FunctionCommand` object type required
-/// to persist Function command reconciliation state (`RECEIPT-CONSUME-1`).
-#[must_use]
-pub fn function_command_object_type() -> ObjectTypeDef {
+fn synth_ot(
+    name: &str,
+    status: ResourceStatus<ObjectTypeName>,
+    properties: Vec<Property>,
+) -> ObjectTypeDef {
     ObjectTypeDef {
         immutable: false,
-        name: ObjectTypeName("norn.FunctionCommand".to_owned()),
+        name: ObjectTypeName(name.into()),
         role: None,
         description: None,
-        status: ResourceStatus::default(),
+        status,
         extends: None,
         implements: Vec::new(),
-        properties: vec![prop_spec(
-            "state",
-            PropertyType::JsonExt { schema: None },
-            true,
-        )],
+        properties,
         links: Vec::new(),
         owned_collections: Vec::new(),
         identity: Vec::new(),
@@ -401,7 +286,7 @@ fn prop_spec(id: &str, property_type: PropertyType, nullable: bool) -> Property 
         protected: false,
         origin: None,
         immutable_after_create: false.into(),
-        id: PropertyId(id.to_owned()),
+        id: PropertyId(id.into()),
         description: None,
         property_type,
         constraints: PropertyConstraints {
@@ -416,93 +301,115 @@ fn prop_spec(id: &str, property_type: PropertyType, nullable: bool) -> Property 
     }
 }
 
-/// Builds the platform's synthetic `norn.ActionCall` object type required by
-/// `commit_action` idempotency records.
+/// Builds the platform's synthetic `norn.FunctionCommand` object type (`RECEIPT-CONSUME-1`).
 #[must_use]
-pub fn action_call_object_type() -> ObjectTypeDef {
-    let text =
-        |id: &str, nullable: bool| prop_spec(id, PropertyType::Text { format: None }, nullable);
-    let json_ext = |id: &str| prop_spec(id, PropertyType::JsonExt { schema: None }, true);
-    let req = "actionId,actor,turn,transition,from,to"
-        .split(',')
-        .map(|id| text(id, false));
-    let opt = "actionArtifactId,actionVersion,effectKind,ruleBinding"
-        .split(',')
-        .map(|id| text(id, true));
-    let ext = "object,input,effectiveInput,derivedValues,preconditionOutcomes,parameterPins,rowOperations,trace".split(',').map(json_ext);
-    let properties: Vec<Property> = req.chain(opt).chain(ext).collect();
-    ObjectTypeDef {
-        immutable: false,
-        name: ObjectTypeName(norn_kernel::ACTION_CALL_TYPE.to_owned()),
-        role: None,
-        description: None,
-        status: ResourceStatus::Active {},
-        extends: None,
-        implements: Vec::new(),
-        properties,
-        links: Vec::new(),
-        owned_collections: Vec::new(),
-        identity: Vec::new(),
-        invariants: Vec::new(),
-        lifecycles: Vec::new(),
-        markings: Vec::new(),
-        accounting_leg: None,
-        distinct_from: Vec::new(),
-        consumption: ConsumptionMode::Unrestricted,
-    }
+pub fn function_command_object_type() -> ObjectTypeDef {
+    let st = prop_spec("state", PropertyType::JsonExt { schema: None }, true);
+    synth_ot("norn.FunctionCommand", ResourceStatus::default(), vec![st])
 }
 
-/// Converts a `RuntimeValue` object into a plain `JsonObject` map for lookup.
+/// Builds the platform's synthetic `norn.ActionCall` object type for `commit_action`.
+#[must_use]
+pub fn action_call_object_type() -> ObjectTypeDef {
+    let txt = |id, nul| prop_spec(id, PropertyType::Text { format: None }, nul);
+    let ext = |id| prop_spec(id, PropertyType::JsonExt { schema: None }, true);
+    let a = "actionId,actor,turn,transition,from,to"
+        .split(',')
+        .map(|id| txt(id, false));
+    let b = "actionArtifactId,actionVersion,effectKind,ruleBinding"
+        .split(',')
+        .map(|id| txt(id, true));
+    let c = "object,input,effectiveInput,derivedValues,preconditionOutcomes,parameterPins,rowOperations,trace"
+        .split(',')
+        .map(ext);
+    synth_ot(
+        norn_kernel::ACTION_CALL_TYPE,
+        ResourceStatus::Active {},
+        a.chain(b).chain(c).collect(),
+    )
+}
+
+/// Converts a string slice into a [`JsonValue::String`].
 #[must_use]
 pub fn json_string(value: &str) -> JsonValue {
     JsonValue::String(value.to_owned())
 }
 
-/// Returns `object_type` followed by its `extends` ancestors in order,
-/// breaking safely on any `extends` cycle.
-pub(crate) fn object_type_ancestors<'a>(
-    pack: &'a AdmittedPack,
-    object_type: &'a ObjectTypeDef,
-) -> Vec<&'a ObjectTypeDef> {
-    let mut visited = BTreeSet::new();
-    let mut chain = Vec::new();
-    let mut current = Some(object_type);
-    while let Some(def) = current {
-        if !visited.insert(def.name.as_str()) {
-            break;
-        }
-        chain.push(def);
-        current = def.extends.as_ref().and_then(|parent| {
-            pack.object_types
-                .iter()
-                .find(|ty| ty.name.as_str() == parent.as_str())
-        });
-    }
-    chain
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Returns every interface implemented by any type in `chain` together with
-/// all transitive super-interfaces (`contract_owners`), deduplicated in
-/// deterministic traversal order.
+pub(crate) fn put_fact(key: FactKey, expected: FactVersion, values: JsonObject) -> FactWrite {
+    FactWrite {
+        key,
+        expected,
+        mutation: FactMutation::Put { values },
+    }
+}
+
+pub(crate) fn load_err<H: PackHost>(host: &H, key: &FactKey) -> Result<FactState, String> {
+    host.load(key).map_err(|e| format!("load {key}: {e}"))
+}
+
+pub(crate) fn commit_graph<H: PackHost>(
+    host: &mut H,
+    mut graph: synth::RequiredLinkGraph,
+    key: FactKey,
+    values: JsonObject,
+    events: Vec<FactEvent>,
+) -> Result<CommitReceipt, CommitError<H::Error>> {
+    graph
+        .setup_writes
+        .push(put_fact(key, FactVersion::ABSENT, values));
+    graph.setup_links.extend(graph.direct_links);
+    let c = CellCommit {
+        writes: graph.setup_writes,
+        links: graph.setup_links,
+        events,
+        ..CellCommit::empty()
+    };
+    host.commit(c)
+}
+
+pub(crate) fn prop_map(
+    schema: &BTreeMap<String, IrJsonValue>,
+) -> Option<&BTreeMap<String, IrJsonValue>> {
+    schema.get("properties").and_then(IrJsonValue::as_object)
+}
+
+pub(crate) fn object_type_ancestors<'a>(
+    pack: &'a AdmittedPack,
+    ty: &'a ObjectTypeDef,
+) -> Vec<&'a ObjectTypeDef> {
+    let (mut seen, mut out, mut cur) = (BTreeSet::new(), Vec::new(), Some(ty));
+    while let Some(def) = cur {
+        if !seen.insert(def.name.as_str()) {
+            break;
+        }
+        out.push(def);
+        cur = def
+            .extends
+            .as_ref()
+            .and_then(|p| pack.object_type(p.as_str()));
+    }
+    out
+}
+
 pub(crate) fn object_type_interfaces<'a>(
     pack: &'a AdmittedPack,
     chain: &[&'a ObjectTypeDef],
 ) -> Vec<&'a InterfaceDef> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
     for def in chain {
-        for iface_name in &def.implements {
-            if let Some(iface) = pack
-                .interfaces
-                .iter()
-                .find(|i| i.name.as_str() == iface_name.as_str())
-            {
-                for owner in
-                    iface.contract_owners(|name| pack.interfaces.iter().find(|i| i.name == *name))
-                {
-                    if seen.insert(owner.name.as_str()) {
-                        out.push(owner);
-                    }
+        for name in &def.implements {
+            let Some(iface) = pack.interfaces.iter().find(|i| i.name == *name) else {
+                continue;
+            };
+            for owner in iface.contract_owners(|n| pack.interfaces.iter().find(|i| i.name == *n)) {
+                if seen.insert(owner.name.as_str()) {
+                    out.push(owner);
                 }
             }
         }
@@ -510,8 +417,62 @@ pub(crate) fn object_type_interfaces<'a>(
     out
 }
 
-/// Dereferences a chain of `PropertyType::Ref` aliases through `shared`,
-/// stopping safely on missing targets or alias cycles.
+pub(crate) struct EffectiveProp<'a> {
+    pub(crate) id: &'a PropertyId,
+    pub(crate) property_type: &'a PropertyType,
+    pub(crate) declared: Option<&'a Property>,
+    pub(crate) constraints: &'a PropertyConstraints,
+    pub(crate) default: Option<&'a IrJsonValue>,
+}
+
+impl EffectiveProp<'_> {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.declared.is_some_and(Property::is_read_only)
+    }
+}
+
+pub(crate) fn effective_properties<'a>(
+    pack: &'a AdmittedPack,
+    ty: &'a ObjectTypeDef,
+) -> Vec<EffectiveProp<'a>> {
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let chain = object_type_ancestors(pack, ty);
+    for p in chain.iter().flat_map(|d| &d.properties) {
+        if seen.insert(p.id.as_str()) {
+            let default = p.default.as_ref().map(|d| &d.0);
+            out.push(EffectiveProp {
+                id: &p.id,
+                property_type: &p.property_type,
+                declared: Some(p),
+                constraints: &p.constraints,
+                default,
+            });
+        }
+    }
+    for p in object_type_interfaces(pack, &chain)
+        .into_iter()
+        .flat_map(|o| &o.properties)
+    {
+        if seen.insert(p.id.as_str()) {
+            out.push(EffectiveProp {
+                id: &p.id,
+                property_type: &p.property_type,
+                declared: None,
+                constraints: &p.constraints,
+                default: None,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn identity_props(ty: &ObjectTypeDef) -> BTreeSet<&str> {
+    ty.identity
+        .iter()
+        .flat_map(|s| s.properties.iter().map(PropertyId::as_str))
+        .collect()
+}
+
 pub(crate) fn resolve_property_type_chain<'a>(
     mut ty: &'a PropertyType,
     shared: &'a BTreeMap<&'a str, &'a PropertyTypeDef>,
@@ -531,93 +492,82 @@ pub(crate) fn resolve_property_type_chain<'a>(
 
 pub(crate) fn effective_lifecycles<'a>(
     pack: &'a AdmittedPack,
-    object_type: &'a ObjectTypeDef,
+    ty: &'a ObjectTypeDef,
 ) -> Vec<&'a Lifecycle> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    let chain = object_type_ancestors(pack, object_type);
-    for def in &chain {
-        for lc in &def.lifecycles {
-            if seen.insert(lc.property.as_str()) {
-                out.push(lc);
-            }
-        }
-    }
-    for owner in object_type_interfaces(pack, &chain) {
-        for lc in &owner.lifecycles {
-            if seen.insert(lc.property.as_str()) {
-                out.push(lc);
-            }
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let chain = object_type_ancestors(pack, ty);
+    let ifaces = object_type_interfaces(pack, &chain);
+    for lc in chain
+        .iter()
+        .flat_map(|d| &d.lifecycles)
+        .chain(ifaces.into_iter().flat_map(|o| &o.lifecycles))
+    {
+        if seen.insert(lc.property.as_str()) {
+            out.push(lc);
         }
     }
     out
 }
 
-pub(crate) fn effective_invariants(
-    pack: &AdmittedPack,
-    object_type: &ObjectTypeDef,
-) -> Vec<CoreProgram> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    let chain = object_type_ancestors(pack, object_type);
-    for def in &chain {
-        for inv in &def.invariants {
-            if seen.insert(inv.id.as_str()) && inv.classification.is_integrity() {
-                out.push(inv.rule.program.clone());
-            }
-        }
-    }
-    for owner in object_type_interfaces(pack, &chain) {
-        for inv in &owner.invariants {
-            if seen.insert(inv.id.as_str()) && inv.classification.is_integrity() {
-                out.push(inv.rule.program.clone());
-            }
+pub(crate) fn effective_invariants(pack: &AdmittedPack, ty: &ObjectTypeDef) -> Vec<CoreProgram> {
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let chain = object_type_ancestors(pack, ty);
+    let ifaces = object_type_interfaces(pack, &chain);
+    for inv in chain
+        .iter()
+        .flat_map(|d| &d.invariants)
+        .chain(ifaces.into_iter().flat_map(|o| &o.invariants))
+    {
+        if seen.insert(inv.id.as_str()) && inv.classification.is_integrity() {
+            out.push(inv.rule.program.clone());
         }
     }
     out
-}
-
-pub(crate) fn type_matches_target(
-    pack: &AdmittedPack,
-    candidate: &ObjectTypeDef,
-    target_name: &str,
-) -> bool {
-    let chain = object_type_ancestors(pack, candidate);
-    if chain.iter().any(|def| def.name.as_str() == target_name) {
-        return true;
-    }
-    if chain.iter().any(|def| {
-        def.implements
-            .iter()
-            .any(|name| name.as_str() == target_name)
-    }) {
-        return true;
-    }
-    object_type_interfaces(pack, &chain)
-        .into_iter()
-        .any(|owner| owner.name.as_str() == target_name)
 }
 
 pub(crate) fn resolve_concrete_link_target<'a>(
     pack: &'a AdmittedPack,
-    target_name: &str,
+    target: &str,
 ) -> Option<&'a ObjectTypeDef> {
-    pack.object_types
-        .iter()
-        .find(|ty| ty.name.as_str() == target_name)
-        .or_else(|| {
-            pack.object_types
-                .iter()
-                .find(|ty| type_matches_target(pack, ty, target_name))
+    pack.object_type(target).or_else(|| {
+        pack.object_types.iter().find(|ty| {
+            let chain = object_type_ancestors(pack, ty);
+            let direct = chain.iter().any(|d| {
+                d.name.as_str() == target || d.implements.iter().any(|n| n.as_str() == target)
+            });
+            direct
+                || object_type_interfaces(pack, &chain)
+                    .into_iter()
+                    .any(|o| o.name.as_str() == target)
         })
+    })
 }
 
-pub(crate) fn format_zero_decimal(scale: u64) -> String {
-    if scale == 0 {
-        return "0".to_owned();
+pub(crate) fn bfs_from(
+    lc: &Lifecycle,
+    starts: &[String],
+) -> BTreeMap<String, (String, Vec<String>)> {
+    let (mut paths, mut q) = (BTreeMap::new(), VecDeque::new());
+    for s in starts {
+        if !paths.contains_key(s) {
+            paths.insert(s.clone(), (s.clone(), Vec::new()));
+            q.push_back(s.clone());
+        }
     }
-    let digits = usize::try_from(scale.min(28)).unwrap_or(2);
-    format!("0.{}", "0".repeat(digits))
+    while let Some(st) = q.pop_front() {
+        let Some((init, prefix)) = paths.get(&st).cloned() else {
+            continue;
+        };
+        for tr in &lc.transitions {
+            if tr.from.iter().any(|s| s == &st) && !paths.contains_key(&tr.to) {
+                let mut next = prefix.clone();
+                next.push(tr.id.as_str().to_owned());
+                paths.insert(tr.to.clone(), (init.clone(), next));
+                q.push_back(tr.to.clone());
+            }
+        }
+    }
+    paths
 }
 
 pub(crate) fn format_decimal(whole: i64, scale: u64, with_fraction: bool) -> String {
@@ -628,25 +578,67 @@ pub(crate) fn format_decimal(whole: i64, scale: u64, with_fraction: bool) -> Str
     if !with_fraction {
         return format!("{whole}.{}", "0".repeat(digits));
     }
-    let mut frac = String::with_capacity(digits);
-    frac.push('5');
-    for _ in 1..digits {
-        frac.push('0');
-    }
-    format!("{whole}.{frac}")
+    format!("{whole}.5{}", "0".repeat(digits.saturating_sub(1)))
 }
 
-fn commit_fact_decision<H: PackHost>(
+pub(crate) fn is_decimal_schema_prop(prop_schema: &IrJsonValue) -> bool {
+    let k = prop_schema
+        .as_object()
+        .and_then(|o| o.get("nornType")?.as_object()?.get("kind")?.as_string());
+    k == Some("decimal")
+}
+
+pub(crate) fn strip_server_derived(action: &ActionRoot, values: &mut JsonObject) {
+    let derived = norn_kernel::pack_mbt_support::server_derived_input_fields(action);
+    values.retain(|f, _| !derived.contains(f));
+}
+
+pub(crate) fn mbt_scope() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("orgId".into(), "mbt-org".into()),
+        ("environmentId".into(), "mbt-env".into()),
+    ])
+}
+
+pub(crate) fn action_call(
+    admitted: &AdmittedAction,
+    scope: BTreeMap<String, String>,
+    actor: String,
+    input: JsonObject,
+    (idempotency_key, turn_id): (String, String),
+    now: LogicalTime,
+) -> ActionCall<'_> {
+    let turn = DecisionTurn {
+        id: turn_id,
+        now,
+        world: World::Main,
+        consumes: None,
+    };
+    ActionCall {
+        action: &admitted.root,
+        action_artifact_id: &admitted.artifact_id,
+        action_version: &admitted.version,
+        scope,
+        actor,
+        approved_intent: None,
+        input,
+        idempotency_key,
+        object_type: None,
+        turn,
+        trace: None,
+    }
+}
+
+pub(crate) fn commit_facts<H: PackHost>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
-    ty_name: &str,
-    id: &str,
-    change: FactChange,
+    key: FactKey,
+    facts: Vec<FactChange>,
     turn_id: String,
 ) -> Result<(), DecisionRefusal<H::Error>> {
-    let slice = load_slice(host, [FactKey::new(ty_name, id)]).map_err(DecisionRefusal::Host)?;
-    let output = DecisionOutput {
-        facts: vec![change],
+    let slice = load_slice(host, [key]).map_err(DecisionRefusal::Host)?;
+    let out = DecisionOutput {
+        facts,
         links: Vec::new(),
         commands: Vec::new(),
         timers: Vec::new(),
@@ -657,53 +649,49 @@ fn commit_fact_decision<H: PackHost>(
         world: World::Main,
         consumes: None,
     };
-    commit_decision(host, catalog, &slice, &turn, &output).map(|_| ())
+    commit_decision(host, catalog, &slice, &turn, &out).map(|_| ())
 }
 
 pub(crate) fn fire_transition_decision<H: PackHost>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
-    ty_name: &str,
-    prop: &str,
-    id: &str,
-    transition_id: &str,
-    turn_nonce: u64,
+    (ty, prop, id): (&str, &str, &str),
+    tr_id: &str,
+    nonce: u64,
 ) -> Result<(), DecisionRefusal<H::Error>> {
-    commit_fact_decision(
+    let ch = FactChange::Transition {
+        object_type: ObjectTypeName(ty.into()),
+        key: id.into(),
+        lifecycle: PropertyId(prop.into()),
+        transition: TransitionId(tr_id.into()),
+    };
+    commit_facts(
         host,
         catalog,
-        ty_name,
-        id,
-        FactChange::Transition {
-            object_type: ObjectTypeName(ty_name.to_owned()),
-            key: id.to_owned(),
-            lifecycle: PropertyId(prop.to_owned()),
-            transition: TransitionId(transition_id.to_owned()),
-        },
-        format!("tr-{id}-{transition_id}-{turn_nonce}"),
+        FactKey::new(ty, id),
+        vec![ch],
+        format!("tr-{id}-{tr_id}-{nonce}"),
     )
 }
 
 pub(crate) fn set_property_decision<H: PackHost>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
-    ty_name: &str,
-    id: &str,
-    prop: &str,
+    (ty, id, prop): (&str, &str, &str),
     value: JsonValue,
-    turn_nonce: u64,
+    nonce: u64,
 ) -> Result<(), DecisionRefusal<H::Error>> {
-    commit_fact_decision(
+    let ch = FactChange::Set {
+        object_type: ObjectTypeName(ty.into()),
+        key: id.into(),
+        property: PropertyId(prop.into()),
+        value,
+    };
+    commit_facts(
         host,
         catalog,
-        ty_name,
-        id,
-        FactChange::Set {
-            object_type: ObjectTypeName(ty_name.to_owned()),
-            key: id.to_owned(),
-            property: PropertyId(prop.to_owned()),
-            value,
-        },
-        format!("set-{id}-{prop}-{turn_nonce}"),
+        FactKey::new(ty, id),
+        vec![ch],
+        format!("set-{id}-{prop}-{nonce}"),
     )
 }
