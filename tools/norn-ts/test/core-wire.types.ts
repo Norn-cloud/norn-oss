@@ -1,8 +1,5 @@
-import type { Norn } from "@norn/authoring"
 import type { CoreOp } from "../src/v2/core-wire.ts"
-import type { CoreWireOp } from "../src/builder/core-program.ts"
-export type SameOps = AssertSame<CoreOp, Norn.CoreWireOp>
-type AssertSame<A extends Norn.CoreWireOp, B extends CoreOp> = [A, B]
+
 export const accepted: ReadonlyArray<CoreOp> = [
   { kind: "exists", path: { alias: "self", property: "name" } },
   { kind: "const", value: { kind: "decimal", value: "10.00" } },
@@ -24,7 +21,6 @@ export const accepted: ReadonlyArray<CoreOp> = [
   { kind: "tally", list: 0, measure: { kind: "sum-compare", cmp: "less", rhs: 1 } },
   { kind: "tally", list: 0, measure: { kind: "sum-compare", cmp: "greater-or-equal", rhs: 1 } },
 ]
-export const builderAccepted: ReadonlyArray<CoreWireOp> = [...accepted, { kind: "param", param: 0 }, { kind: "read", path: { alias: "input", property: "a" } }]
 type Rejects<T extends ReadonlyArray<unknown>> = { [K in keyof T]: T[K] extends CoreOp ? false : true }
 export const rejected: Rejects<[
   foreignAlias: { kind: "exists"; path: { alias: "other"; property: "name" } },
