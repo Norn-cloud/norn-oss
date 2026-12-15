@@ -8,7 +8,10 @@ use norn_api::olap_credential::Issuer;
     any(feature = "datafusion", feature = "duckdb"),
     not(target_arch = "wasm32")
 ))]
-use norn_cell::analytics::{AnalyticalEngine, dispatch_evaluate, dispatch_members};
+use norn_cell::analytics::{
+    AnalyticalEngine, FrontierRequest, FrontierResponse, SyncRequest, dispatch_evaluate,
+    dispatch_members,
+};
 use norn_cell::analytics::{
     EngineCapabilities, EngineOutcome, EngineRefusal, EvaluateRequest, EvaluateResponse,
     LineageRequest, LineageResponse, PageRequest, PageResponse, ProfileRequest, ProfileResponse,
