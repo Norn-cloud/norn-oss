@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::Stages;
 use super::tools::{Resolved, capture};
 use crate::ci::cache::{lint_summaries, resolve_mod_tree};
-use crate::loc_cap::normalize;
+use crate::production_ast::normalize;
 
 pub(crate) const VERUS_VERSION: &str = "0.2026.11.22.1ce6a59";
 pub(crate) const VERUS_DIGEST: &str =

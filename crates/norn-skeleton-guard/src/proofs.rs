@@ -73,17 +73,13 @@ pub struct Report {
 impl Report {
     #[must_use]
     pub fn count(&self, outcome: Outcome) -> usize {
-        self.units
-            .iter()
-            .filter(|unit| unit.outcome == outcome)
-            .count()
+        self.units.iter().filter(|u| u.outcome == outcome).count()
     }
-
     #[must_use]
     pub fn failures(&self) -> Vec<String> {
         self.units
             .iter()
-            .filter_map(|unit| unit.failure.clone())
+            .filter_map(|u| u.failure.clone())
             .collect()
     }
 }
@@ -111,83 +107,31 @@ struct Keyed<'a> {
     key: String,
 }
 
+pub(super) fn canonical_json<T: Serialize>(value: &T) -> Result<String, String> {
+    fn sort(v: serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(map) => {
+                let mut es: Vec<_> = map.into_iter().map(|(k, v)| (k, sort(v))).collect();
+                es.sort_by(|a, b| a.0.cmp(&b.0));
+                serde_json::Value::Object(es.into_iter().collect())
+            }
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(sort).collect())
+            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => v,
+        }
+    }
+    serde_json::to_string(&sort(
+        serde_json::to_value(value).map_err(|e| e.to_string())?,
+    ))
+    .map_err(|e| e.to_string())
+}
+
 fn say(line: &str) {
     drop(writeln!(io::stderr().lock(), "{line}"));
-}
-
-fn keyed<'a>(
-    root: &Path,
-    memo: &StatMemo,
-    units: Vec<Unit>,
-    verus: Option<&'a Resolved>,
-    spock: Option<&'a Resolved>,
-) -> Result<Vec<Keyed<'a>>, String> {
-    let paths: BTreeSet<&PathBuf> = units.iter().flat_map(|unit| &unit.inputs).collect();
-    let mut digests = BTreeMap::new();
-    for path in paths {
-        digests.insert(path.clone(), memo.digest(&root.join(path))?);
-    }
-    let mut out = Vec::with_capacity(units.len());
-    for unit in units {
-        let tool = match unit.tool {
-            Tool::Verus => verus,
-            Tool::Spock => spock,
-        }
-        .ok_or("proof tool was not resolved")?;
-        let mut inputs = BTreeMap::new();
-        for path in &unit.inputs {
-            let digest = digests.get(path).ok_or("missing input digest")?;
-            inputs.insert(path.to_string_lossy().replace('\\', "/"), digest.as_str());
-        }
-        let material = Material {
-            schema: SCHEMA,
-            id: &unit.id,
-            check: &unit.check,
-            tool: &tool.fingerprint,
-            inputs,
-        };
-        let json = norn_canonical::canonical_json_of(&material).map_err(|err| err.to_string())?;
-        let key = hex::encode(Sha256::digest(json));
-        out.push(Keyed { unit, tool, key });
-    }
-    Ok(out)
-}
-
-fn cached(dir: Option<&Path>, keyed: &Keyed<'_>) -> bool {
-    dir.and_then(|dir| read_json::<Verdict>(&dir.join(format!("{}.json", keyed.key))))
-        .is_some_and(|verdict| {
-            verdict.schema == SCHEMA
-                && verdict.passed
-                && verdict.id == keyed.unit.id
-                && verdict.key == keyed.key
-        })
-}
-
-fn execute_all(
-    root: &Path,
-    pending: &[&Keyed<'_>],
-    verdicts: Option<&Path>,
-    jobs: Option<usize>,
-) -> Vec<UnitReport> {
-    let next = AtomicUsize::new(0);
-    let workers = available_jobs(jobs).min(pending.len().max(1));
-    std::thread::scope(|scope| {
-        let tasks: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    while let Some(item) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        done.push(run_one(root, item, verdicts));
-                    }
-                    done
-                })
-            })
-            .collect();
-        tasks
-            .into_iter()
-            .flat_map(|task| task.join().unwrap_or_default())
-            .collect()
-    })
 }
 
 fn run_one(root: &Path, item: &Keyed<'_>, verdicts: Option<&Path>) -> UnitReport {
@@ -197,21 +141,19 @@ fn run_one(root: &Path, item: &Keyed<'_>, verdicts: Option<&Path>) -> UnitReport
         Tool::Spock => "Protocol model",
     };
     say(&format!("{label} {}", item.unit.id));
-    let execution = units::execute(&item.unit, item.tool, root);
-    let outcome = if execution.failure.is_some() {
-        say(&execution.output);
+    let exec = units::execute(&item.unit, item.tool, root);
+    let outcome = if exec.failure.is_some() {
+        say(&exec.output);
         Outcome::Failed
     } else {
         if let Some(dir) = verdicts {
-            write_json(
-                &dir.join(format!("{}.json", item.key)),
-                &Verdict {
-                    schema: SCHEMA,
-                    id: item.unit.id.clone(),
-                    key: item.key.clone(),
-                    passed: true,
-                },
-            );
+            let v = Verdict {
+                schema: SCHEMA,
+                id: item.unit.id.clone(),
+                key: item.key.clone(),
+                passed: true,
+            };
+            write_json(&dir.join(format!("{}.json", item.key)), &v);
         }
         Outcome::Proved
     };
@@ -220,10 +162,14 @@ fn run_one(root: &Path, item: &Keyed<'_>, verdicts: Option<&Path>) -> UnitReport
         key: item.key.clone(),
         outcome,
         elapsed_ms: started.elapsed().as_millis(),
-        failure: execution.failure,
+        failure: exec.failure,
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates proof planning, caching, and parallel execution"
+)]
 pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
     let started = Instant::now();
     let warm = options.cache.filter(|_| !options.cold);
@@ -239,55 +185,92 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
         .spock
         .then(|| tools::spock(&memo, options.spock, root))
         .transpose()?;
-    let keyed = keyed(root, &memo, plan, verus.as_ref(), spock.as_ref())?;
-    let mut aggregate = Sha256::new();
-    for item in &keyed {
-        aggregate.update(item.key.as_bytes());
+    let paths: BTreeSet<&PathBuf> = plan.iter().flat_map(|u| &u.inputs).collect();
+    let mut digests = BTreeMap::new();
+    for p in paths {
+        digests.insert(p.clone(), memo.digest(&root.join(p))?);
     }
-    let key = hex::encode(aggregate.finalize());
-    let verdicts = options.cache.map(|dir| dir.join("proof"));
+    let mut keyed = Vec::with_capacity(plan.len());
+    for unit in plan {
+        let tool = match unit.tool {
+            Tool::Verus => verus.as_ref(),
+            Tool::Spock => spock.as_ref(),
+        }
+        .ok_or("proof tool not resolved")?;
+        let mut inputs = BTreeMap::new();
+        for p in &unit.inputs {
+            let d = digests.get(p).ok_or("missing input digest")?;
+            inputs.insert(p.to_string_lossy().replace('\\', "/"), d.as_str());
+        }
+        let mat = Material {
+            schema: SCHEMA,
+            id: &unit.id,
+            check: &unit.check,
+            tool: &tool.fingerprint,
+            inputs,
+        };
+        let key = hex::encode(Sha256::digest(canonical_json(&mat)?));
+        keyed.push(Keyed { unit, tool, key });
+    }
+    let mut agg = Sha256::new();
+    for item in &keyed {
+        agg.update(item.key.as_bytes());
+    }
+    let key = hex::encode(agg.finalize());
+    let verdicts = options.cache.map(|d| d.join("proof"));
     let read_dir = verdicts.as_deref().filter(|_| !options.cold);
-    let (hits, pending): (Vec<_>, Vec<_>) = keyed.iter().partition(|item| cached(read_dir, item));
-    let mut units: Vec<UnitReport> = hits
-        .iter()
-        .map(|item| UnitReport {
-            id: item.unit.id.clone(),
-            key: item.key.clone(),
-            outcome: Outcome::Cached,
-            elapsed_ms: 0,
-            failure: None,
-        })
-        .collect();
+    let (hits, pending): (Vec<_>, Vec<_>) = keyed.iter().partition(|k| {
+        read_dir
+            .and_then(|d| read_json::<Verdict>(&d.join(format!("{}.json", k.key))))
+            .is_some_and(|v| v.schema == SCHEMA && v.passed && v.id == k.unit.id && v.key == k.key)
+    });
+    let mk = |k: &&Keyed<'_>, outcome| UnitReport {
+        id: k.unit.id.clone(),
+        key: k.key.clone(),
+        outcome,
+        elapsed_ms: 0,
+        failure: None,
+    };
+    let mut units: Vec<_> = hits.iter().map(|k| mk(k, Outcome::Cached)).collect();
     if options.mode == Mode::Run {
-        for (tool, resolved) in [(Tool::Verus, &verus), (Tool::Spock, &spock)] {
-            if let Some(resolved) = resolved
-                && pending.iter().any(|item| item.unit.tool == tool)
+        for (tool, res) in [(Tool::Verus, &verus), (Tool::Spock, &spock)] {
+            if let Some(res) = res
+                && pending.iter().any(|i| i.unit.tool == tool)
             {
-                units::preflight(tool, resolved, root)?;
+                units::preflight(tool, res, root)?;
             }
         }
-        units.extend(execute_all(
-            root,
-            &pending,
-            verdicts.as_deref(),
-            options.jobs,
-        ));
+        let next = AtomicUsize::new(0);
+        let workers = available_jobs(options.jobs).min(pending.len().max(1));
+        let done: Vec<_> = std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut out = Vec::new();
+                        while let Some(item) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            out.push(run_one(root, item, verdicts.as_deref()));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .flat_map(|t| t.join().unwrap_or_default())
+                .collect()
+        });
+        units.extend(done);
     } else {
-        units.extend(pending.iter().map(|item| UnitReport {
-            id: item.unit.id.clone(),
-            key: item.key.clone(),
-            outcome: Outcome::Missing,
-            elapsed_ms: 0,
-            failure: None,
-        }));
+        units.extend(pending.iter().map(|k| mk(k, Outcome::Missing)));
     }
-    units.sort_by(|left, right| left.id.cmp(&right.id));
+    units.sort_by(|a, b| a.id.cmp(&b.id));
+    let ok = units.len() == keyed.len()
+        && units.iter().all(|u| {
+            matches!(u.outcome, Outcome::Cached | Outcome::Proved)
+                || (options.mode == Mode::PrintKey && u.outcome == Outcome::Missing)
+        });
     Ok(Report {
-        ok: units.len() == keyed.len()
-            && units.iter().all(|unit| {
-                matches!(unit.outcome, Outcome::Cached | Outcome::Proved)
-                    || (options.mode == Mode::PrintKey && unit.outcome == Outcome::Missing)
-            }),
+        ok,
         key,
         elapsed_ms: started.elapsed().as_millis(),
         units,

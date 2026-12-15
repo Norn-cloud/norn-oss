@@ -34,10 +34,6 @@ pub(crate) const REGISTRY: Registry = Registry {
     surfaces: registry::SURFACES,
 };
 
-pub(crate) fn all() -> &'static [Boundary] {
-    registry::CRATES
-}
-
 pub(crate) fn get(name: &str) -> Option<&'static Boundary> {
     registry::CRATES
         .iter()
