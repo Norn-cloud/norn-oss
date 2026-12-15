@@ -1,7 +1,8 @@
 //! Two-stage recursive Datalog over governed Arrow batches. Stage one loads
-//! thin edge columns into `datafox`; stage two evaluates the recursive program
-//! to its fixpoint and hands the derived tuples back to `DataFusion` as a typed,
-//! labelled `MemTable`. `DataFusion` never runs inside the fixpoint.
+//! thin edge columns into Ring-0 `norn-datalog`; stage two evaluates the
+//! recursive program to its fixpoint and hands the derived tuples back to
+//! `DataFusion` as a typed, labelled `MemTable`. `DataFusion` never runs inside
+//! the fixpoint.
 //!
 //! After parsing, charge every inline fact and every required Arrow row
 //! before loading tuples. Check acyclic inputs on their first two columns.
@@ -11,12 +12,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
-use datafox::{InMemoryStorage, Value, evaluate, parse_program};
 use datafusion::arrow::array::{Array, ArrayRef, Int64Array, StringArray, StringViewArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::datasource::MemTable;
 use datafusion::prelude::SessionContext;
+use norn_datalog::surface::{
+    Budget as SurfaceBudget, NumberedFactsBuilder, Program, Value, ValueInterner,
+    evaluate_numbered, parse_program,
+};
 use norn_ir::v2::label::LabelSet;
 
 use crate::snapshot_bus::{LABEL_METADATA_KEY, ROWS_LABEL_METADATA_KEY, label_join, label_json};
@@ -108,7 +112,7 @@ impl RecursiveBatch {
     }
 }
 
-/// Load `inputs` into `datafox`, evaluate `program` to its fixpoint, and
+/// Load `inputs` into `norn-datalog`, evaluate `program` to its fixpoint, and
 /// materialize `output` as a labelled Arrow batch.
 /// The program must define the output. Each external predicate it depends on,
 /// including through negation, requires at least one labelled batch. Pass a
@@ -122,7 +126,7 @@ pub fn evaluate_recursive(
 ) -> Result<RecursiveBatch, BridgeError> {
     let parsed = parse_program(program).map_err(|err| BridgeError::Program(err.to_string()))?;
     let needed = parsed.needed([output.predicate]);
-    let mut storage = InMemoryStorage::new();
+    let mut builder = NumberedFactsBuilder::new();
     let mut label = LabelSet::default();
     let mut by_predicate: BTreeMap<&str, Vec<&DatalogRelation<'_>>> = BTreeMap::new();
     for relation in inputs {
@@ -145,43 +149,46 @@ pub fn evaluate_recursive(
             total.checked_add(count).filter(|sum| *sum <= limit)
         })
         .ok_or(BridgeError::InputBudget { limit })?;
+    let mut row_buf = Vec::new();
     for predicate in &needed {
         let Some(predicate_relations) = by_predicate.get(predicate.as_str()) else {
             continue;
         };
-        let mut combined_tuples = Vec::new();
-        let mut require_acyclic = false;
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        let require_acyclic = predicate_requires_acyclic(predicate_relations)?;
         for relation in predicate_relations {
-            if relation.acyclic {
-                if relation.columns.len() < 2 {
-                    return Err(BridgeError::Program(format!(
-                        "acyclic relation {:?} requires at least 2 columns",
-                        relation.predicate
-                    )));
-                }
-                require_acyclic = true;
-            }
             label = label_join(&label, &relation_label(relation)?);
-            combined_tuples.extend(relation_tuples(relation)?);
+            load_relation_ids(
+                relation,
+                &mut builder,
+                &mut row_buf,
+                if require_acyclic {
+                    Some(&mut edges)
+                } else {
+                    None
+                },
+            )?;
         }
         if require_acyclic {
-            check_acyclic(predicate.as_str(), &combined_tuples)?;
-        }
-        for tuple in combined_tuples {
-            storage.insert(predicate.as_str(), tuple);
+            check_acyclic_ids(predicate.as_str(), &edges, builder.interner())?;
         }
     }
+    let facts = builder.finish();
     let wanted = [output.predicate];
-    let derived = evaluate(&parsed, &storage, Some(&wanted))
+    let eval_budget = SurfaceBudget {
+        max_input_facts: budget.max_input_facts,
+        ..SurfaceBudget::default()
+    };
+    let derived = evaluate_numbered(&parsed, &facts, Some(&wanted), eval_budget)
         .map_err(|err| BridgeError::Program(err.to_string()))?;
-    let tuples: BTreeSet<&Vec<Value>> = derived.tuples(output.predicate).iter().collect();
+    let tuples = derived.tuples(output.predicate);
     if tuples.len() > budget.max_output_rows {
         return Err(BridgeError::OutputBudget {
             limit: budget.max_output_rows,
             derived: tuples.len(),
         });
     }
-    let batch = materialize(output, &tuples, &label)?;
+    let batch = materialize(output, tuples, &label)?;
     Ok(RecursiveBatch {
         batch,
         label,
@@ -189,10 +196,10 @@ pub fn evaluate_recursive(
     })
 }
 
-/// Datafox treats absent stored relations as empty. In particular a missing
+/// Absent stored relations evaluate as empty. In particular a missing
 /// negated relation would admit rows without carrying that input's markings.
 fn check_bindings(
-    parsed: &datafox::Program,
+    parsed: &Program,
     needed: &BTreeSet<String>,
     by_predicate: &BTreeMap<&str, Vec<&DatalogRelation<'_>>>,
     output: &DatalogOutput<'_>,
@@ -237,6 +244,22 @@ fn check_bindings(
     Ok(())
 }
 
+fn predicate_requires_acyclic(relations: &[&DatalogRelation<'_>]) -> Result<bool, BridgeError> {
+    let mut require_acyclic = false;
+    for relation in relations {
+        if relation.acyclic {
+            if relation.columns.len() < 2 {
+                return Err(BridgeError::Program(format!(
+                    "acyclic relation {:?} requires at least 2 columns",
+                    relation.predicate
+                )));
+            }
+            require_acyclic = true;
+        }
+    }
+    Ok(require_acyclic)
+}
+
 fn relation_error(relation: &DatalogRelation<'_>, column: &str) -> (String, String) {
     (relation.predicate.to_owned(), column.to_owned())
 }
@@ -265,7 +288,11 @@ fn relation_label(relation: &DatalogRelation<'_>) -> Result<LabelSet, BridgeErro
     Ok(label)
 }
 
-fn column_values(relation: &DatalogRelation<'_>, column: &str) -> Result<Vec<Value>, BridgeError> {
+fn column_ids(
+    relation: &DatalogRelation<'_>,
+    column: &str,
+    builder: &mut NumberedFactsBuilder,
+) -> Result<Vec<u32>, BridgeError> {
     let (predicate, name) = relation_error(relation, column);
     let array =
         relation
@@ -283,13 +310,34 @@ fn column_values(relation: &DatalogRelation<'_>, column: &str) -> Result<Vec<Val
     }
     let any = array.as_any();
     if let Some(ints) = any.downcast_ref::<Int64Array>() {
-        return Ok(ints.values().iter().copied().map(Value::Integer).collect());
+        let mut ids = Vec::with_capacity(ints.len());
+        for &val in ints.values() {
+            let id = builder
+                .intern_i64(val)
+                .map_err(|err| BridgeError::Program(err.to_string()))?;
+            ids.push(id);
+        }
+        return Ok(ids);
     }
     if let Some(text) = any.downcast_ref::<StringViewArray>() {
-        return Ok(text.iter().flatten().map(Value::string).collect());
+        let mut ids = Vec::with_capacity(text.len());
+        for val in text.iter().flatten() {
+            let id = builder
+                .intern_str(val)
+                .map_err(|err| BridgeError::Program(err.to_string()))?;
+            ids.push(id);
+        }
+        return Ok(ids);
     }
     if let Some(text) = any.downcast_ref::<StringArray>() {
-        return Ok(text.iter().flatten().map(Value::string).collect());
+        let mut ids = Vec::with_capacity(text.len());
+        for val in text.iter().flatten() {
+            let id = builder
+                .intern_str(val)
+                .map_err(|err| BridgeError::Program(err.to_string()))?;
+            ids.push(id);
+        }
+        return Ok(ids);
     }
     Err(BridgeError::UnsupportedColumn {
         predicate,
@@ -297,44 +345,61 @@ fn column_values(relation: &DatalogRelation<'_>, column: &str) -> Result<Vec<Val
     })
 }
 
-fn relation_tuples(relation: &DatalogRelation<'_>) -> Result<Vec<Vec<Value>>, BridgeError> {
-    let mut columns = Vec::with_capacity(relation.columns.len());
+fn load_relation_ids(
+    relation: &DatalogRelation<'_>,
+    builder: &mut NumberedFactsBuilder,
+    row_buf: &mut Vec<u32>,
+    mut edges: Option<&mut Vec<(u32, u32)>>,
+) -> Result<(), BridgeError> {
+    let mut cols = Vec::with_capacity(relation.columns.len());
     for column in relation.columns {
-        columns.push(column_values(relation, column)?.into_iter());
+        cols.push(column_ids(relation, column, builder)?);
     }
     let rows = relation.batch.num_rows();
-    let mut tuples = Vec::with_capacity(rows);
-    for _ in 0..rows {
-        let tuple: Option<Vec<Value>> = columns.iter_mut().map(Iterator::next).collect();
-        tuples.push(tuple.ok_or_else(|| BridgeError::Arrow("ragged edge columns".to_owned()))?);
+    for row_idx in 0..rows {
+        row_buf.clear();
+        for col in &cols {
+            let id = col
+                .get(row_idx)
+                .copied()
+                .ok_or_else(|| BridgeError::Arrow("ragged edge columns".to_owned()))?;
+            row_buf.push(id);
+        }
+        if let Some(edge_list) = edges.as_deref_mut()
+            && let (Some(&from), Some(&to)) = (row_buf.first(), row_buf.get(1))
+        {
+            edge_list.push((from, to));
+        }
+        builder
+            .push_ids(relation.predicate, row_buf)
+            .map_err(|err| BridgeError::Program(err.to_string()))?;
     }
-    Ok(tuples)
+    Ok(())
 }
 
-fn check_acyclic(predicate: &str, tuples: &[Vec<Value>]) -> Result<(), BridgeError> {
-    let mut successors: BTreeMap<&Value, BTreeSet<&Value>> = BTreeMap::new();
-    let mut indegree: BTreeMap<&Value, usize> = BTreeMap::new();
-    for tuple in tuples {
-        let (Some(from), Some(to)) = (tuple.first(), tuple.get(1)) else {
-            return Err(BridgeError::Program(format!(
-                "acyclic relation {predicate:?} requires at least 2 columns"
-            )));
-        };
+fn check_acyclic_ids(
+    predicate: &str,
+    edges: &[(u32, u32)],
+    interner: &ValueInterner,
+) -> Result<(), BridgeError> {
+    let mut successors: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut indegree: BTreeMap<u32, usize> = BTreeMap::new();
+    for &(from, to) in edges {
         indegree.entry(from).or_insert(0);
         if successors.entry(from).or_default().insert(to) {
             let entry = indegree.entry(to).or_insert(0);
             *entry = entry.saturating_add(1);
         }
     }
-    let mut ready: Vec<&Value> = indegree
+    let mut ready: Vec<u32> = indegree
         .iter()
         .filter(|(_, degree)| **degree == 0)
-        .map(|(node, _)| *node)
+        .map(|(&node, _)| node)
         .collect();
     while let Some(node) = ready.pop() {
-        indegree.remove(node);
-        for &next in successors.get(node).into_iter().flatten() {
-            if let Some(degree) = indegree.get_mut(next) {
+        indegree.remove(&node);
+        for &next in successors.get(&node).into_iter().flatten() {
+            if let Some(degree) = indegree.get_mut(&next) {
                 *degree = degree.saturating_sub(1);
                 if *degree == 0 {
                     ready.push(next);
@@ -342,7 +407,8 @@ fn check_acyclic(predicate: &str, tuples: &[Vec<Value>]) -> Result<(), BridgeErr
             }
         }
     }
-    match indegree.keys().next() {
+    let min_node = indegree.keys().filter_map(|&id| interner.get(id)).min();
+    match min_node {
         Some(node) => Err(BridgeError::Cycle {
             predicate: predicate.to_owned(),
             node: value_text(node),
@@ -360,7 +426,7 @@ fn value_text(value: &Value) -> String {
 
 fn materialize(
     output: &DatalogOutput<'_>,
-    tuples: &BTreeSet<&Vec<Value>>,
+    tuples: &[Vec<Value>],
     label: &LabelSet,
 ) -> Result<RecordBatch, BridgeError> {
     let label = label_json(label).map_err(BridgeError::Arrow)?;
