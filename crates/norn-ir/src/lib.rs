@@ -137,6 +137,7 @@ pub use lineage::{
 };
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
 pub use members::{IrVersion01, WholeNumber};
+pub use metric::MetricDefinition;
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
     UTC_TIMESTAMP_PATTERN, UtcTimestamp, instance_provenance_schema,

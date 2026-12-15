@@ -172,6 +172,30 @@ pub enum KleeneVal {
     Unknown(UnknownReason),
 }
 
+/// Explicitly unsupported semantic coverage. Never interpret these as success.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageGap {
+    /// No base registry, extensions, interfaces, or inherited effective closure.
+    EffectiveDefinitions,
+    /// No record counts or record graph edges, so no record cardinality checks.
+    RecordCardinality,
+    /// Typed IR has no general disjoint-type declaration in this projection.
+    TypeDisjointness,
+    /// `role_can` cannot be inferred from roles without all policy conjuncts.
+    RoleCan,
+    /// `law_forbids` requires scoped temporal/predicate interpretation.
+    LawForbids,
+    /// Guards and expression satisfiability are not interpreted.
+    Expressions,
+    /// Field write inventories are incomplete for general effects/commands.
+    FieldWrites,
+    /// Mapping conditions, transforms, joins, and exact/lossless claims.
+    MappingSemantics,
+}
+
 /// The closure policy of one program: source coverage, property closure,
 /// and the unknown handling of questions and write laws by id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
