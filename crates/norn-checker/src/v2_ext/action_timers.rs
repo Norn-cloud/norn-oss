@@ -1,0 +1,725 @@
+//! Static validation for `extensions["norn.v2/1.0.0"].action.timers`.
+//!
+//! Enforces:
+//! - Strict `ActionTimerSpec` wire shape (`deny_unknown_fields`), unique non-empty ids,
+//!   and exclusive `after` vs `at` schedule declaration (never both, never neither).
+//! - Fixed delays (`after`) must be valid, non-overflowing ISO 8601 durations of
+//!   weeks, days, hours, minutes, and seconds (`duration_millis`).
+//! - Typed deadlines (`at: { kind: "nextLocalDayStart", ... }`) must bind a declared
+//!   produced or pinned resource whose object type declares a non-optional `date`
+//!   property (written by `decide` when the binding is produced), resolve against a
+//!   timezone present in the pinned offline IANA tzdb, refuse invalid or overflowing
+//!   constant written dates, match a live (`consume` or `pin`) binding on the target
+//!   action when present in the artifact pool, and flow only public data into timer
+//!   scheduling.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_expr::temporal::{resolve_next_local_day_start_millis, validate_timezone};
+use norn_ir::v2::connector_function::duration_millis;
+use norn_ir::v2::core::{Block, Literal, Op};
+use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::timer::{
+    ActionTimerDeadline, ActionTimerSchedule, ActionTimerScheduleError, ActionTimerSpec,
+};
+use serde_json::Value;
+
+use super::{SLOT, Site, World, array, at, codes, law_flow, member};
+
+struct TimerContext<'a> {
+    action_id: &'a str,
+    bindings: BTreeMap<&'a str, (&'a str, &'a str)>,
+    writes: &'a law_flow::Writes,
+    action_tz: Option<&'a str>,
+}
+
+pub(super) fn check(
+    world: &World,
+    site: &mut Site<'_>,
+    action_id: &str,
+    action: &Value,
+    writes: &law_flow::Writes,
+) {
+    let raw = at(action, "/timers");
+    if raw.is_null() {
+        return;
+    }
+    let Some(entries) = raw.as_array() else {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{SLOT}/action/timers"),
+            format!("{action_id}: action.timers must be an array"),
+        );
+        return;
+    };
+    let ctx = TimerContext {
+        action_id,
+        bindings: action_bindings(action),
+        writes,
+        action_tz: at(action, "/timezone").as_str(),
+    };
+    let mut seen_ids = BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        check_entry(world, site, &ctx, &mut seen_ids, (index, entry));
+    }
+}
+
+fn check_entry(
+    world: &World,
+    site: &mut Site<'_>,
+    ctx: &TimerContext<'_>,
+    seen_ids: &mut BTreeSet<String>,
+    (index, entry): (usize, &Value),
+) {
+    let action_id = ctx.action_id;
+    let ptr = format!("{SLOT}/action/timers/{index}");
+    let spec: ActionTimerSpec = match serde_json::from_value(entry.clone()) {
+        Ok(spec) => spec,
+        Err(error) => {
+            site.push(
+                codes::CORE_ADMIT,
+                &ptr,
+                format!("{action_id}: invalid action timer declaration: {error}"),
+            );
+            return;
+        }
+    };
+    if spec.id.trim().is_empty() || !seen_ids.insert(spec.id.clone()) {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/id"),
+            format!(
+                "{action_id}: timer id {:?} must be non-empty and unique",
+                spec.id
+            ),
+        );
+    }
+    if spec.action.trim().is_empty() {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/action"),
+            format!("{action_id}: timer {} must name a target action", spec.id),
+        );
+    }
+    match spec.schedule() {
+        Err(ActionTimerScheduleError::MissingSchedule) => {
+            site.push(
+                codes::CORE_ADMIT,
+                &ptr,
+                format!(
+                    "{action_id}: timer {} must declare either \"after\" or \"at\"",
+                    spec.id
+                ),
+            );
+        }
+        Err(ActionTimerScheduleError::AmbiguousSchedule) => {
+            site.push(
+                codes::CORE_ADMIT,
+                &ptr,
+                format!(
+                    "{action_id}: timer {} declares both \"after\" and \"at\"; choose one",
+                    spec.id
+                ),
+            );
+        }
+        Ok(ActionTimerSchedule::After(after)) => {
+            if duration_millis(after).is_none() {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/after"),
+                    format!(
+                        "{action_id}: timer {} duration {after:?} is invalid, ambiguous, or overflows",
+                        spec.id
+                    ),
+                );
+            }
+        }
+        Ok(ActionTimerSchedule::At(ActionTimerDeadline::NextLocalDayStart {
+            binding,
+            property,
+            timezone,
+        })) => {
+            check_next_local_day_start(
+                world,
+                site,
+                ctx,
+                (&spec, &ptr),
+                (binding.as_str(), property.as_str(), timezone.as_deref()),
+            );
+        }
+    }
+}
+
+fn check_timezone(
+    site: &mut Site<'_>,
+    action_id: &str,
+    timer_id: &str,
+    ptr: &str,
+    timer_tz: Option<&str>,
+    effective_tz: &str,
+) -> bool {
+    if let Some(tz) = timer_tz
+        && validate_timezone(tz).is_err()
+    {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/timezone"),
+            format!(
+                "{action_id}: timer {timer_id} timezone {tz:?} is not present in the pinned IANA timezone database"
+            ),
+        );
+        return false;
+    }
+    if validate_timezone(effective_tz).is_err() {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at"),
+            format!(
+                "{action_id}: timer {timer_id} effective timezone {effective_tz:?} is not present in the pinned IANA timezone database"
+            ),
+        );
+        return false;
+    }
+    true
+}
+
+fn check_binding_date_property<'a>(
+    world: &World,
+    site: &mut Site<'_>,
+    ctx: &TimerContext<'a>,
+    (spec, ptr): (&ActionTimerSpec, &str),
+    (binding, property): (&str, &str),
+) -> Option<(&'a str, &'a str)> {
+    let action_id = ctx.action_id;
+    let Some(&(mode, object_type)) = ctx.bindings.get(binding) else {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/binding"),
+            format!(
+                "{action_id}: timer {} binding {binding:?} is not declared on this action",
+                spec.id
+            ),
+        );
+        return None;
+    };
+    if mode == "consume" {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/binding"),
+            format!(
+                "{action_id}: timer {} binding {binding:?} is consumed by this action; bind a produced or pinned instance",
+                spec.id
+            ),
+        );
+    }
+    let Some(object) = world.objects.get(object_type) else {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/property"),
+            format!(
+                "{action_id}: timer {} object type {object_type:?} is not declared in this artifact set",
+                spec.id
+            ),
+        );
+        return None;
+    };
+    let prop_decl = member(at(object, "/properties"), property);
+    let is_non_optional_date = at(prop_decl, "/type/kind").as_str() == Some("date")
+        && at(prop_decl, "/nullable").as_bool() != Some(true);
+    if !is_non_optional_date {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/property"),
+            format!(
+                "{action_id}: timer {} property {property:?} on {object_type} must be a non-optional date property",
+                spec.id
+            ),
+        );
+        return None;
+    }
+    Some((mode, object_type))
+}
+
+fn check_next_local_day_start(
+    world: &World,
+    site: &mut Site<'_>,
+    ctx: &TimerContext<'_>,
+    (spec, ptr): (&ActionTimerSpec, &str),
+    (binding, property, timer_tz): (&str, &str, Option<&str>),
+) {
+    let action_id = ctx.action_id;
+    let effective_tz = timer_tz.or(ctx.action_tz).unwrap_or("UTC");
+    let tz_valid = check_timezone(site, action_id, &spec.id, ptr, timer_tz, effective_tz);
+    let Some((mode, object_type)) =
+        check_binding_date_property(world, site, ctx, (spec, ptr), (binding, property))
+    else {
+        return;
+    };
+
+    let written = ctx.writes.get(&(binding.to_owned(), property.to_owned()));
+    if mode == "produce" && written.is_none() {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/at/property"),
+            format!(
+                "{action_id}: timer {} produced binding {binding:?} must write date property {property:?}",
+                spec.id
+            ),
+        );
+    }
+
+    if tz_valid
+        && let Some(written) = written
+        && let Some(program) = &written.program
+    {
+        check_constant_dates(&program.body, &mut |date_str| {
+            if let Err(error) = resolve_next_local_day_start_millis(date_str, effective_tz) {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{ptr}/at"),
+                    format!(
+                        "{action_id}: timer {} constant date {date_str:?} in {effective_tz:?} cannot resolve to a valid day boundary: {error}",
+                        spec.id
+                    ),
+                );
+            }
+        });
+    }
+
+    check_target_and_ifc(
+        world,
+        site,
+        (action_id, spec, ptr),
+        (binding, object_type, property),
+        written,
+    );
+}
+
+fn check_target_and_ifc(
+    world: &World,
+    site: &mut Site<'_>,
+    (action_id, spec, ptr): (&str, &ActionTimerSpec, &str),
+    (binding, object_type, property): (&str, &str, &str),
+    written: Option<&law_flow::Written>,
+) {
+    // Target action binding compatibility when the target action is in the artifact pool.
+    if let Some(target_action) = world.actions.get(spec.action.as_str()) {
+        let target_bindings = action_bindings(target_action);
+        let compatible = target_bindings
+            .get(binding)
+            .is_some_and(|&(target_mode, target_type)| {
+                target_type == object_type && target_mode != "produce"
+            });
+        if !compatible {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{ptr}/action"),
+                format!(
+                    "{action_id}: timer {} target action {} must consume or pin binding {binding:?} of type {object_type}",
+                    spec.id, spec.action
+                ),
+            );
+        }
+    }
+
+    // Timer firing time is public egress: refuse marked deadline properties.
+    let prop_label = match world.sink(object_type, property) {
+        Ok(sink) => match written {
+            Some(written) => world.catalog.join(&sink, &written.label),
+            None => sink,
+        },
+        Err(_) => world.every.clone(),
+    };
+    if !world.catalog.flows_to(&prop_label, &LabelSet::default()) {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{ptr}/at"),
+            format!(
+                "{action_id}: timer {} derives its deadline from marked property {binding}.{property}, which leaks into public timer scheduling",
+                spec.id
+            ),
+        );
+    }
+}
+
+fn action_bindings(action: &Value) -> BTreeMap<&str, (&str, &str)> {
+    array(at(action, "/contract/bindings"))
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                at(entry, "/name").as_str()?,
+                (
+                    at(entry, "/mode").as_str()?,
+                    at(entry, "/objectType").as_str()?,
+                ),
+            ))
+        })
+        .collect()
+}
+
+fn check_constant_dates(block: &Block, check: &mut impl FnMut(&str)) {
+    let Some(entry) = block.lets.iter().find(|entry| entry.id == block.result) else {
+        return;
+    };
+    match &entry.op {
+        Op::Const {
+            value: Literal::Date(date),
+        } => check(date),
+        Op::If {
+            then, otherwise, ..
+        } => {
+            check_constant_dates(then, check);
+            check_constant_dates(otherwise, check);
+        }
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::Tally { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::Fold { .. }
+        | Op::Match { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use norn_ir::ArtifactEnvelope;
+    use serde_json::{Value, json};
+
+    fn day_pass_entity() -> Value {
+        json!({
+            "artifactId": "passes.DayPass.entity",
+            "dependencies": [],
+            "irVersion": "0.1",
+            "kind": "entity",
+            "lifecycle": "draft",
+            "name": "DayPass",
+            "namespace": "passes",
+            "payload": {
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "passes.DayPass",
+                    "implements": ["commerce.Entitlement"],
+                    "properties": [
+                        {"id": "valid_through", "type": {"kind": "date"}},
+                        {"id": "note", "type": {"kind": "text"}},
+                        {"id": "status", "type": {"kind": "enum", "values": [{"value": "active"}, {"value": "expired"}]}}
+                    ]
+                },
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "object": {
+                            "name": "passes.DayPass",
+                            "implements": ["commerce.Entitlement"],
+                            "consumption": "affine",
+                            "properties": {
+                                "valid_through": {"type": {"kind": "date"}},
+                                "note": {"type": {"kind": "text", "maxBytes": 32}},
+                                "status": {"type": {"kind": "enum", "values": ["active", "expired"]}}
+                            },
+                            "scope": ["org", "environment"],
+                            "version": "1.0.0"
+                        }
+                    }
+                }
+            },
+            "provenance": {"source": "authoring_sdk"},
+            "scope": {"environmentId": "dev", "orgId": "org_demo"},
+            "version": "1.0.0"
+        })
+    }
+
+    fn expire_action_artifact() -> Value {
+        json!({
+            "artifactId": "passes.expire.action",
+            "dependencies": [],
+            "irVersion": "0.1",
+            "kind": "action",
+            "lifecycle": "draft",
+            "name": "expire",
+            "namespace": "passes",
+            "payload": {
+                "actionId": "passes.expire",
+                "idempotent": false,
+                "ledgered": true,
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+                "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+                "scopeRequired": ["orgId", "environmentId"],
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "action": {
+                            "access": "passes.ops",
+                            "contract": {
+                                "actionId": "passes.expire",
+                                "actionVersion": "2",
+                                "bindings": [{"mode": "consume", "name": "pass", "objectType": "passes.DayPass"}]
+                            },
+                            "scope": ["org", "environment"],
+                            "slice": [{"key": "triggerObject", "name": "pass", "objectType": "passes.DayPass"}],
+                            "writes": []
+                        }
+                    }
+                }
+            },
+            "provenance": {"source": "authoring_sdk"},
+            "scope": {"environmentId": "dev", "orgId": "org_demo"},
+            "version": "1.0.0"
+        })
+    }
+
+    fn issue_action_artifact(
+        timer: &Value,
+        valid_through_write: Option<Value>,
+        domain_tz: Option<&str>,
+    ) -> Value {
+        let mut issue_writes = vec![json!({
+            "binding": "pass",
+            "objectType": "passes.DayPass",
+            "property": "status",
+            "rule": {
+                "ruleId": "passes.issue.write.pass.status",
+                "ruleVersion": "3",
+                "params": {},
+                "output": {"kind": "enum", "values": ["active", "expired"]},
+                "slice": [],
+                "program": {
+                    "params": [],
+                    "body": {
+                        "lets": [{"id": 0, "op": {"kind": "const", "value": {"kind": "enum", "value": "active"}}, "ty": {"kind": "enum", "values": ["active"]}}],
+                        "result": 0
+                    }
+                }
+            }
+        })];
+        if let Some(write) = valid_through_write {
+            issue_writes.push(write);
+        }
+        let mut issue_action = json!({
+            "access": "passes.ops",
+            "contract": {
+                "actionId": "passes.issue",
+                "actionVersion": "2",
+                "bindings": [{"mode": "produce", "name": "pass", "objectType": "passes.DayPass"}]
+            },
+            "inputSchema": {"valid_through": {"kind": "date"}},
+            "scope": ["org", "environment"],
+            "slice": [],
+            "timers": [timer],
+            "writes": issue_writes
+        });
+        if let Some(tz) = domain_tz {
+            issue_action
+                .as_object_mut()
+                .unwrap()
+                .insert("timezone".to_owned(), json!(tz));
+        }
+        json!({
+            "artifactId": "passes.issue.action",
+            "dependencies": [],
+            "irVersion": "0.1",
+            "kind": "action",
+            "lifecycle": "draft",
+            "name": "issue",
+            "namespace": "passes",
+            "payload": {
+                "actionId": "passes.issue",
+                "idempotent": false,
+                "ledgered": true,
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+                "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+                "scopeRequired": ["orgId", "environmentId"],
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "action": issue_action
+                    }
+                }
+            },
+            "provenance": {"source": "authoring_sdk"},
+            "scope": {"environmentId": "dev", "orgId": "org_demo"},
+            "version": "1.0.0"
+        })
+    }
+
+    fn base_artifacts(
+        timer: &Value,
+        valid_through_write: Option<Value>,
+        domain_tz: Option<&str>,
+    ) -> Vec<ArtifactEnvelope> {
+        let docs = Value::Array(vec![
+            day_pass_entity(),
+            expire_action_artifact(),
+            issue_action_artifact(timer, valid_through_write, domain_tz),
+        ]);
+        serde_json::from_value(docs).unwrap()
+    }
+
+    fn param_date_write() -> Value {
+        json!({
+            "binding": "pass",
+            "objectType": "passes.DayPass",
+            "property": "valid_through",
+            "rule": {
+                "ruleId": "passes.issue.write.pass.valid_through",
+                "ruleVersion": "3",
+                "params": {"valid_through": {"kind": "date"}},
+                "output": {"kind": "date"},
+                "slice": [],
+                "program": {
+                    "params": [{"name": "valid_through", "ty": {"kind": "date"}}],
+                    "body": {
+                        "lets": [{"id": 0, "op": {"kind": "param", "param": 0}, "ty": {"kind": "date"}}],
+                        "result": 0
+                    }
+                }
+            }
+        })
+    }
+
+    fn const_date_write(date: &str) -> Value {
+        json!({
+            "binding": "pass",
+            "objectType": "passes.DayPass",
+            "property": "valid_through",
+            "rule": {
+                "ruleId": "passes.issue.write.pass.valid_through",
+                "ruleVersion": "3",
+                "params": {},
+                "output": {"kind": "date"},
+                "slice": [],
+                "program": {
+                    "params": [],
+                    "body": {
+                        "lets": [{"id": 0, "op": {"kind": "const", "value": {"kind": "date", "value": date}}, "ty": {"kind": "date"}}],
+                        "result": 0
+                    }
+                }
+            }
+        })
+    }
+
+    fn rejected_timer_cases() -> [(&'static str, Value, Option<Value>); 10] {
+        [
+            // Ambiguous: both after and at
+            (
+                "ambiguous",
+                json!({"id": "t", "after": "PT1H", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Missing schedule
+            (
+                "missing",
+                json!({"id": "t", "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Unknown timezone
+            (
+                "unknown_tz",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through", "timezone": "Mars/Olympus"}, "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Forbidden Factory timezone
+            (
+                "factory_tz",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through", "timezone": "Factory"}, "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Non-date property
+            (
+                "non_date_prop",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "note"}, "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Unwritten produced date property
+            (
+                "unwritten_produced",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
+                None,
+            ),
+            // Overflowing constant date 9999-12-31
+            (
+                "date_overflow",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
+                Some(const_date_write("9999-12-31")),
+            ),
+            // Pre-epoch constant date 1969-12-30
+            (
+                "date_underflow",
+                json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
+                Some(const_date_write("1969-12-30")),
+            ),
+            // Overflowing fixed duration
+            (
+                "duration_overflow",
+                json!({"id": "t", "after": "P999999999999999D", "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+            // Ambiguous calendar-month fixed duration
+            (
+                "calendar_month_duration",
+                json!({"id": "t", "after": "P1M", "action": "passes.expire"}),
+                Some(param_date_write()),
+            ),
+        ]
+    }
+
+    #[test]
+    fn admits_valid_day_boundary_and_fixed_delay_timers_and_rejects_invalid_declarations() {
+        let valid = base_artifacts(
+            &json!({
+                "id": "day_end",
+                "at": {
+                    "kind": "nextLocalDayStart",
+                    "binding": "pass",
+                    "property": "valid_through",
+                    "timezone": "America/New_York"
+                },
+                "action": "passes.expire"
+            }),
+            Some(param_date_write()),
+            Some("UTC"),
+        );
+        let diags = crate::v2_ext::check(&valid, &[]);
+        assert!(diags.is_empty(), "valid timer failed check: {diags:?}");
+
+        let fixed = base_artifacts(
+            &json!({"id": "delay", "after": "PT1H", "action": "passes.expire"}),
+            Some(param_date_write()),
+            None,
+        );
+        let diags = crate::v2_ext::check(&fixed, &[]);
+        assert!(diags.is_empty(), "fixed timer failed check: {diags:?}");
+
+        for (name, timer, write) in rejected_timer_cases() {
+            let arts = base_artifacts(&timer, write, Some("America/New_York"));
+            let diags = crate::v2_ext::check(&arts, &[]);
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.code.as_str() == super::codes::CORE_ADMIT),
+                "case {name} expected v2.core.admit diagnostic, got: {diags:?}"
+            );
+        }
+    }
+}

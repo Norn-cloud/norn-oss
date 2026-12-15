@@ -92,8 +92,9 @@ pub use scaled::{QuotientRefusal, ScaledArithmetic, ScaledOp, ScaledRefusal};
 pub use settings::{SettingVersion, Settings};
 pub use temporal::{
     DstPolicy, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, NAMING_SERIES_TZDB_VERSION, NamingSeriesDate,
-    TemporalError, naming_series_date_at, resolve_local_timestamp, timestamp_ordering_key,
-    validate_date, validate_timezone,
+    TemporalError, naming_series_date_at, resolve_local_timestamp,
+    resolve_next_local_day_start_millis, resolve_next_local_day_start_millis_in,
+    timestamp_ordering_key, validate_date, validate_timezone,
 };
 pub use tzdb::{PinnedTzdb, TZDB_RELEASE_2025B, TZDB_SHA256_2025B, TimeZoneResolver};
 pub use value::{Date, Dec, Value, add_months};

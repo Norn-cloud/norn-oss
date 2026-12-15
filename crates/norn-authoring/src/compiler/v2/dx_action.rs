@@ -12,7 +12,7 @@ use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, Resour
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
+use norn_ir::{MarkingId, ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
@@ -86,10 +86,6 @@ struct Lowered {
 }
 
 /// Lowers one `Norn.action(domain, spec)` to its declaration and core programs.
-#[expect(
-    clippy::too_many_lines,
-    reason = "lowers action record, bindings, decide body, and confidential options together"
-)]
 pub(super) fn action(
     scope: &Scope,
     registry: &Registry,
@@ -141,50 +137,17 @@ pub(super) fn action(
         settings: &registry.settings,
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
-    let mut read = BTreeSet::new();
-    for pending in lowered.programs() {
-        let mut alias = |path: &ReadPath| {
-            read.insert(path.alias.clone());
-        };
-        reads(&pending.core.body, &mut alias);
-        for table in pending.core.tables.iter() {
-            for arm in table.arms.iter() {
-                reads(&arm.body, &mut alias);
-            }
-        }
-    }
+    let read = read_aliases(&lowered);
     let slice = slice(registry, &bindings, &read);
-    let access = match record.get("access") {
-        Some(node) => {
-            let policy = scope.string(node)?;
-            if !is_dotted_id(policy, 2) {
-                return Err(name_error(node, policy));
-            }
-            policy.to_owned()
-        }
-        None => domain.access.clone(),
-    };
+    let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
-    let timers = super::dx_effects::timers(scope, registry, &record)?;
     let finished = finish(lowered, &params, &slice);
+    let timers = super::dx_effects::timers(scope, registry, &record, &bindings, &finished.writes)?;
     let mut link_writes = bound;
     link_writes.extend(finished.links);
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
-    let confidential_outcome = match record.get("confidentialOutcome") {
-        Some(node) => {
-            let ids = super::dx::marking_ids(scope, node)?;
-            if ids.is_empty() {
-                return Err(CompileError::new(
-                    "NORN-V2-LITERAL",
-                    "confidentialOutcome must list at least one non-public marking; omit confidentialOutcome for a public outcome",
-                    node,
-                ));
-            }
-            ids
-        }
-        None => Vec::new(),
-    };
+    let confidential_outcome = parse_confidential_outcome(scope, &record)?;
     let decl = ActionDecl {
         contract: ActionContractV2 {
             action_id: action_id.clone(),
@@ -210,6 +173,57 @@ pub(super) fn action(
         confidential_outcome,
     };
     Ok((action_id, decl, finished.cores))
+}
+
+fn read_aliases(lowered: &Lowered) -> BTreeSet<String> {
+    let mut read = BTreeSet::new();
+    for pending in lowered.programs() {
+        let mut alias = |path: &ReadPath| {
+            read.insert(path.alias.clone());
+        };
+        reads(&pending.core.body, &mut alias);
+        for table in pending.core.tables.iter() {
+            for arm in table.arms.iter() {
+                reads(&arm.body, &mut alias);
+            }
+        }
+    }
+    read
+}
+
+fn parse_action_access(
+    scope: &Scope,
+    record: &Record,
+    domain: &DomainDecl,
+) -> Result<String, CompileError> {
+    match record.get("access") {
+        Some(node) => {
+            let policy = scope.string(node)?;
+            if !is_dotted_id(policy, 2) {
+                return Err(name_error(node, policy));
+            }
+            Ok(policy.to_owned())
+        }
+        None => Ok(domain.access.clone()),
+    }
+}
+
+fn parse_confidential_outcome(
+    scope: &Scope,
+    record: &Record,
+) -> Result<Vec<MarkingId>, CompileError> {
+    let Some(node) = record.get("confidentialOutcome") else {
+        return Ok(Vec::new());
+    };
+    let ids = super::dx::marking_ids(scope, node)?;
+    if ids.is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "confidentialOutcome must list at least one non-public marking; omit confidentialOutcome for a public outcome",
+            node,
+        ));
+    }
+    Ok(ids)
 }
 
 /// Every payload of one action, bound over its parameters and slice.

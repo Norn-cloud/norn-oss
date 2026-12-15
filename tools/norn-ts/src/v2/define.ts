@@ -254,12 +254,46 @@ export interface Command<In = unknown, B = unknown> {
   readonly sessionKind?: "connector" | "stream"
 }
 
-/** A follow-up action scheduled an ISO 8601 duration after commit. */
-export interface Timer {
-  readonly id: string
-  readonly after: string
-  readonly action: ActionRef
-}
+type DateKeys<D> = D extends { readonly kind: "object"; readonly properties: infer Props }
+  ? { [K in keyof Props]: [Unmarked<Props[K]>] extends [CalendarDate] ? K : never }[keyof Props] & string
+  : string
+
+type NextLocalDayStartTarget<B> = unknown extends B
+  ? { readonly binding: string; readonly property: string }
+  : {
+      [K in BindingName<B>]: [DateKeys<B[K]>] extends [never]
+        ? never
+        : { readonly binding: K; readonly property: DateKeys<B[K]> }
+    }[BindingName<B>]
+
+/**
+ * Typed deadline derived from one bound object: the first valid instant of the
+ * local calendar day strictly following an inclusive `T.date()` property in the
+ * declared IANA timezone (or the domain's timezone when omitted).
+ */
+export type TimerDeadline<B = unknown> = {
+  readonly kind: "nextLocalDayStart"
+  /** Optional IANA timezone overriding the domain's `timezone` (defaults to domain timezone or `"UTC"`). */
+  readonly timezone?: string
+} & NextLocalDayStartTarget<B>
+
+/**
+ * A follow-up action scheduled either an ISO 8601 duration `after` commit, or at a
+ * typed `at` deadline derived from a pinned or produced record.
+ */
+export type Timer<B = unknown> =
+  | {
+      readonly id: string
+      readonly after: string
+      readonly at?: never
+      readonly action: ActionRef
+    }
+  | {
+      readonly id: string
+      readonly after?: never
+      readonly at: TimerDeadline<B>
+      readonly action: ActionRef
+    }
 
 /** Accepts an external receipt onto one binding, keyed by an input reference field. */
 export interface ReceiptSpec<B = unknown> {
@@ -282,7 +316,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly access: QualifiedId | null
   readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
-  readonly timers: ReadonlyArray<Timer>
+  readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: RowWrites<C & Pi & Pr>
   /** Markings protecting a confidential atomic commit-versus-refusal outcome; empty means public. */
@@ -524,7 +558,7 @@ export const Define = {
       readonly access?: QualifiedId
       readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
-      readonly timers?: ReadonlyArray<Timer>
+      readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>

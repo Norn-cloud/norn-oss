@@ -57,6 +57,7 @@ export type {
   SettingDef,
   SettingValue,
   Timer,
+  TimerDeadline,
   Transfer,
   WriteShape,
 } from "./define.ts"

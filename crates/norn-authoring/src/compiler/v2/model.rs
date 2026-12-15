@@ -387,17 +387,9 @@ pub struct CommandDecl {
     pub session_kind: Option<String>,
 }
 
-/// One follow-up action scheduled `after` an ISO 8601 duration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimerDecl {
-    /// The timer id, unique within the action.
-    pub id: String,
-    /// The ISO 8601 duration after the commit.
-    pub after: String,
-    /// The action the timer fires.
-    pub action: String,
-}
+/// One follow-up action scheduled either `after` an ISO 8601 duration or `at` a
+/// typed deadline derived from a bound record.
+pub type TimerDecl = norn_ir::v2::timer::ActionTimerSpec;
 
 /// A host-authenticated Function receipt written onto one binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

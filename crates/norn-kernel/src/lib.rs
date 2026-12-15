@@ -96,6 +96,7 @@ pub use naming_series::{
     NAMING_SERIES_COUNTER_TYPE, NamingCounterSeed, install_naming_counter_seeds,
 };
 pub use norn_expr::TurnFuel;
+pub use norn_expr::temporal::resolve_next_local_day_start_millis;
 pub use norn_ir::{MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, TraceContext, TraceContextError};
 pub use observations::{
     CommitId, Entropy, LogicalTime, Observations, ScenarioClock, ScenarioObservations, World,

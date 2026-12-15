@@ -1,6 +1,7 @@
 //! Governed action contracts and v2 action execution (`/v2/actions/{id}`).
 
 pub mod confidential;
+pub mod timers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod v2;
 

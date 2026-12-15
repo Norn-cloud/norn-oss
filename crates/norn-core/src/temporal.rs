@@ -363,6 +363,119 @@ pub fn resolve_local_timestamp(
     resolve_parsed(&wall, timezone, policy)
 }
 
+/// Resolves the first valid UTC instant (in Unix epoch milliseconds) of the
+/// local calendar day strictly following an inclusive `YYYY-MM-DD` calendar
+/// date in `iana_timezone`, using the operational default IANA tzdb bundle
+/// (`2025b`).
+///
+/// Explicitly handles DST transitions at local midnight:
+/// - Skipped local midnight (spring-forward gap): selects the exact first valid
+///   instant immediately after the gap, never before the end of `inclusive_date`.
+/// - Repeated local midnight (fall-back fold): selects the earlier occurrence
+///   of the following day's midnight unless a subsequent transition returns to
+///   `inclusive_date`, in which case it selects the later occurrence so expiry
+///   never fires before `inclusive_date` ends.
+///
+/// # Errors
+///
+/// Returns [`TemporalError::InvalidDate`] for a malformed or non-existent
+/// calendar date, [`TemporalError::InvalidTimezone`] for an unknown or
+/// forbidden timezone, or [`TemporalError::InstantOutOfRange`] when the
+/// following day overflows year `9999` or resolves before the Unix epoch.
+pub fn resolve_next_local_day_start_millis(
+    inclusive_date: &str,
+    iana_timezone: &str,
+) -> Result<u64, TemporalError> {
+    resolve_next_local_day_start_millis_in(inclusive_date, iana_timezone, PinnedTzdb::v2025b())
+}
+
+/// Resolves the first valid UTC instant (in Unix epoch milliseconds) of the
+/// local calendar day strictly following an inclusive `YYYY-MM-DD` calendar
+/// date in `iana_timezone`, using an explicit [`TimeZoneResolver`].
+///
+/// # Errors
+///
+/// Returns [`TemporalError::InvalidDate`], [`TemporalError::InvalidTimezone`],
+/// or [`TemporalError::InstantOutOfRange`].
+pub fn resolve_next_local_day_start_millis_in(
+    inclusive_date: &str,
+    iana_timezone: &str,
+    tzdb: &dyn TimeZoneResolver,
+) -> Result<u64, TemporalError> {
+    validate_date(inclusive_date)?;
+    let date = calendar_date(inclusive_date.as_bytes()).ok_or(TemporalError::InvalidDate)?;
+    if !(1..=9_999).contains(&date.year()) {
+        return Err(TemporalError::InstantOutOfRange);
+    }
+    let next_date = date
+        .tomorrow()
+        .map_err(|_error| TemporalError::InstantOutOfRange)?;
+    if !(1..=9_999).contains(&next_date.year()) {
+        return Err(TemporalError::InstantOutOfRange);
+    }
+    let timezone =
+        lookup_timezone(tzdb, iana_timezone).map_err(|_err| TemporalError::InvalidTimezone)?;
+    let local_midnight = next_date.to_datetime(JiffTime::MIN);
+    let utc_secs = match timezone.to_ambiguous_timestamp(local_midnight).offset() {
+        AmbiguousOffset::Unambiguous { offset } => {
+            utc_second_at_midnight(next_date, offset.seconds())?
+        }
+        AmbiguousOffset::Gap { before, after } => {
+            let probe_secs = utc_second_at_midnight(next_date, after.seconds())?;
+            let upper_secs = utc_second_at_midnight(next_date, before.seconds())?;
+            if let Ok(probe) = Timestamp::from_second(probe_secs)
+                && let Some(transition) = timezone
+                    .following(probe)
+                    .take_while(|tr| tr.timestamp().as_second() <= upper_secs)
+                    .find(|tr| timezone.to_datetime(tr.timestamp()).date() >= next_date)
+            {
+                transition.timestamp().as_second()
+            } else {
+                upper_secs
+            }
+        }
+        AmbiguousOffset::Fold { before, after } => {
+            let earlier = utc_second_at_midnight(next_date, before.seconds())?;
+            let later = utc_second_at_midnight(next_date, after.seconds())?;
+            let returns_to_inclusive_date = Timestamp::from_second(earlier)
+                .ok()
+                .and_then(|ts| timezone.following(ts).next())
+                .is_some_and(|tr| {
+                    tr.timestamp().as_second() <= later
+                        && timezone.to_datetime(tr.timestamp()).date() <= date
+                });
+            if returns_to_inclusive_date {
+                later
+            } else {
+                earlier
+            }
+        }
+    };
+    let utc_millis = i128::from(utc_secs)
+        .checked_mul(1_000)
+        .ok_or(TemporalError::InstantOutOfRange)?;
+    let utc_nanos = utc_millis
+        .checked_mul(1_000_000)
+        .ok_or(TemporalError::InstantOutOfRange)?;
+    if !(INSTANT_MIN_NANOS..=INSTANT_MAX_NANOS).contains(&utc_nanos) {
+        return Err(TemporalError::InstantOutOfRange);
+    }
+    u64::try_from(utc_millis).map_err(|_error| TemporalError::InstantOutOfRange)
+}
+
+fn utc_second_at_midnight(date: JiffDate, offset_seconds: i32) -> Result<i64, TemporalError> {
+    let local_days = days_from_civil(
+        i64::from(date.year()),
+        u32::try_from(date.month()).map_err(|_error| TemporalError::InstantOutOfRange)?,
+        u32::try_from(date.day()).map_err(|_error| TemporalError::InstantOutOfRange)?,
+    )
+    .ok_or(TemporalError::InstantOutOfRange)?;
+    local_days
+        .checked_mul(86_400)
+        .and_then(|secs| secs.checked_sub(i64::from(offset_seconds)))
+        .ok_or(TemporalError::InstantOutOfRange)
+}
+
 pub(crate) fn eval_resolve_local_timestamp(
     (local, zone, policy): (&Value, &Value, &Value),
     tzdb: &dyn TimeZoneResolver,
@@ -510,4 +623,178 @@ fn parse_digits(bytes: &[u8], range: Range<usize>) -> Option<u32> {
         acc.checked_mul(10)?
             .checked_add(u32::from(digit.checked_sub(b'0')?))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        NamingSeriesDate, TemporalError, naming_series_date_at, resolve_next_local_day_start_millis,
+    };
+
+    type DayBoundaryCase = (
+        &'static str,
+        &'static str,
+        u64,
+        (u16, u8, u8),
+        (u16, u8, u8),
+    );
+
+    const DAY_BOUNDARY_CASES: &[DayBoundaryCase] = &[
+        // Normal local day boundaries
+        (
+            "2026-06-15",
+            "UTC",
+            1_781_568_000_000_u64,
+            (2026, 6, 15),
+            (2026, 6, 16),
+        ),
+        (
+            "2026-06-15",
+            "America/New_York",
+            1_781_582_400_000_u64,
+            (2026, 6, 15),
+            (2026, 6, 16),
+        ),
+        (
+            "2026-06-15",
+            "Africa/Cairo",
+            1_781_557_200_000_u64,
+            (2026, 6, 15),
+            (2026, 6, 16),
+        ),
+        // Leap day transitions
+        (
+            "2024-02-28",
+            "America/New_York",
+            1_709_182_800_000_u64,
+            (2024, 2, 28),
+            (2024, 2, 29),
+        ),
+        (
+            "2024-02-29",
+            "America/New_York",
+            1_709_269_200_000_u64,
+            (2024, 2, 29),
+            (2024, 3, 1),
+        ),
+        // DST spring-forward skipped local midnight
+        (
+            "2026-03-07",
+            "America/Havana",
+            1_772_946_000_000_u64,
+            (2026, 3, 7),
+            (2026, 3, 8),
+        ),
+        (
+            "2018-11-03",
+            "America/Sao_Paulo",
+            1_541_300_400_000_u64,
+            (2018, 11, 3),
+            (2018, 11, 4),
+        ),
+        (
+            "2026-04-23",
+            "Africa/Cairo",
+            1_776_981_600_000_u64,
+            (2026, 4, 23),
+            (2026, 4, 24),
+        ),
+        // Whole skipped calendar day across International Date Line
+        (
+            "2011-12-29",
+            "Pacific/Apia",
+            1_325_239_200_000_u64,
+            (2011, 12, 29),
+            (2011, 12, 31),
+        ),
+        // DST fall-back repeated local midnight (01:00 -> 00:00)
+        (
+            "2026-10-31",
+            "America/Havana",
+            1_793_505_600_000_u64,
+            (2026, 10, 31),
+            (2026, 11, 1),
+        ),
+        // DST fall-back across 24:00 -> 23:00 on the inclusive date itself
+        (
+            "2026-10-29",
+            "Africa/Cairo",
+            1_793_311_200_000_u64,
+            (2026, 10, 29),
+            (2026, 10, 30),
+        ),
+        // Epoch boundaries
+        ("1969-12-31", "UTC", 0_u64, (1969, 12, 31), (1970, 1, 1)),
+        (
+            "1969-12-31",
+            "America/New_York",
+            18_000_000_u64,
+            (1969, 12, 31),
+            (1970, 1, 1),
+        ),
+    ];
+
+    #[test]
+    fn resolve_next_local_day_start_handles_normal_dst_skipped_and_repeated_midnights() {
+        for &(inclusive, tz, expected_ms, (iy, im, id), (ny, nm, nd)) in DAY_BOUNDARY_CASES {
+            let resolved = resolve_next_local_day_start_millis(inclusive, tz)
+                .unwrap_or_else(|e| panic!("{inclusive} in {tz}: {e}"));
+            assert_eq!(resolved, expected_ms, "{inclusive} in {tz}");
+            let before_ms = i64::try_from(resolved).unwrap().checked_sub(1).unwrap();
+            assert_eq!(
+                naming_series_date_at(before_ms, tz).unwrap(),
+                NamingSeriesDate {
+                    year: iy,
+                    month: im,
+                    day: id,
+                },
+                "1ms before boundary must stay on inclusive date {inclusive} in {tz}"
+            );
+            assert_eq!(
+                naming_series_date_at(i64::try_from(resolved).unwrap(), tz).unwrap(),
+                NamingSeriesDate {
+                    year: ny,
+                    month: nm,
+                    day: nd,
+                },
+                "boundary instant must land on next local day for {inclusive} in {tz}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_next_local_day_start_rejects_invalid_dates_timezones_and_ranges() {
+        assert_eq!(
+            resolve_next_local_day_start_millis("2026-02-29", "UTC"),
+            Err(TemporalError::InvalidDate)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("2026-13-01", "UTC"),
+            Err(TemporalError::InvalidDate)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("2026-06-15T00:00:00Z", "UTC"),
+            Err(TemporalError::InvalidDate)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("2026-06-15", "Mars/Olympus"),
+            Err(TemporalError::InvalidTimezone)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("2026-06-15", "Factory"),
+            Err(TemporalError::InvalidTimezone)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("9999-12-31", "UTC"),
+            Err(TemporalError::InstantOutOfRange)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("1969-12-30", "UTC"),
+            Err(TemporalError::InstantOutOfRange)
+        );
+        assert_eq!(
+            resolve_next_local_day_start_millis("0000-12-31", "UTC"),
+            Err(TemporalError::InstantOutOfRange)
+        );
+    }
 }

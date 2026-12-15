@@ -14,6 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
+use norn_ir::v2::connector_function::duration_millis;
+use norn_ir::v2::core::{Block, Literal, Op};
+use norn_ir::v2::timer::ActionTimerDeadline;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId};
 use tsrs_ast::{Kind, Node};
@@ -21,8 +24,9 @@ use tsrs_core::P;
 
 use super::dx::Registry;
 use super::dx_policy::action_ref;
+use super::expr::is_iso_date;
 use super::lambda::Lambda;
-use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl};
+use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl, WriteDecl};
 use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
@@ -252,11 +256,14 @@ pub(super) fn commands(
     Ok(out)
 }
 
-/// Parses `timers`: each fires a declared action after an ISO 8601 duration.
+/// Parses `timers`: each fires a declared action either `after` a fixed ISO 8601
+/// duration or `at` a typed deadline derived from a bound record.
 pub(super) fn timers(
     scope: &Scope,
     registry: &Registry,
     record: &Record,
+    bindings: &[ResourceBinding],
+    writes: &[WriteDecl],
 ) -> Result<Vec<TimerDecl>, CompileError> {
     let Some(node) = record.get("timers") else {
         return Ok(Vec::new());
@@ -264,23 +271,234 @@ pub(super) fn timers(
     let mut out: Vec<TimerDecl> = Vec::new();
     let mut ids = BTreeSet::new();
     for item in scope.list(node)? {
-        let timer = scope.record(item, &["id", "after", "action"], &["id", "after", "action"])?;
-        let id = scope.string(timer.require("id")?)?;
-        let after_node = timer.require("after")?;
-        let after = scope.string(after_node)?;
-        if !is_member_id(id) || !ids.insert(id) || !is_duration(after) {
-            return Err(effect_error(
-                item,
-                "a timer has a new snake_case id and an ISO 8601 duration such as \"PT24H\"",
-            ));
+        let timer = scope.record(item, &["id", "after", "at", "action"], &["id", "action"])?;
+        let id_node = timer.require("id")?;
+        let id = scope.string(id_node)?;
+        if !is_member_id(id) || !ids.insert(id) {
+            return Err(effect_error(id_node, "a timer has a unique snake_case id"));
         }
+        let action = action_ref(scope, registry, timer.require("action")?)?;
+        let (after, at) = match (timer.get("after"), timer.get("at")) {
+            (Some(after_node), None) => {
+                let after = scope.string(after_node)?;
+                if duration_millis(after).is_none() {
+                    return Err(effect_error(
+                        after_node,
+                        "timer \"after\" must be a non-overflowing ISO 8601 duration of weeks, days, hours, minutes or seconds such as \"PT24H\"",
+                    ));
+                }
+                (Some(after.to_owned()), None)
+            }
+            (None, Some(at_node)) => {
+                let deadline = timer_deadline(scope, registry, bindings, writes, at_node)?;
+                (None, Some(deadline))
+            }
+            (Some(_), Some(_)) => {
+                return Err(effect_error(
+                    item,
+                    "a timer declares either \"after\" or \"at\", never both",
+                ));
+            }
+            (None, None) => {
+                return Err(effect_error(
+                    item,
+                    "a timer requires either \"after\" or \"at\"",
+                ));
+            }
+        };
         out.push(TimerDecl {
             id: id.to_owned(),
-            after: after.to_owned(),
-            action: action_ref(scope, registry, timer.require("action")?)?,
+            after,
+            at,
+            action,
         });
     }
     Ok(out)
+}
+
+fn timer_deadline(
+    scope: &Scope,
+    registry: &Registry,
+    bindings: &[ResourceBinding],
+    writes: &[WriteDecl],
+    at_node: P<Node>,
+) -> Result<ActionTimerDeadline, CompileError> {
+    let spec = scope.record(
+        at_node,
+        &["kind", "binding", "property", "timezone"],
+        &["kind", "binding", "property"],
+    )?;
+    let kind_node = spec.require("kind")?;
+    let kind = scope.string(kind_node)?;
+    if kind != "nextLocalDayStart" {
+        return Err(effect_error(
+            kind_node,
+            "timer deadline kind must be \"nextLocalDayStart\"",
+        ));
+    }
+    let binding_node = spec.require("binding")?;
+    let binding_name = scope.string(binding_node)?;
+    let Some(resource) = bindings.iter().find(|b| b.name == binding_name) else {
+        return Err(effect_error(
+            binding_node,
+            format!("{binding_name:?} is not a declared binding of this action"),
+        ));
+    };
+    if resource.mode == BindingMode::Consume {
+        return Err(effect_error(
+            binding_node,
+            format!(
+                "timer deadline binding {binding_name:?} cannot be a consumed binding; bind a produced or pinned instance"
+            ),
+        ));
+    }
+    let prop_node = spec.require("property")?;
+    let prop_name = scope.string(prop_node)?;
+    let plain = is_member_id(prop_name) && !prop_name.starts_with(RESERVED);
+    let is_date = registry
+        .object(&resource.object_type.0)
+        .and_then(|decl| decl.properties.get(prop_name))
+        .is_some_and(|prop| prop.ty == CoreType::Date);
+    if !plain || !is_date {
+        return Err(effect_error(
+            prop_node,
+            format!(
+                "{prop_name:?} must be a non-optional T.date() property of {}",
+                resource.object_type.0
+            ),
+        ));
+    }
+    let prop_writes: Vec<&WriteDecl> = writes
+        .iter()
+        .filter(|w| w.binding == binding_name && w.property.as_str() == prop_name)
+        .collect();
+    if resource.mode == BindingMode::Produce && prop_writes.is_empty() {
+        return Err(effect_error(
+            prop_node,
+            format!(
+                "produced binding {binding_name:?} must write date property {prop_name:?} to derive a day-boundary timer"
+            ),
+        ));
+    }
+    for write in prop_writes {
+        validate_constant_deadline_dates(&write.rule.program.body, prop_node)?;
+    }
+    let timezone = parse_timer_timezone(scope, &spec)?;
+    Ok(ActionTimerDeadline::NextLocalDayStart {
+        binding: binding_name.to_owned(),
+        property: PropertyId(prop_name.to_owned()),
+        timezone,
+    })
+}
+
+fn parse_timer_timezone(scope: &Scope, spec: &Record) -> Result<Option<String>, CompileError> {
+    let Some(tz_node) = spec.get("timezone") else {
+        return Ok(None);
+    };
+    let tz = scope.string(tz_node)?;
+    if tz.is_empty()
+        || tz.bytes().any(|b| !b.is_ascii_graphic())
+        || tz.starts_with('/')
+        || tz.ends_with('/')
+    {
+        return Err(CompileError::new(
+            "NORN-V2-TIMEZONE",
+            "timezone must be a non-empty IANA timezone such as \"America/New_York\"",
+            tz_node,
+        ));
+    }
+    Ok(Some(tz.to_owned()))
+}
+
+fn parse_calendar_date(text: &str) -> Option<(i64, u32, u32)> {
+    if !is_iso_date(text) {
+        return None;
+    }
+    let year = text.get(0..4)?.parse::<i64>().ok()?;
+    let month = text.get(5..7)?.parse::<u32>().ok()?;
+    let day = text.get(8..10)?.parse::<u32>().ok()?;
+    Some((year, month, day))
+}
+
+fn validate_constant_deadline_dates(block: &Block, node: P<Node>) -> Result<(), CompileError> {
+    let Some(entry) = block.lets.iter().find(|entry| entry.id == block.result) else {
+        return Ok(());
+    };
+    match &entry.op {
+        Op::Const {
+            value: Literal::Date(text),
+        } => {
+            let Some((year, month, day)) = parse_calendar_date(text) else {
+                return Err(effect_error(
+                    node,
+                    format!("{text:?} is not a valid YYYY-MM-DD calendar date"),
+                ));
+            };
+            let days = norn_ir::calendar::days_from_civil(year, month, day).ok_or_else(|| {
+                effect_error(
+                    node,
+                    format!("day boundary after {text:?} overflows the supported calendar range"),
+                )
+            })?;
+            let next_days = days.checked_add(1).ok_or_else(|| {
+                effect_error(
+                    node,
+                    format!("day boundary after {text:?} overflows the supported calendar range"),
+                )
+            })?;
+            let (next_year, _, _) =
+                norn_ir::calendar::civil_from_days(next_days).ok_or_else(|| {
+                    effect_error(
+                        node,
+                        format!(
+                            "day boundary after {text:?} overflows the supported calendar range"
+                        ),
+                    )
+                })?;
+            if !(1..=9_999).contains(&year) || !(1..=9_999).contains(&next_year) || next_days < 0 {
+                return Err(effect_error(
+                    node,
+                    format!("day boundary after {text:?} is outside the representable timer range"),
+                ));
+            }
+            Ok(())
+        }
+        Op::If {
+            then, otherwise, ..
+        } => {
+            validate_constant_deadline_dates(then, node)?;
+            validate_constant_deadline_dates(otherwise, node)
+        }
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::Tally { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::Fold { .. }
+        | Op::Match { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => Ok(()),
+    }
 }
 
 /// Parses `acceptReceipt` onto the primary (or named) binding.
@@ -374,36 +592,144 @@ fn non_empty(scope: &Scope, node: P<Node>) -> Result<String, CompileError> {
     Ok(text.to_owned())
 }
 
-/// `P[nY][nM][nW][nD][T[nH][nM][nS]]` with at least one component.
-fn is_duration(text: &str) -> bool {
-    let Some(body) = text.strip_prefix('P') else {
-        return false;
-    };
-    let (date, time) = body.split_once('T').unwrap_or((body, ""));
-    let parts = |part: &str, units: &str| {
-        let mut digits = 0_usize;
-        let mut units = units.chars();
-        for ch in part.chars() {
-            if ch.is_ascii_digit() {
-                digits = digits.saturating_add(1);
-            } else if digits == 0 || !units.by_ref().any(|unit| unit == ch) {
-                return None;
-            } else {
-                digits = 0;
-            }
-        }
-        (digits == 0).then_some(!part.is_empty())
-    };
-    let (Some(has_date), Some(has_time)) = (parts(date, "YMWD"), parts(time, "HMS")) else {
-        return false;
-    };
-    (has_date || has_time) && (body.contains('T') == has_time)
-}
-
 fn transfer_error(node: P<Node>, message: impl Into<String>) -> CompileError {
     CompileError::new("NORN-V2-TRANSFER", message, node)
 }
 
 fn effect_error(node: P<Node>, message: impl Into<String>) -> CompileError {
     CompileError::new("NORN-V2-EFFECT", message, node)
+}
+
+#[cfg(test)]
+mod tests {
+    use norn_ir::v2::timer::{ActionTimerDeadline, ActionTimerSchedule};
+
+    use super::super::{Options, Outcome, Payload, compile_source};
+
+    fn compile_module(body: &str) -> Outcome {
+        let source = format!(
+            r#"import {{ Norn, T, E }} from "@norn/authoring/v2"
+const passes = Norn.domain({{
+  namespace: "passes",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "passes.ops",
+  timezone: "America/New_York",
+}})
+const DayPass = Norn.object(passes, {{
+  name: "DayPass",
+  implements: ["commerce.Entitlement"],
+  consumption: "affine",
+  properties: {{
+    valid_through: T.date(),
+    maybe_date: T.option(T.date()),
+    note: T.text({{ maxBytes: 32 }}),
+  }},
+  lifecycle: {{ states: ["active", "redeemed", "expired"], initial: "active" }},
+}})
+const expire = Norn.action(passes, {{
+  id: "expire",
+  consumes: {{ pass: DayPass }},
+  decide: (ctx) => ({{ write: {{ pass: {{ status: "expired" }} }} }}),
+}})
+const ops = Norn.access(passes, {{ id: "ops", roles: ["issuer"] }})
+{body}
+"#
+        );
+        compile_source("/passes.ts", &source, &Options::default()).unwrap()
+    }
+
+    #[test]
+    fn compiles_next_local_day_start_and_fixed_delay_timers() {
+        let out = compile_module(
+            r#"const issue = Norn.action(passes, {
+  id: "issue",
+  produces: { pass: DayPass },
+  timers: [
+    { id: "day_end", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire },
+    { id: "tz_override", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through", timezone: "America/Havana" }, action: expire },
+    { id: "fixed_backup", after: "PT2H", action: expire },
+  ],
+  decide: ({ input }) => ({
+    write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } },
+  }),
+})"#,
+        );
+        let Outcome::Ok(compiled) = out else {
+            panic!("expected successful compile: {out:?}");
+        };
+        let issue = compiled
+            .definitions
+            .iter()
+            .find_map(|d| {
+                if let Payload::ActionDecl(a) = &d.payload
+                    && a.contract.action_id == "passes.issue"
+                {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(issue.timers.len(), 3);
+        assert_eq!(
+            issue.timers[0].schedule(),
+            Ok(ActionTimerSchedule::At(
+                &ActionTimerDeadline::NextLocalDayStart {
+                    binding: "pass".to_owned(),
+                    property: norn_ir::PropertyId("valid_through".to_owned()),
+                    timezone: None,
+                }
+            ))
+        );
+        assert_eq!(
+            issue.timers[1].schedule(),
+            Ok(ActionTimerSchedule::At(
+                &ActionTimerDeadline::NextLocalDayStart {
+                    binding: "pass".to_owned(),
+                    property: norn_ir::PropertyId("valid_through".to_owned()),
+                    timezone: Some("America/Havana".to_owned()),
+                }
+            ))
+        );
+        assert_eq!(
+            issue.timers[2].schedule(),
+            Ok(ActionTimerSchedule::After("PT2H"))
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_raw_string_invalid_binding_non_date_and_overflow_timers() {
+        let bad_cases = [
+            // Both after and at
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "PT1H", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Neither after nor at
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Raw time string as at
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: "2026-06-16T00:00:00Z", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Calendar year duration (ambiguous)
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "P1Y", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Consumed binding
+            r#"const bad = Norn.action(passes, { id: "bad", consumes: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { status: "redeemed" } } }) })"#,
+            // Non-date property
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "note" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Optional date property
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "maybe_date" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Produced binding does not write valid_through
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { note: "ok", status: "active" } } }) })"#,
+            // Overflowing constant date 9999-12-31
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("9999-12-31"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Pre-epoch constant date 1969-12-30
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("1969-12-30"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
+            // Bad timezone syntax
+            r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through", timezone: "/bad tz" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
+        ];
+        for (idx, body) in bad_cases.iter().enumerate() {
+            let out = compile_module(body);
+            assert!(
+                matches!(out, Outcome::Err { diagnostics } if !diagnostics.is_empty()),
+                "case {idx} should fail compilation: {body}"
+            );
+        }
+    }
 }
