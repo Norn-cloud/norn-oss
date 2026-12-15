@@ -36,7 +36,8 @@ const SCENARIOS = [
 const SCENARIO_BASE = "crates/norn-cli/tests/fixtures/projection/events.ts"
 const RIVET = "crates/norn-cell-rivet/target/release/norn-cell-rivet"
 const WASM = [
-  "apps/admin/vendor/checker-wasm/norn_checker_wasm_bg.wasm",
+  "target/moon/wasm/checker/norn_checker_wasm_bg.wasm",
+  "target/norn-checker-wasm/pkg/norn_checker_wasm_bg.wasm",
   "target/wasm32-unknown-unknown/wasm-release/norn_checker_wasm.wasm",
 ] as const
 

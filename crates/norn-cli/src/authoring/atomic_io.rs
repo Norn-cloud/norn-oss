@@ -64,13 +64,13 @@ fn refuse_unsafe_existing_target(
     }
 }
 
-/// Atomically writes `content` to `final_name` inside an already-verified parent directory fd.
+/// Atomically writes `content` bytes to `final_name` inside an already-verified parent directory fd.
 #[cfg(unix)]
-pub(crate) fn write_file_atomic_in_dir(
+pub(crate) fn write_bytes_atomic_in_dir(
     parent_fd: std::os::fd::BorrowedFd<'_>,
     final_name: &str,
     display_path: &Path,
-    content: &str,
+    content: &[u8],
 ) -> Result<(), String> {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
 
@@ -92,7 +92,7 @@ pub(crate) fn write_file_atomic_in_dir(
         .map_err(|err| format!("{}: {err}", display_path.display()))?;
     let mut handle = std::fs::File::from(tmp_fd);
     let write_res = handle
-        .write_all(content.as_bytes())
+        .write_all(content)
         .and_then(|()| handle.flush())
         .and_then(|()| handle.sync_data());
     drop(handle);
@@ -120,58 +120,36 @@ pub(crate) fn write_file_atomic_in_trusted_dir(
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        write_file_atomic_in_dir(parent.as_fd(), final_name, display_path, content)
+        write_bytes_atomic_in_dir(parent.as_fd(), final_name, display_path, content.as_bytes())
     }
     #[cfg(not(unix))]
     {
         validate_single_file_name(final_name, display_path)?;
         let target = parent.display_path().join(final_name);
-        write_file_atomic(&target, content)
+        write_bytes_atomic(&target, content.as_bytes())
     }
 }
 
 /// Atomically writes `content` to `path`, refusing symlinks along parent directories or the target.
-#[cfg(unix)]
 pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
-    use std::os::fd::AsFd as _;
-    use std::os::unix::ffi::OsStrExt as _;
-
-    if content.len() > MAX_OUTPUT_BYTES {
-        return Err(format!(
-            "{}: output exceeds {MAX_OUTPUT_BYTES} byte limit",
-            path.display()
-        ));
-    }
-    let raw = path.as_os_str().as_bytes();
-    if raw.ends_with(b"/") || raw.ends_with(b"/.") {
-        return Err(format!("{}: target path is a directory", path.display()));
-    }
-    let final_name = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .ok_or_else(|| {
-            format!(
-                "{}: output path must have a UTF-8 file name",
-                path.display()
-            )
-        })?;
-    validate_single_file_name(final_name, path)?;
-    let parent = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let parent_fd = super::fs_io::open_dir_components_no_follow(parent)?;
-    write_file_atomic_in_dir(parent_fd.as_fd(), final_name, path, content)
+    write_bytes_atomic(path, content.as_bytes())
 }
 
-/// Atomically writes `content` to `path`, refusing symlinks, directories, and oversized writes.
-#[cfg(not(unix))]
-pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+/// Atomically writes `content` bytes to `path`, refusing symlinks, directories, and oversized writes.
+pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     if content.len() > MAX_OUTPUT_BYTES {
         return Err(format!(
             "{}: output exceeds {MAX_OUTPUT_BYTES} byte limit",
             path.display()
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = path.as_os_str().as_bytes();
+        if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            return Err(format!("{}: target path is a directory", path.display()));
+        }
     }
     let final_name = path
         .file_name()
@@ -187,45 +165,54 @@ pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    super::fs_io::verify_no_symlink_ancestors_non_unix(parent)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!("{}: refusing to overwrite symlink", path.display()));
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        let parent_fd = super::fs_io::open_dir_components_no_follow(parent)?;
+        write_bytes_atomic_in_dir(parent_fd.as_fd(), final_name, path, content)
+    }
+    #[cfg(not(unix))]
+    {
+        super::fs_io::verify_no_symlink_ancestors_non_unix(parent)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("{}: refusing to overwrite symlink", path.display()));
+                }
+                if meta.is_dir() {
+                    return Err(format!("{}: target path is a directory", path.display()));
+                }
+                if !meta.is_file() {
+                    return Err(format!(
+                        "{}: target path is not a regular file",
+                        path.display()
+                    ));
+                }
             }
-            if meta.is_dir() {
-                return Err(format!("{}: target path is a directory", path.display()));
-            }
-            if !meta.is_file() {
-                return Err(format!(
-                    "{}: target path is not a regular file",
-                    path.display()
-                ));
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", path.display())),
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("{}: {err}", path.display())),
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{final_name}.norn-tmp-{}-{seq}", std::process::id());
+        let tmp_path = parent.join(tmp_name);
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| format!("{}: {err}", tmp_path.display()))?;
+        let write_res = handle
+            .write_all(content)
+            .and_then(|()| handle.flush())
+            .and_then(|()| handle.sync_data());
+        drop(handle);
+        if let Err(err) = write_res {
+            if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
+            return Err(format!("{}: {err}", path.display()));
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, path) {
+            if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
+            return Err(format!("{}: {err}", path.display()));
+        }
+        Ok(())
     }
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{final_name}.norn-tmp-{}-{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-    let mut handle = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|err| format!("{}: {err}", tmp_path.display()))?;
-    let write_res = handle
-        .write_all(content.as_bytes())
-        .and_then(|()| handle.flush())
-        .and_then(|()| handle.sync_data());
-    drop(handle);
-    if let Err(err) = write_res {
-        if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
-        return Err(format!("{}: {err}", path.display()));
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
-        return Err(format!("{}: {err}", path.display()));
-    }
-    Ok(())
 }

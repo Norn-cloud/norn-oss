@@ -40,9 +40,6 @@ pub mod type_tables;
 /// XML Schema reader.
 pub mod xsd;
 
-mod xsd_profile;
-mod xsd_projection;
-
 pub use contract::{
     ArtifactLayer, Disposition, DropReason, Facet, ImportProvenance, LossEntry, LossReport,
     NornHome, SchemaImport, SchemaImporter, SourceElement,

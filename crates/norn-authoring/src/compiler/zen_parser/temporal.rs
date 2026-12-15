@@ -100,7 +100,7 @@ impl CoreLowerer {
         depth: usize,
     ) -> Result<ValueId, ExprError> {
         if let Expr::Literal(Value::String(policy)) = expr {
-            if !is_valid_dst_policy(policy) {
+            if !super::super::law_core_ty::is_valid_dst_policy(policy) {
                 return Err(ExprError::new(
                     "NORN-FLOW-LITERAL",
                     format!(
@@ -112,36 +112,8 @@ impl CoreLowerer {
             return Ok(id);
         }
         let (id, ty) = self.lower(expr, scope, depth)?;
-        match ty {
-            CoreType::Enum { values }
-                if !values.is_empty() && values.iter().all(|value| is_valid_dst_policy(value)) =>
-            {
-                Ok(id)
-            }
-            CoreType::Enum { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy enum may contain only \"reject\", \"earlier\", or \"later\"",
-            )),
-            CoreType::Text { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")",
-            )),
-            CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::Option { .. }
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp requires a DST policy enum or valid string literal operand",
-            )),
-        }
+        super::super::law_core_ty::validate_dst_policy_ty(&ty)?;
+        Ok(id)
     }
 
     pub(super) fn lower_floor(
@@ -252,10 +224,6 @@ fn rounded_type(src: &CoreType, scale: u8, rounding: Rounding) -> CoreType {
     } else {
         CoreType::Decimal(Box::new(dec))
     }
-}
-
-fn is_valid_dst_policy(policy: &str) -> bool {
-    matches!(policy, "reject" | "earlier" | "later")
 }
 
 fn parse_ascii_u32(bytes: &[u8], range: std::ops::Range<usize>) -> Option<u32> {

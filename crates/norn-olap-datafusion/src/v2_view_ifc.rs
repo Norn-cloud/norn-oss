@@ -242,26 +242,28 @@ impl ProgramIfc<'_> {
                 elem,
                 step,
             } => self.eval_fold([*list, *init, *acc, *elem], step, pc),
-            Op::Declassify { value, rule } => {
-                let source = self.label_of(*value)?;
-                if let Some(rule_label) = self.declassify_rules.get(rule)
-                    && (!source.obs.local_only || self.clearance.local_only)
-                    && label_flows_to(&source.obs, &label_join(rule_label, self.clearance))
-                {
-                    let mut lowered = if label_flows_to(&source.obs, rule_label) {
-                        LabelSet::default()
-                    } else {
-                        self.clearance.clone()
-                    };
-                    lowered.local_only = source.obs.local_only || lowered.local_only;
-                    Ok(DualLabel {
-                        obs: lowered,
-                        raw: source.raw,
-                    })
-                } else {
-                    Ok(source)
-                }
-            }
+            Op::Declassify { value, rule } => self.eval_declassify(*value, rule),
+        }
+    }
+
+    fn eval_declassify(&self, value: ValueId, rule: &str) -> Result<DualLabel, ViewError> {
+        let source = self.label_of(value)?;
+        if let Some(rule_label) = self.declassify_rules.get(rule)
+            && (!source.obs.local_only || self.clearance.local_only)
+            && label_flows_to(&source.obs, &label_join(rule_label, self.clearance))
+        {
+            let mut lowered = if label_flows_to(&source.obs, rule_label) {
+                LabelSet::default()
+            } else {
+                self.clearance.clone()
+            };
+            lowered.local_only = source.obs.local_only || lowered.local_only;
+            Ok(DualLabel {
+                obs: lowered,
+                raw: source.raw,
+            })
+        } else {
+            Ok(source)
         }
     }
 

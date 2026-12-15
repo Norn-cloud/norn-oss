@@ -12,6 +12,7 @@ mod plan_program;
 pub mod program;
 pub mod storage;
 pub mod surface;
+mod table;
 mod validate;
 
 pub use exec::{Evaluation, ExecBudget, Facts, Relation, Tuple, Usage, evaluate};

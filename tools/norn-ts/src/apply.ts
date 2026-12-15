@@ -5,6 +5,7 @@ import { Clock, Data, Effect, Option, Result, Schema } from "effect"
 import { existsSync } from "./file-system.ts"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { loadChecker } from "./checker-abi.ts"
+import { flagOption as option } from "./cli-flags.ts"
 import { formatWitnessLines } from "./cli-diagnostic.ts"
 import { bindSourceSchemas, checkPack, pendingSourceSchemas, type PackResult } from "./pack.ts"
 import { isFetchableUrl, sanitizeUrlForDiagnostic, type FetchLike } from "./setup.ts"
@@ -493,12 +494,6 @@ export function change(target: Target, command: "plan" | "apply", artifacts: Rea
  */
 export function loadPack(input: string, scope: { readonly orgId: string; readonly environmentId: string }): { readonly pack: PackResult; readonly omitted: OmittedDefinition[] } {
   return loadInputPack(input, { scope, overrideProjectScope: true })
-}
-
-function option(args: ReadonlyArray<string>, name: string): string | undefined {
-  const index = args.indexOf(name)
-  const value = index < 0 ? undefined : args[index + 1]
-  return value === undefined || value.startsWith("--") ? undefined : value
 }
 
 const USAGE = "usage: norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR) [--expected-version N] [--json]\n"

@@ -8,6 +8,7 @@ import { canonicalJson, parseArtifactJson, type Json } from "./canonical.ts"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { artifactId, compilePack, isArtifact, packModules, readArtifacts, type PackResult } from "./pack.ts"
 import { TOOL_ROOT } from "./profile.ts"
+import { flagOption as option } from "./cli-flags.ts"
 import { ProjectError, readProject, type Project } from "./project.ts"
 
 export interface CompiledEvent {
@@ -427,12 +428,6 @@ export function compileProject(root: string, manifest: Project, gen: number): Co
 
 function emit(event: unknown): void {
   currentProcess().stdout.write(`${JSON.stringify(event)}\n`)
-}
-
-function option(args: readonly string[], name: string): string | undefined {
-  const index = args.indexOf(name)
-  const value = index < 0 ? undefined : args[index + 1]
-  return value === undefined || value.startsWith("--") ? undefined : value
 }
 
 export function main(args: readonly string[]): void {

@@ -18,7 +18,6 @@
 //! of the same type and nullability.
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 use crate::entity_v2::property::{DecimalLiteral, PropertyType};
-use crate::members::present_non_null;
 use crate::trust::TrustLevel;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,43 +69,33 @@ pub struct ModelOutput {
     pub nullable: bool,
 }
 
-/// A closed check on one output's values. There are no free expressions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ContractRule {
-    /// Inclusive bounds on a numeric output; at least one bound.
-    Range {
-        /// Inclusive lower bound.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "DecimalLiteral")]
-        min: Option<DecimalLiteral>,
-        /// Inclusive upper bound.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "DecimalLiteral")]
-        max: Option<DecimalLiteral>,
-    },
-    /// Every object gets a value.
-    NotNull {},
-    /// A numeric output is never NaN or infinite.
-    Finite {},
-    /// A categorical (`enum` or `text`) output takes one of these values.
-    OneOf {
-        /// The admitted values; non-empty and unique.
-        values: Vec<String>,
-    },
+crate::members::ir_types! {
+    /// A closed check on one output's values. There are no free expressions.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "camelCase",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum ContractRule {
+        /// Inclusive bounds on a numeric output; at least one bound.
+        Range {
+            /// Inclusive lower bound.
+            opt min: DecimalLiteral,
+            /// Inclusive upper bound.
+            opt max: DecimalLiteral,
+        },
+        /// Every object gets a value.
+        NotNull {},
+        /// A numeric output is never NaN or infinite.
+        Finite {},
+        /// A categorical (`enum` or `text`) output takes one of these values.
+        OneOf {
+            /// The admitted values; non-empty and unique.
+            values: Vec<String>,
+        },
+    }
 }
 
 impl ContractRule {
@@ -150,68 +139,46 @@ pub struct ModelPredictions {
     pub object_type: ObjectTypeName,
 }
 
-/// How the model was built: display text only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelMethod {
-    /// The method (`logistic regression`).
-    pub label: String,
-    /// The tool or method version (`sklearn 1.6`).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub version: Option<String>,
-}
+crate::members::ir_types! {
+    /// How the model was built: display text only.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ModelMethod {
+        /// The method (`logistic regression`).
+        pub label: String,
+        /// The tool or method version (`sklearn 1.6`).
+        opt pub version: String,
+    }
 
-/// The strict payload of a `model` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelRoot {
-    /// Dotted model id ([`MODEL_ID_PATTERN`], `sales.churn_model`).
-    pub model_id: String,
-    /// Human-readable title.
-    pub title: String,
-    /// The model artifact's version (SemVer 2.0.0).
-    pub version: String,
-    /// What the model reads.
-    pub input: ModelInput,
-    /// Input properties the model uses, in order; non-empty and unique.
-    pub features: Vec<PropertyId>,
-    /// The supervised target property; omitted for a scoring-only model.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "PropertyId")]
-    pub target: Option<PropertyId>,
-    /// Prediction columns; non-empty, ids unique.
-    pub outputs: Vec<ModelOutput>,
-    /// How far the outputs can be trusted without running the model.
-    pub trust: TrustLevel,
-    /// Checks every output must meet before it is written. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub contracts: Vec<ModelContract>,
-    /// The typed object type predictions are written to; omitted when the
-    /// model names none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ModelPredictions")]
-    pub predictions: Option<ModelPredictions>,
-    /// Display-only description of how the model was built.
-    pub method: ModelMethod,
-    /// Reserved versioned extension slots, as on other artifact roots.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "crate::JsonObject")]
-    pub extensions: Option<crate::JsonObject>,
+    /// The strict payload of a `model` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ModelRoot {
+        /// Dotted model id ([`MODEL_ID_PATTERN`], `sales.churn_model`).
+        pub model_id: String,
+        /// Human-readable title.
+        pub title: String,
+        /// The model artifact's version (SemVer 2.0.0).
+        pub version: String,
+        /// What the model reads.
+        pub input: ModelInput,
+        /// Input properties the model uses, in order; non-empty and unique.
+        pub features: Vec<PropertyId>,
+        /// The supervised target property; omitted for a scoring-only model.
+        opt pub target: PropertyId,
+        /// Prediction columns; non-empty, ids unique.
+        pub outputs: Vec<ModelOutput>,
+        /// How far the outputs can be trusted without running the model.
+        pub trust: TrustLevel,
+        /// Checks every output must meet before it is written. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub contracts: Vec<ModelContract>,
+        /// The typed object type predictions are written to; omitted when the
+        /// model names none.
+        opt pub predictions: ModelPredictions,
+        /// Display-only description of how the model was built.
+        pub method: ModelMethod,
+        /// Reserved versioned extension slots, as on other artifact roots.
+        opt pub extensions: crate::JsonObject,
+    }
 }
