@@ -167,9 +167,9 @@ pub(super) const CRATES: &[Boundary] = &[
     Boundary {
         name: "norn-expr",
         ring: Ring::Zero,
-        allowed_norn: &["norn-ir", "norn-core"],
+        allowed_norn: &["norn-canonical", "norn-ir", "norn-core"],
         dev_only_norn: &[],
-        third_party: &["zen-expression", "jiff", "thiserror"],
+        third_party: &["jiff", "thiserror"],
     },
     Boundary {
         name: "norn-formats",

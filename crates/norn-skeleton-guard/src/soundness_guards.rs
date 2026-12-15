@@ -599,7 +599,6 @@ fn check_retained_claims(
             "crates/norn-ir/tests/golden/runtime-decimals.json",
             "crates/norn-checker/src/exact_rational.rs",
             "crates/norn-ir/src/quantity_ledger/decimal.rs",
-            "vendor/zen/core/expression/src/scaled.rs",
             "verification/exact-arith-v1/CoreModels.lean",
             "verification/exact-arith-v1/Decimal/FunsExternal.lean",
             "verification/exact-arith-v1/DecimalProof.lean",

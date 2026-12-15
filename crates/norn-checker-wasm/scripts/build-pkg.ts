@@ -77,7 +77,7 @@ export function runBuildPkg(argv: readonly string[]): Effect.Effect<number, AppE
     let crate = "norn-checker-wasm"
     let lib = "norn_checker_wasm"
     let profile = "wasm-release"
-    let opt = "s"
+    let opt = "z"
     let name = "norn_checker_wasm"
     let pkgName = "@norn/checker-wasm"
     let features: string[] = []
@@ -176,6 +176,8 @@ export function runBuildPkg(argv: readonly string[]): Effect.Effect<number, AppE
       yield* runWasmOpt(
         [
           "-Oz",
+          "--converge",
+          "--strip-debug",
           "--enable-bulk-memory",
           "--enable-nontrapping-float-to-int",
           "--enable-sign-ext",
@@ -189,7 +191,7 @@ export function runBuildPkg(argv: readonly string[]): Effect.Effect<number, AppE
         env,
       )
       yield* Effect.sync(() => renameSync(`${bg}.opt`, bg))
-      wasmOpt = "binaryen 132.0.0 wasm-opt -Oz"
+      wasmOpt = "binaryen 132.0.0 wasm-opt -Oz --converge --strip-debug"
       const optData = yield* readFileBytes(bg)
       rawBytes = optData.length
       gzipBytes = Bun.gzipSync(new Uint8Array(optData), { level: 9 }).length

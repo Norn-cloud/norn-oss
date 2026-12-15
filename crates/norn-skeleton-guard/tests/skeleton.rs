@@ -11,7 +11,7 @@ use hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
 use norn_skeleton_guard::{
     CrateRule, GUARD_CRATE, KNOWN_EDGE_VIOLATIONS, KNOWN_THIRD_PARTY_VIOLATIONS, RAW_JSON_BYTE_FNS,
     RETIRED_ZEN_CRATES, RING0_FORBIDDEN_EVALUATORS, RING0_FORBIDDEN_PREFIXES, RING0_IO_CRATES,
-    Ring, SINGLE_OWNER, Violation, ZenPin, check_baseline_against, check_declared_dependencies,
+    Ring, SINGLE_OWNER, Violation, check_baseline_against, check_declared_dependencies,
     check_dependencies, check_ring0_io_free, check_validators_against, check_zen_packages,
     crate_rule, crates, pub_validate_fns, raw_json_byte_calls,
 };
@@ -88,8 +88,6 @@ struct Graph {
     base: Value,
     base_rules: Vec<&'static str>,
     members: BTreeSet<String>,
-    root: PathBuf,
-    pin: ZenPin,
     natives: Vec<String>,
     pool: Vec<String>,
 }
@@ -106,7 +104,6 @@ fn graph() -> Result<Graph, Box<dyn std::error::Error>> {
         .into_iter()
         .map(|p| p.name.to_string())
         .collect();
-    let pin = ZenPin::checked_in()?;
     let extra = [GUARD_CRATE, "jiff", "jiff-tzdb", "zen-schema-resolvers"];
     let owners = SINGLE_OWNER.iter().map(|(krate, _)| krate);
     let fixed = RING0_FORBIDDEN_PREFIXES
@@ -115,14 +112,11 @@ fn graph() -> Result<Graph, Box<dyn std::error::Error>> {
     let named = fixed.chain(RETIRED_ZEN_CRATES).chain(owners).chain(&extra);
     let mut pool: BTreeSet<String> = named.map(|name| (*name).to_owned()).collect();
     pool.extend(crates().iter().flat_map(|rule| rule.third_party.clone()));
-    pool.extend(pin.forbidden.iter().chain(&pin.forbidden_wasm32).cloned());
     pool.extend(members.iter().cloned());
     Ok(Graph {
         base: serde_json::to_value(&md)?,
         base_rules: rules_of(&check_dependencies(&md)),
         members,
-        root: md.workspace_root.as_std_path().to_path_buf(),
-        pin,
         natives: natives.map(str::to_owned).collect(),
         pool: pool.into_iter().collect(),
     })
@@ -133,23 +127,16 @@ struct Edge {
     to: String,
     kind: usize,
     source: usize,
-    path: usize,
-    defaults: bool,
-    features: Vec<String>,
 }
 
 fn draw_edge(tc: &TestCase, g: &Graph) -> Option<Edge> {
     let members: Vec<&String> = g.members.iter().collect();
     let suffix = tc.draw(gs::text().alphabet("-_x").max_size(2));
-    let feature = gs::text().alphabet("abjs").min_size(1).max_size(3);
     Some(Edge {
         from: (*members.get(pick(tc, members.len()))?).clone(),
         to: format!("{}{suffix}", g.pool.get(pick(tc, g.pool.len()))?),
         kind: pick(tc, 3),
         source: pick(tc, 3),
-        path: pick(tc, 3),
-        defaults: flip(tc),
-        features: tc.draw(gs::vecs(feature).max_size(2)),
     })
 }
 
@@ -162,25 +149,17 @@ fn inject(g: &Graph, e: &Edge) -> Option<Metadata> {
         (false, _) if g.members.contains(&e.to) => Value::Null,
         (false, _) => json!(CRATES_IO),
     };
-    let vendored = g.pin.crate_dir(&g.root, &e.to);
-    let elsewhere = g.root.join(&g.pin.vendor_path).join(format!("x{}", e.to));
-    let path = match (zen, e.path) {
-        (true, 0) => vendored.map_or(Value::Null, |dir| json!(dir)),
-        (true, 1) => json!(elsewhere),
-        _ => Value::Null,
-    };
     let kind = [Value::Null, json!("dev"), json!("build")]
         .into_iter()
         .nth(e.kind);
-    let features = if zen { e.features.clone() } else { Vec::new() };
     let mut value = g.base.clone();
     find(&mut value, "packages", &e.from)?
         .get_mut("dependencies")?
         .as_array_mut()?
         .push(json!({
             "name": e.to, "source": source, "req": "*", "kind": kind, "rename": null,
-            "optional": false, "uses_default_features": !zen || e.defaults,
-            "features": features, "target": null, "registry": null, "path": path
+            "optional": false, "uses_default_features": true,
+            "features": [], "target": null, "registry": null, "path": null
         }));
     serde_json::from_value(value).ok()
 }
@@ -235,24 +214,11 @@ fn model_norn_edge(from: &CrateRule, to: &str, dev: bool) -> Vec<&'static str> {
     ])
 }
 
-fn model_zen(g: &Graph, e: &Edge) -> Vec<&'static str> {
-    let vendored = e.source == 0 && e.path == 0 && g.pin.crates.contains_key(&e.to);
-    let profile = g.pin.profile.get(&e.to);
-    let extra = |set: &BTreeSet<String>| e.features.iter().any(|f| !set.contains(f));
-    fired([
-        ("zen-source", !vendored),
-        ("zen-profile", profile.is_none()),
-        ("zen-profile", profile.is_some() && e.defaults),
-        ("zen-profile", profile.is_some_and(extra)),
-    ])
-}
-
-fn model_third_party(g: &Graph, from: &CrateRule, e: &Edge, meta: bool) -> Vec<&'static str> {
+fn model_third_party(from: &CrateRule, e: &Edge) -> Vec<&'static str> {
     let (to, dev, ring) = (e.to.as_str(), e.kind == 1, from.ring);
     let owned = SINGLE_OWNER
         .iter()
         .any(|(k, o)| *k == to && *o != from.name);
-    let intra = ring == Ring::Vendored && is_zen(to);
     let listed = from.third_party.iter().any(|name| name == to);
     let known = KNOWN_THIRD_PARTY_VIOLATIONS
         .iter()
@@ -262,15 +228,10 @@ fn model_third_party(g: &Graph, from: &CrateRule, e: &Edge, meta: bool) -> Vec<&
         .iter()
         .any(|p| to.strip_prefix(*p).is_some_and(bare));
     let evaluator = RING0_FORBIDDEN_EVALUATORS.contains(&to);
-    let mut bans = g.pin.forbidden.iter().chain(&g.pin.forbidden_wasm32);
-    let banned = meta && bans.any(|name| name == to);
     let zero = ring == Ring::Zero;
     fired([
-        ("single-owner", owned && !intra),
-        (
-            "vendored-forbidden",
-            ring == Ring::Vendored && !dev && (banned || evaluator),
-        ),
+        ("zen-retired", is_zen(to)),
+        ("single-owner", owned),
         (
             "test-support-unlisted",
             ring == Ring::TestSupport && !dev && !listed,
@@ -284,12 +245,12 @@ fn model_third_party(g: &Graph, from: &CrateRule, e: &Edge, meta: bool) -> Vec<&
 fn model_dependency(g: &Graph, e: &Edge, meta: bool) -> Option<Vec<&'static str>> {
     let from = crate_rule(&e.from)?;
     let (to, dev, zen) = (e.to.as_str(), e.kind == 1, is_zen(&e.to));
-    if to == GUARD_CRATE || (zen && !meta) {
-        return Some(fired([("guard-dependency", to == GUARD_CRATE)]));
+    if to == GUARD_CRATE {
+        return Some(vec!["guard-dependency"]);
     }
     let expr = e.from == "norn-expr";
     let jiff = meta && !dev && expr && to == "jiff";
-    let tzdb = meta && !dev && (expr || e.from == "zen-expression") && to == "jiff-tzdb";
+    let tzdb = meta && !dev && expr && to == "jiff-tzdb";
     let native = meta && e.kind == 0 && e.from == "norn-cell" && g.natives.iter().any(|n| n == to);
     let mut out = fired([
         ("norn-expr-temporal-features", jiff),
@@ -300,11 +261,8 @@ fn model_dependency(g: &Graph, e: &Edge, meta: bool) -> Option<Vec<&'static str>
     if edge && norn {
         out.extend(model_norn_edge(from, to, dev));
     }
-    if edge && zen {
-        out.extend(model_zen(g, e));
-    }
     if edge && !norn {
-        out.extend(model_third_party(g, from, e, meta));
+        out.extend(model_third_party(from, e));
     }
     Some(sorted(out))
 }
@@ -476,24 +434,15 @@ fn allowlists_match_model() {
     .run();
 }
 
-fn add_zen_copies(
-    tc: &TestCase,
-    md: &mut Value,
-    root: &Path,
-    pin: &ZenPin,
-) -> Option<Vec<&'static str>> {
-    let template = find(md, "packages", "zen-types")?.clone();
-    let mut names: Vec<&str> = pin.crates.keys().map(String::as_str).collect();
-    names.extend(RETIRED_ZEN_CRATES);
+fn add_zen_copies(tc: &TestCase, md: &mut Value) -> Option<Vec<&'static str>> {
+    let template = find(md, "packages", "norn-expr")?.clone();
+    let mut names: Vec<&str> = RETIRED_ZEN_CRATES.to_vec();
+    names.push("zen-schema-resolvers");
     let mut expected = Vec::new();
     for i in 0..pick(tc, 4) {
         let name = *names.get(pick(tc, names.len()))?;
         let mode = pick(tc, 3);
-        let vendored = pin.crate_dir(root, name).filter(|_| mode == 0);
-        expected.extend(fired([
-            ("zen-retired", RETIRED_ZEN_CRATES.contains(&name)),
-            ("zen-package-source", vendored.is_none()),
-        ]));
+        expected.push("zen-retired");
         let elsewhere = PathBuf::from(format!("/tmp/zen{i}"));
         let mut pkg = template.clone();
         let obj = pkg.as_object_mut()?;
@@ -502,10 +451,7 @@ fn add_zen_copies(
             "id".into(),
             json!(format!("path+file:///probe/{i}#{name}@2.0.1")),
         );
-        obj.insert(
-            "manifest_path".into(),
-            json!(vendored.unwrap_or(elsewhere).join("Cargo.toml")),
-        );
+        obj.insert("manifest_path".into(), json!(elsewhere.join("Cargo.toml")));
         obj.insert("source".into(), json!((mode == 2).then_some(FORK_SOURCE)));
         md.get_mut("packages")?.as_array_mut()?.push(pkg);
     }
@@ -514,8 +460,7 @@ fn add_zen_copies(
 
 #[test]
 fn resolved_graph_rules_match_model() {
-    let (resolved, pin) = (metadata(true).unwrap(), ZenPin::checked_in().unwrap());
-    let root = resolved.workspace_root.as_std_path().to_path_buf();
+    let resolved = metadata(true).unwrap();
     let base = serde_json::to_value(&resolved).unwrap();
     let base_io = check_ring0_io_free(&resolved);
     let zero = |name: &String| crate_rule(name).is_some_and(|rule| rule.ring == Ring::Zero);
@@ -529,7 +474,7 @@ fn resolved_graph_rules_match_model() {
     let io: Vec<&str> = RING0_IO_CRATES.iter().copied().filter(present).collect();
     Hegel::new(|tc| {
         let mut value = base.clone();
-        let expected = add_zen_copies(&tc, &mut value, &root, &pin).unwrap();
+        let expected = add_zen_copies(&tc, &mut value).unwrap();
         let (from, to) = (&ring0[pick(&tc, ring0.len())], io[pick(&tc, io.len())]);
         let (edge, unresolved) = (flip(&tc), flip(&tc));
         let to_id = find(&mut value, "packages", to).unwrap()["id"].clone();
@@ -546,7 +491,7 @@ fn resolved_graph_rules_match_model() {
             value["resolve"] = Value::Null;
         }
         let md: Metadata = serde_json::from_value(value).unwrap();
-        assert_eq!(rules_of(&check_zen_packages(&md, &pin)), expected);
+        assert_eq!(rules_of(&check_zen_packages(&md)), expected);
         let found = check_ring0_io_free(&md);
         let (root_tag, io_tag) = (format!("`{from}`"), format!("`{to}`"));
         let reached = |v: &Violation| v.message.contains(&root_tag) && v.message.contains(&io_tag);

@@ -2,7 +2,7 @@
 
 use crate::{
     GUARD_CRATE, KNOWN_EDGE_VIOLATIONS, KNOWN_THIRD_PARTY_VIOLATIONS, Violation,
-    check_norn_edge_kind, check_third_party_kind, crate_rule, is_zen_crate, kind_label, violation,
+    check_norn_edge_kind, check_third_party_kind, crate_rule, kind_label, violation,
     workspace_policy,
 };
 use cargo_metadata::DependencyKind;
@@ -40,9 +40,6 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
         let package_dependencies = manifest_dependencies(&manifest, workspace_dependencies)
             .map_err(|error| format!("parse {}: {error}", manifest_path.display()))?;
         for (dep_name, kind) in package_dependencies {
-            if is_zen_crate(&dep_name) {
-                continue;
-            }
             if dep_name == GUARD_CRATE {
                 out.push(violation(
                     "guard-dependency",
@@ -56,7 +53,7 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
             if member_names.contains(&dep_name) {
                 check_norn_edge_kind(rule, &dep_name, kind, &mut seen_edges, &mut out);
             } else {
-                check_third_party_kind(rule, &dep_name, kind, None, &mut seen_third, &mut out);
+                check_third_party_kind(rule, &dep_name, kind, &mut seen_third, &mut out);
             }
         }
     }
