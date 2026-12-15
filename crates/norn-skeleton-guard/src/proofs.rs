@@ -26,6 +26,21 @@ pub struct Stages {
     pub spock: bool,
 }
 
+impl Stages {
+    pub const BOTH: Self = Self {
+        verus: true,
+        spock: true,
+    };
+    pub const VERUS: Self = Self {
+        verus: true,
+        spock: false,
+    };
+    pub const SPOCK: Self = Self {
+        verus: false,
+        spock: true,
+    };
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
