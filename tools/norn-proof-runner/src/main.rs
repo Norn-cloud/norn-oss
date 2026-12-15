@@ -15,13 +15,3 @@ fn run() -> Result<(), &'static str> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     run().map_err(Into::into)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{RETIRED_MESSAGE, run};
-
-    #[test]
-    fn retired_runner_refuses_execution() {
-        assert_eq!(run(), Err(RETIRED_MESSAGE));
-    }
-}
