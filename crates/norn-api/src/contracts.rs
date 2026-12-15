@@ -60,6 +60,16 @@ impl Modify for ContractSchemas {
             ))
             .chain(project_schemars_components(
                 json!({
+                    "title": "LayoutSidecar",
+                    "description": "Non-semantic editor layout sidecar attached to an admitted revision.",
+                    "type": "object",
+                    "additionalProperties": true
+                }),
+                "LayoutSidecar",
+                "NornIrLayout",
+            ))
+            .chain(project_schemars_components(
+                json!({
                     "title": "NornExprTypeEnvRef",
                     "description": "The identity of the ZEN Expression type environment recorded in a checker receipt.",
                     "type": "object",
