@@ -17,27 +17,15 @@ path = "src/bin/norn_guard.rs"
 cargo_metadata = "0.23.1"
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
-ra-ap-rustc_lexer = "0.178.0"
 walkdir = "2.5.0"
 serde_json = "1.0.150"
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.9.12"
-yaml-rust2 = { version = "0.13.0", default-features = false }
 sha2 = "0.10.9"
 hex = "0.4.3"
-regex = "1"
 roxmltree = "0.20"
-wait-timeout = "0.2"
-datafox = "0.8.0"
-norn-canonical = { path = "../norn-canonical" }
-oxc_allocator = "=0.160.0"
-oxc_ast = "=0.160.0"
-oxc_ast_visit = "=0.160.0"
-oxc_parser = "=0.160.0"
-oxc_span = "=0.160.0"
 
 [dev-dependencies]
-hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3"
 
 [workspace]

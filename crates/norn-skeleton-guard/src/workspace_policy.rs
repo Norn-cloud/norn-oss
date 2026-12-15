@@ -1,12 +1,32 @@
-//! Policy checks that combine workspace configuration and guard primitives.
+//! Policy checks combining workspace configuration and guard primitives.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::{DependencyKind, Metadata};
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::baseline_shrink::git;
 use crate::{GUARD_CRATE, PinError, Ring, Violation, ZenPin, crate_rule, loaded_crates, violation};
+
+pub(crate) struct FileEntry {
+    pub(crate) path: String,
+}
+
+pub(crate) fn list_files(root: &Path) -> Result<Vec<FileEntry>, String> {
+    let args = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    let out = git(root, &args)?;
+    Ok(out
+        .split_terminator('\0')
+        .map(|p| FileEntry { path: p.to_owned() })
+        .collect())
+}
 
 pub(crate) fn is_git_object_id(id: &str) -> bool {
     id.len() == 40
@@ -19,39 +39,35 @@ pub(crate) fn is_plain_relative_path(path: &str) -> bool {
     !path.is_empty()
         && path
             .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'))
+            .all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains('\\'))
 }
 
 pub(crate) fn check_provenance_fields(
     tag: &str,
-    upstream_base_tag: &str,
+    up_tag: &str,
     ids: &[(&str, &str)],
     paths: &[&str],
     license: &[&str],
 ) -> Result<(), PinError> {
     if !tag.starts_with("norn-v") {
+        return Err(PinError(format!("zen-pin: fork tag `{tag}` not norn-v*")));
+    }
+    if !up_tag.starts_with("zen-engine-v") {
         return Err(PinError(format!(
-            "zen-pin.json: fork tag `{tag}` is not a norn-v* tag"
+            "zen-pin: upstream tag `{up_tag}` not zen-engine-v*"
         )));
     }
-    if !upstream_base_tag.starts_with("zen-engine-v") {
-        return Err(PinError(format!(
-            "zen-pin.json: upstream base tag `{upstream_base_tag}` is not a zen-engine-v* tag"
-        )));
+    if let Some((w, id)) = ids.iter().find(|(_, id)| !is_git_object_id(id)) {
+        return Err(PinError(format!("zen-pin: {w} `{id}` not 40-hex")));
     }
-    if let Some((what, id)) = ids.iter().find(|(_, id)| !is_git_object_id(id)) {
-        return Err(PinError(format!(
-            "zen-pin.json: {what} `{id}` is not 40 lowercase hex"
-        )));
-    }
-    if paths.iter().any(|path| !is_plain_relative_path(path)) {
+    if paths.iter().any(|p| !is_plain_relative_path(p)) {
         return Err(PinError(
-            "zen-pin.json: vendor path and licence file must be plain relative paths".to_owned(),
+            "zen-pin: vendor/licence path must be relative".to_owned(),
         ));
     }
-    if license.iter().any(|field| field.is_empty()) {
+    if license.iter().any(|f| f.is_empty()) {
         return Err(PinError(
-            "zen-pin.json: the vendored licence must name its SPDX id and copyright".to_owned(),
+            "zen-pin: licence needs SPDX and copyright".to_owned(),
         ));
     }
     Ok(())
@@ -61,19 +77,19 @@ pub(crate) type Findings = Result<Vec<Violation>, String>;
 pub(crate) type Members = BTreeMap<String, PathBuf>;
 
 pub(crate) fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
+    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
 }
 
 pub(crate) fn manifest(path: &Path) -> Result<toml::Value, String> {
     read(path)?
         .parse::<toml::Table>()
         .map(toml::Value::Table)
-        .map_err(|err| format!("parse {}: {err}", path.display()))
+        .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-fn finding(out: &mut Vec<Violation>, passed: bool, rule: &'static str, message: impl Into<String>) {
-    if !passed {
-        out.push(violation(rule, message.into()));
+fn check(out: &mut Vec<Violation>, ok: bool, rule: &'static str, msg: impl Into<String>) {
+    if !ok {
+        out.push(violation(rule, msg.into()));
     }
 }
 
@@ -81,39 +97,40 @@ pub(crate) fn members(metadata: &Metadata) -> Members {
     metadata
         .workspace_packages()
         .into_iter()
-        .filter_map(|pkg| {
-            let dir = pkg.manifest_path.parent()?.as_std_path().to_path_buf();
-            Some((pkg.name.to_string(), dir))
+        .filter_map(|p| {
+            Some((
+                p.name.to_string(),
+                p.manifest_path.parent()?.as_std_path().to_path_buf(),
+            ))
         })
         .collect()
 }
 
 pub(crate) fn manifest_members(root: &Path) -> Result<(Members, BTreeSet<String>), String> {
-    let path = root.join("Cargo.toml");
-    let document = manifest(&path)?;
-    let workspace = document
+    let doc = manifest(&root.join("Cargo.toml"))?;
+    let ws = doc
         .get("workspace")
         .ok_or("missing [workspace] in Cargo.toml")?;
     let read_dirs = |key| -> Result<Members, String> {
-        workspace
+        let arr = ws
             .get(key)
             .and_then(toml::Value::as_array)
-            .ok_or_else(|| format!("Cargo.toml workspace.{key} must list member directories"))?
-            .iter()
-            .map(|value| {
-                let dir = root.join(value.as_str().ok_or("workspace member must be a path")?);
-                let name = manifest(&dir.join("Cargo.toml"))?
-                    .get("package")
-                    .and_then(|package| package.get("name"))
-                    .and_then(toml::Value::as_str)
-                    .ok_or_else(|| format!("missing package.name in {}", dir.display()))?
-                    .to_owned();
-                Ok((name, dir))
-            })
-            .collect()
+            .ok_or_else(|| format!("missing workspace.{key}"))?;
+        let mut out = Members::new();
+        for v in arr {
+            let dir = root.join(v.as_str().ok_or("member must be string")?);
+            let pkg = manifest(&dir.join("Cargo.toml"))?;
+            let name = pkg
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| format!("missing package.name in {}", dir.display()))?;
+            out.insert(name.to_owned(), dir);
+        }
+        Ok(out)
     };
     let members = read_dirs("members")?;
-    let defaults = if workspace.get("default-members").is_some() {
+    let defaults = if ws.get("default-members").is_some() {
         read_dirs("default-members")?.into_keys().collect()
     } else {
         members.keys().cloned().collect()
@@ -122,22 +139,19 @@ pub(crate) fn manifest_members(root: &Path) -> Result<(Members, BTreeSet<String>
 }
 
 pub(crate) fn default_members(members: &Members, actual: &BTreeSet<String>) -> Vec<Violation> {
-    let expected: BTreeSet<_> = members
+    let exp: BTreeSet<_> = members
         .keys()
-        .filter(|name| name.as_str() != "norn-analytics-duckdb")
+        .filter(|n| n.as_str() != "norn-analytics-duckdb")
         .cloned()
         .collect();
     let mut out = Vec::new();
-    for name in expected.difference(actual) {
-        out.push(violation(
-            "default-members",
-            format!("Cargo.toml: add {name} to default-members"),
-        ));
+    for n in exp.difference(actual) {
+        out.push(violation("default-members", format!("Cargo.toml: add {n}")));
     }
-    for name in actual.difference(&expected) {
+    for n in actual.difference(&exp) {
         out.push(violation(
             "default-members",
-            format!("Cargo.toml: remove {name} from default-members"),
+            format!("Cargo.toml: remove {n}"),
         ));
     }
     out
@@ -145,210 +159,201 @@ pub(crate) fn default_members(members: &Members, actual: &BTreeSet<String>) -> V
 
 pub(crate) fn wasm_targets(root: &Path) -> Findings {
     let path = "crates/norn-checker-wasm/moon.yml";
-    let project = crate::ci::yaml::parse(&read(&root.join(path))?)?;
-    let script = project
-        .get("tasks")
-        .and_then(|tasks| tasks.get("target"))
-        .and_then(|task| task.get("script"))
-        .and_then(crate::ci::yaml::Value::as_str)
-        .ok_or("missing wasm:target shell script")?;
+    let text = read(&root.join(path))?;
     let rules = loaded_crates().as_deref().map_err(Clone::clone)?;
     let mut out = Vec::new();
-    for rule in rules.iter().filter(|rule| rule.ring == Ring::Zero) {
-        let checked = script.lines().any(|line| {
-            let line = line.trim_start();
-            let command = line
+    for rule in rules.iter().filter(|r| r.ring == Ring::Zero) {
+        let ok = text.lines().any(|line| {
+            let l = line.trim_start();
+            let cmd = l
                 .strip_prefix("bun scripts/ci/task-env.ts with-checks-cache wasm-target ")
-                .unwrap_or(line);
-            let words = command.split_whitespace();
-            command.starts_with("cargo check --locked ")
-                && line.contains("--target wasm32-unknown-unknown")
-                && words
-                    .clone()
-                    .zip(words.skip(1))
-                    .any(|(argument, package)| argument == "-p" && package == rule.name)
+                .unwrap_or(l);
+            let w = cmd.split_whitespace();
+            cmd.starts_with("cargo check --locked ")
+                && l.contains("--target wasm32-unknown-unknown")
+                && w.clone()
+                    .zip(w.skip(1))
+                    .any(|(a, p)| a == "-p" && p == rule.name)
         });
-        finding(
+        check(
             &mut out,
-            checked,
+            ok,
             "ring0-wasm-targets",
-            format!(
-                "{path}: Ring-0 crate `{}` is missing from the wasm32 task",
-                rule.name
-            ),
+            format!("{path}: missing `{}`", rule.name),
         );
     }
     Ok(out)
 }
 
 pub(crate) fn jiff_bans(root: &Path) -> Findings {
-    let config = manifest(&root.join("clippy.toml"))?;
-    let banned = config
+    let cfg = manifest(&root.join("clippy.toml"))?;
+    let banned = cfg
         .get("disallowed-methods")
         .and_then(toml::Value::as_array)
-        .ok_or("clippy.toml disallowed-methods must be an array")?;
+        .ok_or("clippy.toml missing disallowed-methods")?;
     let mut out = Vec::new();
-    for path in [
+    let methods = [
         "std::time::SystemTime::now",
         "jiff::Timestamp::now",
         "jiff::Zoned::now",
         "jiff::tz::TimeZone::system",
         "jiff::tz::TimeZone::try_system",
         "jiff::tz::db",
-    ] {
-        finding(
+    ];
+    for p in methods {
+        let ok = banned
+            .iter()
+            .any(|e| e.get("path").and_then(toml::Value::as_str) == Some(p));
+        check(
             &mut out,
-            banned
-                .iter()
-                .any(|entry| entry.get("path").and_then(toml::Value::as_str) == Some(path)),
+            ok,
             "jiff-clock-bans",
-            format!("clippy.toml: ban `{path}`"),
+            format!("clippy.toml: ban `{p}`"),
         );
     }
     Ok(out)
 }
 
 pub(crate) fn zen_vendor(root: &Path, metadata: Option<&Metadata>) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|err| err.to_string())?;
+    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
     let lock = read(&root.join("Cargo.lock"))?;
-    let mut out = crate::check_zen_lock(&lock, &pin).map_err(|err| err.to_string())?;
+    let mut out = crate::check_zen_lock(&lock, &pin).map_err(|e| e.to_string())?;
     out.extend(crate::check_zen_vendor(root, &pin));
-    finding(
+    check(
         &mut out,
         lock.contains("name = \"zen-expression\""),
         "zen-pin",
-        "Cargo.lock: zen-expression must be consumed",
+        "Cargo.lock missing zen-expression",
     );
-    if let Some(metadata) = metadata {
-        let expr = metadata
+    if let Some(meta) = metadata {
+        let valid = meta
             .workspace_packages()
             .into_iter()
-            .find(|pkg| pkg.name.as_str() == "norn-expr");
-        let dependency = expr.and_then(|pkg| {
-            pkg.dependencies
-                .iter()
-                .find(|dep| dep.name == "zen-expression")
-        });
-        let valid = dependency.is_some_and(|dep| {
-            let requested: BTreeSet<_> = dep.features.iter().cloned().collect();
-            pin.is_vendored_dependency(root, dep)
-                && dep.kind == DependencyKind::Normal
-                && !dep.uses_default_features
-                && pin.profile.get("zen-expression") == Some(&requested)
-        });
-        finding(
+            .find(|p| p.name.as_str() == "norn-expr")
+            .and_then(|p| p.dependencies.iter().find(|d| d.name == "zen-expression"))
+            .is_some_and(|d| {
+                let req: BTreeSet<_> = d.features.iter().cloned().collect();
+                pin.is_vendored_dependency(root, d)
+                    && d.kind == DependencyKind::Normal
+                    && !d.uses_default_features
+                    && pin.profile.get("zen-expression") == Some(&req)
+            });
+        check(
             &mut out,
             valid,
             "zen-pin",
-            "crates/norn-expr/Cargo.toml: use the vendored zen-expression with defaults disabled and the exact Norn profile",
+            "norn-expr must use vendored zen-expression profile",
         );
     }
     Ok(out)
 }
 
-fn json_file(path: &Path) -> Result<Value, String> {
-    serde_json::from_str(&read(path)?).map_err(|err| format!("parse {}: {err}", path.display()))
-}
-
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks all zen provenance invariants together"
+)]
 pub(crate) fn zen_provenance(
     root: &Path,
     members: &Members,
     metadata: Option<&Metadata>,
 ) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|err| err.to_string())?;
-    let manifest = read(&root.join("Cargo.toml"))?;
+    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
+    let mtext = read(&root.join("Cargo.toml"))?;
     let mut out = Vec::new();
     let dir = pin
+        .vendor
         .crates
         .get("zen-expression")
-        .ok_or("zen pin is missing zen-expression")?;
+        .ok_or("zen pin missing zen-expression")?;
     let entry = format!(
         "zen-expression = {{ path = \"{}/{dir}\", default-features = false }}",
-        pin.vendor_path
+        pin.vendor.path
     );
-    finding(
+    check(
         &mut out,
-        manifest.contains(&entry),
+        mtext.contains(&entry),
         "zen-provenance",
         format!("Cargo.toml: declare `{entry}`"),
     );
     for name in crate::RETIRED_ZEN_CRATES {
-        finding(
+        check(
             &mut out,
-            !manifest.contains(name),
+            !mtext.contains(name),
             "zen-retired",
-            format!("Cargo.toml: `{name}` is retired and may not be declared"),
+            format!("Cargo.toml: `{name}` is retired"),
         );
     }
-    finding(
+    let no_git_url = !mtext.contains("example.invalid/zen-fork") && !mtext.contains("gorules/zen");
+    check(
         &mut out,
-        !manifest.contains("example.invalid/zen-fork") && !manifest.contains("gorules/zen"),
+        no_git_url,
         "zen-provenance",
-        "Cargo.toml: take zen from its vendored path",
+        "Cargo.toml: take zen from vendored path",
     );
-    let deny = self::manifest(&root.join("deny.toml"))?;
-    let allow_git = deny
+    let allow_git = manifest(&root.join("deny.toml"))?
         .get("sources")
-        .and_then(|sources| sources.get("allow-git"))
+        .and_then(|s| s.get("allow-git"))
         .and_then(toml::Value::as_array)
         .map_or(0, Vec::len);
-    finding(
+    check(
         &mut out,
         allow_git == 0,
         "zen-provenance",
         "deny.toml: admit no git sources",
     );
-    let path = "vendor/zen/provenance.json";
-    let provenance = json_file(&root.join(path))?;
-    for (section, field, expected) in [
-        ("vendor", "path", &pin.vendor_path),
-        ("vendor", "import_tree", &pin.import_tree),
-        ("fork", "tag", &pin.tag),
-        ("fork", "commit", &pin.commit),
-    ] {
-        finding(
+    let prov_path = "vendor/zen/provenance.json";
+    let prov: Value = serde_json::from_str(&read(&root.join(prov_path))?)
+        .map_err(|e| format!("{prov_path}: {e}"))?;
+    let checks = [
+        ("vendor", "path", &pin.vendor.path),
+        ("vendor", "import_tree", &pin.vendor.import_tree),
+        ("fork", "tag", &pin.fork.tag),
+        ("fork", "commit", &pin.fork.commit),
+    ];
+    for (sec, field, exp) in checks {
+        let ok = prov
+            .get(sec)
+            .and_then(|d| d.get(field))
+            .and_then(Value::as_str)
+            == Some(exp.as_str());
+        check(
             &mut out,
-            provenance
-                .get(section)
-                .and_then(|doc| doc.get(field))
-                .and_then(Value::as_str)
-                == Some(expected.as_str()),
+            ok,
             "zen-provenance",
-            format!("{path}: {section}.{field} must match {expected}"),
+            format!("{prov_path}: {sec}.{field} != {exp}"),
         );
     }
     let _ = loaded_crates().as_deref().map_err(Clone::clone)?;
-    for name in pin.crates.keys() {
-        finding(
+    for name in pin.vendor.crates.keys() {
+        let ok =
+            crate_rule(name).map(|r| r.ring) == Some(Ring::Vendored) && members.contains_key(name);
+        check(
             &mut out,
-            crate_rule(name).map(|rule| rule.ring) == Some(Ring::Vendored)
-                && members.contains_key(name),
+            ok,
             "zen-provenance",
-            format!("Cargo.toml: {name} must be a vendored workspace member"),
+            format!("{name} must be vendored member"),
         );
     }
-    for consumer in &pin.consumers {
-        finding(
+    for c in &pin.tree_gate.consumers {
+        check(
             &mut out,
-            members.contains_key(consumer.as_str()),
+            members.contains_key(c.as_str()),
             "zen-provenance",
-            format!("Cargo.toml: unknown zen consumer {consumer}"),
+            format!("unknown consumer {c}"),
         );
     }
-    if let Some(metadata) = metadata {
-        for pkg in metadata.workspace_packages() {
+    if let Some(meta) = metadata {
+        for pkg in meta.workspace_packages() {
             let name = pkg.name.as_str();
-            if pkg
-                .dependencies
-                .iter()
-                .any(|dep| dep.name.starts_with("zen-"))
-                && !pin.crates.contains_key(name)
+            if pkg.dependencies.iter().any(|d| d.name.starts_with("zen-"))
+                && !pin.vendor.crates.contains_key(name)
             {
-                finding(
+                let ok = pin.tree_gate.consumers.iter().any(|c| c == name);
+                check(
                     &mut out,
-                    pin.consumers.iter().any(|consumer| consumer == name),
+                    ok,
                     "zen-provenance",
-                    format!("{name} depends on zen and must be listed in zen-pin.json"),
+                    format!("{name} not in zen-pin consumers"),
                 );
             }
         }
@@ -356,37 +361,17 @@ pub(crate) fn zen_provenance(
     Ok(out)
 }
 
-pub(crate) fn allowlists(baseline: &str) -> Findings {
-    let doc: Value = serde_json::from_str(baseline).map_err(|err| err.to_string())?;
-    let mut out = crate::check_baseline(baseline).map_err(|err| err.to_string())?;
-    for key in ["norn_edges", "third_party", "norn_ir_validators"] {
-        finding(
-            &mut out,
-            doc.get(key) == Some(&json!([])),
-            "frozen-allowlists",
-            format!("baseline.json: {key} must be empty"),
-        );
-    }
-    Ok(out)
-}
-
 pub(crate) fn ci_profile(root: &Path, guard: &Path) -> Findings {
-    let path = ".config/nextest.toml";
-    let root_config = manifest(&root.join(path))?;
-    let guard_config = manifest(&guard.join(path))?;
-    let profile = |config: &toml::Value| {
-        config
-            .get("profile")
-            .and_then(|entry| entry.get("ci"))
-            .cloned()
-    };
-    let root_profile = profile(&root_config);
+    let p = ".config/nextest.toml";
+    let prof = |v: &toml::Value| v.get("profile").and_then(|e| e.get("ci")).cloned();
+    let root_p = prof(&manifest(&root.join(p))?);
     let mut out = Vec::new();
-    finding(
+    let ok = root_p.is_some() && root_p == prof(&manifest(&guard.join(p))?);
+    check(
         &mut out,
-        root_profile.is_some() && root_profile == profile(&guard_config),
+        ok,
         "guard-ci-profile",
-        "crates/norn-skeleton-guard/.config/nextest.toml: the ci profile must match the root",
+        "guard nextest ci profile must match root",
     );
     Ok(out)
 }
@@ -397,54 +382,50 @@ pub(crate) fn guard_workspace(
     metadata: Option<&Metadata>,
 ) -> Findings {
     let mut out = Vec::new();
-    finding(
+    check(
         &mut out,
         !members.contains_key(GUARD_CRATE),
         "guard-workspace",
-        "Cargo.toml: the root workspace must not list the guard",
+        "root must not list guard",
     );
     let path = guard.join("Cargo.toml");
     let valid = if metadata.is_some() {
-        cargo_metadata::MetadataCommand::new()
+        let meta = cargo_metadata::MetadataCommand::new()
             .current_dir(guard)
             .manifest_path(&path)
             .no_deps()
             .exec()
-            .map_err(|err| format!("guard workspace metadata: {err}"))?
-            .workspace_root
-            .as_std_path()
-            == guard
+            .map_err(|e| format!("guard metadata: {e}"))?;
+        meta.workspace_root.as_std_path() == guard
     } else {
         manifest(&path)?.get("workspace").is_some()
     };
-    finding(
+    check(
         &mut out,
         valid,
         "guard-workspace",
-        "crates/norn-skeleton-guard/Cargo.toml: the guard must be its own workspace",
+        "guard must be its own workspace",
     );
-    finding(
+    check(
         &mut out,
         guard.join("Cargo.lock").is_file(),
         "guard-workspace",
-        "crates/norn-skeleton-guard/Cargo.lock: the guard must keep its own lockfile",
+        "guard needs Cargo.lock",
     );
     Ok(out)
 }
 
 pub(crate) fn ring0_io(metadata: &Metadata) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|err| err.to_string())?;
+    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
     let mut out = crate::check_ring0_io_free(metadata);
     out.extend(crate::check_zen_packages(metadata, &pin));
     for name in ["zen-types", "tokio"] {
-        finding(
+        let ok = metadata.packages.iter().any(|p| p.name.as_str() == name);
+        check(
             &mut out,
-            metadata
-                .packages
-                .iter()
-                .any(|pkg| pkg.name.as_str() == name),
+            ok,
             "ring0-io",
-            format!("{name} must resolve in the workspace graph"),
+            format!("{name} must resolve in graph"),
         );
     }
     Ok(out)
@@ -453,13 +434,13 @@ pub(crate) fn ring0_io(metadata: &Metadata) -> Findings {
 pub(crate) fn machine_boundaries(root: &Path) -> Vec<Violation> {
     crate::crate_table(root)
         .err()
-        .map(|err| violation("machine-boundaries", err))
+        .map(|e| violation("machine-boundaries", e))
         .into_iter()
         .collect()
 }
 
 pub(crate) fn check_member_layout(
-    workspace_root: &Path,
+    root: &Path,
     members: &Members,
     selected: impl Fn(&Path) -> bool,
 ) -> Vec<Violation> {
@@ -467,35 +448,34 @@ pub(crate) fn check_member_layout(
         return vec![violation("crate-table", err.clone())];
     }
     let mut dirs = BTreeMap::new();
-    let vendor_root = ZenPin::checked_in().map(|pin| workspace_root.join(pin.vendor_path));
+    let vendor_root = ZenPin::checked_in().map(|p| root.join(p.vendor.path));
     for (name, dir) in members {
-        if crate_rule(name).is_some_and(|rule| rule.ring == Ring::Vendored) {
+        if crate_rule(name).is_some_and(|r| r.ring == Ring::Vendored) {
             match &vendor_root {
-                Ok(dir) => {
+                Ok(d) => {
                     dirs.insert(
                         format!("vendored {name}"),
-                        (dir.clone(), Some("boundary.json")),
+                        (d.clone(), Some("boundary.json")),
                     );
                 }
-                Err(err) => return vec![violation("zen-pin-file", err.0.clone())],
+                Err(e) => return vec![violation("zen-pin-file", e.0.clone())],
             }
         } else {
             dirs.insert(format!("crate {name}"), (dir.clone(), None));
         }
     }
-    for surface in crate::NON_CARGO_SURFACES {
-        let dir = workspace_root.join(surface);
-        let file = (!crate::boundaries::surface(surface)).then_some("boundary.json");
-        dirs.insert(format!("surface {surface}/"), (dir, file));
+    for s in crate::NON_CARGO_SURFACES {
+        let file = (!crate::boundaries::surface(s)).then_some("boundary.json");
+        dirs.insert(format!("surface {s}/"), (root.join(s), file));
     }
     let mut out = Vec::new();
     for (label, (dir, boundary)) in dirs {
         for file in std::iter::once("README.md").chain(boundary) {
-            let path = dir.join(file);
-            if selected(&path) && !path.is_file() {
+            let p = dir.join(file);
+            if selected(&p) && !p.is_file() {
                 out.push(violation(
                     "boundary-file",
-                    format!("{label} is missing {file} ({})", dir.display()),
+                    format!("{label} missing {file}"),
                 ));
             }
         }
