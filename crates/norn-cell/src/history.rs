@@ -11,7 +11,7 @@ use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::ConsumedInput;
-use crate::read::{HostReader, LedgerEntry, to_i64, to_u64};
+use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
 
@@ -200,6 +200,24 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .1
             .map(|r| (*r).clone())
             .ok_or_else(unproven_snapshot)
+    }
+
+    /// Read the proven historical snapshot of `(world, object_type, key, version)`.
+    pub fn object_at_version(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<Option<ObjectRecord>, CellError> {
+        let (snapshot, _receipt) = self.proven_snapshot(world, object_type, key, version)?;
+        Ok(snapshot.values.map(|values| ObjectRecord {
+            object_type: snapshot.object_type,
+            id: snapshot.key,
+            scope: snapshot.scope,
+            version: snapshot.version,
+            values,
+        }))
     }
 
     /// Bounded lookup of the latest authenticated fact version known at `cutoff`.

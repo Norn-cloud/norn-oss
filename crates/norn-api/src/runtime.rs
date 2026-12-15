@@ -2,7 +2,7 @@
 //! (`norn dev`, `norn serve`, `norn test`, and `norn-cell-rivet`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
@@ -17,6 +17,11 @@ use crate::cell_definitions::{
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
+use crate::issue_routes::{
+    ISSUES_PATH, IssueBucket, IssueCategory, IssueDisclosure, ListIssuesQuery, NornIssuesResponse,
+    REPORT_ISSUE_TOOL, REPORT_PATH, ReportIssueRequest, ReportIssueResponse, decode_report_request,
+    get_issue, issue_id_path, list_issues, report_issue,
+};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal, Serving};
 use crate::label_routes::{LABELS_PATH, LabelsQuery, NornLabelsCatalog, etag_matches, get_labels};
 use crate::object_query::ObjectQueryParams;
@@ -134,6 +139,7 @@ pub struct CellRuntime<E: SqlEngine> {
     clock: ManualClock,
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
+    issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
 }
 
@@ -287,6 +293,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             clock: ManualClock::at(clock_ms),
             policy,
             trusted_base: None,
+            issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
         };
         if !packs.app_artifacts.is_empty() {
@@ -306,6 +313,14 @@ impl<E: SqlEngine> CellRuntime<E> {
     #[must_use]
     pub fn with_trusted_base(mut self, base: TrustedBase) -> Self {
         self.trusted_base = Some(base);
+        self
+    }
+
+    /// Attach an [`IssueDisclosure`] adapter for keyed receipt handles on
+    /// Agent Self-Reporting routes (`/v1/issues*` and MCP `report_issue`).
+    #[must_use]
+    pub fn with_issue_disclosure(mut self, disclosure: Arc<dyn IssueDisclosure>) -> Self {
+        self.issue_disclosure = Some(disclosure);
         self
     }
 
@@ -489,6 +504,75 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || get_labels(&self.host, query, actor_id))
+    }
+
+    /// `POST /v1/issues/report`.
+    ///
+    /// # Errors
+    /// Scope, authorization, validation, receipt-binding, rate-limit, or store refusal.
+    pub fn report_issue(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        request: &ReportIssueRequest,
+    ) -> Result<ReportIssueResponse, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let now_ms = self.clock_ms();
+        with_actor(actor, || {
+            report_issue(
+                &self.host,
+                scope,
+                actor_id,
+                request,
+                self.issue_disclosure.as_deref(),
+                now_ms,
+            )
+        })
+    }
+
+    /// `GET /v1/issues`.
+    ///
+    /// # Errors
+    /// Scope, authorization, query-validation, or store refusal.
+    pub fn list_issues(
+        &self,
+        query: &ListIssuesQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<NornIssuesResponse, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            list_issues(
+                &self.host,
+                query,
+                actor_id,
+                self.issue_disclosure.as_deref(),
+            )
+        })
+    }
+
+    /// `GET /v1/issues/{id}`.
+    ///
+    /// # Errors
+    /// Scope, authorization, not-found, or store refusal.
+    pub fn get_issue(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        issue_id: &str,
+    ) -> Result<IssueBucket, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            get_issue(
+                &self.host,
+                scope,
+                actor_id,
+                issue_id,
+                self.issue_disclosure.as_deref(),
+            )
+        })
     }
 
     /// `POST /v1/objects/{type}/{id}:reveal`.
@@ -704,33 +788,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             };
         }
         if path == LABELS_PATH {
-            return if method == "GET" {
-                let query = LabelsQuery {
-                    org_id: scope.org_id.clone(),
-                    environment_id: scope.environment_id.clone(),
-                    locale: params.get("locale").cloned().unwrap_or_default(),
-                    version: params.get("version").and_then(|v| v.parse().ok()),
-                };
-                match self.get_labels(&query, actor) {
-                    Ok(catalog) => {
-                        if etag_matches(req.header("if-none-match"), &catalog.etag) {
-                            HttpResponse {
-                                status: 304,
-                                headers: vec![("etag".to_owned(), catalog.etag)],
-                                body: String::new(),
-                            }
-                        } else {
-                            let etag = catalog.etag.clone();
-                            let mut resp = encode_json_result(Ok(catalog));
-                            resp.headers.push(("etag".to_owned(), etag));
-                            resp
-                        }
-                    }
-                    Err(refusal) => HttpResponse::refusal(&refusal),
-                }
-            } else {
-                HttpResponse::method_not_allowed("GET")
-            };
+            return self.dispatch_labels(req, scope, params, actor);
+        }
+        if path == REPORT_PATH || path == ISSUES_PATH || issue_id_path(path).is_some() {
+            return self.dispatch_issues(req, scope, params, actor);
         }
         if let Some(raw_view) = path.strip_prefix(VIEW_PREFIX) {
             return if method == "GET" {
@@ -888,27 +949,220 @@ impl<E: SqlEngine> CellRuntime<E> {
         encode_json_result(self.reveal(scope, actor, &object_type, &id, &req))
     }
 
+    fn dispatch_labels(
+        &self,
+        req: &HttpRequest,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        if req.method != "GET" {
+            return HttpResponse::method_not_allowed("GET");
+        }
+        let query = LabelsQuery {
+            org_id: scope.org_id.clone(),
+            environment_id: scope.environment_id.clone(),
+            locale: params.get("locale").cloned().unwrap_or_default(),
+            version: params.get("version").and_then(|v| v.parse().ok()),
+        };
+        match self.get_labels(&query, actor) {
+            Ok(catalog) => {
+                if etag_matches(req.header("if-none-match"), &catalog.etag) {
+                    HttpResponse {
+                        status: 304,
+                        headers: vec![("etag".to_owned(), catalog.etag)],
+                        body: String::new(),
+                    }
+                } else {
+                    let etag = catalog.etag.clone();
+                    let mut resp = encode_json_result(Ok(catalog));
+                    resp.headers.push(("etag".to_owned(), etag));
+                    resp
+                }
+            }
+            Err(refusal) => HttpResponse::refusal(&refusal),
+        }
+    }
+
+    fn admit_issue_access(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<(), Refusal> {
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            crate::routes::admit_definition_read(
+                &self.host,
+                scope.org_id.as_deref(),
+                scope.environment_id.as_deref(),
+                actor_id,
+            )
+            .map(|_epoch| ())
+        })
+    }
+
+    fn dispatch_issues(
+        &self,
+        req: &HttpRequest,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        let method = req.method.as_str();
+        let path = req.path.as_str();
+        if path == REPORT_PATH {
+            if method != "POST" {
+                return HttpResponse::method_not_allowed("POST");
+            }
+            if let Err(refusal) = self.admit_issue_access(scope, actor) {
+                return HttpResponse::refusal(&refusal);
+            }
+            let max_body = crate::route_table::max_body_bytes("POST", REPORT_PATH);
+            if req.body.len() > max_body {
+                return HttpResponse::refusal(&Refusal::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request.body_too_large",
+                    "request body exceeds limit",
+                    format!("maximum allowed body is {max_body} bytes"),
+                ));
+            }
+            let submission = match decode_report_request(&req.body) {
+                Ok(parsed) => parsed,
+                Err(refusal) => return HttpResponse::refusal(&refusal),
+            };
+            return encode_json_result(self.report_issue(scope, actor, &submission));
+        }
+        if path == ISSUES_PATH {
+            return self.dispatch_issues_list(method, scope, params, actor);
+        }
+        if let Some(raw_id) = issue_id_path(path) {
+            if method != "GET" {
+                return HttpResponse::method_not_allowed("GET");
+            }
+            if let Err(refusal) = self.admit_issue_access(scope, actor) {
+                return HttpResponse::refusal(&refusal);
+            }
+            let issue_id = match percent_decode_path(raw_id) {
+                Ok(id) if !id.is_empty() && !id.contains('/') && id != "report" => id,
+                Ok(_) => return HttpResponse::refusal(&Refusal::invalid("invalid issue id")),
+                Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+            };
+            return encode_json_result(self.get_issue(scope, actor, &issue_id));
+        }
+        HttpResponse::refusal(&Refusal::new(
+            StatusCode::NOT_FOUND,
+            "route.not_found",
+            "unknown route",
+            format!("no route matches {method} {path}"),
+        ))
+    }
+
+    fn dispatch_issues_list(
+        &self,
+        method: &str,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        const ALLOWED: &[&str] = &[
+            "orgId",
+            "environmentId",
+            "category",
+            "artifactId",
+            "tool",
+            "refusalCode",
+            "definitionsVersion",
+            "limit",
+        ];
+        if method != "GET" {
+            return HttpResponse::method_not_allowed("GET");
+        }
+        if let Err(refusal) = self.admit_issue_access(scope, actor) {
+            return HttpResponse::refusal(&refusal);
+        }
+        if let Some(unknown) = params.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
+            return HttpResponse::refusal(&Refusal::invalid(format!(
+                "unknown query parameter: {unknown}"
+            )));
+        }
+        let category = match params
+            .get("category")
+            .map(|raw| {
+                IssueCategory::parse(raw)
+                    .ok_or_else(|| Refusal::invalid(format!("unknown category: {raw}")))
+            })
+            .transpose()
+        {
+            Ok(parsed) => parsed,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let definitions_version = match params
+            .get("definitionsVersion")
+            .map(|raw| {
+                raw.parse::<u64>()
+                    .map_err(|err| Refusal::invalid(format!("definitionsVersion: {err}")))
+            })
+            .transpose()
+        {
+            Ok(parsed) => parsed,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let limit = match params
+            .get("limit")
+            .map(|raw| {
+                raw.parse::<usize>()
+                    .map_err(|err| Refusal::invalid(format!("limit: {err}")))
+            })
+            .transpose()
+        {
+            Ok(parsed) => parsed,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let query = ListIssuesQuery {
+            org_id: scope.org_id.clone(),
+            environment_id: scope.environment_id.clone(),
+            category,
+            artifact_id: params.get("artifactId").cloned(),
+            tool: params.get("tool").cloned(),
+            refusal_code: params.get("refusalCode").cloned(),
+            definitions_version,
+            limit,
+        };
+        encode_json_result(self.list_issues(&query, actor))
+    }
+
     fn dispatch_mcp(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
     ) -> HttpResponse {
-        if let Err(refusal) = self
-            .host
-            .scope()
-            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
-        {
+        if let Err(refusal) = self.admit_issue_access(scope, actor) {
             return HttpResponse::refusal(&refusal);
         }
-        if actor.is_none() {
+        let Some(caller) = actor else {
             return HttpResponse::refusal(&crate::authz::read_denied());
-        }
-        let mut session = match crate::mcp::Session::new(Vec::new(), &self.host.scope().key()) {
-            Ok(s) => s.stateless(),
+        };
+        let version = match self.active_definitions_version() {
+            Ok(v) => v.unwrap_or(0),
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
-        let mut backend = EmptyMcpBackend;
+        let binding = format!("{}:{}:{version}", self.host.scope().key(), caller.user_id);
+        let tool = match crate::mcp::report_issue_tool() {
+            Ok(tool) => tool,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let mut session = match crate::mcp::Session::new(vec![tool], &binding) {
+            Ok(s) => s
+                .stateless()
+                .with_instructions(crate::mcp::ISSUE_MCP_INSTRUCTIONS),
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let mut backend = RuntimeMcpBackend {
+            runtime: self,
+            scope,
+            actor: Some(caller),
+        };
         match session.handle(body, &mut backend) {
             Ok(Some(reply)) => HttpResponse::json(200, reply),
             Ok(None) => HttpResponse {
@@ -921,15 +1175,37 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 }
 
-struct EmptyMcpBackend;
+struct RuntimeMcpBackend<'a, E: SqlEngine> {
+    runtime: &'a CellRuntime<E>,
+    scope: &'a ScopeQuery,
+    actor: Option<&'a LocalActor>,
+}
 
-impl crate::mcp::Backend for EmptyMcpBackend {
+impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
     fn call(
         &mut self,
         name: &str,
-        _arguments: norn_ir::RuntimeObject,
+        arguments: norn_ir::RuntimeObject,
         _metadata: norn_ir::RuntimeObject,
     ) -> Result<crate::mcp::CallOutput, Refusal> {
+        if name == REPORT_ISSUE_TOOL {
+            let request: ReportIssueRequest =
+                norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments)).map_err(
+                    |error| {
+                        Refusal::invalid(format!(
+                            "the body is not a valid issue report (free-text and unknown fields are rejected): {error}"
+                        ))
+                    },
+                )?;
+            let response = self
+                .runtime
+                .report_issue(self.scope, self.actor, &request)?;
+            let value = norn_ir::runtime::encode(&response).map_err(Refusal::host)?;
+            return Ok(crate::mcp::CallOutput {
+                value,
+                is_error: false,
+            });
+        }
         Err(Refusal::new(
             StatusCode::NOT_FOUND,
             "mcp.unknown_tool",
