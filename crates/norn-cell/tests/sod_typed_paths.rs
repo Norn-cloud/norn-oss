@@ -114,8 +114,10 @@ fn typed_sod_runtime_matches_single_and_two_object_prior_approval() {
         let run = || -> TestResult {
             let steps_by_group: BTreeMap<String, Vec<Step>> = serde_json::from_str(STEPS_FIX)?;
             for (group, fixture) in [("payment", PAYMENT_FIX), ("two_object", TWO_OBJECT_FIX)] {
-                let steps = steps_by_group.get(group).ok_or("missing steps")?;
-                assert!(!steps.is_empty());
+                let steps = steps_by_group
+                    .get(group)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("missing steps")?;
                 run_steps(fixture, steps)?;
             }
             Ok(())

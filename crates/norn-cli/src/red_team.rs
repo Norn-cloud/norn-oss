@@ -434,19 +434,20 @@ mod tests {
     fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool()
     -> Result<(), Box<dyn std::error::Error>> {
         crate::test_support::assert_hegel(8, |tc| {
-            let u = rx(&tc, "unknown[a-z]{4,10}");
-            let (raw, ok0) = check_with_red_team(&format!(r#"[{{"{u}":true}}]"#), "{}")?;
+            let unk = rx(&tc, "unknown[a-z]{4,10}");
+            let (raw, ok0) = check_with_red_team(&format!(r#"[{{"{unk}":true}}]"#), "{}")?;
             let gone = !raw.contains("redTeam") && !raw.contains("obligations");
             assert!(!ok0 && raw.contains(r#""admitted":false"#) && gone, "{raw}");
-            let (p, t) = (rx(&tc, "owner_[a-z]{3,8}"), rx(&tc, "[A-Z][a-z]{3,8}"));
+            let (prop, ty) = (rx(&tc, "owner_[a-z]{3,8}"), rx(&tc, "[A-Z][a-z]{3,8}"));
             let wp = flag(&tc);
-            let full = format!("acme.{t}");
-            let e = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":t,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":p,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
+            let full = format!("acme.{ty}");
+            let ent = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":ty,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
             let br = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
-            let c = wp.then(|| format!(r#"{{"base":[{br}]}}"#));
-            let (out, ok) = check_with_red_team(&format!("[{e}]"), c.as_deref().unwrap_or("{}"))?;
-            let m = wp.then_some(r#""missingReadPolicies":[]"#);
-            assert!(ok == wp && out.contains(m.unwrap_or("missing_read_policy")));
+            let ctx = wp.then(|| format!(r#"{{"base":[{br}]}}"#));
+            let (out, ok) =
+                check_with_red_team(&format!("[{ent}]"), ctx.as_deref().unwrap_or("{}"))?;
+            let msg = wp.then_some(r#""missingReadPolicies":[]"#);
+            assert!(ok == wp && out.contains(msg.unwrap_or("missing_read_policy")));
             Ok(())
         });
         let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");

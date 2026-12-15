@@ -201,8 +201,10 @@ fn typed_sod_packs_admit_and_reject_bypasses() {
                     report.is_complete() && report.self_ratifiable_transitions.is_empty(),
                     "{group}: unexpected red-team findings: {report:#?}"
                 );
-                let cases = grouped.get(group).ok_or("missing group")?;
-                assert!(!cases.is_empty());
+                let cases = grouped
+                    .get(group)
+                    .filter(|c| !c.is_empty())
+                    .ok_or("missing group")?;
                 for case in cases {
                     let mut raw = base.clone();
                     apply_ops(&mut raw, &case.ops)?;
