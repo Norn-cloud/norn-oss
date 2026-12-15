@@ -1,10 +1,9 @@
 //! Integration tests for native Rust authoring subcommands in `norn-cli`.
 
+use super::{CheckSourceRequest, CommandOutput, FmtArgs, execute_check_source, execute_fmt};
 use crate::test_support::{TempWorkspace, rx};
 use norn_testkit::hegel::generators as gs;
 use std::path::Path;
-
-use super::{CheckSourceRequest, CommandOutput, FmtArgs, execute_check_source, execute_fmt};
 
 pub(super) fn check_source(
     source: &Path,
@@ -48,13 +47,12 @@ fn fmt_check_and_write_for_ts() {
         let raw = format!("export const item={{{}}};\n", mem(":").join(","));
         let want = format!("export const item = {{ {} }}\n", mem(": ").join(", "));
         let ws = TempWorkspace::new("fmt")?;
-        let ts = ws.write(&rel, &raw)?;
-        let (f, read) = (|c| fmt(c, ws.path()), |p: &Path| std::fs::read_to_string(p));
+        let (ts, read) = (ws.write(&rel, &raw)?, |p: &Path| std::fs::read_to_string(p));
+        let f = |c| fmt(c, ws.path());
         let dirty = f(true);
         assert!(dirty.exit_code == 1 && dirty.stdout.contains(&rel) && read(&ts)? == raw);
         assert!(f(false).exit_code == 0 && read(&ts)? == want);
-        let clean = f(true);
-        assert_eq!((clean.exit_code, clean.stdout.as_str()), (0, ""));
+        assert_eq!((f(true).exit_code, f(true).stdout.as_str()), (0, ""));
         let fs: Vec<_> = keys
             .iter()
             .take(2)
@@ -69,25 +67,27 @@ fn fmt_check_and_write_for_ts() {
 }
 
 #[test]
-fn typed_local_cancellation_vs_external_settlement_admission()
--> Result<(), Box<dyn std::error::Error>> {
-    let code = "red_team.admission.unauthenticated_settlement";
-    let cases = include_str!("../../tests/fixtures/cancellation_cases.ts.txt");
-    let blocks: Vec<_> = cases.split("// CASE ").skip(1).collect();
-    assert_eq!(blocks.len(), 12);
-    for block in blocks {
-        let (head, src) = block.split_once('\n').ok_or("header")?;
-        let (name, rest) = head.trim().split_once('|').ok_or("name")?;
-        let (flagged, clean) = rest.split_once('|').ok_or("flagged")?;
-        let ws = TempWorkspace::new(name)?;
-        let f = ws.write("pay.ts", src)?;
-        let o = check_source(&f, Some("org_demo"), Some("dev"), false, None);
-        let (s, want) = (o.stdout.as_str(), !flagged.is_empty());
-        let ok = o.exit_code == u8::from(want)
-            && s.contains(code) == want
-            && (!want || s.contains(flagged))
-            && (clean.is_empty() || !s.contains(&format!("fired by `{clean}`")));
-        assert!(ok, "{name}: {s} {}", o.stderr);
-    }
-    Ok(())
+fn typed_local_cancellation_vs_external_settlement_admission() {
+    crate::test_support::assert_hegel(1, |tc| {
+        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
+        let code = "red_team.admission.unauthenticated_settlement";
+        let cases = include_str!("../../tests/fixtures/cancellation_cases.ts.txt");
+        let blocks: Vec<_> = cases.split("// CASE ").skip(1).collect();
+        assert_eq!(blocks.len(), 12);
+        for block in blocks {
+            let (head, src) = block.split_once('\n').ok_or("header")?;
+            let (name, rest) = head.trim().split_once('|').ok_or("name")?;
+            let (flagged, clean) = rest.split_once('|').ok_or("flagged")?;
+            let ws = TempWorkspace::new(name)?;
+            let f = ws.write("pay.ts", src)?;
+            let o = check_source(&f, Some(&org), Some(&env), false, None);
+            let (s, want) = (o.stdout.as_str(), !flagged.is_empty());
+            let ok = o.exit_code == u8::from(want)
+                && s.contains(code) == want
+                && (!want || s.contains(flagged))
+                && (clean.is_empty() || !s.contains(&format!("fired by `{clean}`")));
+            assert!(ok, "{name}: {s} {}", o.stderr);
+        }
+        Ok(())
+    });
 }
