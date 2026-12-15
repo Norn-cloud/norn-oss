@@ -1,15 +1,6 @@
 //! COMPUTE-DETERMINISTIC-1 decision core: per-node DBSP algebra verdicts.
-//!
-//! This module has no crate imports so its decision logic can be extracted independently.
-//! `certificate.rs` re-exports the operator types and maps each verdict to its
-//! public `Algebraic` value.
-#![allow(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "Aeneas models indexing and `+` as checked; the Lean proof shows neither fails"
-)]
 
-/// Closed homomorphisms; these are mathematical operations, not user assertions.
+/// Closed homomorphisms; mathematical operations, not user assertions.
 #[derive(Debug, Clone, Copy)]
 pub enum Homomorphism {
     /// Fixed predicate on rows, extended by signed multiplicity.
@@ -27,7 +18,7 @@ pub enum Homomorphism {
 pub enum Operator {
     /// Signed multiset input (Z-set).
     Input,
-    /// A declared closed homomorphism, including folds with these exact laws.
+    /// A declared closed homomorphism.
     Homomorphism {
         /// Prior operator index.
         input: usize,
@@ -70,83 +61,58 @@ pub enum Verdict {
 pub const OPERATOR_BUDGET: usize = 256;
 
 fn proved_before(results: &[Verdict], dependency: usize) -> bool {
-    dependency < results.len() && results[dependency] == Verdict::Proved
+    results.get(dependency) == Some(&Verdict::Proved)
 }
 
-fn homomorphism(law: Option<Homomorphism>, signed_changes: bool) -> Verdict {
-    match law {
-        None => Verdict::UndeclaredFold,
-        Some(Homomorphism::MonoidSum) if signed_changes => Verdict::MonoidUnderDeletions,
-        Some(
-            Homomorphism::Select
-            | Homomorphism::Project
-            | Homomorphism::GroupSum
-            | Homomorphism::MonoidSum,
-        ) => Verdict::Proved,
-    }
+fn join_verdict(coefficients: [i8; 3]) -> Verdict {
+    coefficients
+        .into_iter()
+        .position(|c| c != 1)
+        .map_or(Verdict::Proved, Verdict::Refuted)
 }
 
-/// The first coefficient that is not 1, as a refuted term.
-fn join(coefficients: [i8; 3]) -> Verdict {
-    if coefficients[0] != 1 {
-        Verdict::Refuted(0)
-    } else if coefficients[1] != 1 {
-        Verdict::Refuted(1)
-    } else if coefficients[2] != 1 {
-        Verdict::Refuted(2)
-    } else {
-        Verdict::Proved
-    }
-}
-
-fn node(results: &[Verdict], operator: &Operator, signed_changes: bool) -> Verdict {
-    match operator {
-        Operator::Input => Verdict::Proved,
-        Operator::Homomorphism { input, law } => {
-            if proved_before(results, *input) {
-                homomorphism(*law, signed_changes)
-            } else {
-                Verdict::InvalidDependency
-            }
-        }
-        Operator::Join {
-            left,
-            right,
-            coefficients,
-        } => {
-            if proved_before(results, *left) && proved_before(results, *right) {
-                join(*coefficients)
-            } else {
-                Verdict::InvalidDependency
-            }
-        }
-        Operator::Unknown => Verdict::Unsupported,
-    }
-}
-
-fn over_budget(count: usize) -> Vec<Verdict> {
-    let mut results = Vec::new();
-    let mut index = 0;
-    while index < count {
-        results.push(Verdict::OverBudget);
-        index += 1;
-    }
-    results
-}
-
-/// One verdict per operator, in order. A node is proved only if every operator
-/// it reads is strictly earlier and already proved.
+/// One verdict per operator, in order.
 #[must_use]
 pub fn check(operators: &[Operator], signed_changes: bool) -> Vec<Verdict> {
     if operators.len() > OPERATOR_BUDGET {
-        return over_budget(operators.len());
+        return vec![Verdict::OverBudget; operators.len()];
     }
-    let mut results = Vec::new();
-    let mut index = 0;
-    while index < operators.len() {
-        let verdict = node(&results, &operators[index], signed_changes);
+    let mut results = Vec::with_capacity(operators.len());
+    for op in operators {
+        let verdict = match op {
+            Operator::Input => Verdict::Proved,
+            Operator::Homomorphism { input, law } => {
+                if proved_before(&results, *input) {
+                    match law {
+                        None => Verdict::UndeclaredFold,
+                        Some(Homomorphism::MonoidSum) if signed_changes => {
+                            Verdict::MonoidUnderDeletions
+                        }
+                        Some(
+                            Homomorphism::Select
+                            | Homomorphism::Project
+                            | Homomorphism::GroupSum
+                            | Homomorphism::MonoidSum,
+                        ) => Verdict::Proved,
+                    }
+                } else {
+                    Verdict::InvalidDependency
+                }
+            }
+            Operator::Join {
+                left,
+                right,
+                coefficients,
+            } => {
+                if !proved_before(&results, *left) || !proved_before(&results, *right) {
+                    Verdict::InvalidDependency
+                } else {
+                    join_verdict(*coefficients)
+                }
+            }
+            Operator::Unknown => Verdict::Unsupported,
+        };
         results.push(verdict);
-        index += 1;
     }
     results
 }

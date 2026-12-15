@@ -4,7 +4,7 @@ use norn_ir::v2::core::CoreProgram;
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, SliceDeclaration};
 
 use super::ClassificationLabel;
-use super::declassify::ValidatedDeclassifications;
+use super::declassify::{ApprovedSinkRelease, ValidatedDeclassifications};
 use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 
@@ -16,8 +16,8 @@ const UNKNOWN: &str = "norn.unknown-lineage";
 pub(super) struct Dependencies {
     seeds: BTreeSet<(String, MarkingId)>,
     edges: BTreeSet<(String, String)>,
-    pc_edges: BTreeSet<(String, String)>,
-    local_pc_edges: BTreeSet<(String, String)>,
+    pc_by_sink: BTreeMap<String, BTreeSet<String>>,
+    local_pc_by_sink: BTreeMap<String, BTreeSet<String>>,
     sinks: BTreeMap<String, (ClassificationLabel, &'static str)>,
 }
 
@@ -32,11 +32,17 @@ impl Dependencies {
     }
 
     pub(super) fn pc_edge(&mut self, from: &str, to: &str) {
-        self.pc_edges.insert((from.to_owned(), to.to_owned()));
+        self.pc_by_sink
+            .entry(to.to_owned())
+            .or_default()
+            .insert(from.to_owned());
     }
 
     pub(super) fn local_pc_edge(&mut self, from: &str, to: &str) {
-        self.local_pc_edges.insert((from.to_owned(), to.to_owned()));
+        self.local_pc_by_sink
+            .entry(to.to_owned())
+            .or_default()
+            .insert(from.to_owned());
     }
 
     pub(super) fn sink(
@@ -83,16 +89,11 @@ impl Dependencies {
         if self.seeds.is_empty() || self.sinks.is_empty() {
             return out;
         }
-        let propagated = norn_datalog::dataflow::propagate(
-            self.seeds
-                .iter()
-                .map(|(node, label)| (node.as_str(), label.as_str())),
-            self.edges
-                .iter()
-                .map(|(from, to)| (from.as_str(), to.as_str())),
+        let Ok(propagated) = norn_datalog::dataflow::propagate(
+            self.seeds.iter().map(|(n, l)| (n.as_str(), l.as_str())),
+            self.edges.iter().map(|(f, t)| (f.as_str(), t.as_str())),
             norn_datalog::ExecBudget::default(),
-        );
-        let Ok(propagated) = propagated else {
+        ) else {
             out.push(finding(
                 artifact,
                 "/payload",
@@ -100,54 +101,66 @@ impl Dependencies {
             ));
             return out;
         };
-        for (pointer, (destination, description)) in self.sinks {
-            let mut pc_origins = BTreeSet::new();
-            for (pc_node, sink) in &self.pc_edges {
-                if sink == &pointer
-                    && let Some(labels) = propagated.get(pc_node)
-                {
-                    pc_origins.extend(labels.iter().cloned());
-                }
+        for (pointer, (dest, desc)) in self.sinks {
+            let mut pc = gather_pc(&self.pc_by_sink, &propagated, &pointer);
+            let local_pc = gather_pc(&self.local_pc_by_sink, &propagated, &pointer);
+            if !local_pc.is_empty() && !admitted_local_pc(&local_pc) {
+                pc.extend(local_pc);
             }
-            let mut local_pc_origins = BTreeSet::new();
-            for (pc_node, sink) in &self.local_pc_edges {
-                if sink == &pointer
-                    && let Some(labels) = propagated.get(pc_node)
-                {
-                    local_pc_origins.extend(labels.iter().cloned());
-                }
-            }
-            if !local_pc_origins.is_empty() && !admitted_local_pc(&local_pc_origins) {
-                pc_origins.extend(local_pc_origins);
-            }
-            let explicit_origins = propagated.get(&pointer).cloned().unwrap_or_default();
-            if let Some(diagnostic) = evaluate_sink(
+            let explicit = propagated.get(&pointer).cloned().unwrap_or_default();
+            if let Some(diag) = evaluate_sink(
                 artifact,
                 markings,
-                (&pointer, &destination, description),
-                (explicit_origins, pc_origins),
+                (&pointer, &dest, desc),
+                (explicit, pc),
                 declassifications.by_sink.get(&pointer),
             ) {
-                out.push(diagnostic);
+                out.push(diag);
             }
         }
         out
     }
 }
 
+fn gather_pc(
+    by_sink: &BTreeMap<String, BTreeSet<String>>,
+    propagated: &BTreeMap<String, BTreeSet<String>>,
+    sink: &str,
+) -> BTreeSet<String> {
+    let mut origins = BTreeSet::new();
+    if let Some(nodes) = by_sink.get(sink) {
+        for pc_node in nodes {
+            if let Some(labels) = propagated.get(pc_node) {
+                origins.extend(labels.iter().cloned());
+            }
+        }
+    }
+    origins
+}
+
+fn blocked_list(
+    markings: &Markings,
+    origins: &BTreeSet<String>,
+    dest: &ClassificationLabel,
+) -> Option<String> {
+    if origins.is_empty()
+        || lattice(markings, origins.iter().cloned().map(MarkingId))
+            .is_some_and(|label| label.flows_to(dest))
+    {
+        return None;
+    }
+    Some(origins.iter().cloned().collect::<Vec<_>>().join(", "))
+}
+
 fn evaluate_sink(
     artifact: &ArtifactEnvelope,
     markings: &Markings,
     (pointer, destination, description): (&str, &ClassificationLabel, &'static str),
-    (explicit_origins, pc_origins): (BTreeSet<String>, BTreeSet<String>),
-    release: Option<&super::declassify::ApprovedSinkRelease>,
+    (mut explicit, pc): (BTreeSet<String>, BTreeSet<String>),
+    release: Option<&ApprovedSinkRelease>,
 ) -> Option<Diagnostic> {
     if let Some(release) = release {
-        if !pc_origins.is_empty()
-            && !lattice(markings, pc_origins.iter().cloned().map(MarkingId))
-                .is_some_and(|label| label.flows_to(destination))
-        {
-            let listed = pc_origins.into_iter().collect::<Vec<_>>().join(", ");
+        if let Some(listed) = blocked_list(markings, &pc, destination) {
             return Some(finding(
                 artifact,
                 pointer,
@@ -164,44 +177,29 @@ fn evaluate_sink(
                 format!("Declassification target for `{pointer}` exceeds the sink label."),
             ));
         }
-        let residual: BTreeSet<_> = explicit_origins
-            .difference(&release.released)
-            .cloned()
-            .collect();
-        if !residual.is_empty()
-            && !lattice(markings, residual.iter().cloned().map(MarkingId))
-                .is_some_and(|label| label.flows_to(destination))
-        {
-            let listed = residual.into_iter().collect::<Vec<_>>().join(", ");
-            return Some(finding(
+        let residual: BTreeSet<_> = explicit.difference(&release.released).cloned().collect();
+        return blocked_list(markings, &residual, destination).map(|listed| {
+            finding(
                 artifact,
                 pointer,
                 format!(
                     "{description} is influenced by undeclassified protected markings \
                      [{listed}]. Preserve their classification or declare their release."
                 ),
-            ));
-        }
-        return None;
+            )
+        });
     }
-    let mut origins = explicit_origins;
-    origins.extend(pc_origins);
-    if origins.is_empty() {
-        return None;
-    }
-    let source = lattice(markings, origins.iter().cloned().map(MarkingId));
-    if source.is_some_and(|label| label.flows_to(destination)) {
-        return None;
-    }
-    let listed = origins.into_iter().collect::<Vec<_>>().join(", ");
-    Some(finding(
-        artifact,
-        pointer,
-        format!(
-            "{description} is influenced by protected markings [{listed}]. Preserve \
-             their classification at the destination or remove the protected dependency."
-        ),
-    ))
+    explicit.extend(pc);
+    blocked_list(markings, &explicit, destination).map(|listed| {
+        finding(
+            artifact,
+            pointer,
+            format!(
+                "{description} is influenced by protected markings [{listed}]. Preserve \
+                 their classification at the destination or remove the protected dependency."
+            ),
+        )
+    })
 }
 
 pub(super) fn finding(artifact: &ArtifactEnvelope, pointer: &str, message: String) -> Diagnostic {
@@ -221,24 +219,23 @@ pub(super) fn lattice(
     ids: impl IntoIterator<Item = MarkingId>,
 ) -> Option<ClassificationLabel> {
     ids.into_iter()
-        .try_fold(ClassificationLabel::default(), |result, id| {
-            let marking = markings.get(&id)?;
-            Some(result.join(&ClassificationLabel::from_marking(marking)))
+        .try_fold(ClassificationLabel::default(), |acc, id| {
+            Some(acc.join(&ClassificationLabel::from_marking(markings.get(&id)?)))
         })
 }
 
 pub(super) fn property_labels(object: &EffectiveObjectType, field: Option<&str>) -> Labels {
     let mut labels: Labels = object.markings.iter().cloned().collect();
     if let Some(field) = field {
-        if let Some(property) = object.property(field) {
-            labels.extend(property.markings.iter().cloned());
+        if let Some(prop) = object.property(field) {
+            labels.extend(prop.markings.iter().cloned());
         }
     } else {
         labels.extend(
             object
                 .properties
                 .iter()
-                .flat_map(|property| property.markings.iter().cloned()),
+                .flat_map(|p| p.markings.iter().cloned()),
         );
     }
     labels
@@ -252,8 +249,11 @@ pub(super) fn slice_labels(
     if slice.is_empty() {
         return Labels::new();
     }
-    let paths = norn_expr::program_read_paths(expression, "slice");
-    labels_for_slice_paths(&paths, slice, catalog)
+    labels_for_slice_paths(
+        &norn_expr::program_read_paths(expression, "slice"),
+        slice,
+        catalog,
+    )
 }
 
 pub(super) fn slice_field_labels(
@@ -262,21 +262,18 @@ pub(super) fn slice_field_labels(
     catalog: &EffectiveCatalog,
 ) -> Labels {
     let trimmed = field.trim();
-    if slice.is_empty() || trimmed.is_empty() {
+    if slice.is_empty() {
         return Labels::new();
     }
-    let segments: Vec<&str> = trimmed.split('.').collect();
-    if segments.first().copied() != Some("slice") {
+    let Some(rest) = trimmed.strip_prefix("slice") else {
         return Labels::new();
-    }
-    let rest: Vec<String> = segments
-        .get(1..)
-        .unwrap_or_default()
-        .iter()
-        .map(|segment| (*segment).to_owned())
-        .collect();
-    let paths = BTreeSet::from([rest]);
-    labels_for_slice_paths(&paths, slice, catalog)
+    };
+    let path: Vec<String> = match rest.strip_prefix('.') {
+        Some(tail) => tail.split('.').map(str::to_owned).collect(),
+        None if rest.is_empty() => Vec::new(),
+        None => return Labels::new(),
+    };
+    labels_for_slice_paths(&BTreeSet::from([path]), slice, catalog)
 }
 
 fn labels_for_slice_paths(
@@ -288,13 +285,11 @@ fn labels_for_slice_paths(
     for path in paths {
         for entry in slice
             .iter()
-            .filter(|entry| path.first().is_none_or(|name| *name == entry.name))
+            .filter(|e| path.first().is_none_or(|name| *name == e.name))
         {
-            let field = if entry.is_list() {
-                None
-            } else {
-                path.get(1).map(String::as_str)
-            };
+            let field = (!entry.is_list())
+                .then(|| path.get(1).map(String::as_str))
+                .flatten();
             for resolved in catalog
                 .target_types(entry.object_type.as_str())
                 .into_iter()

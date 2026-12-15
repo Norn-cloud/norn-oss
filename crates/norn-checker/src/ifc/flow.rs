@@ -11,9 +11,8 @@ fn is_wildcard_cell(program: &CoreProgram) -> bool {
         && program.tables.is_empty()
         && matches!(
             program.body.lets.as_slice(),
-            [only]
-                if only.id == program.body.result
-                    && matches!(only.op, Op::Const { value: Literal::Bool(true) })
+            [only] if only.id == program.body.result
+                && matches!(only.op, Op::Const { value: Literal::Bool(true) })
         )
 }
 
@@ -33,48 +32,42 @@ pub(super) fn check(
     for edge in &graph.edges {
         flow.edge(&edge.source_id, &edge.target_id);
     }
-    let labels = |expression: &CoreProgram| slice_labels(expression, &rule.slice, catalog);
+    let labels = |expr: &CoreProgram| slice_labels(expr, &rule.slice, catalog);
     for (index, node) in graph.nodes.iter().enumerate() {
         let pointer = format!("/payload/graph/nodes/{index}");
         match node {
             JdmNode::SwitchNode { content, .. } => {
-                for statement in &content.statements {
-                    flow.seed(node.id(), labels(&statement.condition));
+                for s in &content.statements {
+                    flow.seed(node.id(), labels(&s.condition));
                 }
             }
             JdmNode::ExpressionNode { content, .. } => {
-                for assignment in &content.expressions {
-                    flow.seed(node.id(), labels(&assignment.value));
+                for a in &content.expressions {
+                    flow.seed(node.id(), labels(&a.value));
                 }
             }
             JdmNode::DecisionTableNode { content, .. } => {
-                let mut previous_conditions = Labels::new();
-                for (row_index, row) in content.rules.iter().enumerate() {
-                    let row_pointer = format!("{pointer}/content/rules/{row_index}");
+                let mut prev = Labels::new();
+                for (ri, row) in content.rules.iter().enumerate() {
+                    let row_ptr = format!("{pointer}/content/rules/{ri}");
                     for input in &content.inputs {
-                        let Some(condition) = row.cells.get(&input.id) else {
+                        let Some(cond) = row.cells.get(&input.id).filter(|c| !is_wildcard_cell(c))
+                        else {
                             continue;
                         };
-                        if is_wildcard_cell(condition) {
-                            continue;
-                        }
                         if let Some(field) = &input.field {
-                            previous_conditions.extend(slice_field_labels(
-                                field.as_str(),
-                                &rule.slice,
-                                catalog,
-                            ));
+                            prev.extend(slice_field_labels(field.as_str(), &rule.slice, catalog));
                         }
-                        previous_conditions.extend(labels(condition));
+                        prev.extend(labels(cond));
                     }
-                    flow.seed(&row_pointer, previous_conditions.clone());
-                    flow.edge(node.id(), &row_pointer);
+                    flow.seed(&row_ptr, prev.clone());
+                    flow.edge(node.id(), &row_ptr);
                     for output in &content.outputs {
-                        if let Some(value) = row.cells.get(&output.id) {
-                            flow.seed(&row_pointer, labels(value));
+                        if let Some(val) = row.cells.get(&output.id) {
+                            flow.seed(&row_ptr, labels(val));
                         }
                     }
-                    flow.edge(&row_pointer, node.id());
+                    flow.edge(&row_ptr, node.id());
                 }
             }
             JdmNode::OutputNode { .. } => {

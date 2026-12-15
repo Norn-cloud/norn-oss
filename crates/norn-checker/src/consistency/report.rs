@@ -1,13 +1,18 @@
 //! DIAG-PIN-1: source-pinned refusal diagnostics; never proof evidence.
-use super::finite::{FiniteOracle, PROFILE};
-use crate::table_analysis::Unknown;
+use std::collections::{BTreeMap, BTreeSet};
+
 use norn_expr::schema::Schema;
 use norn_ir::v2::core::CoreProgram;
-use std::collections::BTreeSet;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::diagnosis::{self, Diagnosis, MAX_DECLARATIONS, Unknown as DiagUnknown};
+use super::finite::{FiniteOracle, PROFILE};
+use crate::table_analysis::Unknown;
 
 /// Inputs to a refusal diagnostic, never an admission/proof challenge.
 pub struct Attempt<'a> {
-    /// Exact attempted source bytes, retained even when ordinary admission refuses.
+    /// Exact attempted source bytes.
     pub source: &'a [u8],
     /// Exact base bytes.
     pub base: &'a [u8],
@@ -20,7 +25,6 @@ pub struct Attempt<'a> {
     /// Stable source identity/pointer and admitted Boolean Core program per member.
     pub members: &'a [(super::RuleOrigin, CoreProgram)],
     /// Only input constraints explicitly editable under the retained profile.
-    /// This allowlist must exclude protected laws; it grants no editing authority.
     pub editable: &'a BTreeSet<usize>,
     /// Protected laws and fixed inputs, retained independently of editable inputs.
     pub protected: &'a BTreeSet<usize>,
@@ -30,15 +34,23 @@ pub struct Attempt<'a> {
 
 /// Pinned refusal report. No conversion to `Challenge`, `EvidencePins` or proof records.
 pub struct Report {
-    /// SHA-256 of exact source, base and canonical profile; the last pin is empty
-    /// when profile encoding fails, and diagnosis is always Unknown in that case.
+    /// SHA-256 of exact source, base and canonical profile.
     pub digests: [String; 3],
     /// Diagnostic result only; no admission or proof verdict.
-    /// Success requires the complete tree search and final checks to finish;
-    /// any interruption returns unknown, never partial cores or corrections.
-    pub diagnosis: Result<super::diagnosis::Diagnosis, super::diagnosis::Unknown<Unknown>>,
+    pub diagnosis: Result<Diagnosis, DiagUnknown<Unknown>>,
     /// Existing readable diagnostics, with exact source member locations.
     pub diagnostics: Vec<crate::Diagnostic>,
+}
+
+fn member_labels(
+    indices: &BTreeSet<usize>,
+    members: &[(super::RuleOrigin, CoreProgram)],
+) -> Vec<String> {
+    indices
+        .iter()
+        .filter_map(|i| members.get(*i))
+        .map(|(o, _)| format!("{}{}", o.artifact_id.as_deref().unwrap_or(""), o.pointer))
+        .collect()
 }
 
 /// Reproduce a diagnostic from exact inputs. Ordinary admission remains separate.
@@ -48,9 +60,9 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
         Ok(digests) => (digests, diagnose_constraints(attempt)),
         Err(error) => (
             [hash(attempt.source), hash(attempt.base), String::new()],
-            Err(super::diagnosis::Unknown::Oracle(Unknown::Expression(
-                format!("diagnosis profile cannot be canonicalized: {error}"),
-            ))),
+            Err(DiagUnknown::Oracle(Unknown::Expression(format!(
+                "diagnosis profile cannot be canonicalized: {error}"
+            )))),
         ),
     };
     let mut diagnostics = Vec::new();
@@ -67,7 +79,7 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
         attempt.assumptions,
         FiniteOracle::bounds(),
         attempt.max_calls,
-        super::diagnosis::MAX_DECLARATIONS
+        MAX_DECLARATIONS
     );
     match &diagnosis {
         Err(error) => emit(
@@ -76,20 +88,19 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
             None,
         ),
         Ok(result) => {
-            let correction = correction_message(result, attempt.members);
+            let correction = match result.corrections.first() {
+                Some(c) => format!(
+                    "One independently checked minimal editable correction set: {}.",
+                    member_labels(c, attempt.members).join(", ")
+                ),
+                None => "No correction exists among the explicitly editable inputs.".into(),
+            };
+            let code = if result.corrections.is_empty() {
+                "consistency.diagnosis.no_editable_repair"
+            } else {
+                "consistency.diagnosis.conflict"
+            };
             for core in &result.cores {
-                let labels: Vec<_> = core
-                    .iter()
-                    .filter_map(|i| attempt.members.get(*i))
-                    .map(|(o, _)| {
-                        format!("{}{}", o.artifact_id.as_deref().unwrap_or(""), o.pointer)
-                    })
-                    .collect();
-                let code = if result.corrections.is_empty() {
-                    "consistency.diagnosis.no_editable_repair"
-                } else {
-                    "consistency.diagnosis.conflict"
-                };
                 if core.is_empty() {
                     emit(
                         code,
@@ -97,12 +108,12 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
                         None,
                     );
                 }
+                let joined = member_labels(core, attempt.members).join("; ");
                 for index in core {
                     emit(
                         code,
                         format!(
-                            "These declarations cannot hold together: {}. {correction} {context}",
-                            labels.join("; ")
+                            "These declarations cannot hold together: {joined}. {correction} {context}"
                         ),
                         attempt.members.get(*index).map(|(o, _)| o),
                     );
@@ -117,10 +128,7 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
     }
 }
 
-fn diagnose_constraints(
-    attempt: &Attempt<'_>,
-) -> Result<super::diagnosis::Diagnosis, super::diagnosis::Unknown<Unknown>> {
-    let predicates: Vec<_> = attempt.members.iter().map(|(_, p)| p).collect();
+fn diagnose_constraints(attempt: &Attempt<'_>) -> Result<Diagnosis, DiagUnknown<Unknown>> {
     let origins: BTreeSet<_> = attempt.members.iter().map(|(o, _)| o).collect();
     if origins.len() != attempt.members.len()
         || attempt.members.iter().any(|(o, _)| {
@@ -128,38 +136,38 @@ fn diagnose_constraints(
                 || (!o.pointer.is_empty() && !o.pointer.starts_with('/'))
         })
     {
-        Err(super::diagnosis::Unknown::Oracle(Unknown::Expression(
+        return Err(DiagUnknown::Oracle(Unknown::Expression(
             "source member identities are incomplete or duplicated".into(),
-        )))
-    } else if !attempt.editable.is_disjoint(attempt.protected)
+        )));
+    }
+    if !attempt.editable.is_disjoint(attempt.protected)
         || attempt
             .protected
             .iter()
             .any(|i| *i >= attempt.members.len())
     {
-        Err(super::diagnosis::Unknown::InvalidEditable)
-    } else {
-        FiniteOracle::new(attempt.schema, &predicates)
-            .map_err(super::diagnosis::Unknown::Oracle)
-            .and_then(|mut oracle| {
-                super::diagnosis::diagnose(
-                    &mut oracle,
-                    predicates.len(),
-                    attempt.editable,
-                    attempt.max_calls,
-                )
-            })
+        return Err(DiagUnknown::InvalidEditable);
     }
+    let predicates: Vec<_> = attempt.members.iter().map(|(_, p)| p).collect();
+    let mut oracle = FiniteOracle::new(attempt.schema, &predicates).map_err(DiagUnknown::Oracle)?;
+    diagnosis::diagnose(
+        &mut oracle,
+        predicates.len(),
+        attempt.editable,
+        attempt.max_calls,
+    )
 }
 
 fn hash(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn encode_member(origin: &super::RuleOrigin, program: &CoreProgram) -> serde_json::Value {
-    let encoded = serde_json::to_value(program).unwrap_or(serde_json::Value::Null);
-    serde_json::json!([origin.artifact_id, origin.pointer, encoded])
+fn encode_member(origin: &super::RuleOrigin, program: &CoreProgram) -> Value {
+    json!([
+        origin.artifact_id,
+        origin.pointer,
+        serde_json::to_value(program).unwrap_or(Value::Null)
+    ])
 }
 
 fn attempt_pins(attempt: &Attempt<'_>) -> Result<[String; 3], norn_canonical::CanonicalJsonError> {
@@ -168,48 +176,25 @@ fn attempt_pins(attempt: &Attempt<'_>) -> Result<[String; 3], norn_canonical::Ca
         .iter()
         .map(|(o, p)| encode_member(o, p))
         .collect();
-    let profile = serde_json::json!([
+    let profile = json!([
         PROFILE,
         env!("CARGO_PKG_VERSION"),
         crate::receipt::EXPR_PROFILE,
         attempt.profile,
-        schema_pin(attempt.schema),
+        json!(["norn.diagnosis-schema/1", schema_node(attempt.schema)]),
         members,
         attempt.assumptions,
         attempt.editable,
         attempt.protected,
         attempt.max_calls,
-        super::diagnosis::MAX_DECLARATIONS,
+        MAX_DECLARATIONS,
         FiniteOracle::bounds()
     ]);
     let profile = norn_canonical::canonical_json_exact_of(&profile)?;
     Ok([hash(attempt.source), hash(attempt.base), hash(&profile)])
 }
 
-fn correction_message(
-    result: &super::diagnosis::Diagnosis,
-    members: &[(super::RuleOrigin, CoreProgram)],
-) -> String {
-    let Some(correction) = result.corrections.first() else {
-        return "No correction exists among the explicitly editable inputs.".into();
-    };
-    let locations: Vec<_> = correction
-        .iter()
-        .filter_map(|i| members.get(*i))
-        .map(|(o, _)| format!("{}{}", o.artifact_id.as_deref().unwrap_or(""), o.pointer))
-        .collect();
-    format!(
-        "One independently checked minimal editable correction set: {}.",
-        locations.join(", ")
-    )
-}
-
-fn schema_pin(schema: &Schema) -> serde_json::Value {
-    serde_json::json!(["norn.diagnosis-schema/1", schema_node(schema)])
-}
-
-fn schema_node(schema: &Schema) -> serde_json::Value {
-    use serde_json::json;
+fn schema_node(schema: &Schema) -> Value {
     match schema {
         Schema::Object {
             properties,
@@ -219,7 +204,7 @@ fn schema_node(schema: &Schema) -> serde_json::Value {
             properties
                 .iter()
                 .map(|(k, v)| (k, schema_node(v)))
-                .collect::<std::collections::BTreeMap<_, _>>(),
+                .collect::<BTreeMap<_, _>>(),
             required
         ]),
         Schema::Array(item) => json!(["array", schema_node(item)]),
@@ -237,9 +222,8 @@ fn schema_node(schema: &Schema) -> serde_json::Value {
     }
 }
 
-fn type_pin(value: &norn_canonical::JsonValue) -> serde_json::Value {
+fn type_pin(value: &norn_canonical::JsonValue) -> Value {
     use norn_canonical::JsonValue as V;
-    use serde_json::json;
     match value {
         V::Null => json!(["null"]),
         V::Bool(v) => json!(["bool", v]),
@@ -250,7 +234,7 @@ fn type_pin(value: &norn_canonical::JsonValue) -> serde_json::Value {
             "object",
             v.iter()
                 .map(|(k, v)| (k, type_pin(v)))
-                .collect::<std::collections::BTreeMap<_, _>>()
+                .collect::<BTreeMap<_, _>>()
         ]),
     }
 }

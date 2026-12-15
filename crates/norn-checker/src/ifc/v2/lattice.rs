@@ -1,17 +1,5 @@
-//! The concrete four-axis label lattice over [`LabelSet`]: classification
-//! level, hierarchical dot-delimited marking compartments, `local_only`
-//! residency and integrity.
-//!
-//! A [`LabelCatalog`] compiles the admitted marking catalog once. A marking
-//! under the reserved [`UNTRUSTED_MARKING`] id or category stamps
-//! [`IntegrityLevel::Untrusted`] and is no compartment, but still raises the
-//! label's level and `local_only` residency. The first 64 other
-//! marking ids in id order own a bit; the rest live in the label's `overflow`
-//! set. An ancestor id sorts before its descendants, so the bitted ids are
-//! closed under ancestors and a bitted marking is only ever covered by a
-//! bitted grant. Each bit carries the precompiled closure mask of the bits it
-//! covers (itself and its descendants), which makes the common `flows_to`
-//! check two mask operations.
+//! Concrete four-axis label lattice over [`LabelSet`]: level, hierarchical
+//! compartments, `local_only` residency and integrity.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,6 +8,7 @@ use norn_ir::v2::label::{IntegrityLevel, LabelSet, UNTRUSTED_MARKING};
 use norn_ir::{MarkingId, MarkingIr, MarkingSeverity};
 
 use crate::ifc::ClassificationLabel;
+use crate::ifc::label::covers;
 
 const BIT_WIDTH: u32 = 64;
 
@@ -62,41 +51,36 @@ fn set_bits(mask: u64) -> impl Iterator<Item = u32> {
     (0..BIT_WIDTH).filter(move |bit| mask & bit_mask(*bit) != 0)
 }
 
-fn covers(parent: &str, child: &str) -> bool {
-    parent == child
-        || child
-            .strip_prefix(parent)
-            .is_some_and(|suffix| suffix.starts_with('.'))
-}
-
 impl LabelCatalog {
     /// Compile `markings`; a repeated id keeps its last declaration.
     #[must_use]
     pub fn new<'a>(markings: impl IntoIterator<Item = &'a MarkingIr>) -> Self {
         let mut entries: BTreeMap<MarkingId, Entry> = markings
             .into_iter()
-            .map(|marking| {
-                let entry = Entry {
-                    level: severity_level(marking.severity),
-                    local_only: ClassificationLabel::from_marking(marking).local_only(),
-                    integrity: if covers(UNTRUSTED_MARKING, marking.id.as_str())
-                        || covers(UNTRUSTED_MARKING, &marking.category)
-                    {
-                        IntegrityLevel::Untrusted
-                    } else {
-                        IntegrityLevel::Trusted
-                    },
-                    bit: None,
+            .map(|m| {
+                let integrity = if covers(UNTRUSTED_MARKING, m.id.as_str())
+                    || covers(UNTRUSTED_MARKING, &m.category)
+                {
+                    IntegrityLevel::Untrusted
+                } else {
+                    IntegrityLevel::Trusted
                 };
-                (marking.id.clone(), entry)
+                (
+                    m.id.clone(),
+                    Entry {
+                        level: severity_level(m.severity),
+                        local_only: ClassificationLabel::from_marking(m).local_only(),
+                        integrity,
+                        bit: None,
+                    },
+                )
             })
             .collect();
         let by_bit: Vec<MarkingId> = entries
             .iter()
-            .filter(|(_, entry)| matches!(entry.integrity, IntegrityLevel::Trusted))
-            .map(|(id, _)| id)
+            .filter(|(_, e)| matches!(e.integrity, IntegrityLevel::Trusted))
+            .map(|(id, _)| id.clone())
             .take(usize::try_from(BIT_WIDTH).unwrap_or(usize::MAX))
-            .cloned()
             .collect();
         for (bit, id) in (0..BIT_WIDTH).zip(&by_bit) {
             if let Some(entry) = entries.get_mut(id) {
@@ -122,7 +106,6 @@ impl LabelCatalog {
     /// The label of a value carrying every one of `ids`.
     ///
     /// # Errors
-    ///
     /// [`UnknownMarking`] for the first id the catalog does not declare.
     pub fn label<'a>(
         &self,
@@ -159,24 +142,20 @@ impl LabelCatalog {
         })
     }
 
-    /// Whether `from` may flow to `to` without declassification or
-    /// endorsement: no higher level, no `local_only` escape, no untrusted
-    /// value into a trusted sink, and every compartment of `from` covered by a
-    /// compartment of `to`. A bit the catalog does not own is never covered.
+    /// Whether `from` may flow to `to` without declassification or endorsement.
     #[must_use]
     pub fn flows_to(&self, from: &LabelSet, to: &LabelSet) -> bool {
         from.level <= to.level
             && (!from.local_only || to.local_only)
             && integrity_flows_to(from.integrity, to.integrity)
             && (from.bits & !self.cover_mask(to.bits)) == 0
-            && from.overflow.iter().all(|child| {
-                self.ids(to)
-                    .any(|grant| covers(grant.as_str(), child.as_str()))
-            })
+            && from
+                .overflow
+                .iter()
+                .all(|child| self.ids(to).any(|g| covers(g.as_str(), child.as_str())))
     }
 
-    /// `label` raised to trusted by an approved endorsement; every
-    /// confidentiality axis is kept.
+    /// `label` raised to trusted by an approved endorsement; confidentiality kept.
     #[must_use]
     pub fn endorse(label: &LabelSet) -> LabelSet {
         LabelSet {
@@ -192,46 +171,41 @@ impl LabelCatalog {
             .chain(&label.overflow)
     }
 
-    /// Every declared marking id in the catalog, before hierarchical normalization.
     pub(crate) fn declared_ids(&self) -> impl Iterator<Item = &MarkingId> {
         self.entries.keys()
     }
 
     fn cover_mask(&self, bits: u64) -> u64 {
         set_bits(bits).fold(0, |mask, bit| {
-            let closure = usize::try_from(bit)
-                .ok()
-                .and_then(|index| self.closure.get(index));
+            let closure = usize::try_from(bit).ok().and_then(|i| self.closure.get(i));
             mask | closure.copied().unwrap_or(0)
         })
     }
 
-    /// `label` with every compartment strictly covered by another dropped;
-    /// level, residency and integrity are kept.
+    /// `label` with every compartment strictly covered by another dropped.
     #[must_use]
     pub fn normalize(&self, label: &LabelSet) -> LabelSet {
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();
-        let strictly_covered = |child: &MarkingId| {
+        let covered = |child: &MarkingId| {
             ids.iter()
-                .any(|parent| *parent != child && covers(parent.as_str(), child.as_str()))
+                .any(|p| *p != child && covers(p.as_str(), child.as_str()))
         };
         let bits = set_bits(label.bits).fold(0, |mask, bit| {
-            let covered = usize::try_from(bit)
+            let drop_bit = usize::try_from(bit)
                 .ok()
-                .and_then(|index| self.by_bit.get(index))
-                .is_some_and(&strictly_covered);
-            if covered { mask } else { mask | bit_mask(bit) }
+                .and_then(|i| self.by_bit.get(i))
+                .is_some_and(covered);
+            if drop_bit { mask } else { mask | bit_mask(bit) }
         });
-        let overflow = label
-            .overflow
-            .iter()
-            .filter(|id| !strictly_covered(id))
-            .cloned()
-            .collect();
         LabelSet {
             level: label.level,
             bits,
-            overflow,
+            overflow: label
+                .overflow
+                .iter()
+                .filter(|id| !covered(id))
+                .cloned()
+                .collect(),
             local_only: label.local_only,
             integrity: label.integrity,
         }
@@ -250,18 +224,21 @@ mod tests {
         let tail = ["pii", "pii.contact", "pii.contact.phone", "local_only.ssn"];
         let ids = (0..62)
             .map(|n| format!("a{n:02}"))
-            .chain(tail.map(str::to_owned));
-        let ids = ids.chain(["zz", "zz.a", "zz.a.b"].map(str::to_owned));
-        let severities = [MarkingSeverity::Low, MarkingSeverity::High];
-        ids.zip(severities.into_iter().cycle())
-            .map(|(id, severity)| MarkingIr {
-                category: id.split('.').next().unwrap_or_default().to_owned(),
-                id: MarkingId(id.clone()),
-                label: id,
-                severity,
-                mask: MaskPolicy::Null {},
-            })
-            .collect()
+            .chain(tail.map(str::to_owned))
+            .chain(["zz", "zz.a", "zz.a.b"].map(str::to_owned));
+        ids.zip(
+            [MarkingSeverity::Low, MarkingSeverity::High]
+                .into_iter()
+                .cycle(),
+        )
+        .map(|(id, severity)| MarkingIr {
+            category: id.split('.').next().unwrap_or_default().to_owned(),
+            id: MarkingId(id.clone()),
+            label: id,
+            severity,
+            mask: MaskPolicy::Null {},
+        })
+        .collect()
     }
 
     #[test]
@@ -273,21 +250,30 @@ mod tests {
             let compiled = LabelCatalog::new(&markings);
             let pick = |set: &std::collections::BTreeSet<usize>| {
                 let chosen: Vec<&MarkingIr> = set.iter().map(|i| &markings[*i]).collect();
-                let join = |acc: ClassificationLabel, m: &&MarkingIr| {
-                    acc.join(&ClassificationLabel::from_marking(m))
-                };
-                let v1 = chosen.iter().fold(ClassificationLabel::default(), join);
-                let compiled = compiled.label(chosen.iter().map(|m| &m.id));
-                (v1, compiled.expect("declared"))
+                let v1 = chosen
+                    .iter()
+                    .fold(ClassificationLabel::default(), |acc, m| {
+                        acc.join(&ClassificationLabel::from_marking(m))
+                    });
+                (
+                    v1,
+                    compiled
+                        .label(chosen.iter().map(|m| &m.id))
+                        .expect("declared"),
+                )
             };
             let ((v1_left, left), (v1_right, right)) = (pick(&left), pick(&right));
-            let flows = compiled.flows_to(&left, &right);
-            assert_eq!(flows, v1_left.flows_to(&v1_right));
+            assert_eq!(
+                compiled.flows_to(&left, &right),
+                v1_left.flows_to(&v1_right)
+            );
             let joined = compiled.join(&left, &right);
             assert!(compiled.flows_to(&left, &joined) && compiled.flows_to(&right, &joined));
             assert_eq!(&joined, &compiled.join(&right, &left));
-            let back = compiled.flows_to(&joined, &left);
-            assert_eq!(back, v1_left.join(&v1_right).flows_to(&v1_left));
+            assert_eq!(
+                compiled.flows_to(&joined, &left),
+                v1_left.join(&v1_right).flows_to(&v1_left)
+            );
         });
     }
 }

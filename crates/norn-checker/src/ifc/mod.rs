@@ -20,9 +20,6 @@ use crate::Diagnostic;
 use crate::entity_instance::EffectiveObjectType;
 use crate::entity_scopes::ScopedViews;
 
-/// Static index of `norn.reveal` and `AccessIr` action-grant rules across the
-/// active artifact set, used to determine whether every role permitted to
-/// invoke an action holds `norn.reveal` for every marking read by its `PC`.
 pub(super) struct ClearanceIndex {
     unconditional_reveals: BTreeSet<String>,
     role_reveals: BTreeMap<String, BTreeSet<String>>,
@@ -31,24 +28,18 @@ pub(super) struct ClearanceIndex {
 
 impl ClearanceIndex {
     fn build(base: &[ArtifactEnvelope], candidates: &[ArtifactEnvelope]) -> Self {
-        let candidate_ids: BTreeSet<&str> = candidates
-            .iter()
-            .map(|artifact| artifact.artifact_id.as_str())
-            .collect();
-        let is_candidate = |id: &str| candidate_ids.contains(id);
-        let effective: Vec<ArtifactEnvelope> = base
-            .iter()
-            .filter(|artifact| !is_candidate(artifact.artifact_id.as_str()))
-            .chain(candidates.iter())
-            .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
-            .cloned()
-            .collect();
+        let cand_ids: BTreeSet<&str> = candidates.iter().map(|a| a.artifact_id.as_str()).collect();
         let mut index = Self {
             unconditional_reveals: BTreeSet::new(),
             role_reveals: BTreeMap::new(),
             access_policies: BTreeMap::new(),
         };
-        for artifact in &effective {
+        let policies = base
+            .iter()
+            .filter(|a| !BTreeSet::contains(&cand_ids, a.artifact_id.as_str()))
+            .chain(candidates)
+            .filter(|a| a.kind() == ArtifactKind::Policy);
+        for artifact in policies {
             if let Ok(PolicyRoot::Access(access)) = artifact.payload.to_json_value().decode() {
                 index
                     .access_policies
@@ -64,21 +55,13 @@ impl ClearanceIndex {
     }
 
     fn record_reveal_rule(&mut self, rule: &AccessRule) {
-        let mut role_clauses: Vec<BTreeSet<String>> = Vec::new();
-        let mut marking_clauses: Vec<BTreeSet<String>> = Vec::new();
-        for condition in &rule.all_of {
-            match condition {
-                AccessCondition::Role(role_cond) => {
-                    role_clauses.push(role_cond.any_of.iter().cloned().collect());
-                }
-                AccessCondition::Marking(marking) => {
-                    marking_clauses.push(
-                        marking
-                            .any_of
-                            .iter()
-                            .map(|id| id.as_str().to_owned())
-                            .collect(),
-                    );
+        let (mut role_clauses, mut marking_clauses) = (Vec::new(), Vec::new());
+        for cond in &rule.all_of {
+            match cond {
+                AccessCondition::Role(r) => role_clauses.push(r.any_of.iter().cloned().collect()),
+                AccessCondition::Marking(m) => {
+                    marking_clauses
+                        .push(m.any_of.iter().map(|id| id.as_str().to_owned()).collect());
                 }
                 AccessCondition::Rel(_)
                 | AccessCondition::Context(_)
@@ -86,17 +69,12 @@ impl ClearanceIndex {
                 | AccessCondition::Entitlement(_) => return,
             }
         }
-        let Some(revealed) = intersect_clauses(marking_clauses) else {
+        let Some(revealed) = intersect_clauses(marking_clauses).filter(|s| !s.is_empty()) else {
             return;
         };
-        if revealed.is_empty() {
-            return;
-        }
         if role_clauses.is_empty() {
             self.unconditional_reveals.extend(revealed);
-            return;
-        }
-        if let Some(roles) = intersect_clauses(role_clauses) {
+        } else if let Some(roles) = intersect_clauses(role_clauses) {
             for role in roles {
                 self.role_reveals
                     .entry(role)
@@ -119,7 +97,7 @@ impl ClearanceIndex {
             || self
                 .role_reveals
                 .get(role)
-                .is_some_and(|markings| markings.contains(marking_id))
+                .is_some_and(|m| m.contains(marking_id))
     }
 }
 
@@ -130,6 +108,18 @@ pub(super) fn intersect_clauses(clauses: Vec<BTreeSet<String>>) -> Option<BTreeS
         acc = acc.intersection(&next).cloned().collect();
     }
     Some(acc)
+}
+
+fn decode_action(payload: &norn_ir::ActionPayload) -> Option<norn_ir::ActionRoot> {
+    serde_json::to_value(payload.to_json_value())
+        .and_then(serde_json::from_value)
+        .ok()
+}
+
+fn decode_rule(payload: &norn_ir::RulePayload) -> Option<norn_ir::RuleRoot> {
+    serde_json::to_value(payload.to_json_value())
+        .and_then(serde_json::from_value)
+        .ok()
 }
 
 pub(crate) fn check(
@@ -145,65 +135,36 @@ pub(crate) fn check(
     let laws: Vec<String> = base
         .iter()
         .chain(candidates)
-        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
-        .filter_map(|artifact| serde_json::to_string(&artifact.payload.to_json_value()).ok())
+        .filter(|a| a.kind() == ArtifactKind::Law)
+        .filter_map(|a| serde_json::to_string(&a.payload.to_json_value()).ok())
         .collect();
     let mut findings = Vec::new();
     for artifact in candidates {
         let view = views.known(artifact);
-        if let ArtifactPayload::Action(payload) = &artifact.payload {
-            findings.extend(check_action(
-                artifact,
-                payload,
-                (view.catalog(), &laws),
-                &markings,
-                &clearance,
-            ));
-        } else if let ArtifactPayload::Rule(payload) = &artifact.payload {
-            findings.extend(check_rule(artifact, payload, view.catalog(), &markings));
+        if let ArtifactPayload::Action(p) = &artifact.payload {
+            if let Some(root) = decode_action(p) {
+                findings.extend(action::check(
+                    artifact,
+                    &root,
+                    (view.catalog(), &laws),
+                    &markings,
+                    &clearance,
+                ));
+            }
+        } else if let ArtifactPayload::Rule(p) = &artifact.payload {
+            if let Some(root) = decode_rule(p) {
+                findings.extend(flow::check(artifact, &root, view.catalog(), &markings));
+            }
         } else if matches!(&artifact.payload, ArtifactPayload::Entity(_))
             && let Some(Ok(object)) = view.catalog().object_type(&artifact.artifact_id)
         {
             findings.extend(lifecycle_checks(artifact, object, &markings));
         }
     }
-    findings.sort_by(|left, right| {
-        (&left.artifact_id, &left.span, &left.message).cmp(&(
-            &right.artifact_id,
-            &right.span,
-            &right.message,
-        ))
+    findings.sort_by(|l, r| {
+        (&l.artifact_id, &l.span, &l.message).cmp(&(&r.artifact_id, &r.span, &r.message))
     });
     findings
-}
-
-fn check_action(
-    artifact: &ArtifactEnvelope,
-    payload: &norn_ir::ActionPayload,
-    types: (&crate::entity_instance::EffectiveCatalog, &[String]),
-    markings: &analysis::Markings,
-    clearance: &ClearanceIndex,
-) -> Vec<Diagnostic> {
-    serde_json::to_value(payload.to_json_value())
-        .and_then(serde_json::from_value)
-        .map_or_else(
-            |_| Vec::new(),
-            |root| action::check(artifact, &root, types, markings, clearance),
-        )
-}
-
-fn check_rule(
-    artifact: &ArtifactEnvelope,
-    payload: &norn_ir::RulePayload,
-    catalog: &crate::entity_instance::EffectiveCatalog,
-    markings: &analysis::Markings,
-) -> Vec<Diagnostic> {
-    serde_json::to_value(payload.to_json_value())
-        .and_then(serde_json::from_value)
-        .map_or_else(
-            |_| Vec::new(),
-            |root| flow::check(artifact, &root, catalog, markings),
-        )
 }
 
 fn lifecycle_checks(
@@ -212,16 +173,14 @@ fn lifecycle_checks(
     markings: &analysis::Markings,
 ) -> Vec<Diagnostic> {
     let mut flow = analysis::Dependencies::default();
-    for (machine_index, machine) in object.lifecycles.iter().enumerate() {
+    for (mi, machine) in object.lifecycles.iter().enumerate() {
         let label = analysis::lattice(
             markings,
             analysis::property_labels(object, Some(machine.lifecycle.property.as_str())),
         )
         .unwrap_or_default();
-        for (index, transition) in machine.lifecycle.transitions.iter().enumerate() {
-            let pointer = format!(
-                "/payload/objectType/lifecycles/{machine_index}/transitions/{index}/guards"
-            );
+        for (ti, transition) in machine.lifecycle.transitions.iter().enumerate() {
+            let pointer = format!("/payload/objectType/lifecycles/{mi}/transitions/{ti}/guards");
             flow.seed(
                 &pointer,
                 analysis::guards_labels(&transition.guards, object),

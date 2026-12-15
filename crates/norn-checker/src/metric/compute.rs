@@ -4,18 +4,22 @@ pub mod arithmetic;
 pub mod certificate;
 pub mod contribution;
 
+use std::collections::BTreeMap;
+
 use norn_ir::metric::{FilterOperator, FreshnessPolicy, MetricFilter, TimeGrain};
 use norn_ir::{MetricDefinition, ObjectTypeName, PropertyId, PropertyType, QuestionIR};
 
-use super::{BoundMeasure, MeasureAggregate, bind_metric, check_metrics_and_questions};
-use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty};
+use super::{BoundMeasure, bind_metric, check_metrics_and_questions};
+use crate::entity_instance::{
+    EffectiveCatalog, EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty,
+};
 use crate::property_types::error;
 use crate::{Diagnostic, Span};
+use norn_ir::metric::MeasureAggregate;
 
 /// The selected query cannot determine an unambiguous contribution grain.
 pub const AMBIGUOUS_GRAIN: &str = "core.compute.ambiguous_grain";
-/// Calendar grains this profile buckets a time property by; a group-by
-/// without a grain groups by the property's values.
+/// Calendar grains this profile buckets a time property by.
 pub const GRAINS: &[TimeGrain] = &[
     TimeGrain::Day,
     TimeGrain::Week,
@@ -41,12 +45,9 @@ pub struct KeyedSum {
     pub time_property: PropertyId,
     /// Predicates applied to this measure before summation.
     pub filters: Vec<MetricFilter>,
-    /// METRIC-SNAPSHOT-ASOF-1: sum each subject's last version at or before
-    /// each bucket's end, ordered by `time_property` (subject = the root
-    /// object's identity), instead of summing every row in its bucket.
+    /// Snapshot (as-of) sum over each subject's versions.
     pub as_of: bool,
-    /// METRIC-GRAIN-LINK-1: `time_property` belongs to the object this to-one
-    /// link reaches, not to the measured row.
+    /// To-one link through which `time_property` is read.
     pub time_link: Option<LinkedTime>,
 }
 
@@ -62,7 +63,6 @@ pub struct LinkedTime {
 }
 
 /// QUERY-GRAIN-1: a checked sum or ratio of sums. Construction is through [`admit`].
-/// This plan is not execution evidence or an authorization grant.
 #[derive(Debug, Clone)]
 pub struct QuestionPlan {
     question: QuestionIR,
@@ -73,19 +73,19 @@ pub struct QuestionPlan {
 }
 
 impl QuestionPlan {
-    /// Original admitted question; grouping and freshness retain their IR semantics.
+    /// Original admitted question.
     #[must_use]
     pub const fn question(&self) -> &QuestionIR {
         &self.question
     }
 
-    /// Contribution identity is `(object type, object key)`, never numeric value.
+    /// Contribution identity is `(object type, object key)`.
     #[must_use]
     pub const fn grain(&self) -> &ObjectTypeName {
         &self.question.object_set
     }
 
-    /// One sum, or numerator then denominator for a ratio. No mean of ratios.
+    /// One sum, or numerator then denominator for a ratio.
     #[must_use]
     pub fn sums(&self) -> &[KeyedSum] {
         &self.sums
@@ -106,14 +106,13 @@ impl QuestionPlan {
     /// METRIC-GRAIN-LINK-1: the to-one link this plan's time is read through.
     #[must_use]
     pub fn time_link(&self) -> Option<&LinkedTime> {
-        self.sums.first().and_then(|sum| sum.time_link.as_ref())
+        self.sums.first().and_then(|s| s.time_link.as_ref())
     }
 
-    /// METRIC-SNAPSHOT-ASOF-1: whether this plan is a snapshot (as-of) sum,
-    /// executed over each subject's versions by [`contribution::as_of`].
+    /// METRIC-SNAPSHOT-ASOF-1: whether this plan is a snapshot (as-of) sum.
     #[must_use]
     pub fn as_of(&self) -> bool {
-        self.sums.iter().any(|sum| sum.as_of)
+        self.sums.iter().any(|s| s.as_of)
     }
 
     /// Full-population bound; exceeding it must discard the result.
@@ -122,8 +121,7 @@ impl QuestionPlan {
         self.max_items
     }
 
-    /// ASOF-KNOWLEDGE-1: the declared `AsOf` instant as exact UTC `(seconds, nanoseconds)`,
-    /// parsed by the same temporal rules that admitted it. `None` for live/delayed freshness.
+    /// ASOF-KNOWLEDGE-1: declared `AsOf` instant as exact UTC `(seconds, nanoseconds)`.
     #[must_use]
     pub fn as_of_instant(&self) -> Option<(i64, u32)> {
         match &self.question.freshness {
@@ -134,21 +132,13 @@ impl QuestionPlan {
         }
     }
 
-    /// Core 08 (`WORLD-FORK`): narrow this admitted plan's exclusive effective
-    /// window end to `min(end, plan.question().time_window.end)`.
-    ///
-    /// Never widens a plan beyond its admitted upper bound. Returns `None` if
-    /// `end` or the declared window timestamps are malformed, or if `end` is
-    /// not strictly after `time_window.start`.
+    /// Narrow this admitted plan's exclusive effective window end to `min(end, declared_end)`.
     #[must_use]
     pub fn with_effective_end(&self, end: norn_ir::UtcTimestamp) -> Option<Self> {
-        let start_key =
-            norn_expr::temporal::timestamp_ordering_key(self.question.time_window.start.as_str())
-                .ok()?;
-        let declared_end_key =
-            norn_expr::temporal::timestamp_ordering_key(self.question.time_window.end.as_str())
-                .ok()?;
-        let requested_end_key = norn_expr::temporal::timestamp_ordering_key(end.as_str()).ok()?;
+        let parse = norn_expr::temporal::timestamp_ordering_key;
+        let start_key = parse(self.question.time_window.start.as_str()).ok()?;
+        let declared_end_key = parse(self.question.time_window.end.as_str()).ok()?;
+        let requested_end_key = parse(end.as_str()).ok()?;
         if requested_end_key <= start_key {
             return None;
         }
@@ -158,15 +148,16 @@ impl QuestionPlan {
         }
         Some(narrowed)
     }
+
+    pub(super) fn property(&self, id: &str) -> Option<&EffectiveProperty> {
+        self.properties.iter().find(|p| p.id.as_str() == id)
+    }
 }
 
-/// COMPUTE-DETERMINISTIC-1: lower the existing metric/question algebra to direct keyed sums or a ratio.
-/// Link traversal, FX, roll-ups, comparisons, inline and nested ratios remain
-/// refused until their evaluator semantics are qualified. No engine is selected.
+/// COMPUTE-DETERMINISTIC-1: lower metric/question algebra to direct keyed sums or a ratio.
 ///
 /// # Errors
-/// Returns ordinary ontology/metric diagnostics first, then stable Core 03
-/// refusals for semantics outside this bounded profile.
+/// Returns ordinary ontology/metric diagnostics first, then Core 03 refusals.
 pub fn admit(
     definitions: &[MetricDefinition],
     question: &QuestionIR,
@@ -175,24 +166,22 @@ pub fn admit(
 ) -> Result<QuestionPlan, Vec<Diagnostic>> {
     let mut findings =
         check_metrics_and_questions(definitions, std::slice::from_ref(question), catalog);
-    if findings.iter().any(|finding| {
-        [
-            super::codes::FAN_OUT,
-            super::codes::GRAIN_MISMATCH,
-            super::codes::FAN_OUT_ROLLUP,
-        ]
-        .contains(&finding.code.as_str())
+    if findings.iter().any(|f| {
+        matches!(
+            f.code.as_str(),
+            super::codes::FAN_OUT | super::codes::GRAIN_MISMATCH | super::codes::FAN_OUT_ROLLUP
+        )
     }) {
         findings.extend(refusal(AMBIGUOUS_GRAIN));
     }
-    for (index, dimension) in question.dimensions.iter().enumerate() {
-        if !dimension.path.links.is_empty() && dimension.grain.is_none() {
-            findings.push(linked_path(&format!("/questions/0/groupBy/{index}")));
+    for (i, d) in question.dimensions.iter().enumerate() {
+        if !d.path.links.is_empty() && d.grain.is_none() {
+            findings.push(linked_path(&format!("/questions/0/groupBy/{i}")));
         }
     }
-    for (index, filter) in question.filters.iter().enumerate() {
-        if !filter.path.links.is_empty() {
-            findings.push(linked_path(&format!("/questions/0/filter/{index}")));
+    for (i, f) in question.filters.iter().enumerate() {
+        if !f.path.links.is_empty() {
+            findings.push(linked_path(&format!("/questions/0/filter/{i}")));
         }
     }
     if !findings.is_empty() {
@@ -200,55 +189,54 @@ pub fn admit(
     }
     let refuse = || refusal(UNSUPPORTED_ENGINE);
     let [selection] = question.metrics.as_slice() else {
-        return Err(refusal(UNSUPPORTED_ENGINE));
+        return Err(refuse());
     };
+    let max_scanned = norn_ir::ResourceLimitProfile::norn_limits_v1()
+        .question_limits()
+        .max_scanned_records;
     if max_items == 0
-        || max_items
-            > norn_ir::ResourceLimitProfile::norn_limits_v1()
-                .question_limits()
-                .max_scanned_records
+        || max_items > max_scanned
         || !question.search_around.is_empty()
         || question.comparison.is_some()
         || selection.inline.is_some()
         || selection.reaggregate.is_some()
         || question.dimensions.len() > MAX_GROUP_BY
-        || question.dimensions.iter().any(|dimension| {
-            (!dimension.path.links.is_empty() && dimension.grain.is_none())
-                || !dimension.grain.is_none_or(|grain| GRAINS.contains(&grain))
+        || question.dimensions.iter().any(|d| {
+            (!d.path.links.is_empty() && d.grain.is_none())
+                || !d.grain.is_none_or(|g| GRAINS.contains(&g))
         })
         || question.filters.iter().any(unsupported_filter)
     {
         return Err(refuse());
     }
-    let definition = definitions
-        .iter()
-        .find(|m| m.name == selection.metric)
+    let by_name: BTreeMap<&str, &MetricDefinition> =
+        definitions.iter().map(|m| (m.name.as_str(), m)).collect();
+    let definition = by_name
+        .get(selection.metric.as_str())
+        .copied()
         .ok_or_else(refuse)?;
-    let bound = bind_metric(definition).map_err(|_checked_binding| refuse())?;
+    let bound = bind_metric(0, definition).map_err(|_err| refuse())?;
     let names = match &bound.measure {
-        BoundMeasure::Property { .. } => vec![bound.name.as_str()],
+        BoundMeasure::Property { .. } => vec![bound.def.name.as_str()],
         BoundMeasure::Ratio {
             numerator,
             denominator,
         } => {
-            if !bound.default_filters.is_empty()
-                || bound.currency.is_some()
+            if !bound.def.norn.default_filters.is_empty()
+                || bound.def.norn.currency.is_some()
                 || definition.norn.freshness.is_some()
                 || definition.norn.authz.is_some()
             {
                 return Err(refuse());
             }
-            vec![numerator.as_str(), denominator.as_str()]
+            vec![*numerator, *denominator]
         }
     };
     let sums = names
         .into_iter()
         .map(|name| {
-            let definition = definitions
-                .iter()
-                .find(|m| m.name == name)
-                .ok_or_else(refuse)?;
-            lower_sum(definition, question, catalog)
+            let def = by_name.get(name).copied().ok_or_else(refuse)?;
+            lower_sum(def, question, catalog)
         })
         .collect::<Result<Vec<_>, _>>()?;
     if unsupported_time_shape(question, &sums) {
@@ -271,30 +259,26 @@ pub fn admit(
     })
 }
 
-/// A snapshot or a linked time this profile cannot execute: more than one
-/// sum, or a time grouping off the sum's own (linked) time path.
 fn unsupported_time_shape(question: &QuestionIR, sums: &[KeyedSum]) -> bool {
-    let linked = sums.first().and_then(|sum| {
-        sum.time_link
-            .as_ref()
-            .map(|link| (link.link.clone(), sum.time_property.clone()))
-    });
-    let linked_off_path = question.dimensions.iter().any(|dimension| {
-        !dimension.path.links.is_empty()
-            && linked.as_ref().is_none_or(|(link, property)| {
-                dimension.path.links.as_slice() != std::slice::from_ref(link)
-                    || &dimension.path.property != property
+    let linked = sums
+        .first()
+        .and_then(|s| s.time_link.as_ref().map(|l| (&l.link, &s.time_property)));
+    let linked_off = question.dimensions.iter().any(|d| {
+        !d.path.links.is_empty()
+            && linked.is_none_or(|(link, prop)| {
+                d.path.links.as_slice() != std::slice::from_ref(link) || &d.path.property != prop
             })
     });
-    let snapshot_off_path = sums.iter().any(|sum| sum.as_of)
-        && question.dimensions.iter().any(|dimension| {
-            dimension.grain.is_some()
+    let any_as_of = sums.iter().any(|s| s.as_of);
+    let snapshot_off = any_as_of
+        && question.dimensions.iter().any(|d| {
+            d.grain.is_some()
                 && sums
                     .first()
-                    .is_none_or(|sum| dimension.path.property != sum.time_property)
+                    .is_none_or(|s| d.path.property != s.time_property)
         });
-    let several = sums.len() != 1 && (linked.is_some() || sums.iter().any(|sum| sum.as_of));
-    several || linked_off_path || snapshot_off_path
+    let several = sums.len() != 1 && (linked.is_some() || any_as_of);
+    several || linked_off || snapshot_off
 }
 
 fn lower_sum(
@@ -303,7 +287,7 @@ fn lower_sum(
     catalog: &EffectiveCatalog,
 ) -> Result<KeyedSum, Vec<Diagnostic>> {
     let refuse = || refusal(UNSUPPORTED_ENGINE);
-    let metric = bind_metric(definition).map_err(|_checked_binding| refuse())?;
+    let metric = bind_metric(0, definition).map_err(|_err| refuse())?;
     let BoundMeasure::Property {
         object_type,
         aggregate: MeasureAggregate::Sum,
@@ -312,33 +296,35 @@ fn lower_sum(
     else {
         return Err(refuse());
     };
-    if object_type != &question.object_set
+    if *object_type != question.object_set.as_str()
         || metric.time_dimension.links.len() > 1
         || metric
+            .def
+            .norn
             .currency
             .as_ref()
-            .is_some_and(|currency| currency.conversion.is_some())
+            .is_some_and(|c| c.conversion.is_some())
         || definition.norn.freshness.is_some()
         || definition.norn.authz.is_some()
-        || metric.default_filters.iter().any(unsupported_filter)
+        || metric
+            .def
+            .norn
+            .default_filters
+            .iter()
+            .any(unsupported_filter)
     {
         return Err(refuse());
     }
-    let object = catalog
-        .object_type_named(object_type.as_str())
+    let property = catalog
+        .object_type_named(object_type)
         .and_then(Result::ok)
+        .and_then(|o| o.property(property))
         .ok_or_else(refuse)?;
-    let property = object.property(property.as_str()).ok_or_else(refuse)?;
-    if property.is_computed()
-        || !matches!(
-            property.kind,
-            EffectiveKind::Base(PropertyType::Decimal { .. } | PropertyType::Integer { .. })
-        )
-    {
+    if property.is_computed() || !super::is_numeric(property) {
         return Err(refuse());
     }
     let as_of = matches!(
-        metric.additivity,
+        metric.def.norn.additivity,
         norn_ir::metric::MetricAdditivity::SemiAdditive { .. }
     );
     if as_of
@@ -351,28 +337,37 @@ fn lower_sum(
     let time_link = match metric.time_dimension.links.as_slice() {
         [] => None,
         [link] => Some(
-            linked_time(
-                catalog,
-                object_type.as_str(),
-                link,
-                &metric.time_dimension.property,
-            )
-            .ok_or_else(refuse)?,
+            linked_time(catalog, object_type, link, &metric.time_dimension.property)
+                .ok_or_else(refuse)?,
         ),
         _ => return Err(refuse()),
     };
     Ok(KeyedSum {
-        name: metric.name,
+        name: metric.def.name.clone(),
         property: property.clone(),
         time_property: metric.time_dimension.property,
-        filters: metric.default_filters,
+        filters: metric.def.norn.default_filters.clone(),
         as_of,
         time_link,
     })
 }
 
-/// METRIC-GRAIN-LINK-1: a to-one `link` of `source` reaching exactly one
-/// concrete object type whose `property` is a stored, non-null time.
+pub(super) fn single_to_one_target<'a>(
+    catalog: &'a EffectiveCatalog,
+    link: &EffectiveLink,
+) -> Option<&'a EffectiveObjectType> {
+    if link.cardinality.to != norn_ir::Multiplicity::One {
+        return None;
+    }
+    let targets = catalog.target_types(link.target.as_str())?;
+    let mut iter = targets.into_iter();
+    let target = iter.next()?;
+    if iter.next().is_some() {
+        return None;
+    }
+    catalog.object_type_named(&target)?.ok()
+}
+
 fn linked_time(
     catalog: &EffectiveCatalog,
     source: &str,
@@ -382,19 +377,15 @@ fn linked_time(
     let declared = catalog
         .links_for_object_type(source)?
         .iter()
-        .find(|candidate| &candidate.id == link)?;
-    if declared.cardinality.to != norn_ir::Multiplicity::One {
-        return None;
-    }
-    let targets = catalog.target_types(declared.target.as_str())?;
-    let [target] = targets.into_iter().collect::<Vec<_>>().try_into().ok()?;
-    let object = catalog.object_type_named(&target)?.ok()?;
+        .find(|c| &c.id == link)?;
+    let object = single_to_one_target(catalog, declared)?;
     let time = object.property(property.as_str())?;
-    let is_time = matches!(
+    let valid = matches!(
         time.kind,
         EffectiveKind::Base(PropertyType::Timestamp { .. } | PropertyType::Date {})
-    );
-    (is_time && !time.nullable && !time.is_computed()).then(|| LinkedTime {
+    ) && !time.nullable
+        && !time.is_computed();
+    valid.then(|| LinkedTime {
         link: link.clone(),
         target_type: object.name.clone(),
         property: time.clone(),

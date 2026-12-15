@@ -1,4 +1,5 @@
 //! Pure row projection shared by reference and incremental query execution.
+
 use norn_ir::metric::{FilterOperator, MetricFilter, TimeGrain};
 use norn_ir::{Decimal, PropertyType, RuntimeObject, RuntimeValue};
 
@@ -10,11 +11,9 @@ use crate::entity_instance::EffectiveKind;
 pub struct Contribution {
     /// Scalar group value, or null for an ungrouped question.
     pub bucket: RuntimeValue,
-    /// Numerator then denominator; absence means the operand predicate excluded it,
-    /// or the operand is null (then `nulls` says so).
+    /// Numerator then denominator; `None` if excluded or null.
     pub amounts: Vec<Option<i64>>,
-    /// Per operand: the row passed its predicate but the measured property is
-    /// null. A null is skipped by the sum, never read as 0, and counted.
+    /// Per operand: row passed its predicate but the measured property is null.
     pub nulls: Vec<bool>,
 }
 
@@ -37,16 +36,13 @@ pub fn project(
 pub enum Linked {
     /// The row contributes in its bucket.
     Contribution(Contribution),
-    /// The row does not count: a filter excludes it, or its time is outside
-    /// the window.
+    /// A filter excludes the row or its time is outside the window.
     Excluded,
-    /// The row would count but its optional link is absent, so it has no
-    /// time: skipped and counted, never given an invented time.
+    /// Optional link is absent, so the row has no time and is skipped.
     Unlinked,
 }
 
-/// Whether `row` satisfies the question's filters and at least one operand
-/// sum's filters (all admitted filters read grain properties only).
+/// Whether `row` satisfies the question's filters and at least one operand sum's filters.
 ///
 /// # Errors
 /// Refuses missing/untyped properties or unsupported filter operators.
@@ -65,9 +61,7 @@ pub fn matches_grain_predicates(
     Ok(false)
 }
 
-/// METRIC-GRAIN-LINK-1: project one row whose time is a property of the
-/// object its to-one time link reaches. `linked` holds that object's current
-/// values, or `None` when the link is absent.
+/// METRIC-GRAIN-LINK-1: project one row whose time is on its linked object.
 ///
 /// # Errors
 /// Refuses a plan without a linked time, and what [`project`] refuses.
@@ -90,6 +84,27 @@ pub fn project_linked(
     )
 }
 
+fn bucket_value(members: Vec<RuntimeValue>) -> RuntimeValue {
+    match <[RuntimeValue; 1]>::try_from(members) {
+        Ok([one]) => one,
+        Err(members) if members.is_empty() => RuntimeValue::Null,
+        Err(members) => RuntimeValue::Array(members),
+    }
+}
+
+fn measure_amount(
+    plan: &QuestionPlan,
+    row: &RuntimeObject,
+    prop_id: &str,
+) -> Result<(Option<i64>, bool), &'static str> {
+    let measured = value(plan, row, prop_id)?;
+    if measured.is_null() {
+        return Ok((None, true));
+    }
+    let number = measured.as_decimal().ok_or(UNSUPPORTED_ENGINE)?;
+    Ok((Some(coefficient(number).ok_or(UNSUPPORTED_ENGINE)?), false))
+}
+
 fn project_row(
     plan: &QuestionPlan,
     row: &RuntimeObject,
@@ -101,10 +116,10 @@ fn project_row(
     let first = plan.sums().first().ok_or(UNSUPPORTED_ENGINE)?;
     let linked_at = linked
         .map(|(link, target)| {
-            let value = target
+            let val = target
                 .get(link.property.id.as_str())
                 .ok_or(UNSUPPORTED_ENGINE)?;
-            instant_of(&link.property, value)
+            instant_of(&link.property, val)
         })
         .transpose()?;
     let at = match linked_at {
@@ -113,9 +128,8 @@ fn project_row(
     };
     let parse = norn_expr::temporal::timestamp_ordering_key;
     let start =
-        parse(plan.question().time_window.start.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
-    let end =
-        parse(plan.question().time_window.end.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
+        parse(plan.question().time_window.start.as_str()).map_err(|_t| UNSUPPORTED_ENGINE)?;
+    let end = parse(plan.question().time_window.end.as_str()).map_err(|_t| UNSUPPORTED_ENGINE)?;
     if at < start || at >= end {
         return Ok(None);
     }
@@ -123,22 +137,17 @@ fn project_row(
         .question()
         .dimensions
         .iter()
-        .map(|dimension| match (dimension.grain, linked_at) {
-            (None, _) => Ok(value(plan, row, dimension.path.property.as_str())?.clone()),
-            (Some(grain), Some(at)) if !dimension.path.links.is_empty() => {
+        .map(|dim| match (dim.grain, linked_at) {
+            (None, _) => Ok(value(plan, row, dim.path.property.as_str())?.clone()),
+            (Some(grain), Some(at)) if !dim.path.links.is_empty() => {
                 Ok(RuntimeValue::from(period_start(at.0, grain)?))
             }
             (Some(grain), _) => {
-                let seconds = instant(plan, row, dimension.path.property.as_str())?.0;
-                Ok(RuntimeValue::from(period_start(seconds, grain)?))
+                let secs = instant(plan, row, dim.path.property.as_str())?.0;
+                Ok(RuntimeValue::from(period_start(secs, grain)?))
             }
         })
         .collect::<Result<Vec<_>, &'static str>>()?;
-    let bucket = match <[RuntimeValue; 1]>::try_from(members) {
-        Ok([one]) => one,
-        Err(members) if members.is_empty() => RuntimeValue::Null,
-        Err(members) => RuntimeValue::Array(members),
-    };
     let (amounts, nulls): (Vec<_>, Vec<_>) = plan
         .sums()
         .iter()
@@ -146,14 +155,7 @@ fn project_row(
             if !matches_filters(plan, row, &sum.filters)? {
                 return Ok((None, false));
             }
-            let measured = value(plan, row, sum.property.id.as_str())?;
-            if measured.is_null() {
-                return Ok((None, true));
-            }
-            let number = measured.as_decimal().ok_or(UNSUPPORTED_ENGINE)?;
-            coefficient(number)
-                .map(|n| (Some(n), false))
-                .ok_or(UNSUPPORTED_ENGINE)
+            measure_amount(plan, row, sum.property.id.as_str())
         })
         .collect::<Result<Vec<_>, &'static str>>()?
         .into_iter()
@@ -162,81 +164,54 @@ fn project_row(
         return Ok(None);
     }
     Ok(Some(Contribution {
-        bucket,
+        bucket: bucket_value(members),
         amounts,
         nulls,
     }))
 }
 
-/// Pure proleptic-Gregorian UTC civil date for whole Unix `seconds`,
-/// restricted to four-digit years `0000..=9999` (Howard Hinnant's
-/// civil-from-days algorithm, zero IANA tzdb dependency).
-fn utc_civil_date(seconds: i64) -> Result<(u16, u8, u8), &'static str> {
+fn utc_civil_date_opt(seconds: i64) -> Option<(u16, u8, u8)> {
     const MIN_UTC_SECONDS: i64 = -62_167_219_200;
     const MAX_UTC_SECONDS: i64 = 253_402_300_799;
     if !(MIN_UTC_SECONDS..=MAX_UTC_SECONDS).contains(&seconds) {
-        return Err(UNSUPPORTED_ENGINE);
+        return None;
     }
-    let days = seconds.div_euclid(86_400);
-    let shifted = days.checked_add(719_468).ok_or(UNSUPPORTED_ENGINE)?;
+    let shifted = seconds.div_euclid(86_400).checked_add(719_468)?;
     let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era = day_of_era
-        .checked_sub(day_of_era.div_euclid(1_460))
-        .and_then(|value| value.checked_add(day_of_era.div_euclid(36_524)))
-        .and_then(|value| value.checked_sub(day_of_era.div_euclid(146_096)))
-        .ok_or(UNSUPPORTED_ENGINE)?
+    let doe = shifted.rem_euclid(146_097);
+    let yoe = doe
+        .checked_sub(doe.div_euclid(1_460))?
+        .checked_add(doe.div_euclid(36_524))?
+        .checked_sub(doe.div_euclid(146_096))?
         .div_euclid(365);
-    let year_march = year_of_era
-        .checked_add(era.checked_mul(400).ok_or(UNSUPPORTED_ENGINE)?)
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    let day_of_year = day_of_era
-        .checked_sub(
-            year_of_era
-                .checked_mul(365)
-                .and_then(|value| value.checked_add(year_of_era.div_euclid(4)))
-                .and_then(|value| value.checked_sub(year_of_era.div_euclid(100)))
-                .ok_or(UNSUPPORTED_ENGINE)?,
-        )
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    let march_month = day_of_year
-        .checked_mul(5)
-        .and_then(|value| value.checked_add(2))
-        .ok_or(UNSUPPORTED_ENGINE)?
-        .div_euclid(153);
-    let day = day_of_year
-        .checked_sub(
-            march_month
-                .checked_mul(153)
-                .and_then(|value| value.checked_add(2))
-                .ok_or(UNSUPPORTED_ENGINE)?
-                .div_euclid(5),
-        )
-        .and_then(|value| value.checked_add(1))
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    let month = if march_month < 10 {
-        march_month.checked_add(3)
+    let year_march = yoe.checked_add(era.checked_mul(400)?)?;
+    let doy = doe.checked_sub(
+        yoe.checked_mul(365)?
+            .checked_add(yoe.div_euclid(4))?
+            .checked_sub(yoe.div_euclid(100))?,
+    )?;
+    let mp = doy.checked_mul(5)?.checked_add(2)?.div_euclid(153);
+    let day = doy
+        .checked_sub(mp.checked_mul(153)?.checked_add(2)?.div_euclid(5))?
+        .checked_add(1)?;
+    let month = if mp < 10 {
+        mp.checked_add(3)?
     } else {
-        march_month.checked_sub(9)
-    }
-    .ok_or(UNSUPPORTED_ENGINE)?;
-    let year = year_march
-        .checked_add(i64::from(month <= 2))
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    if !(0..=9_999).contains(&year) {
-        return Err(UNSUPPORTED_ENGINE);
-    }
-    Ok((
-        u16::try_from(year).map_err(|_err| UNSUPPORTED_ENGINE)?,
-        u8::try_from(month).map_err(|_err| UNSUPPORTED_ENGINE)?,
-        u8::try_from(day).map_err(|_err| UNSUPPORTED_ENGINE)?,
+        mp.checked_sub(9)?
+    };
+    let year = year_march.checked_add(i64::from(month <= 2))?;
+    (0..=9_999).contains(&year).then_some((
+        u16::try_from(year).ok()?,
+        u8::try_from(month).ok()?,
+        u8::try_from(day).ok()?,
     ))
 }
 
-/// The first day of the UTC civil `grain` period holding `seconds`, as
-/// `YYYY-MM-DD`. Periods are half-open: a period's first instant is in it and
-/// the next period's first instant is not. Weeks are ISO weeks, from Monday.
-/// The same labels as `DuckDB`'s `date_trunc` in UTC, cast to a date.
+fn utc_civil_date(seconds: i64) -> Result<(u16, u8, u8), &'static str> {
+    utc_civil_date_opt(seconds).ok_or(UNSUPPORTED_ENGINE)
+}
+
+/// First day of the UTC civil `grain` period holding `seconds`, as `YYYY-MM-DD`.
 ///
 /// # Errors
 /// An instant outside the calendar's range.
@@ -254,52 +229,47 @@ pub fn period_start(seconds: i64, grain: TimeGrain) -> Result<String, &'static s
         }
         TimeGrain::Day => utc_civil_date(seconds)?,
         TimeGrain::Month => {
-            let (year, month, _) = utc_civil_date(seconds)?;
-            (year, month, 1)
+            let (y, m, _) = utc_civil_date(seconds)?;
+            (y, m, 1)
         }
         TimeGrain::Quarter => {
-            let (year, month, _) = utc_civil_date(seconds)?;
-            let first = match month {
+            let (y, m, _) = utc_civil_date(seconds)?;
+            let first = match m {
                 1..=3 => 1,
                 4..=6 => 4,
                 7..=9 => 7,
                 _ => 10,
             };
-            (year, first, 1)
+            (y, first, 1)
         }
         TimeGrain::Year => (utc_civil_date(seconds)?.0, 1, 1),
     };
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// Most output buckets one snapshot question may produce.
 const MAX_AS_OF_BUCKETS: usize = 1024;
 
 /// An exact UTC instant as `(seconds, nanoseconds)`.
 pub type Instant = (i64, u32);
 
-/// A snapshot bucket: its period label (none without a time grouping) and its
-/// exclusive end.
+/// A snapshot bucket: its period label (none without a time grouping) and its exclusive end.
 pub type Period = (Option<String>, Instant);
 
-/// Checked effective-time property and ordered output buckets for one snapshot
-/// (`as_of`) plan.
+/// Checked effective-time property and ordered output buckets for one snapshot (`as_of`) plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsOfBuckets {
     /// Stored `Date` or `Timestamp` property that orders revisions in valid time.
     pub time_property: String,
-    /// `true` when `time_property` is a civil `Date` (UTC midnight), `false` for `Timestamp`.
+    /// `true` when `time_property` is a civil `Date`, `false` for `Timestamp`.
     pub is_date: bool,
     /// Output buckets as `(period_label, exclusive_end_instant)`.
     pub buckets: Vec<Period>,
 }
 
-/// METRIC-SNAPSHOT-ASOF-1: validate a snapshot (`as_of`) plan and return its
-/// effective-time property contract and ordered output buckets.
+/// METRIC-SNAPSHOT-ASOF-1: validate a snapshot plan and return its ordered output buckets.
 ///
 /// # Errors
-/// Refuses a plan that is not one snapshot sum, has an unsupported time
-/// property or window, or exceeds `MAX_AS_OF_BUCKETS`.
+/// Refuses a non-snapshot plan, unsupported time property/window, or > `MAX_AS_OF_BUCKETS`.
 pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
     let [sum] = plan.sums() else {
         return Err(UNSUPPORTED_ENGINE);
@@ -308,9 +278,7 @@ pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
         return Err(UNSUPPORTED_ENGINE);
     }
     let time_prop = plan
-        .properties
-        .iter()
-        .find(|p| p.id == sum.time_property)
+        .property(sum.time_property.as_str())
         .ok_or(UNSUPPORTED_ENGINE)?;
     if time_prop.is_computed() {
         return Err(UNSUPPORTED_ENGINE);
@@ -324,14 +292,18 @@ pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
     };
     let parse = norn_expr::temporal::timestamp_ordering_key;
     let window = &plan.question().time_window;
-    let start = parse(window.start.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
-    let end = parse(window.end.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
-    let dimensions = &plan.question().dimensions;
-    let timed: Vec<_> = dimensions.iter().filter(|d| d.grain.is_some()).collect();
+    let start = parse(window.start.as_str()).map_err(|_t| UNSUPPORTED_ENGINE)?;
+    let end = parse(window.end.as_str()).map_err(|_t| UNSUPPORTED_ENGINE)?;
+    let timed: Vec<_> = plan
+        .question()
+        .dimensions
+        .iter()
+        .filter(|d| d.grain.is_some())
+        .collect();
     let buckets = match timed.as_slice() {
         [] => vec![(None, end)],
-        [dimension] if dimension.path.property == sum.time_property => {
-            periods(start, end, dimension.grain.ok_or(UNSUPPORTED_ENGINE)?)?
+        [dim] if dim.path.property == sum.time_property => {
+            periods(start, end, dim.grain.ok_or(UNSUPPORTED_ENGINE)?)?
         }
         _ => return Err(UNSUPPORTED_ENGINE),
     };
@@ -342,12 +314,10 @@ pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
     })
 }
 
-/// METRIC-SNAPSHOT-ASOF-1: project one already-selected winning revision for a
-/// single snapshot bucket `(label, bucket_end)`.
+/// METRIC-SNAPSHOT-ASOF-1: project one winning revision for a single snapshot bucket.
 ///
 /// # Errors
-/// Refuses a non-snapshot plan, a winning revision whose effective instant is
-/// not strictly before `bucket_end`, or values outside the numeric profile.
+/// Refuses a non-snapshot plan, revision at/after `bucket_end`, or out-of-profile values.
 pub fn project_as_of_bucket(
     plan: &QuestionPlan,
     label: Option<&str>,
@@ -361,8 +331,7 @@ pub fn project_as_of_bucket(
     if !sum.as_of {
         return Err(UNSUPPORTED_ENGINE);
     }
-    let at = instant(plan, row, sum.time_property.as_str())?;
-    if at >= bucket_end {
+    if instant(plan, row, sum.time_property.as_str())? >= bucket_end {
         return Err(UNSUPPORTED_ENGINE);
     }
     if !matches_filters(plan, row, &plan.question().filters)?
@@ -374,47 +343,26 @@ pub fn project_as_of_bucket(
         .question()
         .dimensions
         .iter()
-        .map(|dimension| match (label, dimension.grain) {
+        .map(|dim| match (label, dim.grain) {
             (Some(label), Some(_)) => Ok(RuntimeValue::from(label)),
-            _ => Ok(value(plan, row, dimension.path.property.as_str())?.clone()),
+            _ => Ok(value(plan, row, dim.path.property.as_str())?.clone()),
         })
         .collect::<Result<Vec<_>, &'static str>>()?;
-    let bucket = match <[RuntimeValue; 1]>::try_from(members) {
-        Ok([one]) => one,
-        Err(members) if members.is_empty() => RuntimeValue::Null,
-        Err(members) => RuntimeValue::Array(members),
-    };
-    let measured = value(plan, row, sum.property.id.as_str())?;
-    let (amount, null) = if measured.is_null() {
-        (None, true)
-    } else {
-        let number = measured.as_decimal().ok_or(UNSUPPORTED_ENGINE)?;
-        (Some(coefficient(number).ok_or(UNSUPPORTED_ENGINE)?), false)
-    };
+    let (amount, null) = measure_amount(plan, row, sum.property.id.as_str())?;
     Ok(Some((
         version,
         Contribution {
-            bucket,
+            bucket: bucket_value(members),
             amounts: vec![amount],
             nulls: vec![null],
         },
     )))
 }
 
-/// METRIC-SNAPSHOT-ASOF-1: one subject's contributions, given its stored
-/// versions as `(version, values)` in any order. A time grouping (on the
-/// measure's own time property) cuts the window into its civil periods,
-/// clipped to the window; without one, a single bucket ends at the window's
-/// end. In each bucket the subject takes its last version whose time is
-/// before the bucket's end, ties to the later version, carried forward; a
-/// subject with no such version is absent. Filters and every other grouping
-/// read that version, so the bucket key is the period label and those values,
-/// in the question's order, as [`project`] keys them. A null measured value
-/// is skipped and counted. Each contribution carries its version.
+/// METRIC-SNAPSHOT-ASOF-1: one subject's contributions over stored `(version, values)` revisions.
 ///
 /// # Errors
-/// Refuses a plan that is not one snapshot sum, values outside the profile,
-/// or more than 1024 periods.
+/// Refuses a non-snapshot plan, out-of-profile values, or > 1024 periods.
 pub fn as_of(
     plan: &QuestionPlan,
     versions: &[(u64, RuntimeObject)],
@@ -426,12 +374,19 @@ pub fn as_of(
         .collect::<Result<Vec<_>, &'static str>>()?;
     series.sort_by_key(|(at, version, _)| (*at, *version));
     let mut contributions = Vec::new();
+    let mut cursor = 0_usize;
     for (label, bucket_end) in spec.buckets {
-        let Some((_, version, row)) = series.iter().rev().find(|(at, ..)| *at < bucket_end) else {
+        while let Some(&(at, ..)) = series.get(cursor) {
+            if at < bucket_end {
+                cursor = cursor.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        let Some(&(_, version, row)) = cursor.checked_sub(1).and_then(|i| series.get(i)) else {
             continue;
         };
-        if let Some(entry) =
-            project_as_of_bucket(plan, label.as_deref(), bucket_end, *version, row)?
+        if let Some(entry) = project_as_of_bucket(plan, label.as_deref(), bucket_end, version, row)?
         {
             contributions.push(entry);
         }
@@ -439,9 +394,7 @@ pub fn as_of(
     Ok(contributions)
 }
 
-/// The civil `grain` periods meeting `[start, end)`: each period's label (as
-/// [`period_start`] gives it) and its exclusive end, clipped to `end`.
-/// Every engine reads a snapshot question's buckets from here.
+/// Civil `grain` periods meeting `[start, end)`, each with label and clipped exclusive end.
 ///
 /// # Errors
 /// An instant outside the calendar's range, or more than the bucket bound.
@@ -456,17 +409,17 @@ pub fn periods(
         .checked_mul(86_400)
         .ok_or(UNSUPPORTED_ENGINE)?;
     let mut label = period_start(start.0, grain)?;
-    let mut periods = Vec::new();
+    let mut out = Vec::new();
     for _ in 0..400_000 {
         day = day.checked_add(86_400).ok_or(UNSUPPORTED_ENGINE)?;
         if (day, 0) >= end {
-            periods.push((Some(label), end));
-            return Ok(periods);
+            out.push((Some(label), end));
+            return Ok(out);
         }
         let next = period_start(day, grain)?;
         if next != label {
-            periods.push((Some(std::mem::replace(&mut label, next)), (day, 0)));
-            if periods.len() >= MAX_AS_OF_BUCKETS {
+            out.push((Some(std::mem::replace(&mut label, next)), (day, 0)));
+            if out.len() >= MAX_AS_OF_BUCKETS {
                 return Err(UNSUPPORTED_ENGINE);
             }
         }
@@ -479,43 +432,29 @@ fn value<'a>(
     row: &'a RuntimeObject,
     id: &str,
 ) -> Result<&'a RuntimeValue, &'static str> {
-    let property = plan
-        .properties
-        .iter()
-        .find(|p| p.id.as_str() == id)
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    let value = row.get(id).ok_or(UNSUPPORTED_ENGINE)?;
-    if property.is_computed() || property.check_runtime_value(value).is_err() {
+    let prop = plan.property(id).ok_or(UNSUPPORTED_ENGINE)?;
+    let val = row.get(id).ok_or(UNSUPPORTED_ENGINE)?;
+    if prop.is_computed() || prop.check_runtime_value(val).is_err() {
         return Err(UNSUPPORTED_ENGINE);
     }
-    Ok(value)
+    Ok(val)
 }
 
-fn instant(plan: &QuestionPlan, row: &RuntimeObject, id: &str) -> Result<(i64, u32), &'static str> {
-    let property = plan
-        .properties
-        .iter()
-        .find(|p| p.id.as_str() == id)
-        .ok_or(UNSUPPORTED_ENGINE)?;
-    instant_of(property, value(plan, row, id)?)
+fn instant(plan: &QuestionPlan, row: &RuntimeObject, id: &str) -> Result<Instant, &'static str> {
+    let prop = plan.property(id).ok_or(UNSUPPORTED_ENGINE)?;
+    instant_of(prop, value(plan, row, id)?)
 }
 
-/// The exact UTC instant of a stored date or timestamp `value` of `property`.
 fn instant_of(
     property: &crate::entity_instance::EffectiveProperty,
     value: &RuntimeValue,
-) -> Result<(i64, u32), &'static str> {
+) -> Result<Instant, &'static str> {
     if property.is_computed() || property.check_runtime_value(value).is_err() {
         return Err(UNSUPPORTED_ENGINE);
     }
     let text = value.as_str().ok_or(UNSUPPORTED_ENGINE)?;
     let date = matches!(property.kind, EffectiveKind::Base(PropertyType::Date {}));
-    norn_expr::temporal::timestamp_ordering_key(&if date {
-        format!("{text}T00:00:00Z")
-    } else {
-        text.to_owned()
-    })
-    .map_err(|_time| UNSUPPORTED_ENGINE)
+    instant_key(text, date).ok_or(UNSUPPORTED_ENGINE)
 }
 
 fn matches_filters(
@@ -524,14 +463,11 @@ fn matches_filters(
     filters: &[MetricFilter],
 ) -> Result<bool, &'static str> {
     for filter in filters {
-        let actual = value(plan, row, filter.path.property.as_str())?;
-        let property = plan
-            .properties
-            .iter()
-            .find(|p| p.id == filter.path.property)
-            .ok_or(UNSUPPORTED_ENGINE)?;
+        let id = filter.path.property.as_str();
+        let actual = value(plan, row, id)?;
+        let prop = plan.property(id).ok_or(UNSUPPORTED_ENGINE)?;
         let equal = if matches!(
-            property.kind,
+            prop.kind,
             EffectiveKind::Base(PropertyType::Timestamp { .. })
         ) && !actual.is_null()
             && !filter.value.is_null()
@@ -565,16 +501,15 @@ pub fn coefficient(value: &Decimal) -> Option<i64> {
     }
     let text = value.canonical();
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let coefficient: i64 = format!("{whole}{fraction:0<6}").parse().ok()?;
+    let coeff: i64 = format!("{whole}{fraction:0<6}").parse().ok()?;
     (-arithmetic::MAX_VALUE..=arithmetic::MAX_VALUE)
-        .contains(&coefficient)
-        .then_some(coefficient)
+        .contains(&coeff)
+        .then_some(coeff)
 }
 
-/// The exact UTC ordering key of a stored timestamp (or of a date's UTC
-/// midnight), by the same rules [`project`] reads instants with.
+/// Exact UTC ordering key of a stored timestamp (or of a date's UTC midnight).
 #[must_use]
-pub fn instant_key(text: &str, date: bool) -> Option<(i64, u32)> {
+pub fn instant_key(text: &str, date: bool) -> Option<Instant> {
     norn_expr::temporal::timestamp_ordering_key(&if date {
         format!("{text}T00:00:00Z")
     } else {
@@ -633,55 +568,53 @@ mod tests {
                 gs::integers::<i64>(),
             ]);
             let grain = tc.draw(gs::sampled_from(grains.to_vec()));
-            {
-                let reference = |secs: i64| -> Result<String, &'static str> {
-                    let day_of = |s: i64| {
-                        norn_expr::temporal::naming_series_date_at(
-                            s.checked_mul(1_000).ok_or("oob")?,
-                            "UTC",
-                        )
-                        .map_err(|_err| "oob")
-                    };
-                    let (y, m, d) = match grain {
-                        TimeGrain::Week => {
-                            let monday = secs
-                                .checked_sub(345_600)
-                                .ok_or("oob")?
-                                .div_euclid(604_800)
-                                .checked_mul(604_800)
-                                .and_then(|s| s.checked_add(345_600))
-                                .ok_or("oob")?;
-                            let dt = day_of(monday)?;
-                            (dt.year, dt.month, dt.day)
-                        }
-                        TimeGrain::Day => {
-                            let dt = day_of(secs)?;
-                            (dt.year, dt.month, dt.day)
-                        }
-                        TimeGrain::Month => {
-                            let dt = day_of(secs)?;
-                            (dt.year, dt.month, 1)
-                        }
-                        TimeGrain::Quarter => {
-                            let dt = day_of(secs)?;
-                            let first = match dt.month {
-                                1..=3 => 1,
-                                4..=6 => 4,
-                                7..=9 => 7,
-                                _ => 10,
-                            };
-                            (dt.year, first, 1)
-                        }
-                        TimeGrain::Year => (day_of(secs)?.year, 1, 1),
-                    };
-                    Ok(format!("{y:04}-{m:02}-{d:02}"))
+            let reference = |secs: i64| -> Result<String, &'static str> {
+                let day_of = |s: i64| {
+                    norn_expr::temporal::naming_series_date_at(
+                        s.checked_mul(1_000).ok_or("oob")?,
+                        "UTC",
+                    )
+                    .map_err(|_err| "oob")
                 };
-                assert_eq!(
-                    period_start(seconds, grain).ok(),
-                    reference(seconds).ok(),
-                    "seconds={seconds} grain={grain:?}"
-                );
-            }
+                let (y, m, d) = match grain {
+                    TimeGrain::Week => {
+                        let monday = secs
+                            .checked_sub(345_600)
+                            .ok_or("oob")?
+                            .div_euclid(604_800)
+                            .checked_mul(604_800)
+                            .and_then(|s| s.checked_add(345_600))
+                            .ok_or("oob")?;
+                        let dt = day_of(monday)?;
+                        (dt.year, dt.month, dt.day)
+                    }
+                    TimeGrain::Day => {
+                        let dt = day_of(secs)?;
+                        (dt.year, dt.month, dt.day)
+                    }
+                    TimeGrain::Month => {
+                        let dt = day_of(secs)?;
+                        (dt.year, dt.month, 1)
+                    }
+                    TimeGrain::Quarter => {
+                        let dt = day_of(secs)?;
+                        let first = match dt.month {
+                            1..=3 => 1,
+                            4..=6 => 4,
+                            7..=9 => 7,
+                            _ => 10,
+                        };
+                        (dt.year, first, 1)
+                    }
+                    TimeGrain::Year => (day_of(secs)?.year, 1, 1),
+                };
+                Ok(format!("{y:04}-{m:02}-{d:02}"))
+            };
+            assert_eq!(
+                period_start(seconds, grain).ok(),
+                reference(seconds).ok(),
+                "seconds={seconds} grain={grain:?}"
+            );
         });
     }
 }

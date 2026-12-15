@@ -1,5 +1,4 @@
-//! DIAG-CORE-1 / DIAG-REPAIR-1: irreducible conflicts and editable-only
-//! correction proposals. This analysis grants no admission or proof authority.
+//! DIAG-CORE-1 / DIAG-REPAIR-1: irreducible conflicts and editable-only correction proposals.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{ChaseBudget, ChaseError, ChaseOutcome, Fact, Theory, chase};
@@ -19,7 +18,6 @@ pub enum Verdict<E> {
 }
 
 /// Monotone conjunction backend; indices refer to the original declaration universe.
-/// Removing a declaration must never restrict the set of models.
 pub trait Oracle {
     /// Backend refusal detail.
     type Unknown;
@@ -48,9 +46,6 @@ pub struct Diagnosis {
     /// Every irreducible unsatisfiable declaration subset, in deterministic order.
     pub cores: BTreeSet<BTreeSet<usize>>,
     /// All irreducible corrections using only explicitly editable declarations.
-    /// Complete only after the entire hitting-set tree finishes. Exhaustion
-    /// returns unknown, never partial core/correction lists.
-    /// These are relaxation proposals; exact edits require ordinary admission.
     pub corrections: BTreeSet<BTreeSet<usize>>,
     /// Actual oracle queries (including independent final checks).
     pub calls: usize,
@@ -76,50 +71,72 @@ pub(crate) fn require_validation_budget<E>(
     Ok(())
 }
 
-/// DIAG-CORE-1: `core` is unsatisfiable and dropping any one member makes it
-/// satisfiable. Search proposes cores; only checked ones are returned.
-fn verify_core<E>(
-    unsat: &mut impl FnMut(&BTreeSet<usize>) -> Result<bool, Unknown<E>>,
-    core: &BTreeSet<usize>,
-) -> Result<(), Unknown<E>> {
-    if !unsat(core)? {
-        return Err(Unknown::InconsistentOracle);
-    }
-    for member in core {
-        let mut subset = core.clone();
-        subset.remove(member);
-        if unsat(&subset)? {
-            return Err(Unknown::InconsistentOracle);
-        }
-    }
-    Ok(())
+struct Runner<'a, O: Oracle> {
+    oracle: &'a mut O,
+    calls: usize,
+    max_calls: usize,
 }
 
-/// DIAG-REPAIR-1: removing `repair` restores satisfiability and restoring any
-/// one member breaks it again.
-fn verify_correction<E>(
-    unsat: &mut impl FnMut(&BTreeSet<usize>) -> Result<bool, Unknown<E>>,
-    all: &BTreeSet<usize>,
-    repair: &BTreeSet<usize>,
-) -> Result<(), Unknown<E>> {
-    let kept: BTreeSet<_> = all.difference(repair).copied().collect();
-    if unsat(&kept)? {
-        return Err(Unknown::InconsistentOracle);
+impl<O: Oracle> Runner<'_, O> {
+    fn remaining(&self) -> usize {
+        self.max_calls.saturating_sub(self.calls)
     }
-    for member in repair {
-        let mut restored = kept.clone();
-        restored.insert(*member);
-        if !unsat(&restored)? {
-            return Err(Unknown::InconsistentOracle);
+
+    fn unsat(&mut self, active: &BTreeSet<usize>) -> Result<bool, Unknown<O::Unknown>> {
+        if self.calls >= self.max_calls {
+            return Err(Unknown::Budget);
+        }
+        self.calls = self.calls.saturating_add(1);
+        match self.oracle.check(active) {
+            Verdict::Sat => Ok(false),
+            Verdict::Unsat => Ok(true),
+            Verdict::Unknown(error) => Err(Unknown::Oracle(error)),
         }
     }
-    Ok(())
+
+    fn finish(
+        mut self,
+        all: &BTreeSet<usize>,
+        cores: BTreeSet<BTreeSet<usize>>,
+        corrections: BTreeSet<BTreeSet<usize>>,
+    ) -> Result<Diagnosis, Unknown<O::Unknown>> {
+        require_validation_budget(&cores, &corrections, self.remaining())?;
+        for core in &cores {
+            if !self.unsat(core)? {
+                return Err(Unknown::InconsistentOracle);
+            }
+            for member in core {
+                let mut subset = core.clone();
+                subset.remove(member);
+                if self.unsat(&subset)? {
+                    return Err(Unknown::InconsistentOracle);
+                }
+            }
+        }
+        for repair in &corrections {
+            let kept: BTreeSet<_> = all.difference(repair).copied().collect();
+            if self.unsat(&kept)? {
+                return Err(Unknown::InconsistentOracle);
+            }
+            for member in repair {
+                let mut restored = kept.clone();
+                restored.insert(*member);
+                if !self.unsat(&restored)? {
+                    return Err(Unknown::InconsistentOracle);
+                }
+            }
+        }
+        Ok(Diagnosis {
+            cores,
+            corrections,
+            calls: self.calls,
+            max_calls: self.max_calls,
+        })
+    }
 }
 
-/// Enumerate conflicts and corrections by a hitting-set tree, shrinking each
-/// conflict by deletion. "Minimal" means irreducible, not minimum cardinality.
-/// DIAG-UNKNOWN-1: every final core/deletion and repair/restoration is checked;
-/// any unknown aborts the result rather than being interpreted as SAT.
+/// Enumerate conflicts and corrections by a hitting-set tree, shrinking each conflict by deletion.
+///
 /// # Errors
 /// Returns unknown on exhaustion, backend refusal, invalid editable indices,
 /// or a declaration universe above [`MAX_DECLARATIONS`].
@@ -136,17 +153,10 @@ pub fn diagnose<O: Oracle>(
     if !editable.is_subset(&all) {
         return Err(Unknown::InvalidEditable);
     }
-    let calls = std::cell::Cell::new(0_usize);
-    let mut unsat = |active: &BTreeSet<usize>| {
-        if calls.get() >= max_calls {
-            return Err(Unknown::Budget);
-        }
-        calls.set(calls.get().saturating_add(1));
-        match oracle.check(active) {
-            Verdict::Sat => Ok(false),
-            Verdict::Unsat => Ok(true),
-            Verdict::Unknown(error) => Err(Unknown::Oracle(error)),
-        }
+    let mut runner = Runner {
+        oracle,
+        calls: 0,
+        max_calls,
     };
     let mut cores = BTreeSet::new();
     let mut corrections = BTreeSet::new();
@@ -157,13 +167,13 @@ pub fn diagnose<O: Oracle>(
             continue;
         }
         let mut active: BTreeSet<_> = all.difference(&removed).copied().collect();
-        if unsat(&active)? {
-            if active.len() > max_calls.saturating_sub(calls.get()) {
+        if runner.unsat(&active)? {
+            if active.len() > runner.remaining() {
                 return Err(Unknown::Budget);
             }
             for member in active.clone() {
                 active.remove(&member);
-                if !unsat(&active)? {
+                if !runner.unsat(&active)? {
                     active.insert(member);
                 }
             }
@@ -174,13 +184,13 @@ pub fn diagnose<O: Oracle>(
                 queue.push_back(next);
             }
         } else {
-            if removed.len() > max_calls.saturating_sub(calls.get()) {
+            if removed.len() > runner.remaining() {
                 return Err(Unknown::Budget);
             }
             let mut repair = removed.clone();
             for member in removed {
                 active.insert(member);
-                if unsat(&active)? {
+                if runner.unsat(&active)? {
                     active.remove(&member);
                 } else {
                     repair.remove(&member);
@@ -191,26 +201,27 @@ pub fn diagnose<O: Oracle>(
             }
         }
     }
-    require_validation_budget(&cores, &corrections, max_calls.saturating_sub(calls.get()))?;
-    for core in &cores {
-        verify_core(&mut unsat, core)?;
-    }
-    for repair in &corrections {
-        verify_correction(&mut unsat, &all, repair)?;
-    }
-    Ok(Diagnosis {
-        cores,
-        corrections,
-        calls: calls.get(),
-        max_calls,
-    })
+    runner.finish(&all, cores, corrections)
 }
 
-/// Declaration removal can erase a priority path, so norm precedence's oracle
-/// is not monotone. Enumerate subsets rather than pruning by monotone hitting sets.
-///
-/// Norm precedence's explainer (U3): it runs only after the proved
-/// decision core has refused the whole set, and grants no admission authority.
+fn has_strict_conflict_subset(
+    checked: &BTreeMap<BTreeSet<usize>, bool>,
+    active: &BTreeSet<usize>,
+) -> bool {
+    checked
+        .iter()
+        .any(|(subset, bad)| *bad && subset != active && subset.is_subset(active))
+}
+
+fn has_strict_sat_superset(
+    checked: &BTreeMap<BTreeSet<usize>, bool>,
+    active: &BTreeSet<usize>,
+) -> bool {
+    checked
+        .iter()
+        .any(|(kept, bad)| !bad && kept != active && active.is_subset(kept))
+}
+
 pub(crate) fn diagnose_subsets(
     oracle: &mut impl Oracle<Unknown = std::convert::Infallible>,
     declarations: usize,
@@ -218,17 +229,14 @@ pub(crate) fn diagnose_subsets(
     max_calls: usize,
 ) -> Result<Diagnosis, Unknown<std::convert::Infallible>> {
     let all: BTreeSet<_> = (0..declarations).collect();
-    let calls = std::cell::Cell::new(0_usize);
-    let mut unsat = |active: &BTreeSet<usize>| {
-        if calls.get() >= max_calls {
-            return Err(Unknown::Budget);
-        }
-        calls.set(calls.get().saturating_add(1));
-        Ok(matches!(oracle.check(active), Verdict::Unsat))
+    let mut runner = Runner {
+        oracle,
+        calls: 0,
+        max_calls,
     };
     let mut cores = BTreeSet::new();
     let mut corrections = BTreeSet::new();
-    if unsat(&all)? {
+    if runner.unsat(&all)? {
         let minimum_calls = u32::try_from(declarations)
             .ok()
             .and_then(|n| 1_usize.checked_shl(n))
@@ -245,26 +253,19 @@ pub(crate) fn diagnose_subsets(
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     checked.entry(subset.clone())
                 {
-                    entry.insert(unsat(&subset)?);
+                    entry.insert(runner.unsat(&subset)?);
                     pending.push(subset);
                 }
             }
         }
-        for (active, conflict) in &checked {
-            if *conflict {
-                if !checked
-                    .iter()
-                    .any(|(subset, bad)| *bad && subset != active && subset.is_subset(active))
-                {
+        for (active, &conflict) in &checked {
+            if conflict {
+                if !has_strict_conflict_subset(&checked, active) {
                     cores.insert(active.clone());
                 }
             } else {
                 let repair: BTreeSet<_> = all.difference(active).copied().collect();
-                if repair.is_subset(editable)
-                    && !checked
-                        .iter()
-                        .any(|(kept, bad)| !bad && kept != active && active.is_subset(kept))
-                {
+                if repair.is_subset(editable) && !has_strict_sat_superset(&checked, active) {
                     corrections.insert(repair);
                 }
             }
@@ -272,19 +273,7 @@ pub(crate) fn diagnose_subsets(
     } else {
         corrections.insert(BTreeSet::new());
     }
-    require_validation_budget(&cores, &corrections, max_calls.saturating_sub(calls.get()))?;
-    for core in &cores {
-        verify_core(&mut unsat, core)?;
-    }
-    for repair in &corrections {
-        verify_correction(&mut unsat, &all, repair)?;
-    }
-    Ok(Diagnosis {
-        cores,
-        corrections,
-        calls: calls.get(),
-        max_calls,
-    })
+    runner.finish(&all, cores, corrections)
 }
 
 /// All lowerings of one exact source declaration, kept or relaxed together.
@@ -314,13 +303,11 @@ impl Oracle for ChaseOracle<'_> {
         let mut theory = self.background.theory.clone();
         let mut facts = self.background.facts.clone();
         for index in active {
-            let Some(declaration) = self.declarations.get(*index) else {
+            let Some(decl) = self.declarations.get(*index) else {
                 return Verdict::Unknown(ChaseError::Internal("unknown declaration".into()));
             };
-            theory
-                .dependencies
-                .extend(declaration.theory.dependencies.clone());
-            facts.extend(declaration.facts.clone());
+            theory.dependencies.extend(decl.theory.dependencies.clone());
+            facts.extend(decl.facts.clone());
         }
         match chase(&theory, &facts, self.budget) {
             Ok(ChaseOutcome::Model(_)) => Verdict::Sat,

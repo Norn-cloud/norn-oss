@@ -1,75 +1,59 @@
 //! Closed-world integrity constraints as data-exchange dependencies.
-//!
-//! A [`Theory`] is a list of tuple-generating dependencies ([`Tgd`]: "every
-//! invoice line belongs to an invoice") and equality-generating dependencies
-//! ([`Egd`]: keys, functional dependencies, "exactly one customer"). Theories
-//! are generated from typed definitions and mappings, never hand-written.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::entity::PathEquation;
+use norn_ir::{ArtifactEnvelope, Multiplicity};
+
+use crate::entity_instance::{EffectiveCatalog, EffectiveLink};
 
 /// A term of a dependency atom.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Term {
-    /// A universally quantified variable (body) or, when it occurs only in a
-    /// TGD head, an existentially quantified one.
+    /// Universally quantified body variable or existential head variable.
     Var(String),
-    /// A constant, compared by exact canonical text.
+    /// Constant compared by exact canonical text.
     Const(String),
 }
 
 /// `relation(terms…)`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Atom {
-    /// Relation name; one arity per name across the theory.
     pub relation: String,
-    /// Positional terms.
     pub terms: Vec<Term>,
 }
 
 /// Where a dependency was lowered from, so findings point at its definition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RuleOrigin {
-    /// The artifact that declares the constraint or mapping.
     pub artifact_id: Option<String>,
-    /// RFC 6901 pointer into that artifact.
     pub pointer: String,
 }
 
 /// `body → ∃ȳ. head`: whenever the body matches, the head must too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tgd {
-    /// Stable rule id, unique within the theory.
     pub id: String,
-    /// Declaring definition.
     pub origin: RuleOrigin,
-    /// Non-empty conjunction.
     pub body: Vec<Atom>,
-    /// Non-empty conjunction; head-only variables are existential.
     pub head: Vec<Atom>,
 }
 
-/// `body → left = right`: a failed equation between two constants is a
-/// contradiction.
+/// `body → left = right`: a failed equation between two constants is a contradiction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Egd {
-    /// Stable rule id, unique within the theory.
     pub id: String,
-    /// Declaring definition.
     pub origin: RuleOrigin,
-    /// Non-empty conjunction.
     pub body: Vec<Atom>,
-    /// Bound by the body when a variable.
     pub left: Term,
-    /// Bound by the body when a variable.
     pub right: Term,
 }
 
 /// One dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dependency {
-    /// Tuple-generating.
     Tgd(Tgd),
-    /// Equality-generating.
     Egd(Egd),
 }
 
@@ -78,8 +62,8 @@ impl Dependency {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::Tgd(tgd) => &tgd.id,
-            Self::Egd(egd) => &egd.id,
+            Self::Tgd(t) => &t.id,
+            Self::Egd(e) => &e.id,
         }
     }
 
@@ -87,52 +71,47 @@ impl Dependency {
     #[must_use]
     pub fn origin(&self) -> &RuleOrigin {
         match self {
-            Self::Tgd(tgd) => &tgd.origin,
-            Self::Egd(egd) => &egd.origin,
+            Self::Tgd(t) => &t.origin,
+            Self::Egd(e) => &e.origin,
+        }
+    }
+
+    pub(crate) fn body(&self) -> &[Atom] {
+        match self {
+            Self::Tgd(t) => &t.body,
+            Self::Egd(e) => &e.body,
         }
     }
 
     pub(crate) fn atoms(&self) -> impl Iterator<Item = &Atom> {
-        let (body, head): (&[Atom], &[Atom]) = match self {
-            Self::Tgd(tgd) => (&tgd.body, &tgd.head),
-            Self::Egd(egd) => (&egd.body, &[]),
+        let head: &[Atom] = match self {
+            Self::Tgd(t) => &t.head,
+            Self::Egd(_) => &[],
         };
-        body.iter().chain(head)
+        self.body().iter().chain(head)
     }
 }
 
 /// A set of dependencies, checked in declaration order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Theory {
-    /// Dependencies with unique ids.
     pub dependencies: Vec<Dependency>,
 }
 
 /// Why a theory cannot be chased.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TheoryError {
-    /// Two dependencies share an id.
     DuplicateRuleId(String),
-    /// A dependency has an empty body, or a TGD an empty head.
     EmptyConjunction(String),
-    /// A relation is used with two arities.
     ArityMismatch {
-        /// The relation.
         relation: String,
-        /// The first arity seen.
         expected: usize,
-        /// The conflicting arity.
         found: usize,
     },
-    /// A mapping contains an EGD; mappings are TGDs from source to target.
     EgdInMapping(String),
-    /// A relation no dependency mentions.
     UnknownRelation(String),
-    /// An EGD side names a variable its body does not bind.
     UnboundVariable {
-        /// The EGD.
         rule: String,
-        /// The variable.
         variable: String,
     },
 }
@@ -143,32 +122,31 @@ impl Theory {
     /// # Errors
     /// See [`Theory::validate`].
     pub fn signature(&self) -> Result<BTreeMap<String, usize>, TheoryError> {
-        let mut ids = BTreeSet::new();
-        let mut arities: BTreeMap<String, usize> = BTreeMap::new();
-        for dependency in &self.dependencies {
-            let id = dependency.id();
+        let (mut ids, mut arities) = (BTreeSet::new(), BTreeMap::new());
+        for dep in &self.dependencies {
+            let id = dep.id();
             if !ids.insert(id) {
                 return Err(TheoryError::DuplicateRuleId(id.to_owned()));
             }
-            let empty = match dependency {
-                Dependency::Tgd(tgd) => tgd.body.is_empty() || tgd.head.is_empty(),
-                Dependency::Egd(egd) => egd.body.is_empty(),
+            let empty = match dep {
+                Dependency::Tgd(t) => t.body.is_empty() || t.head.is_empty(),
+                Dependency::Egd(e) => e.body.is_empty(),
             };
             if empty {
                 return Err(TheoryError::EmptyConjunction(id.to_owned()));
             }
-            for atom in dependency.atoms() {
+            for atom in dep.atoms() {
                 record_arity(&mut arities, &atom.relation, atom.terms.len())?;
             }
-            if let Dependency::Egd(egd) = dependency {
+            if let Dependency::Egd(egd) = dep {
                 let bound = variables(&egd.body);
                 for side in [&egd.left, &egd.right] {
-                    if let Term::Var(variable) = side
-                        && !bound.contains(variable.as_str())
+                    if let Term::Var(v) = side
+                        && !BTreeSet::contains(&bound, v.as_str())
                     {
                         return Err(TheoryError::UnboundVariable {
                             rule: id.to_owned(),
-                            variable: variable.clone(),
+                            variable: v.clone(),
                         });
                     }
                 }
@@ -192,7 +170,7 @@ impl Theory {
             dependencies: self
                 .dependencies
                 .iter()
-                .filter(|dependency| keep.contains(dependency.id()))
+                .filter(|d| BTreeSet::contains(keep, d.id()))
                 .cloned()
                 .collect(),
         }
@@ -221,25 +199,47 @@ pub(crate) fn record_arity(
 pub(crate) fn variables(atoms: &[Atom]) -> BTreeSet<&str> {
     atoms
         .iter()
-        .flat_map(|atom| &atom.terms)
-        .filter_map(|term| match term {
+        .flat_map(|a| &a.terms)
+        .filter_map(|t| match t {
             Term::Var(name) => Some(name.as_str()),
             Term::Const(_) => None,
         })
         .collect()
 }
 
+pub(crate) fn is_concrete(catalog: &EffectiveCatalog, name: &str) -> bool {
+    matches!(catalog.object_type_named(name), Some(Ok(_)))
+}
+
+pub(crate) fn find_link<'a>(
+    catalog: &'a EffectiveCatalog,
+    concept: &str,
+    id: &str,
+) -> Option<&'a EffectiveLink> {
+    catalog
+        .links_for_object_type(concept)?
+        .iter()
+        .find(|l| l.id.as_str() == id)
+}
+
+pub(crate) fn functional_link<'a>(
+    catalog: &'a EffectiveCatalog,
+    concept: &str,
+    id: &str,
+) -> Option<&'a EffectiveLink> {
+    find_link(catalog, concept, id).filter(|l| l.cardinality.to == Multiplicity::One)
+}
+
 /// Lower PATH-EQ-1 declarations to shared-root EGDs, retaining their origins.
-/// This validates shape and paths, not preservation through a mapping.
 ///
 /// # Errors
 /// Malformed declarations or paths outside the functional concrete-type fragment.
 pub fn lower_path_equations(
-    artifacts: &[norn_ir::ArtifactEnvelope],
+    artifacts: &[ArtifactEnvelope],
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
 ) -> Result<Theory, Vec<crate::Diagnostic>> {
     lower_path_equations_in(&artifacts.iter(), || {
-        std::borrow::Cow::Owned(crate::EffectiveCatalog::from_artifacts_with_registry(
+        Cow::Owned(EffectiveCatalog::from_artifacts_with_registry(
             artifacts, registry,
         ))
     })
@@ -252,113 +252,127 @@ pub(crate) fn lower_scoped_path_equations(
 ) -> Result<Theory, Vec<crate::Diagnostic>> {
     lower_path_equations_in(&view.pool().iter().copied(), || {
         if crate::entity_scopes::has_narrower_extension(view.pool(), view.layer()) {
-            std::borrow::Cow::Owned(crate::EffectiveCatalog::inventory_in(
+            Cow::Owned(EffectiveCatalog::inventory_in(
                 view.pool(),
                 registry,
                 Some(views),
             ))
         } else {
-            std::borrow::Cow::Borrowed(view.catalog())
+            Cow::Borrowed(view.catalog())
         }
     })
 }
 
+fn parse_equations(value: &norn_ir::JsonValue) -> Result<Vec<PathEquation>, serde_json::Error> {
+    serde_json::to_value(value).and_then(serde_json::from_value)
+}
+
+fn lineage_contains(
+    catalog: &EffectiveCatalog,
+    name: &str,
+    owner: &norn_ir::ObjectTypeName,
+) -> bool {
+    catalog.lineage(name).is_some_and(|l| l.contains(owner))
+}
+
 fn lower_path_equations_in<'a>(
-    artifacts: &(impl Iterator<Item = &'a norn_ir::ArtifactEnvelope> + Clone),
-    catalog: impl FnOnce() -> std::borrow::Cow<'a, crate::EffectiveCatalog>,
+    artifacts: &(impl Iterator<Item = &'a ArtifactEnvelope> + Clone),
+    catalog_fn: impl FnOnce() -> Cow<'a, EffectiveCatalog>,
 ) -> Result<Theory, Vec<crate::Diagnostic>> {
-    use norn_ir::entity::PathEquation;
-    let declarations: Vec<_> = artifacts
+    const SLOT: &str = "/payload/extensions/norn.path-equations~11.0.0";
+    let parsed: Vec<_> = artifacts
         .clone()
         .filter_map(path_equation_declaration)
+        .map(|(a, owner, val)| (a, owner, parse_equations(&val)))
         .collect();
-    if declarations.is_empty() {
+    if parsed.is_empty() {
         return Ok(Theory::default());
     }
-    let mut rule_ids: BTreeSet<String> = declarations
+    let mut rule_ids: BTreeSet<String> = parsed
         .iter()
-        .flat_map(|(artifact, _, value)| declared_equation_rule_ids(&artifact.artifact_id, value))
+        .filter_map(|(a, _, eqs)| {
+            eqs.as_ref().ok().map(|l| {
+                l.iter()
+                    .map(|e| format!("{}:path-equation:{}", a.artifact_id, e.id))
+            })
+        })
+        .flatten()
         .collect();
-    let mut theory = Theory::default();
-    let catalog = catalog();
-    let mut findings = Vec::new();
-    for (artifact, owner, value) in declarations {
-        let slot = "/payload/extensions/norn.path-equations~11.0.0";
+    let catalog = catalog_fn();
+    let mut artifact_by_type: BTreeMap<&str, &str> = BTreeMap::new();
+    for a in artifacts.clone() {
+        if let Some(Ok(obj)) = catalog.object_type(&a.artifact_id) {
+            artifact_by_type
+                .entry(obj.name.as_str())
+                .or_insert(a.artifact_id.as_str());
+        }
+    }
+    let (mut theory, mut findings) = (Theory::default(), Vec::new());
+    for (artifact, owner, equations) in parsed {
         let at = |pointer: String| RuleOrigin {
             artifact_id: Some(artifact.artifact_id.clone()),
             pointer,
         };
-        let mut refuse = |origin: &RuleOrigin, message: String| {
+        let mut refuse = |origin: &RuleOrigin, msg: String| {
             findings.push(super::finding(
                 "consistency.path_equation.invalid",
                 crate::DiagnosticSeverity::Error,
-                message,
+                msg,
                 Some(origin),
             ));
         };
-        let whole = at(slot.into());
-        if !matches!(catalog.object_type_named(owner.as_str()), Some(Ok(_))) {
+        let whole = at(SLOT.into());
+        if !is_concrete(&catalog, owner.as_str()) {
             refuse(
                 &whole,
                 "equation owner is not an available concrete type".into(),
             );
             continue;
         }
-        let equations: Vec<PathEquation> =
-            match serde_json::to_value(&value).and_then(serde_json::from_value) {
-                Ok(equations) => equations,
-                Err(error) => {
-                    refuse(&whole, error.to_string());
-                    continue;
-                }
-            };
-        if equations.len() > 128 {
-            refuse(&whole, "at most 128 equations per concept".into());
-            continue;
-        }
+        let equations = match equations {
+            Ok(eqs) if eqs.len() <= 128 => eqs,
+            Ok(_) => {
+                refuse(&whole, "at most 128 equations per concept".into());
+                continue;
+            }
+            Err(err) => {
+                refuse(&whole, err.to_string());
+                continue;
+            }
+        };
+        let instances: Vec<&str> = catalog
+            .object_type_names()
+            .filter(|n| lineage_contains(&catalog, n, &owner))
+            .collect();
         let mut ids = BTreeSet::new();
-        for (index, equation) in equations.into_iter().enumerate() {
-            let origin = at(format!("{slot}/{index}"));
-            let label = format!("equation {:?}", equation.id);
-            if equation.id.is_empty() || !ids.insert(equation.id.clone()) {
+        for (index, eq) in equations.into_iter().enumerate() {
+            let origin = at(format!("{SLOT}/{index}"));
+            let label = format!("equation {:?}", eq.id);
+            if eq.id.is_empty() || !ids.insert(eq.id.clone()) {
                 refuse(&origin, format!("{label}: ID must be nonempty and unique"));
                 continue;
             }
-            let instances = catalog
-                .object_type_names()
-                .filter(|name| catalog.lineage(name).is_some_and(|l| l.contains(&owner)));
-            let id = format!("{}:path-equation:{}", artifact.artifact_id, equation.id);
-            for instance in instances {
-                match lower_path_equation_instance(
-                    &catalog,
-                    instance,
-                    owner.as_str(),
-                    &equation,
-                    &id,
-                    &origin,
-                ) {
+            let base_id = format!("{}:path-equation:{}", artifact.artifact_id, eq.id);
+            for &inst in &instances {
+                match lower_instance(&catalog, inst, owner.as_str(), &eq, &base_id, &origin) {
                     Ok(mut egd) => {
-                        if instance != owner.as_str() {
-                            egd.id = unique_inherited_id(egd.id, &mut rule_ids);
+                        if inst != owner.as_str() {
+                            while !rule_ids.insert(egd.id.clone()) {
+                                egd.id.push_str(":inherited");
+                            }
                         }
                         theory.dependencies.push(Dependency::Egd(egd));
                     }
-                    Err(message) => {
-                        let instance_origin = if instance == owner.as_str() {
+                    Err(msg) => {
+                        let inst_origin = if inst == owner.as_str() {
                             origin.clone()
                         } else {
                             RuleOrigin {
-                                artifact_id: artifacts.clone().find_map(|artifact| {
-                                    catalog
-                                        .object_type(&artifact.artifact_id)
-                                        .and_then(Result::ok)
-                                        .filter(|object| object.name.as_str() == instance)
-                                        .map(|_| artifact.artifact_id.clone())
-                                }),
+                                artifact_id: artifact_by_type.get(inst).map(|s| (*s).into()),
                                 pointer: "/payload/objectType".into(),
                             }
                         };
-                        refuse(&instance_origin, format!("{label}: {message}"));
+                        refuse(&inst_origin, format!("{label}: {msg}"));
                     }
                 }
             }
@@ -367,30 +381,28 @@ fn lower_path_equations_in<'a>(
     findings.is_empty().then_some(theory).ok_or(findings)
 }
 
-fn lower_path_equation_instance(
-    catalog: &crate::entity_instance::EffectiveCatalog,
-    instance: &str,
+fn lower_instance(
+    catalog: &EffectiveCatalog,
+    inst: &str,
     owner: &str,
-    equation: &norn_ir::entity::PathEquation,
+    eq: &PathEquation,
     id: &str,
     origin: &RuleOrigin,
 ) -> Result<Egd, String> {
     let mut body = vec![Atom {
-        relation: format!("concept:{instance}"),
+        relation: format!("concept:{inst}"),
         terms: vec![Term::Var("root".into())],
     }];
-    let (left_type, left) = equation_path(catalog, instance, &equation.left, "l", &mut body)?;
-    let (right_type, right) = equation_path(catalog, instance, &equation.right, "r", &mut body)?;
-    if instance == owner && left_type != right_type {
-        return Err(format!(
-            "endpoint types differ: {left_type} vs {right_type}"
-        ));
+    let (lt, left) = equation_path(catalog, inst, &eq.left, "l", &mut body)?;
+    let (rt, right) = equation_path(catalog, inst, &eq.right, "r", &mut body)?;
+    if inst == owner && lt != rt {
+        return Err(format!("endpoint types differ: {lt} vs {rt}"));
     }
     Ok(Egd {
-        id: if instance == owner {
+        id: if inst == owner {
             id.to_owned()
         } else {
-            format!("{id}:{instance}")
+            format!("{id}:{inst}")
         },
         origin: origin.clone(),
         body,
@@ -399,56 +411,38 @@ fn lower_path_equation_instance(
     })
 }
 
-pub(crate) fn declares_path_equations(artifact: &norn_ir::ArtifactEnvelope) -> bool {
-    matches!(&artifact.payload, norn_ir::ArtifactPayload::Entity(payload)
-    if payload.extensions.as_ref().is_some_and(|extensions| {
-        extensions.contains_key(norn_ir::entity::PATH_EQUATIONS_SLOT)
-    }))
+pub(crate) fn declares_path_equations(artifact: &ArtifactEnvelope) -> bool {
+    matches!(&artifact.payload, norn_ir::ArtifactPayload::Entity(p)
+        if p.extensions.as_ref().is_some_and(|e| e.contains_key(norn_ir::entity::PATH_EQUATIONS_SLOT)))
 }
 
 pub(crate) fn path_equation_declaration(
-    artifact: &norn_ir::ArtifactEnvelope,
+    artifact: &ArtifactEnvelope,
 ) -> Option<(
-    &norn_ir::ArtifactEnvelope,
+    &ArtifactEnvelope,
     norn_ir::ObjectTypeName,
     norn_ir::JsonValue,
 )> {
-    use crate::entity_artifacts::{Decoded, decode_v2};
     if !declares_path_equations(artifact) {
         return None;
     }
-    let Decoded::Root(root) = decode_v2(artifact) else {
+    let crate::entity_artifacts::Decoded::Root(root) = crate::entity_artifacts::decode_v2(artifact)
+    else {
         return None;
     };
     let norn_ir::EntityRoot::V2(root) = *root else {
         return None;
     };
-    let value = root
+    let val = root
         .extensions
         .as_ref()?
         .get(norn_ir::entity::PATH_EQUATIONS_SLOT)?
         .clone();
-    Some((artifact, root.object_type.name, value))
-}
-
-fn unique_inherited_id(mut id: String, used: &mut BTreeSet<String>) -> String {
-    while !used.insert(id.clone()) {
-        id.push_str(":inherited");
-    }
-    id
-}
-
-fn declared_equation_rule_ids(artifact: &str, value: &norn_ir::JsonValue) -> Vec<String> {
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value::<Vec<norn_ir::entity::PathEquation>>)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|equation| format!("{artifact}:path-equation:{}", equation.id))
-        .collect()
+    Some((artifact, root.object_type.name, val))
 }
 
 pub(crate) fn equation_path(
-    catalog: &crate::entity_instance::EffectiveCatalog,
+    catalog: &EffectiveCatalog,
     owner: &str,
     path: &[String],
     prefix: &str,
@@ -460,14 +454,12 @@ pub(crate) fn equation_path(
     let mut current = owner.to_owned();
     let mut term = Term::Var("root".into());
     for (index, id) in path.iter().enumerate() {
-        let link = catalog
-            .links_for_object_type(&current)
-            .and_then(|links| links.iter().find(|link| link.id.as_str() == id))
+        let link = find_link(catalog, &current, id)
             .ok_or_else(|| format!("unknown path link {current}.{id}"))?;
-        if link.cardinality.to != norn_ir::Multiplicity::One {
+        if link.cardinality.to != Multiplicity::One {
             return Err(format!("path link {current}.{id} is not functional"));
         }
-        if !matches!(catalog.object_type_named(link.target.as_str()), Some(Ok(_))) {
+        if !is_concrete(catalog, link.target.as_str()) {
             return Err(format!(
                 "path target {} is not an available concrete type",
                 link.target.as_str()

@@ -1,33 +1,23 @@
-//! Divergence witnesses: two mapped records that are provably the same
-//! object and give one property two values (norn#79, claim
-//! schema).
-//!
-//! Identity is established, never assumed. Each mapped record's object is a
-//! labelled null per `(type, object key)`, so two records with the same key
-//! are one object; a declared canon key equates two objects whose key values
-//! agree. Each property is functional, so a chase failure on it is a
-//! divergence, and its minimal witness is exactly the records involved.
+//! Divergence witnesses: two mapped records that are provably the same object
+//! and give one property two values.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::chase::{ChaseBudget, ChaseError, ChaseOutcome, Conflict, Fact, Value, chase};
 use super::theory::{Atom, Dependency, Egd, RuleOrigin, Term, Theory};
 
-/// One mapped record: what the runtime's own mapping produced for a source
-/// record (`MappedRecord`), with property values as canonical JSON text.
+/// One mapped record with property values as canonical JSON text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappedObservation {
     /// The produced object's type.
     pub object_type: String,
     /// The produced object's key.
     pub key: String,
-    /// Observed property values (canonical JSON text), lifecycle states
-    /// included.
+    /// Observed property values (canonical JSON text).
     pub values: BTreeMap<String, String>,
 }
 
-/// A declared business key of a canon type: equal values on every one of
-/// `properties` mean the same object.
+/// A declared business key of a canon type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonKey {
     /// The type.
@@ -43,13 +33,11 @@ pub struct CanonKey {
 pub enum WitnessIdentity {
     /// Both records have the same object type and key.
     SameObjectKey,
-    /// The keys differ, but both records agree on every property of this
-    /// declared key (`type_name`, key name).
+    /// Both records agree on every property of this declared key (`type_name`, key name).
     SharedKey(String, String),
 }
 
-/// Two observations, by index, that are one object with two values for
-/// `type_name.property`.
+/// Two observations, by index, that are one object with two values for `type_name.property`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Divergence {
     /// The target type.
@@ -64,10 +52,6 @@ pub struct Divergence {
     pub right: (usize, String),
 }
 
-fn relation(type_name: &str, property: &str) -> String {
-    format!("{type_name}#{property}")
-}
-
 fn origin(rule: &str) -> RuleOrigin {
     RuleOrigin {
         artifact_id: None,
@@ -75,12 +59,34 @@ fn origin(rule: &str) -> RuleOrigin {
     }
 }
 
-/// Every divergence among `observations` under the canon `keys`, at most one
-/// per `(object, property)`.
+fn atom(relation: &str, object: &str, value: &str) -> Atom {
+    Atom {
+        relation: relation.to_owned(),
+        terms: vec![Term::Var(object.to_owned()), Term::Var(value.to_owned())],
+    }
+}
+
+fn shared_key(
+    keys: &[CanonKey],
+    rules: &BTreeSet<&str>,
+    a: &MappedObservation,
+    b: &MappedObservation,
+) -> Option<WitnessIdentity> {
+    keys.iter().find_map(|key| {
+        let id = format!("key:{}/{}", key.type_name, key.key);
+        let matches = BTreeSet::contains(rules, id.as_str())
+            && key
+                .properties
+                .iter()
+                .all(|p| a.values.get(p).is_some_and(|v| b.values.get(p) == Some(v)));
+        matches.then(|| WitnessIdentity::SharedKey(key.type_name.clone(), key.key.clone()))
+    })
+}
+
+/// Every divergence among `observations` under the canon `keys`, at most one per `(object, property)`.
 ///
 /// # Errors
-/// A budget refusal, or [`ChaseError::Internal`] for a conflict that has no
-/// two-record explanation; nothing is claimed then.
+/// A budget refusal, or [`ChaseError::Internal`] for a conflict with no two-record explanation.
 pub fn find_divergences(
     observations: &[MappedObservation],
     keys: &[CanonKey],
@@ -89,21 +95,21 @@ pub fn find_divergences(
     let mut objects: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     let mut facts = Vec::new();
     let mut owner = Vec::new();
-    for (index, observation) in observations.iter().enumerate() {
+    for (index, obs) in observations.iter().enumerate() {
         let next = objects.len();
         let object = *objects
-            .entry((observation.object_type.as_str(), observation.key.as_str()))
+            .entry((obs.object_type.as_str(), obs.key.as_str()))
             .or_insert(next);
-        for (property, value) in &observation.values {
+        for (property, value) in &obs.values {
             facts.push(Fact {
-                relation: relation(&observation.object_type, property),
+                relation: format!("{}#{property}", obs.object_type),
                 values: vec![Value::Null(object), Value::Const(value.clone())],
             });
             owner.push(index);
         }
     }
     let key_rules: Vec<Dependency> = keys.iter().map(key_egd).collect();
-    let properties: BTreeSet<&str> = facts.iter().map(|fact| fact.relation.as_str()).collect();
+    let properties: BTreeSet<&str> = facts.iter().map(|f| f.relation.as_str()).collect();
     let mut found = Vec::new();
     for property in properties {
         let mut theory = Theory {
@@ -115,10 +121,10 @@ pub fn find_divergences(
         while let ChaseOutcome::Conflict(conflict) = chase(&theory, &inputs, budget)? {
             let (left, left_owner, right, right_owner) =
                 explaining_pair(&conflict, property, &inputs, &owners)?;
-            let (Some(left_fact), Some(right_fact)) = (inputs.get(left), inputs.get(right)) else {
+            let (Some(lf), Some(rf)) = (inputs.get(left), inputs.get(right)) else {
                 return Err(unexplained(property));
             };
-            let identity = if left_fact.values.first() == right_fact.values.first() {
+            let identity = if lf.values.first() == rf.values.first() {
                 WitnessIdentity::SameObjectKey
             } else {
                 let (Some(a), Some(b)) =
@@ -126,22 +132,11 @@ pub fn find_divergences(
                 else {
                     return Err(unexplained(property));
                 };
-                let Some(key) = keys.iter().find(|key| {
-                    conflict
-                        .rules
-                        .contains(&format!("key:{}/{}", key.type_name, key.key))
-                        && key.properties.iter().all(|p| {
-                            a.values
-                                .get(p)
-                                .is_some_and(|value| b.values.get(p) == Some(value))
-                        })
-                }) else {
-                    return Err(unexplained(property));
-                };
-                WitnessIdentity::SharedKey(key.type_name.clone(), key.key.clone())
+                let rule_set: BTreeSet<&str> = conflict.rules.iter().map(String::as_str).collect();
+                shared_key(keys, &rule_set, a, b).ok_or_else(|| unexplained(property))?
             };
             let (type_name, name) = property.split_once('#').unwrap_or((property, ""));
-            let value = |fact: &Fact| match fact.values.get(1) {
+            let val = |fact: &Fact| match fact.values.get(1) {
                 Some(Value::Const(text)) => text.clone(),
                 Some(Value::Null(_)) | None => String::new(),
             };
@@ -149,8 +144,8 @@ pub fn find_divergences(
                 type_name: type_name.to_owned(),
                 property: name.to_owned(),
                 identity,
-                left: (left_owner, value(left_fact)),
-                right: (right_owner, value(right_fact)),
+                left: (left_owner, val(lf)),
+                right: (right_owner, val(rf)),
             });
             inputs.remove(right);
             owners.remove(right);
@@ -159,12 +154,18 @@ pub fn find_divergences(
     Ok(found)
 }
 
-/// The two input positions (and their records) that alone explain
-/// `conflict` on `property`: one holder of each reported value, such that
-/// every witness fact is one of the pair's own facts. Identical facts can come
-/// from several records, so every holder is tried, which keeps the result
-/// independent of observation order; a chain through a third record has no
-/// such pair.
+fn explains_witness(
+    witness: &[Fact],
+    by_fact: &BTreeMap<&Fact, Vec<(usize, usize)>>,
+    pair: [usize; 2],
+) -> bool {
+    witness.iter().all(|fact| {
+        by_fact
+            .get(fact)
+            .is_some_and(|holders| holders.iter().any(|(_, o)| *o == pair[0] || *o == pair[1]))
+    })
+}
+
 fn explaining_pair(
     conflict: &Conflict,
     property: &str,
@@ -174,53 +175,35 @@ fn explaining_pair(
     let reported: Vec<&Fact> = conflict
         .witness
         .iter()
-        .filter(|fact| fact.relation == property)
+        .filter(|f| f.relation == property)
         .collect();
     let &[first, second] = reported.as_slice() else {
         return Err(unexplained(property));
     };
-    let holders = |fact: &Fact| -> Vec<(usize, usize)> {
-        inputs
-            .iter()
-            .zip(owners)
-            .enumerate()
-            .filter(|(_, (input, _))| *input == fact)
-            .map(|(index, (_, owner))| (index, *owner))
-            .collect()
-    };
-    let explains = |pair: [usize; 2]| {
-        conflict.witness.iter().all(|fact| {
-            inputs
-                .iter()
-                .zip(owners)
-                .any(|(input, owner)| input == fact && pair.contains(owner))
-        })
-    };
-    let chosen = holders(first).into_iter().find_map(|(left, left_owner)| {
-        holders(second)
-            .into_iter()
-            .find_map(|(right, right_owner)| {
-                (left_owner != right_owner && explains([left_owner, right_owner])).then_some((
-                    left,
-                    left_owner,
-                    right,
-                    right_owner,
-                ))
-            })
-    });
-    chosen.ok_or_else(|| unexplained(property))
+    let mut by_fact: BTreeMap<&Fact, Vec<(usize, usize)>> = BTreeMap::new();
+    for (idx, (fact, &own)) in inputs.iter().zip(owners).enumerate() {
+        by_fact.entry(fact).or_default().push((idx, own));
+    }
+    let left_holders = by_fact.get(first).map_or(&[][..], Vec::as_slice);
+    let right_holders = by_fact.get(second).map_or(&[][..], Vec::as_slice);
+    for &(left, left_owner) in left_holders {
+        for &(right, right_owner) in right_holders {
+            if left_owner != right_owner
+                && explains_witness(&conflict.witness, &by_fact, [left_owner, right_owner])
+            {
+                return Ok((left, left_owner, right, right_owner));
+            }
+        }
+    }
+    Err(unexplained(property))
 }
 
-/// A conflict that two observations alone do not explain (an engine bug, or
-/// identity through a chain of three or more records, which a pairwise
-/// witness cannot carry) fails closed rather than being dropped.
 fn unexplained(property: &str) -> ChaseError {
     ChaseError::Internal(format!(
         "a conflict on {property} has no two-record witness"
     ))
 }
 
-/// One value per object: `R(o, v1), R(o, v2) → v1 = v2`.
 fn functional(relation: &str) -> Dependency {
     Dependency::Egd(Egd {
         id: format!("functional:{relation}"),
@@ -231,13 +214,13 @@ fn functional(relation: &str) -> Dependency {
     })
 }
 
-/// Equal values on every key property mean one object.
 fn key_egd(key: &CanonKey) -> Dependency {
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(key.properties.len().saturating_mul(2));
     for (index, property) in key.properties.iter().enumerate() {
-        let relation = relation(&key.type_name, property);
-        body.push(atom(&relation, "o1", &format!("k{index}")));
-        body.push(atom(&relation, "o2", &format!("k{index}")));
+        let rel = format!("{}#{property}", key.type_name);
+        let var = format!("k{index}");
+        body.push(atom(&rel, "o1", &var));
+        body.push(atom(&rel, "o2", &var));
     }
     let id = format!("key:{}/{}", key.type_name, key.key);
     Dependency::Egd(Egd {
@@ -247,11 +230,4 @@ fn key_egd(key: &CanonKey) -> Dependency {
         left: Term::Var("o1".to_owned()),
         right: Term::Var("o2".to_owned()),
     })
-}
-
-fn atom(relation: &str, object: &str, value: &str) -> Atom {
-    Atom {
-        relation: relation.to_owned(),
-        terms: vec![Term::Var(object.to_owned()), Term::Var(value.to_owned())],
-    }
 }

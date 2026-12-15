@@ -21,9 +21,6 @@ pub enum ClassificationLevel {
 }
 
 /// A label ordered by sensitivity, marking compartments and Cell residency.
-///
-/// Compartments form a dot-delimited hierarchy. For example, a grant for
-/// `pii.contact` covers `pii.contact.phone` and leaves `pii.health` isolated.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ClassificationLabel {
     level: ClassificationLevel,
@@ -53,9 +50,6 @@ impl ClassificationLabel {
     }
 
     /// Convert one declared marking to the shared lattice.
-    ///
-    /// The reserved `local_only` marking ID and category, including their
-    /// descendants, keep the value in its owning Cell.
     #[must_use]
     pub fn from_marking(marking: &MarkingIr) -> Self {
         let level = match marking.severity {
@@ -86,12 +80,10 @@ impl ClassificationLabel {
     pub fn flows_to(&self, destination: &Self) -> bool {
         self.level <= destination.level
             && (!self.local_only || destination.local_only)
-            && self.compartments.iter().all(|required| {
-                destination
-                    .compartments
-                    .iter()
-                    .any(|grant| covers(grant, required))
-            })
+            && self
+                .compartments
+                .iter()
+                .all(|req| destination.compartments.iter().any(|g| covers(g, req)))
     }
 
     /// Whether disclosure must remain in the owning Cell.
@@ -104,11 +96,11 @@ impl ClassificationLabel {
 fn has_ancestor(path: &str, compartments: &BTreeSet<String>) -> bool {
     path.match_indices('.').any(|(index, _)| {
         path.get(..index)
-            .is_some_and(|parent| compartments.contains(parent))
+            .is_some_and(|parent| BTreeSet::contains(compartments, parent))
     })
 }
 
-fn covers(parent: &str, child: &str) -> bool {
+pub(super) fn covers(parent: &str, child: &str) -> bool {
     parent == child
         || child
             .strip_prefix(parent)

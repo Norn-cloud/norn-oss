@@ -1,5 +1,5 @@
 //! COMPUTE-DETERMINISTIC-1: DBSP algebra, conditional on faithful operator lowering.
-//! This checks equations, not execution, authorization, or arbitrary fold laws.
+
 use super::QuestionPlan;
 
 /// Version of the interpreted algebraic rules.
@@ -39,7 +39,6 @@ pub enum Algebraic {
 }
 
 /// Check a whole acyclic composition, retaining one result per generated node.
-/// Signed changes include deletion and replacement; monoids alone do not suffice.
 #[must_use]
 pub fn check(operators: &[Operator], signed_changes: bool) -> Vec<Algebraic> {
     decision::check(operators, signed_changes)
@@ -62,7 +61,6 @@ pub fn check(operators: &[Operator], signed_changes: bool) -> Vec<Algebraic> {
 }
 
 /// Plan-bound certificate of maintained sufficient statistics, not ratio finalization.
-/// The borrowed plan prevents substituting another admitted declaration in this result.
 pub struct QuestionCertificate<'a> {
     /// Exact admitted source of the reconstructed operators.
     pub plan: &'a QuestionPlan,
@@ -77,22 +75,24 @@ pub struct QuestionCertificate<'a> {
 /// Reconstruct only the operators admitted today; never accept a caller's plan.
 #[must_use]
 pub fn question(plan: &QuestionPlan) -> QuestionCertificate<'_> {
-    let mut operators = vec![Operator::Input];
+    let mut operators = Vec::with_capacity(plan.sums().len().saturating_mul(3).saturating_add(1));
+    operators.push(Operator::Input);
     for _ in plan.sums() {
-        let selected = operators.len();
-        operators.push(Operator::Homomorphism {
-            input: 0,
-            law: Some(Homomorphism::Select),
-        });
-        let projected = operators.len();
-        operators.push(Operator::Homomorphism {
-            input: selected,
-            law: Some(Homomorphism::Project),
-        });
-        operators.push(Operator::Homomorphism {
-            input: projected,
-            law: Some(Homomorphism::GroupSum),
-        });
+        let base = operators.len();
+        operators.extend([
+            Operator::Homomorphism {
+                input: 0,
+                law: Some(Homomorphism::Select),
+            },
+            Operator::Homomorphism {
+                input: base,
+                law: Some(Homomorphism::Project),
+            },
+            Operator::Homomorphism {
+                input: base.saturating_add(1),
+                law: Some(Homomorphism::GroupSum),
+            },
+        ]);
     }
     QuestionCertificate {
         plan,
@@ -119,16 +119,10 @@ mod tests {
             for second in -8i8..=8 {
                 for cross in -8i8..=8 {
                     let coefficients = [first, second, cross];
-                    let [first, second, cross] = coefficients.map(i32::from);
-                    let correct =
-                        samples
-                            .into_iter()
-                            .all(|(left, right, left_delta, right_delta)| {
-                                first * left_delta * right
-                                    + second * left * right_delta
-                                    + cross * left_delta * right_delta
-                                    == (left + left_delta) * (right + right_delta) - left * right
-                            });
+                    let [a, b, c] = coefficients.map(i32::from);
+                    let correct = samples.into_iter().all(|(l, r, dl, dr)| {
+                        a * dl * r + b * l * dr + c * dl * dr == (l + dl) * (r + dr) - l * r
+                    });
                     let result = check(
                         &[
                             Operator::Input,

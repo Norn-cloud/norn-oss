@@ -1,40 +1,4 @@
-//! The symbolic per-expression IFC summary of one v2 core program.
-//!
-//! Every value carries three labels:
-//!
-//! - `explicit`: the data it was computed from; lowered to the rule target by
-//!   an approved [`Op::Declassify`].
-//! - `implicit`: the branch conditions, match scrutinees, guards and fold
-//!   lengths that selected it. An approved [`Op::Declassify`] lowers the
-//!   expression's internal selection flow (recording the full observed source
-//!   on [`DeclassifySite`]), while `bind` still joins any enclosing branch
-//!   `pc` back in so a secret enclosing branch is never stripped.
-//! - `raw`: both, ignoring every declassification. Traps and write-set
-//!   identity read this one; preconditions read the observed label so an
-//!   audited, approved declassification can drive a refusal while runtime
-//!   clearance still checks every [`DeclassifySite`].
-//!
-//! The summary has three levels. `commit_pc` joins what decides commit or
-//! refusal: every trap the [`TotalityReport`] keeps (its operands and the
-//! branch pc it sits under), every match that may find no arm, every
-//! precondition, every governing kernel [`ImplicitRead`], and every value
-//! of a program whose fuel bound exceeds its budget. A total expression adds
-//! nothing to it. `write_set_pc` joins `commit_pc` with the
-//! values that fix target identity, existence and created cardinality. Each
-//! write joins its value's label with `write_set_pc`, so a secret that only
-//! feeds a total derive taints that field and nothing else.
-//!
-//! A setting read is public, reviewed configuration: its value carries only
-//! the label of the date it is read at, and a non-optional read that may find
-//! no active version is a trap site, so that date's label joins `commit_pc`.
-//!
-//! Integrity joins like every other axis, so a value computed from, or
-//! selected by, an untrusted read is untrusted, and a trusted write, a
-//! refusal or the commit decision it reaches is a finding. An approved
-//! [`Op::Endorse`] on an audited action whose access policy grants endorsement
-//! ([`DeclassifyGuard::endorse_granted`]) raises one value back to trusted on
-//! all three labels and is recorded as an [`EndorseSite`]; it never lowers a
-//! confidentiality axis.
+//! Symbolic per-expression IFC summary of one v2 core program.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,8 +15,7 @@ use norn_ir::v2::proof::DiagnosticWitness;
 
 use super::lattice::LabelCatalog;
 
-/// One property the program writes, the value written, and the label of the
-/// property's declared sink.
+/// One property the program writes, the value written, and its declared sink label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteTarget {
     pub object_type: ObjectTypeName,
@@ -61,20 +24,13 @@ pub struct WriteTarget {
     pub sink: LabelSet,
 }
 
-/// The action facts an [`Op::Declassify`] needs, and its approved rules.
+/// Action audit facts and approved declassification/endorsement rules.
 #[derive(Debug, Clone, Copy)]
 pub struct DeclassifyGuard<'a> {
-    /// The ledger category of the event the action appends; `None` when it
-    /// appends none.
     pub ledger_category: Option<&'a str>,
-    /// The access policy the action is bound to.
     pub access_policy: Option<&'a str>,
     pub scope_required: &'a [String],
-    /// Approved rule name to the label it lowers to.
     pub rules: &'a BTreeMap<String, LabelSet>,
-    /// The access policy grants some role `norn.reveal` or `norn.declassify`
-    /// on a reserved untrusted marking ([`norn_ir::v2::label::grants_endorse`]),
-    /// which authorizes [`Op::Endorse`].
     pub endorse_granted: bool,
 }
 
@@ -82,11 +38,11 @@ impl DeclassifyGuard<'_> {
     /// Ledgered with a category, bound to an access policy and tenant-scoped.
     #[must_use]
     pub fn audited(&self) -> bool {
-        let named = |value: Option<&str>| value.is_some_and(|text| !text.trim().is_empty());
+        let named = |v: Option<&str>| v.is_some_and(|t| !t.trim().is_empty());
         named(self.ledger_category)
             && named(self.access_policy)
             && !self.scope_required.is_empty()
-            && self.scope_required.iter().all(|dim| !dim.trim().is_empty())
+            && self.scope_required.iter().all(|d| !d.trim().is_empty())
     }
 }
 
@@ -96,20 +52,12 @@ pub struct SummaryInput<'a> {
     pub program: &'a CoreProgram,
     pub totality: &'a TotalityReport,
     pub matches: &'a BTreeMap<TableId, MatchReport>,
-    /// Boolean values the commit refuses on.
     pub preconditions: &'a [ValueId],
-    /// Values fixing target identity, existence, created cardinality or order.
     pub identity: &'a [ValueId],
     pub writes: &'a [WriteTarget],
-    /// Governing invariant, link-law, uniqueness and claim-liveness reads.
     pub governing: &'a [ImplicitRead],
     pub declassify: DeclassifyGuard<'a>,
-    /// Schema-declared label of each read path: a lower bound of the row's
-    /// dynamic markings. A path without one is bounded below by public.
     pub schema: &'a BTreeMap<ReadPath, LabelSet>,
-    /// The program's static fuel bound exceeds its budget: whether it runs
-    /// out of fuel depends on every value it reaches, so all of them join
-    /// `commit_pc`.
     pub fuel_over_budget: bool,
 }
 
@@ -118,8 +66,6 @@ static NO_MATCHES: BTreeMap<TableId, MatchReport> = BTreeMap::new();
 static NO_SCHEMA: BTreeMap<ReadPath, LabelSet> = BTreeMap::new();
 
 impl Default for DeclassifyGuard<'_> {
-    /// An unaudited action with no approved rule: every declassification is
-    /// a finding.
     fn default() -> Self {
         Self {
             ledger_category: None,
@@ -132,8 +78,7 @@ impl Default for DeclassifyGuard<'_> {
 }
 
 impl<'a> SummaryInput<'a> {
-    /// The input of a program with no match tables, preconditions, identity
-    /// values, governing reads, declassification rules or schema labels.
+    /// Minimal input with no match tables, preconditions, identity, governing reads or schema.
     #[must_use]
     pub fn new(
         program: &'a CoreProgram,
@@ -155,17 +100,15 @@ impl<'a> SummaryInput<'a> {
     }
 }
 
-/// Parse a canonical `"<boundary>/<justification>"` endorsement rule id:
-/// `<boundary>` is `schema`, `signature` or `approval`, and `<justification>`
-/// is a non-empty `snake_case` name.
+/// Parse a canonical `"<boundary>/<justification>"` endorsement rule id.
 #[must_use]
 pub fn canonical_endorse_rule(rule: &str) -> Option<EndorsementBoundary> {
     let (boundary, justification) = rule.split_once('/')?;
-    let named = !justification.is_empty()
-        && justification
+    if justification.is_empty()
+        || !justification
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-    if !named {
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
         return None;
     }
     match boundary {
@@ -188,22 +131,18 @@ struct Sym {
     fixed: LabelSet,
     rows: BTreeSet<ReadPath>,
     links: BTreeSet<ReadPath>,
-    /// Rows whose markings bound only confidentiality: an endorsement vouched
-    /// for their integrity.
     vouched: BTreeSet<ReadPath>,
 }
 
 impl Sym {
     fn read(path: &ReadPath) -> Self {
-        let links = if path.hops.is_empty() {
-            BTreeSet::new()
-        } else {
-            BTreeSet::from([path.clone()])
-        };
         Self {
             fixed: LabelSet::default(),
             rows: BTreeSet::from([path.clone()]),
-            links,
+            links: (!path.hops.is_empty())
+                .then(|| path.clone())
+                .into_iter()
+                .collect(),
             vouched: BTreeSet::new(),
         }
     }
@@ -215,8 +154,8 @@ impl Sym {
         }
     }
 
-    fn join_in(&mut self, other: &Self, catalog: &LabelCatalog) {
-        self.fixed = catalog.join(&self.fixed, &other.fixed);
+    fn join_in(&mut self, other: &Self, cat: &LabelCatalog) {
+        self.fixed = cat.join(&self.fixed, &other.fixed);
         self.rows.extend(other.rows.iter().cloned());
         self.links.extend(other.links.iter().cloned());
         self.vouched.extend(other.vouched.iter().cloned());
@@ -231,9 +170,9 @@ impl Sym {
         }
     }
 
-    fn join_expr(&mut self, expr: &LabelExpr, catalog: &LabelCatalog) {
+    fn join_expr(&mut self, expr: &LabelExpr, cat: &LabelCatalog) {
         match expr {
-            LabelExpr::Static { label } => self.fixed = catalog.join(&self.fixed, label),
+            LabelExpr::Static { label } => self.fixed = cat.join(&self.fixed, label),
             LabelExpr::RowMarkings { path } => {
                 self.rows.insert(path.clone());
             }
@@ -241,20 +180,20 @@ impl Sym {
                 self.links.insert(path.clone());
             }
             LabelExpr::Join { parts } => {
-                for part in parts {
-                    self.join_expr(part, catalog);
+                for p in parts {
+                    self.join_expr(p, cat);
                 }
             }
             LabelExpr::Endorsed { label } => {
                 let mut inner = Self::default();
-                inner.join_expr(label, catalog);
-                self.join_in(&inner.endorsed(), catalog);
+                inner.join_expr(label, cat);
+                self.join_in(&inner.endorsed(), cat);
             }
         }
     }
 
     fn expr(&self) -> LabelExpr {
-        let mut parts: Vec<LabelExpr> = Vec::new();
+        let mut parts = Vec::new();
         if self.fixed != LabelSet::default() {
             parts.push(LabelExpr::Static {
                 label: self.fixed.clone(),
@@ -263,17 +202,17 @@ impl Sym {
         parts.extend(
             self.rows
                 .iter()
-                .map(|path| LabelExpr::RowMarkings { path: path.clone() }),
+                .map(|p| LabelExpr::RowMarkings { path: p.clone() }),
         );
         parts.extend(
             self.links
                 .iter()
-                .map(|path| LabelExpr::LinkMarkings { path: path.clone() }),
+                .map(|p| LabelExpr::LinkMarkings { path: p.clone() }),
         );
-        let mut vouched: Vec<LabelExpr> = self
+        let mut vouched: Vec<_> = self
             .vouched
             .iter()
-            .map(|path| LabelExpr::RowMarkings { path: path.clone() })
+            .map(|p| LabelExpr::RowMarkings { path: p.clone() })
             .collect();
         if let Some(only) = vouched.pop() {
             let label = if vouched.is_empty() {
@@ -304,15 +243,20 @@ struct Labels {
 }
 
 impl Labels {
-    fn join_in(&mut self, other: &Self, catalog: &LabelCatalog) {
-        self.explicit.join_in(&other.explicit, catalog);
-        self.implicit.join_in(&other.implicit, catalog);
-        self.raw.join_in(&other.raw, catalog);
+    fn join_in(&mut self, other: &Self, cat: &LabelCatalog) {
+        self.explicit.join_in(&other.explicit, cat);
+        self.implicit.join_in(&other.implicit, cat);
+        self.raw.join_in(&other.raw, cat);
     }
 
-    fn observed(&self, catalog: &LabelCatalog) -> Sym {
+    fn join_pc(&mut self, pc: &Sym, cat: &LabelCatalog) {
+        self.implicit.join_in(pc, cat);
+        self.raw.join_in(pc, cat);
+    }
+
+    fn observed(&self, cat: &LabelCatalog) -> Sym {
         let mut label = self.explicit.clone();
-        label.join_in(&self.implicit, catalog);
+        label.join_in(&self.implicit, cat);
         label
     }
 
@@ -328,23 +272,20 @@ impl Labels {
 struct Walk<'a> {
     catalog: &'a LabelCatalog,
     input: &'a SummaryInput<'a>,
-    values: BTreeMap<ValueId, Labels>,
-    deps: BTreeMap<ValueId, Vec<ValueId>>,
+    nodes: BTreeMap<ValueId, (Labels, Vec<ValueId>)>,
     commit: Sym,
     sites: Vec<DeclassifySite>,
     endorsements: Vec<EndorseSite>,
     findings: Vec<DiagnosticWitness>,
 }
 
-/// Compute the symbolic IFC summary of `input.program` and its static
-/// findings.
+/// Compute the symbolic IFC summary of `input.program` and its static findings.
 #[must_use]
 pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryReport {
     let mut walk = Walk {
         catalog,
         input,
-        values: BTreeMap::new(),
-        deps: BTreeMap::new(),
+        nodes: BTreeMap::new(),
         commit: Sym::default(),
         sites: Vec::new(),
         endorsements: Vec::new(),
@@ -355,20 +296,20 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         let label = walk.raw(trap.at);
         walk.commit.join_in(&label, catalog);
     }
-    for value in input.preconditions {
-        let label = walk.labels(*value).observed(catalog);
+    for &value in input.preconditions {
+        let label = walk.labels(value).observed(catalog);
         walk.commit.join_in(&label, catalog);
     }
     for read in input.governing {
         walk.commit.join_expr(&read.label, catalog);
     }
     if input.fuel_over_budget {
-        let everything = walk.everything();
-        walk.commit.join_in(&everything, catalog);
+        let all = walk.everything();
+        walk.commit.join_in(&all, catalog);
     }
     let mut write_set = walk.commit.clone();
-    for value in input.identity {
-        let label = walk.raw(*value);
+    for &value in input.identity {
+        let label = walk.raw(value);
         write_set.join_in(&label, catalog);
     }
     let writes = input
@@ -391,33 +332,34 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
 
 impl Walk<'_> {
     fn labels(&self, value: ValueId) -> Labels {
-        self.values.get(&value).cloned().unwrap_or_else(|| {
-            let everything = self.everything();
-            Labels {
-                explicit: everything.clone(),
-                implicit: everything.clone(),
-                raw: everything,
-            }
-        })
+        self.nodes.get(&value).map_or_else(
+            || {
+                let all = self.everything();
+                Labels {
+                    explicit: all.clone(),
+                    implicit: all.clone(),
+                    raw: all,
+                }
+            },
+            |(l, _)| l.clone(),
+        )
     }
 
     fn raw(&self, value: ValueId) -> Sym {
         self.labels(value).raw
     }
 
-    /// The join of every label the program reaches: the fail-closed label of
-    /// a value the walk never bound.
     fn everything(&self) -> Sym {
         let mut all = Sym::default();
-        for labels in self.values.values() {
+        for (labels, _) in self.nodes.values() {
             all.join_in(&labels.raw, self.catalog);
         }
         all
     }
 
     fn block(&mut self, block: &Block, pc: &Sym) -> Labels {
-        for binding in &block.lets {
-            self.bind(binding.id, &binding.op, pc);
+        for b in &block.lets {
+            self.bind(b.id, &b.op, pc);
         }
         self.labels(block.result)
     }
@@ -429,21 +371,21 @@ impl Walk<'_> {
             }
             Op::Read { path } | Op::Exists { path } => {
                 let read = Sym::read(path);
-                let labels = Labels {
-                    explicit: read.clone(),
-                    implicit: Sym::default(),
-                    raw: read,
-                };
-                (labels, Vec::new())
+                (
+                    Labels {
+                        explicit: read.clone(),
+                        implicit: Sym::default(),
+                        raw: read,
+                    },
+                    Vec::new(),
+                )
             }
-            Op::ReadSetting {
-                as_of: Some(value), ..
-            }
-            | Op::Un { arg: value, .. }
-            | Op::Unwrap { value }
-            | Op::Field { record: value, .. }
-            | Op::Take { text: value, .. }
-            | Op::Tokens { text: value, .. } => (self.labels(*value), vec![*value]),
+            Op::ReadSetting { as_of: Some(v), .. }
+            | Op::Un { arg: v, .. }
+            | Op::Unwrap { value: v }
+            | Op::Field { record: v, .. }
+            | Op::Take { text: v, .. }
+            | Op::Tokens { text: v, .. } => (self.labels(*v), vec![*v]),
             Op::Record { fields } => self.operands(&fields.values().copied().collect::<Vec<_>>()),
             Op::List { items } => self.operands(items),
             Op::Bin { lhs: a, rhs: b, .. }
@@ -497,16 +439,14 @@ impl Walk<'_> {
             Op::Declassify { value, rule } => self.declassify(id, *value, rule),
             Op::Endorse { value, rule } => self.endorse(id, *value, rule),
         };
-        labels.implicit.join_in(pc, self.catalog);
-        labels.raw.join_in(pc, self.catalog);
-        self.deps.insert(id, deps);
-        self.values.insert(id, labels);
+        labels.join_pc(pc, self.catalog);
+        self.nodes.insert(id, (labels, deps));
     }
 
     fn operands(&self, values: &[ValueId]) -> (Labels, Vec<ValueId>) {
         let mut labels = Labels::default();
-        for value in values {
-            labels.join_in(&self.labels(*value), self.catalog);
+        for &v in values {
+            labels.join_in(&self.labels(v), self.catalog);
         }
         (labels, values.to_vec())
     }
@@ -516,19 +456,24 @@ impl Walk<'_> {
         for arm in arms {
             labels.join_in(arm, self.catalog);
         }
-        labels.implicit.join_in(selector, self.catalog);
-        labels.raw.join_in(selector, self.catalog);
+        labels.join_pc(selector, self.catalog);
         labels
     }
 
-    fn branch(&mut self, cond: ValueId, blocks: [&Block; 2], pc: &Sym) -> (Labels, Vec<ValueId>) {
+    fn branch(
+        &mut self,
+        cond: ValueId,
+        [then, otherwise]: [&Block; 2],
+        pc: &Sym,
+    ) -> (Labels, Vec<ValueId>) {
         let selector = self.raw(cond);
         let mut branch_pc = pc.clone();
         branch_pc.join_in(&selector, self.catalog);
-        let [then, otherwise] = blocks;
-        let arms = [then, otherwise].map(|block| self.block(block, &branch_pc));
-        let deps = vec![cond, then.result, otherwise.result];
-        (self.selected(&selector, &arms), deps)
+        let arms = [then, otherwise].map(|b| self.block(b, &branch_pc));
+        (
+            self.selected(&selector, &arms),
+            vec![cond, then.result, otherwise.result],
+        )
     }
 
     fn matching(
@@ -538,29 +483,28 @@ impl Walk<'_> {
         pc: &Sym,
     ) -> (Labels, Vec<ValueId>) {
         let mut running = pc.clone();
-        for value in scrutinees {
-            running.join_in(&self.raw(*value), self.catalog);
+        for &v in scrutinees {
+            running.join_in(&self.raw(v), self.catalog);
         }
         let mut deps = scrutinees.to_vec();
         let mut arms = Vec::new();
-        let input = self.input;
-        let Some(spec) = input.program.tables.get(table) else {
-            let everything = self.everything();
-            self.commit.join_in(&everything, self.catalog);
-            return (self.selected(&everything, &arms), deps);
+        let Some(spec) = self.input.program.tables.get(table) else {
+            let all = self.everything();
+            self.commit.join_in(&all, self.catalog);
+            return (self.selected(&all, &arms), deps);
         };
         for arm in spec.arms.iter() {
             if let Some(guard) = &arm.guard {
-                let guard_labels = self.block(guard, &running);
-                running.join_in(&guard_labels.raw, self.catalog);
+                let g = self.block(guard, &running);
+                running.join_in(&g.raw, self.catalog);
                 deps.push(guard.result);
             }
             arms.push(self.block(&arm.body, &running));
             deps.push(arm.body.result);
         }
-        let may_miss = input.matches.get(&table).is_none_or(|report| {
-            !matches!(report.exhaustiveness, Exhaustiveness::Exhaustive)
-                || (spec.hit_policy == HitPolicyV3::Unique && !report.overlaps.is_empty())
+        let may_miss = self.input.matches.get(&table).is_none_or(|r| {
+            !matches!(r.exhaustiveness, Exhaustiveness::Exhaustive)
+                || (spec.hit_policy == HitPolicyV3::Unique && !r.overlaps.is_empty())
         });
         if may_miss && spec.hit_policy != HitPolicyV3::Collect {
             self.commit.join_in(&running, self.catalog);
@@ -568,25 +512,29 @@ impl Walk<'_> {
         (self.selected(&running, &arms), deps)
     }
 
-    fn fold(&mut self, ids: [ValueId; 4], step: &Block, pc: &Sym) -> (Labels, Vec<ValueId>) {
-        let [list, init, acc, elem] = ids;
+    fn fold(
+        &mut self,
+        [list, init, acc, elem]: [ValueId; 4],
+        step: &Block,
+        pc: &Sym,
+    ) -> (Labels, Vec<ValueId>) {
         let list_labels = self.labels(list);
         let mut step_pc = pc.clone();
         step_pc.join_in(&list_labels.raw, self.catalog);
+        let mut elem_labels = list_labels.clone();
+        elem_labels.join_pc(&step_pc, self.catalog);
+        self.nodes.insert(elem, (elem_labels, vec![list]));
         let mut acc_labels = self.labels(init);
-        let (sites_len, findings_len) = (self.sites.len(), self.findings.len());
-        let endorsements_len = self.endorsements.len();
+        let (sites_len, end_len, find_len) = (
+            self.sites.len(),
+            self.endorsements.len(),
+            self.findings.len(),
+        );
         loop {
             self.sites.truncate(sites_len);
-            self.endorsements.truncate(endorsements_len);
-            self.findings.truncate(findings_len);
-            let mut elem_labels = list_labels.clone();
-            elem_labels.implicit.join_in(&step_pc, self.catalog);
-            elem_labels.raw.join_in(&step_pc, self.catalog);
-            self.values.insert(elem, elem_labels);
-            self.values.insert(acc, acc_labels.clone());
-            self.deps.insert(elem, vec![list]);
-            self.deps.insert(acc, vec![init]);
+            self.endorsements.truncate(end_len);
+            self.findings.truncate(find_len);
+            self.nodes.insert(acc, (acc_labels.clone(), vec![init]));
             let stepped = self.block(step, &step_pc);
             let mut next = acc_labels.clone();
             next.join_in(&stepped, self.catalog);
@@ -595,24 +543,24 @@ impl Walk<'_> {
             }
             acc_labels = next;
         }
-        let selector = list_labels.raw;
         (
-            self.selected(&selector, &[acc_labels]),
+            self.selected(&list_labels.raw, &[acc_labels]),
             vec![list, init, step.result],
         )
     }
 
-    /// An approved declassification is a leaf of the flow graph: it lowers the
-    /// value's observed label (explicit data and internal selection flow) to
-    /// the rule's target. A `"<marking>/<purpose>"` rule releases only what
-    /// that declared marking and the target cover, so it never launders any
-    /// other marking. `bind` still joins the enclosing branch `pc` after this
-    /// returns, so declassification never strips an enclosing secret `pc`.
+    fn refuse_site(&mut self, observed: &Sym, value: ValueId, at: ValueId, sink: LabelSet) {
+        self.findings.push(DiagnosticWitness::IfcFlowPath {
+            source: observed.expr(),
+            path: vec![value, at],
+            sink,
+        });
+    }
+
     fn declassify(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
-        let input = self.input;
         let source = self.labels(value);
         let observed = source.observed(self.catalog);
-        let target = input.declassify.rules.get(rule);
+        let target = self.input.declassify.rules.get(rule);
         let from_lower = self.lower_bound(&observed);
         let releases = |to: &LabelSet| match rule.split_once('/') {
             Some((marking, purpose)) => {
@@ -630,14 +578,12 @@ impl Walk<'_> {
             None => true,
         };
         let approved = target.filter(|to| {
-            input.declassify.audited() && (!from_lower.local_only || to.local_only) && releases(to)
+            self.input.declassify.audited()
+                && (!from_lower.local_only || to.local_only)
+                && releases(to)
         });
         let Some(to) = approved else {
-            self.findings.push(DiagnosticWitness::IfcFlowPath {
-                source: observed.expr(),
-                path: vec![value, at],
-                sink: target.cloned().unwrap_or_default(),
-            });
+            self.refuse_site(&observed, value, at, target.cloned().unwrap_or_default());
             return (source, vec![value]);
         };
         self.sites.push(DeclassifySite {
@@ -646,34 +592,24 @@ impl Walk<'_> {
             from: observed.expr(),
             to: to.clone(),
         });
-        let labels = Labels {
-            explicit: Sym::fixed(to.clone()),
-            implicit: Sym::default(),
-            raw: source.raw,
-        };
-        (labels, Vec::new())
+        (
+            Labels {
+                explicit: Sym::fixed(to.clone()),
+                implicit: Sym::default(),
+                raw: source.raw,
+            },
+            Vec::new(),
+        )
     }
 
-    /// An endorsement raises the value's integrity to trusted on its
-    /// explicit, implicit and raw labels and keeps every confidentiality
-    /// axis, so it launders no marking. It is a leaf of the flow graph like
-    /// an approved declassification, and `bind` still joins the enclosing
-    /// branch `pc`, so an endorsement under an untrusted branch stays
-    /// untrusted. Only a canonical `"<boundary>/<justification>"` rule on an
-    /// audited action whose access policy grants endorsement is approved; any
-    /// other is a finding and endorses nothing.
     fn endorse(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let source = self.labels(value);
         let observed = source.observed(self.catalog);
         let guard = self.input.declassify;
-        let approved =
-            canonical_endorse_rule(rule).filter(|_| guard.audited() && guard.endorse_granted);
-        let Some(boundary) = approved else {
-            self.findings.push(DiagnosticWitness::IfcFlowPath {
-                source: observed.expr(),
-                path: vec![value, at],
-                sink: LabelSet::default(),
-            });
+        let Some(boundary) =
+            canonical_endorse_rule(rule).filter(|_| guard.audited() && guard.endorse_granted)
+        else {
+            self.refuse_site(&observed, value, at, LabelSet::default());
             return (source, vec![value]);
         };
         self.endorsements.push(EndorseSite {
@@ -686,19 +622,21 @@ impl Walk<'_> {
     }
 
     fn lower_bound(&self, sym: &Sym) -> LabelSet {
-        let rows = sym
-            .rows
-            .iter()
-            .filter_map(|path| self.input.schema.get(path))
-            .fold(sym.fixed.clone(), |acc, label| {
-                self.catalog.join(&acc, label)
-            });
-        sym.vouched
-            .iter()
-            .filter_map(|path| self.input.schema.get(path))
-            .fold(rows, |acc, label| {
-                self.catalog.join(&acc, &LabelCatalog::endorse(label))
-            })
+        let join_paths = |init: LabelSet, paths: &BTreeSet<ReadPath>, endorse: bool| {
+            paths
+                .iter()
+                .filter_map(|p| self.input.schema.get(p))
+                .fold(init, |acc, label| {
+                    let eff = if endorse {
+                        std::borrow::Cow::Owned(LabelCatalog::endorse(label))
+                    } else {
+                        std::borrow::Cow::Borrowed(label)
+                    };
+                    self.catalog.join(&acc, &eff)
+                })
+        };
+        let rows = join_paths(sym.fixed.clone(), &sym.rows, false);
+        join_paths(rows, &sym.vouched, true)
     }
 
     fn write(&mut self, target: &WriteTarget, write_set: &Sym) -> WriteSite {
@@ -723,9 +661,6 @@ impl Walk<'_> {
         }
     }
 
-    /// The dependency chain from a value whose own read or declassification
-    /// cannot flow to `sink`, through to `sink_value`; the write set when no
-    /// single value is to blame.
     fn flow_path(
         &self,
         sink_value: ValueId,
@@ -741,17 +676,19 @@ impl Walk<'_> {
             if !seen.insert(value) {
                 continue;
             }
-            let deps = self.deps.get(&value).map_or(&[][..], Vec::as_slice);
-            let own = self.values.get(&value).map(|labels| &labels.explicit);
+            let (own, deps) = match self.nodes.get(&value) {
+                Some((labels, deps)) => (Some(&labels.explicit), deps.as_slice()),
+                None => (None, &[][..]),
+            };
             if deps.is_empty()
                 && let Some(own) = own
                 && !self.catalog.flows_to(&self.lower_bound(own), sink)
             {
                 return (own.expr(), chain.into_iter().rev().collect());
             }
-            for dep in deps {
+            for &dep in deps {
                 let mut next = chain.clone();
-                next.push(*dep);
+                next.push(dep);
                 stack.push(next);
             }
         }

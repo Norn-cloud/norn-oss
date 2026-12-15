@@ -1,15 +1,6 @@
-//! Static local closed-world assumption (LCWA) checks over a
-//! [`LcwaPolicySpec`].
-//!
-//! An object type no connector covers is native and closed by construction.
-//! A federated type is open when any connector covers it as `open` or
-//! `partial`; a property is open when its [`PropertyClosure`] says so. Over an
-//! open slice one witness still proves `exists`, but `not exists`, `forall`,
-//! `count` and `sum` can only answer `Unknown`. A question must either handle
-//! that `Unknown` or answer `known_only`, and a write law must declare its
-//! [`UnknownPolicy`]; otherwise the read silently assumes a closed world.
+//! Static local closed-world assumption (LCWA) checks over a [`LcwaPolicySpec`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use norn_ir::v2::closure::{
     ClosureMode, CompletenessEnvelope, ConnectorCoverage, KleeneVal, LcwaPolicySpec,
@@ -44,10 +35,10 @@ impl LcwaQueryOp {
     /// Whether the answer depends on every row being observed.
     #[must_use]
     pub fn needs_closure(self) -> bool {
-        match self {
-            Self::ForAll | Self::NotExists | Self::Count | Self::Sum => true,
-            Self::Exists | Self::FieldRead => false,
-        }
+        matches!(
+            self,
+            Self::ForAll | Self::NotExists | Self::Count | Self::Sum
+        )
     }
 }
 
@@ -83,8 +74,7 @@ pub struct LcwaCheckInput {
     pub consumers: Vec<LcwaConsumer>,
 }
 
-/// One LCWA finding: a registered code, the connector, question or law it
-/// concerns, the slice, and why that slice can be `Unknown`.
+/// One LCWA finding.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LcwaFinding {
     pub code: &'static str,
@@ -106,16 +96,61 @@ impl LcwaFinding {
     }
 }
 
-/// Check every connector, property closure and consumer read; findings are
-/// sorted and deduplicated.
+/// Check every connector, property closure and consumer read; findings are sorted and deduplicated.
 #[must_use]
 pub fn check_lcwa(input: &LcwaCheckInput) -> Vec<LcwaFinding> {
     let policy = &input.policy;
     let mut findings = BTreeSet::new();
-    check_connectors(&policy.connectors, &mut findings);
-    let mut seen = BTreeSet::new();
+    let mut seen_conn = BTreeSet::new();
+    let mut type_reason: BTreeMap<&str, UnknownReason> = BTreeMap::new();
+    for c in &policy.connectors {
+        let at = |code| LcwaFinding::new(code, &c.connector_id, &c.object_type, None);
+        if !seen_conn.insert((c.connector_id.as_str(), c.object_type.as_str())) {
+            findings.insert(at(DUPLICATE_CLOSURE));
+        }
+        let env = c.envelope.as_ref();
+        let has_filter = env.is_some_and(|e| {
+            e.filter_expr
+                .as_deref()
+                .is_some_and(|f| !f.trim().is_empty())
+        });
+        let missing = match c.mode {
+            ClosureMode::Closed => env.is_none(),
+            ClosureMode::Partial => env.is_some() && !has_filter,
+            ClosureMode::Open => false,
+        };
+        if missing {
+            findings.insert(at(MISSING_ENVELOPE));
+        }
+        if env.is_some_and(|e| e.max_lag_ms == 0) {
+            findings.insert(at(ZERO_MAX_LAG));
+        }
+        let reason = match c.mode {
+            ClosureMode::Open | ClosureMode::Partial => Some(UnknownReason::IncompleteScope),
+            ClosureMode::Closed if env.is_none() || has_filter => {
+                Some(UnknownReason::IncompleteScope)
+            }
+            ClosureMode::Closed if env.is_some_and(|e| e.max_lag_ms == 0) => {
+                Some(UnknownReason::StaleWatermark)
+            }
+            ClosureMode::Closed => None,
+        };
+        if let Some(reason) = reason {
+            type_reason
+                .entry(c.object_type.as_str())
+                .and_modify(|prev| {
+                    if reason == UnknownReason::IncompleteScope {
+                        *prev = UnknownReason::IncompleteScope;
+                    }
+                })
+                .or_insert(reason);
+        }
+    }
+    let mut seen_prop = BTreeSet::new();
+    let mut open_props = BTreeSet::new();
     for closure in &policy.properties {
-        if !seen.insert((closure.object_type.as_str(), closure.property.as_str())) {
+        let key = (closure.object_type.as_str(), closure.property.as_str());
+        if !seen_prop.insert(key) {
             findings.insert(LcwaFinding::new(
                 DUPLICATE_CLOSURE,
                 &closure.object_type,
@@ -123,13 +158,27 @@ pub fn check_lcwa(input: &LcwaCheckInput) -> Vec<LcwaFinding> {
                 Some(&closure.property),
             ));
         }
+        if matches!(closure.mode, ClosureMode::Open | ClosureMode::Partial) {
+            open_props.insert(key);
+        }
     }
     for consumer in &input.consumers {
+        let Some(code) = consumer_code(policy, consumer) else {
+            continue;
+        };
         for read in &consumer.reads {
-            if read.op.needs_closure()
-                && let Some(reason) = open_reason(policy, read)
-                && let Some(code) = consumer_code(policy, consumer)
-            {
+            if !read.op.needs_closure() {
+                continue;
+            }
+            let reason =
+                if read.property.as_deref().is_some_and(|p| {
+                    BTreeSet::contains(&open_props, &(read.object_type.as_str(), p))
+                }) {
+                    Some(UnknownReason::OpenProperty)
+                } else {
+                    type_reason.get(read.object_type.as_str()).copied()
+                };
+            if let Some(reason) = reason {
                 findings.insert(LcwaFinding {
                     reason: Some(reason),
                     ..LcwaFinding::new(
@@ -143,73 +192,6 @@ pub fn check_lcwa(input: &LcwaCheckInput) -> Vec<LcwaFinding> {
         }
     }
     findings.into_iter().collect()
-}
-
-fn check_connectors(connectors: &[ConnectorCoverage], findings: &mut BTreeSet<LcwaFinding>) {
-    let mut seen = BTreeSet::new();
-    for coverage in connectors {
-        let at = |code: &'static str| {
-            LcwaFinding::new(code, &coverage.connector_id, &coverage.object_type, None)
-        };
-        if !seen.insert((
-            coverage.connector_id.as_str(),
-            coverage.object_type.as_str(),
-        )) {
-            findings.insert(at(DUPLICATE_CLOSURE));
-        }
-        let envelope = coverage.envelope.as_ref();
-        let missing = match coverage.mode {
-            ClosureMode::Closed => envelope.is_none(),
-            ClosureMode::Partial => envelope
-                .is_some_and(|e| e.filter_expr.as_deref().is_none_or(|f| f.trim().is_empty())),
-            ClosureMode::Open => false,
-        };
-        if missing {
-            findings.insert(at(MISSING_ENVELOPE));
-        }
-        if envelope.is_some_and(|e| e.max_lag_ms == 0) {
-            findings.insert(at(ZERO_MAX_LAG));
-        }
-    }
-}
-
-fn open_reason(policy: &LcwaPolicySpec, read: &LcwaRead) -> Option<UnknownReason> {
-    let open = |mode: ClosureMode| matches!(mode, ClosureMode::Open | ClosureMode::Partial);
-    let property_open = read.property.as_deref().is_some_and(|property| {
-        policy
-            .properties
-            .iter()
-            .any(|c| c.object_type == read.object_type && c.property == property && open(c.mode))
-    });
-    if property_open {
-        return Some(UnknownReason::OpenProperty);
-    }
-    let mut stale = false;
-    for c in policy
-        .connectors
-        .iter()
-        .filter(|c| c.object_type == read.object_type)
-    {
-        match c.mode {
-            ClosureMode::Open | ClosureMode::Partial => {
-                return Some(UnknownReason::IncompleteScope);
-            }
-            ClosureMode::Closed => match c.envelope.as_ref() {
-                None => return Some(UnknownReason::IncompleteScope),
-                Some(env)
-                    if env
-                        .filter_expr
-                        .as_deref()
-                        .is_some_and(|f| !f.trim().is_empty()) =>
-                {
-                    return Some(UnknownReason::IncompleteScope);
-                }
-                Some(env) if env.max_lag_ms == 0 => stale = true,
-                Some(_) => {}
-            },
-        }
-    }
-    stale.then_some(UnknownReason::StaleWatermark)
 }
 
 fn consumer_code(policy: &LcwaPolicySpec, consumer: &LcwaConsumer) -> Option<&'static str> {

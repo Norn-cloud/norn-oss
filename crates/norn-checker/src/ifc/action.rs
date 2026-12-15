@@ -22,15 +22,14 @@ struct PermittedActionCallers {
 }
 
 fn rule_permits_action(rule: &norn_ir::access::AccessRule, action_id: &str) -> bool {
-    rule.actions.iter().any(|candidate| candidate == action_id)
+    rule.actions.iter().any(|c| c == action_id)
 }
 
 fn permitted_action_callers(
     action: &ActionRoot,
     clearance: &ClearanceIndex,
 ) -> Option<PermittedActionCallers> {
-    let access_ref = action.access.as_ref()?;
-    let policy = clearance.action_policy(access_ref.artifact_id.as_str())?;
+    let policy = clearance.action_policy(action.access.as_ref()?.artifact_id.as_str())?;
     if !policy.generic_rules.is_empty() {
         return None;
     }
@@ -42,21 +41,20 @@ fn permitted_action_callers(
             continue;
         }
         matched = true;
-        let role_clauses: Vec<BTreeSet<String>> = rule
+        let clauses: Vec<BTreeSet<String>> = rule
             .all_of
             .iter()
-            .filter_map(|condition| match condition {
-                AccessCondition::Role(required) => Some(required.any_of.iter().cloned().collect()),
-                AccessCondition::Rel(_)
-                | AccessCondition::Context(_)
-                | AccessCondition::Resource(_)
-                | AccessCondition::Marking(_)
-                | AccessCondition::Entitlement(_) => None,
+            .filter_map(|c| {
+                if let AccessCondition::Role(r) = c {
+                    Some(r.any_of.iter().cloned().collect())
+                } else {
+                    None
+                }
             })
             .collect();
-        if role_clauses.is_empty() {
+        if clauses.is_empty() {
             unrestricted = true;
-        } else if let Some(rule_roles) = intersect_clauses(role_clauses) {
+        } else if let Some(rule_roles) = intersect_clauses(clauses) {
             roles.extend(rule_roles);
         }
     }
@@ -66,9 +64,6 @@ fn permitted_action_callers(
     })
 }
 
-/// The checker's [`super::totality::DeriveTypes`]: a law governs a type
-/// when its payload names the type, a supertype or an interface it
-/// implements.
 struct CheckerTypes<'a> {
     catalog: &'a EffectiveCatalog,
     laws: &'a [String],
@@ -76,17 +71,15 @@ struct CheckerTypes<'a> {
 
 impl super::totality::DeriveTypes for CheckerTypes<'_> {
     fn variants(&self, declared: &str) -> Vec<&EffectiveObjectType> {
-        let Some(names) = self.catalog.target_types(declared) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
-        for name in names {
-            match self.catalog.object_type_named(&name) {
-                Some(Ok(object)) => found.push(object),
-                Some(Err(_)) | None => return Vec::new(),
-            }
-        }
-        found
+        self.catalog
+            .target_types(declared)
+            .and_then(|names| {
+                names
+                    .into_iter()
+                    .map(|n| self.catalog.object_type_named(&n).and_then(Result::ok))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn governed(&self, object: &EffectiveObjectType) -> bool {
@@ -126,9 +119,10 @@ pub(super) fn check(
         analysis.expression(&step.expression, &node);
         analysis.inputs.insert(step.field.as_str(), node);
     }
-    let all: BTreeSet<usize> = (0..action.derive.len()).collect();
-    for index in all.difference(&total) {
-        analysis.flow.edge(&format!("/payload/derive/{index}"), PC);
+    for index in 0..action.derive.len() {
+        if !BTreeSet::contains(&total, &index) {
+            analysis.flow.edge(&format!("/payload/derive/{index}"), PC);
+        }
     }
     for condition in &action.preconditions {
         analysis.expression(condition, PC);
@@ -144,15 +138,12 @@ pub(super) fn check(
             let Some(callers) = &callers else {
                 return false;
             };
-            pc_origins.iter().all(|marking_id| {
-                markings.contains_key(&MarkingId(marking_id.clone()))
+            pc_origins.iter().all(|id| {
+                markings.contains_key(&MarkingId(id.clone()))
                     && if callers.unrestricted {
-                        clearance.unconditional_reveals(marking_id)
+                        clearance.unconditional_reveals(id)
                     } else {
-                        callers
-                            .roles
-                            .iter()
-                            .all(|role| clearance.role_reveals(role, marking_id))
+                        callers.roles.iter().all(|r| clearance.role_reveals(r, id))
                     }
             })
         },
@@ -168,53 +159,54 @@ struct ActionAnalysis<'a> {
 }
 
 impl ActionAnalysis<'_> {
-    fn expression(&mut self, expression: &CoreProgram, node: &str) {
+    fn expression(&mut self, expr: &CoreProgram, node: &str) {
         if self.action.slice.is_empty()
             && self.action.aggregates.is_empty()
             && self.inputs.is_empty()
         {
             return;
         }
-        self.flow.seed(
-            node,
-            slice_labels(expression, &self.action.slice, self.catalog),
-        );
-        for path in norn_expr::program_read_paths(expression, "input") {
-            if let Some(field) = path.first() {
-                if let Some(source) = self.inputs.get(field.as_str()) {
-                    self.flow.edge(source, node);
-                }
-            } else {
-                for source in self.inputs.values() {
-                    self.flow.edge(source, node);
+        self.flow
+            .seed(node, slice_labels(expr, &self.action.slice, self.catalog));
+        if !self.inputs.is_empty() {
+            for path in norn_expr::program_read_paths(expr, "input") {
+                if let Some(field) = path.first() {
+                    if let Some(source) = self.inputs.get(field.as_str()) {
+                        self.flow.edge(source, node);
+                    }
+                } else {
+                    for source in self.inputs.values() {
+                        self.flow.edge(source, node);
+                    }
                 }
             }
-        }
-        for (field, source) in &self.inputs {
-            if !norn_expr::program_read_paths(expression, field).is_empty() {
-                self.flow.edge(source, node);
-            }
-        }
-        let aggregate_paths = norn_expr::program_read_paths(expression, "aggregates");
-        if !aggregate_paths.is_empty() {
-            let mut matching: BTreeMap<_, _> = self
-                .action
-                .aggregates
+            let aliases: BTreeSet<String> = expr
+                .params
                 .iter()
-                .map(|aggregate| (aggregate.name.as_str(), aggregate))
+                .map(|p| p.name.clone())
+                .chain(expr.read_paths().into_iter().map(|p| p.alias))
                 .collect();
-            if !aggregate_paths.contains(&Vec::new()) {
-                let names: std::collections::BTreeSet<_> = aggregate_paths
-                    .iter()
-                    .filter_map(|path| path.first().map(String::as_str))
-                    .collect();
-                matching.retain(|name, _| names.contains(name));
+            for (field, source) in &self.inputs {
+                if BTreeSet::contains(&aliases, *field) {
+                    self.flow.edge(source, node);
+                }
             }
-            for aggregate in matching.into_values() {
+        }
+        let agg_paths = norn_expr::program_read_paths(expr, "aggregates");
+        if !agg_paths.is_empty() {
+            let all_aggs = agg_paths.contains(&Vec::new());
+            let names: BTreeSet<&str> = agg_paths
+                .iter()
+                .filter_map(|p| p.first().map(String::as_str))
+                .collect();
+            for agg in &self.action.aggregates {
+                if !all_aggs && !BTreeSet::contains(&names, agg.name.as_str()) {
+                    continue;
+                }
                 let mut labels = Labels::new();
                 for name in self
                     .catalog
-                    .target_types(aggregate.object_type.as_str())
+                    .target_types(agg.object_type.as_str())
                     .into_iter()
                     .flatten()
                 {
@@ -222,15 +214,17 @@ impl ActionAnalysis<'_> {
                         continue;
                     };
                     labels.extend(object.markings.iter().cloned());
-                    for field in aggregate
+                    let sum_prop = match &agg.aggregate {
+                        AggregateFunction::Sum { property } => Some(property),
+                        AggregateFunction::Count {} => None,
+                    };
+                    for field in agg
                         .filter
                         .keys()
-                        .chain(aggregate.window.iter().map(|window| &window.property))
+                        .chain(agg.window.iter().map(|w| &w.property))
+                        .chain(sum_prop)
                     {
                         labels.extend(property_labels(object, Some(field.as_str())));
-                    }
-                    if let AggregateFunction::Sum { property } = &aggregate.aggregate {
-                        labels.extend(property_labels(object, Some(property.as_str())));
                     }
                 }
                 self.flow.seed(node, labels);
@@ -247,13 +241,13 @@ impl ActionAnalysis<'_> {
         let Some(Ok(object)) = self.catalog.object_type_named(target.object_kind) else {
             return;
         };
-        let property_label = |field: &str| {
+        let prop_label = |field: &str| {
             lattice(self.markings, property_labels(object, Some(field))).unwrap_or_default()
         };
+        let occurrence =
+            lattice(self.markings, object.markings.iter().cloned()).unwrap_or_default();
         match effect {
             ActionEffectProgram::UpsertInputObject { write_mode, .. } => {
-                let occurrence =
-                    lattice(self.markings, object.markings.iter().cloned()).unwrap_or_default();
                 if !guards_classified_creation(
                     write_mode,
                     self.action,
@@ -268,15 +262,14 @@ impl ActionAnalysis<'_> {
                     );
                 }
                 for (field, source) in &self.inputs {
-                    let destination = if *field == target.object_id_field {
+                    let dest = if *field == target.object_id_field {
                         occurrence.clone()
                     } else if object.property(field).is_some() {
-                        property_label(field)
+                        prop_label(field)
                     } else {
                         continue;
                     };
-                    self.flow
-                        .sink(source.clone(), destination, "Action derivation");
+                    self.flow.sink(source.clone(), dest, "Action derivation");
                 }
             }
             ActionEffectProgram::FireTransition {
@@ -285,7 +278,7 @@ impl ActionAnalysis<'_> {
                 set_fields,
                 ..
             } => {
-                let pointer = "/payload/effectProgram/transition";
+                let ptr = "/payload/effectProgram/transition";
                 self.flow
                     .seed(PC, property_labels(object, Some(lifecycle.as_str())));
                 if let Some(source) = self.inputs.get(target.object_id_field) {
@@ -296,67 +289,61 @@ impl ActionAnalysis<'_> {
                         .lifecycle
                         .transitions
                         .iter()
-                        .find(|step| step.id == *transition)
+                        .find(|s| s.id == *transition)
                 {
                     self.flow.seed(PC, guards_labels(&step.guards, object));
                 }
-                self.flow.local_pc_edge(PC, pointer);
+                self.flow.local_pc_edge(PC, ptr);
                 self.flow.sink(
-                    pointer.into(),
-                    property_label(lifecycle.as_str()),
+                    ptr.into(),
+                    prop_label(lifecycle.as_str()),
                     "Lifecycle transition",
                 );
                 for (field, input) in set_fields {
-                    let pointer = crate::Span::from_segments([
+                    let ptr = crate::Span::from_segments([
                         "payload",
                         "effectProgram",
                         "setFields",
                         field.as_str(),
                     ])
                     .pointer;
-                    self.flow.local_pc_edge(PC, &pointer);
+                    self.flow.local_pc_edge(PC, &ptr);
                     if let Some(source) = self.inputs.get(input.as_str()) {
-                        self.flow.edge(source, &pointer);
+                        self.flow.edge(source, &ptr);
                     }
-                    self.flow.sink(
-                        pointer,
-                        property_label(field.as_str()),
-                        "Transition field write",
-                    );
+                    self.flow
+                        .sink(ptr, prop_label(field.as_str()), "Transition field write");
                 }
             }
             ActionEffectProgram::MutateParentWithRows { .. } => {
-                let pointer = "/payload/effectProgram";
-                let occurrence =
-                    lattice(self.markings, object.markings.iter().cloned()).unwrap_or_default();
-                self.flow.local_pc_edge(PC, pointer);
+                let ptr = "/payload/effectProgram";
+                self.flow.local_pc_edge(PC, ptr);
                 for source in self.inputs.values() {
-                    self.flow.edge(source, pointer);
+                    self.flow.edge(source, ptr);
                 }
                 self.flow
-                    .sink(pointer.into(), occurrence, "Parent and row mutation");
+                    .sink(ptr.into(), occurrence, "Parent and row mutation");
             }
         }
     }
 
     fn outbound_effects(&mut self) {
-        for (index, command) in self.action.commands.iter().enumerate() {
-            let pointer = format!("/payload/commands/{index}");
-            for expression in command
+        for (index, cmd) in self.action.commands.iter().enumerate() {
+            let ptr = format!("/payload/commands/{index}");
+            for expr in cmd
                 .name
                 .iter()
-                .chain(command.expected_modified.iter())
-                .chain(command.fields.values())
+                .chain(&cmd.expected_modified)
+                .chain(cmd.fields.values())
                 .chain(
-                    command
-                        .child_merges
+                    cmd.child_merges
                         .iter()
-                        .flat_map(|merge| [&merge.ownership_value, &merge.rows]),
+                        .flat_map(|m| [&m.ownership_value, &m.rows]),
                 )
             {
-                self.expression(expression, &pointer);
+                self.expression(expr, &ptr);
             }
-            self.public_sink(pointer, "Outbound action command");
+            self.public_sink(ptr, "Outbound action command");
         }
         if self.action.quantity_effect.is_some() {
             self.local_pc_sink("/payload/quantityEffect".into(), "Quantity effect");
@@ -380,42 +367,37 @@ impl ActionAnalysis<'_> {
         }
     }
 
-    fn local_pc_sink(&mut self, pointer: String, description: &'static str) {
+    fn local_pc_sink(&mut self, pointer: String, desc: &'static str) {
         self.flow.local_pc_edge(PC, &pointer);
         self.flow
-            .sink(pointer, ClassificationLabel::default(), description);
+            .sink(pointer, ClassificationLabel::default(), desc);
     }
 
-    fn public_sink(&mut self, pointer: String, description: &'static str) {
+    fn public_sink(&mut self, pointer: String, desc: &'static str) {
         self.flow.pc_edge(PC, &pointer);
         self.flow
-            .sink(pointer, ClassificationLabel::default(), description);
+            .sink(pointer, ClassificationLabel::default(), desc);
     }
 }
 
-/// A required link refuses classified influence atomically. A create with
-/// a stored identity field also carries its input lineage on that field,
-/// which the governed projection requires before disclosing the row.
 fn guards_classified_creation(
     mode: &UpsertWriteMode,
     action: &ActionRoot,
     object: &EffectiveObjectType,
     id_field: &str,
 ) -> bool {
-    if !matches!(mode, UpsertWriteMode::CreateOnly) {
-        return false;
-    }
-    !action.create_links.is_empty()
-        || (object
-            .property(id_field)
-            .is_some_and(|property| !property.protected() && !property.is_computed())
-            && object
-                .keys
-                .iter()
-                .flat_map(|key| &key.components)
-                .any(|property| property.as_str() == id_field)
-            && action
-                .quantity_effect
-                .as_ref()
-                .is_none_or(|effect| effect.balance_versions_field.as_deref() != Some(id_field)))
+    matches!(mode, UpsertWriteMode::CreateOnly)
+        && (!action.create_links.is_empty()
+            || (object
+                .property(id_field)
+                .is_some_and(|p| !p.protected() && !p.is_computed())
+                && object
+                    .keys
+                    .iter()
+                    .flat_map(|k| &k.components)
+                    .any(|p| p.as_str() == id_field)
+                && action
+                    .quantity_effect
+                    .as_ref()
+                    .is_none_or(|e| e.balance_versions_field.as_deref() != Some(id_field))))
 }

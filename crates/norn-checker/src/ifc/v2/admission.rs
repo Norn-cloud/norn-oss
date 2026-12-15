@@ -1,20 +1,4 @@
-//! The cooperative v2 admission context.
-//!
-//! Each rule or action core program is admitted exactly once by `norn-core`
-//! ([`admit_core`]), which delegates its match tables to the single match
-//! authority (`norn-match`) over the scrutinee ranges it infers. The
-//! resulting [`ProgramFacts`] are the one source every v2 check reads: the
-//! totality report and match reports feed [`summarize`] directly, so a
-//! derive admission proved total never joins `commit_pc`, a match that may
-//! find no arm does, and a program whose static fuel bound exceeds its
-//! budget joins every value it reaches.
-//!
-//! A `RuleIR` v3 payload is admitted from its mandatory typed `program`.
-//! Raw ZEN text cannot enter this boundary. When the
-//! inferred result range is not within the payload's declared `output`, the
-//! commit refuses `core.out_of_range` after clearance on some input, so the
-//! result's observed label joins `commit_pc` like a precondition: a marked
-//! value can never be binary-searched through that refusal.
+//! Cooperative v2 admission context: admits each program once and feeds its facts to [`summarize`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,18 +19,16 @@ pub enum AdmissionRefusal {
 }
 
 impl fmt::Display for AdmissionRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Core(error) => write!(formatter, "core admission: {error}"),
+            Self::Core(err) => write!(f, "core admission: {err}"),
         }
     }
 }
 
 impl std::error::Error for AdmissionRefusal {}
 
-/// What an action adds to its program's summary: the values it refuses on
-/// and that fix its write set, its writes, the kernel reads that govern it,
-/// its declassification guard and the schema labels of its reads.
+/// What an action adds to its program's summary.
 #[derive(Debug, Clone, Copy)]
 pub struct ActionFlows<'a> {
     pub preconditions: &'a [ValueId],
@@ -69,7 +51,6 @@ impl ProgramFacts {
     /// Admit `program` once under `env`.
     ///
     /// # Errors
-    ///
     /// [`AdmissionRefusal::Core`] when admission refuses it.
     pub fn admit(program: CoreProgram, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
         admit_core(program, env)
@@ -81,11 +62,9 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Bind the program slots to their declared parameters before admission.
-    /// A result outside the declared output remains a possible trap.
+    /// Admit a v3 rule payload, marking any result escaping `payload.output` as a trap.
     ///
     /// # Errors
-    ///
     /// [`AdmissionRefusal::Core`] for mismatched inputs or a refused program.
     pub fn admit_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
         payload.check_params().map_err(|error| {
@@ -100,16 +79,18 @@ impl ProgramFacts {
         facts.escapes_output =
             !Abs::of(output).is_ok_and(|out| within(facts.admitted.range(), &out));
         let at = facts.admitted.program().body.result;
-        let narrowed = facts.admitted.range().narrowing(output);
-        facts
-            .totality
-            .traps
-            .extend(narrowed.into_iter().map(|kind| TrapSite { at, kind }));
+        facts.totality.traps.extend(
+            facts
+                .admitted
+                .range()
+                .narrowing(output)
+                .into_iter()
+                .map(|kind| TrapSite { at, kind }),
+        );
         Ok(facts)
     }
 
-    /// Whether some value of the inferred result range is outside the
-    /// payload's declared `output`, so the commit may refuse `core.out_of_range`.
+    /// Whether the inferred result range may leave `payload.output`.
     #[must_use]
     pub const fn escapes_output(&self) -> bool {
         self.escapes_output
@@ -121,8 +102,7 @@ impl ProgramFacts {
         &self.admitted
     }
 
-    /// Whether the program can neither trap, leave its declared output nor
-    /// run out of fuel, so it yields a value on every admitted input.
+    /// Whether the program can neither trap, leave its declared output nor exceed fuel.
     #[must_use]
     pub fn total(&self) -> bool {
         self.totality.traps.is_empty() && !self.escapes_output && !self.over_budget()
@@ -137,31 +117,31 @@ impl ProgramFacts {
         }
     }
 
-    /// The information-flow summary of this program with `flows`, read
-    /// from the shared admission facts.
+    /// The information-flow summary of this program with `flows`.
     #[must_use]
     pub fn summarize(&self, catalog: &LabelCatalog, flows: &ActionFlows<'_>) -> SummaryReport {
         let mut preconditions = flows.preconditions.to_vec();
         if self.escapes_output {
             preconditions.push(self.admitted.program().body.result);
         }
-        let input = SummaryInput {
-            program: self.admitted.program(),
-            totality: &self.totality,
-            matches: self.admitted.match_reports(),
-            preconditions: &preconditions,
-            identity: flows.identity,
-            writes: flows.writes,
-            governing: flows.governing,
-            declassify: flows.declassify,
-            schema: flows.schema,
-            fuel_over_budget: self.over_budget(),
-        };
-        summarize(catalog, &input)
+        summarize(
+            catalog,
+            &SummaryInput {
+                program: self.admitted.program(),
+                totality: &self.totality,
+                matches: self.admitted.match_reports(),
+                preconditions: &preconditions,
+                identity: flows.identity,
+                writes: flows.writes,
+                governing: flows.governing,
+                declassify: flows.declassify,
+                schema: flows.schema,
+                fuel_over_budget: self.over_budget(),
+            },
+        )
     }
 }
 
-/// Whether every value `range` admits is one `target` admits, per [`Abs::contains`].
 fn within(range: &Abs, target: &Abs) -> bool {
     match (range, target) {
         (Abs::Bool, Abs::Bool)
@@ -173,38 +153,34 @@ fn within(range: &Abs, target: &Abs) -> bool {
         (
             Abs::Dec { scale, lo, hi, .. },
             Abs::Dec {
-                scale: tscale,
+                scale: ts,
                 lo: tlo,
                 hi: thi,
                 ..
             },
-        ) => scale == tscale && tlo <= lo && hi <= thi,
+        ) => scale == ts && tlo <= lo && hi <= thi,
         (Abs::Text { max_bytes }, Abs::Text { max_bytes: tmax }) => max_bytes <= tmax,
-        (Abs::Enum(values), Abs::Enum(tvalues)) => values.is_subset(tvalues),
-        (Abs::Enum(values), Abs::Text { max_bytes }) => values
+        (Abs::Enum(v), Abs::Enum(tv)) => v.is_subset(tv),
+        (Abs::Enum(v), Abs::Text { max_bytes }) => v
             .iter()
-            .all(|value| u32::try_from(value.len()).is_ok_and(|len| len <= *max_bytes)),
+            .all(|s| u32::try_from(s.len()).is_ok_and(|n| n <= *max_bytes)),
         (Abs::Date { lo, hi }, Abs::Date { lo: tlo, hi: thi }) => tlo <= lo && hi <= thi,
         (
             Abs::Opt { may_none, inner },
             Abs::Opt {
-                may_none: tnone,
-                inner: tinner,
+                may_none: tn,
+                inner: ti,
             },
-        ) => (!may_none || *tnone) && within(inner, tinner),
+        ) => (!may_none || *tn) && within(inner, ti),
         (
             Abs::List { max_len, elem },
             Abs::List {
-                max_len: tlen,
-                elem: telem,
+                max_len: tl,
+                elem: te,
             },
-        ) => max_len <= tlen && within(elem, telem),
-        (Abs::Record(members), Abs::Record(tmembers)) => {
-            members.keys().eq(tmembers.keys())
-                && members
-                    .values()
-                    .zip(tmembers.values())
-                    .all(|(member, tmember)| within(member, tmember))
+        ) => max_len <= tl && within(elem, te),
+        (Abs::Record(m), Abs::Record(tm)) => {
+            m.keys().eq(tm.keys()) && m.values().zip(tm.values()).all(|(a, b)| within(a, b))
         }
         _ => false,
     }

@@ -1,26 +1,5 @@
-//! Consistency engine (norn#63 ).
-//!
-//! Definitions and mappings lower to a [`Theory`] of closed-world
-//! dependencies; the bounded [`chase`] finds contradictions as concrete
-//! conflicts. The checks are separate obligations (norn#62), each with its
-//! own diagnostic:
-//!
-//! - **non-vacuity** ([`check_non_vacuity`]): each relation of a theory can
-//!   hold a tuple; otherwise the failing equation, a minimal rule set and the
-//!   frozen tuple that triggers them;
-//! - **schema compatibility** ([`check_schema_compatibility`]): every source
-//!   relation can be exchanged, and target constraints the source does not
-//!   guarantee, each with a witness source instance. The search for those
-//!   witnesses is bounded and can miss some: no warning means no witness was
-//!   found within the bound, not that the constraint is preserved;
-//! - **instance validation** ([`check_instance`]): sample or real data
-//!   against both systems' constraints;
-//! - **mapping totality** ([`check_mapping_totality`]): source relations and
-//!   columns that never reach the target.
-//! - **local closure** ([`lcwa`]): reads that fold an open or partial slice
-//!   as if it were complete.
-//!
-//! Behavioural equivalence is a separate obligation, not checked here.
+//! Consistency engine: bounded chase, non-vacuity, schema compatibility,
+//! instance validation, mapping totality, diagnosis and local closure.
 
 pub(crate) mod chase;
 pub mod diagnosis;
@@ -69,9 +48,7 @@ pub mod codes {
     pub const NON_TOTAL: &str = "consistency.mapping.non_total";
 }
 
-/// The non-vacuity witness for `relation`: chase one tuple of fresh labelled
-/// nulls. A [`ChaseOutcome::Model`] is a finite instance in which `relation`
-/// is non-empty and every dependency holds.
+/// The non-vacuity witness for `relation`: chase one tuple of fresh labelled nulls.
 ///
 /// # Errors
 /// See [`chase`], or [`TheoryError::UnknownRelation`].
@@ -104,9 +81,15 @@ pub fn check_non_vacuity(theory: &Theory, budget: ChaseBudget) -> Vec<Diagnostic
     for relation in signature.keys() {
         match non_vacuity_witness(theory, relation, budget) {
             Ok(ChaseOutcome::Model(_)) => {}
-            Ok(ChaseOutcome::Conflict(conflict)) => {
-                findings.push(vacuous(theory, relation, &conflict));
-            }
+            Ok(ChaseOutcome::Conflict(conflict)) => findings.push(finding(
+                codes::VACUOUS,
+                DiagnosticSeverity::Error,
+                format!(
+                    "{relation} can never hold a tuple: {}",
+                    conflict_message(&conflict)
+                ),
+                origin_of(theory, &conflict.egd),
+            )),
             Err(error) => {
                 let mut refused = refusal(theory, &error);
                 refused.message = format!(
@@ -121,75 +104,61 @@ pub fn check_non_vacuity(theory: &Theory, budget: ChaseBudget) -> Vec<Diagnostic
     findings
 }
 
-fn vacuous(theory: &Theory, relation: &str, conflict: &Conflict) -> Diagnostic {
-    finding(
-        codes::VACUOUS,
-        DiagnosticSeverity::Error,
-        format!(
-            "{relation} can never hold a tuple: {}",
-            conflict_message(conflict)
-        ),
-        origin_of(theory, &conflict.egd),
-    )
+pub(crate) fn render_facts(facts: &[Fact]) -> String {
+    facts
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `from <witness> the rules [<rules>] force <left> = <right> (EGD <id> on <facts>)`.
 fn conflict_message(conflict: &Conflict) -> String {
-    let render = |facts: &[Fact]| {
-        facts
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
     format!(
         "from {} the rules [{}] force {} = {} (EGD {} on {})",
-        render(&conflict.witness),
+        render_facts(&conflict.witness),
         conflict.rules.join(", "),
         conflict.left,
         conflict.right,
         conflict.egd,
-        render(&conflict.matched),
+        render_facts(&conflict.matched),
     )
 }
 
 fn refusal(theory: &Theory, error: &ChaseError) -> Diagnostic {
-    match error {
-        ChaseError::Theory(error) => finding(
+    let (code, message, origin) = match error {
+        ChaseError::Theory(err) => (
             codes::MALFORMED,
-            DiagnosticSeverity::Error,
-            format!("the lowered theory is malformed: {error:?}"),
+            format!("the lowered theory is malformed: {err:?}"),
             None,
         ),
-        ChaseError::NotWeaklyAcyclic { rules } => finding(
+        ChaseError::NotWeaklyAcyclic { rules } => (
             codes::NOT_WEAKLY_ACYCLIC,
-            DiagnosticSeverity::Error,
             format!(
                 "TGDs [{}] create existential values on a cycle, so the chase may not terminate",
                 rules.join(", ")
             ),
             rules.first().and_then(|rule| origin_of(theory, rule)),
         ),
-        ChaseError::BudgetExceeded { resource, limit } => finding(
+        ChaseError::BudgetExceeded { resource, limit } => (
             codes::CHASE_REFUSED,
-            DiagnosticSeverity::Error,
             format!("the chase exceeded its {resource} budget of {limit}; consistency is unknown"),
             None,
         ),
-        ChaseError::Internal(detail) => finding(
+        ChaseError::Internal(detail) => (
             codes::CHASE_REFUSED,
-            DiagnosticSeverity::Error,
             format!("the chase was refused: {detail}; consistency is unknown"),
             None,
         ),
-    }
+    };
+    finding(code, DiagnosticSeverity::Error, message, origin)
 }
 
 fn origin_of<'a>(theory: &'a Theory, rule: &str) -> Option<&'a RuleOrigin> {
     theory
         .dependencies
         .iter()
-        .find(|dependency| dependency.id() == rule)
+        .find(|d| d.id() == rule)
         .map(Dependency::origin)
 }
 
@@ -204,8 +173,8 @@ pub(crate) fn finding(
         code: DiagnosticCode::new(code),
         severity,
         message,
-        span: origin.map(|origin| Span::pointer(origin.pointer.clone())),
-        artifact_id: origin.and_then(|origin| origin.artifact_id.clone()),
+        span: origin.map(|o| Span::pointer(o.pointer.clone())),
+        artifact_id: origin.and_then(|o| o.artifact_id.clone()),
         remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }

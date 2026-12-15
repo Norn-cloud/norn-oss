@@ -1,9 +1,4 @@
-//! The separate obligations of a mapping between two systems (norn#62
-//! Verdict): schema compatibility, instance validation and mapping
-//! totality. "Exactly one" against "one or more" overlap, so a source that
-//! permits more than the target is a warning with a witness, not a
-//! contradiction; only a source tuple that can never be exchanged, or data
-//! that actually breaks a constraint, is an error.
+//! Schema compatibility, instance validation and mapping totality.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,14 +6,11 @@ use super::chase::{
     AdmissionWork, ChaseBudget, ChaseError, ChaseOutcome, Fact, Value, chase, chase_with_work,
     first_violation, first_violation_with_work,
 };
-use super::theory::{Atom, Dependency, RuleOrigin, Term, Tgd, Theory, TheoryError};
-use super::{codes, conflict_message, finding, origin_of, refusal};
+use super::theory::{Atom, Dependency, Term, Tgd, Theory, TheoryError, variables};
+use super::{codes, conflict_message, finding, origin_of, refusal, render_facts};
 use crate::{Diagnostic, DiagnosticSeverity};
 
-/// A data-exchange setting: source constraints, source-to-target TGDs and
-/// target (canon) constraints. Relation names are disjoint across the two
-/// systems; derivation rules belong in `mapping`, which is chased, while
-/// `source` and `target` are checked closed-world.
+/// A data-exchange setting: source constraints, source-to-target TGDs and target constraints.
 #[derive(Debug, Clone, Copy)]
 pub struct Exchange<'a> {
     /// Every source relation with its column names, constrained or not.
@@ -33,7 +25,7 @@ pub struct Exchange<'a> {
 
 impl Exchange<'_> {
     fn merged(&self) -> Theory {
-        join(&[self.source, self.mapping, self.target], |_| true)
+        join(&[self.source, self.mapping, self.target])
     }
 
     pub(crate) fn validate(&self) -> Result<(), ChaseError> {
@@ -51,27 +43,30 @@ impl Exchange<'_> {
     }
 }
 
-fn join(theories: &[&Theory], keep: impl Fn(&Dependency) -> bool) -> Theory {
+fn join(theories: &[&Theory]) -> Theory {
     Theory {
         dependencies: theories
             .iter()
-            .flat_map(|theory| &theory.dependencies)
-            .filter(|dependency| keep(dependency))
+            .flat_map(|t| &t.dependencies)
             .cloned()
             .collect(),
     }
 }
 
-/// Schema compatibility: an error when no tuple of a source relation can be
-/// exchanged at all, and a warning, with a witness source instance, when the
-/// source and mapping permit data that breaks a target constraint.
-///
-/// Evidence level: each reported witness is verified, but the search for
-/// witnesses is bounded (each single-step unfolding of a constraint's body
-/// through the mapping heads, within `budget`) and can miss some. The absence
-/// of an `unpreserved_constraint` warning therefore means no witness was found
-/// within the bound; it is not a proof that the source preserves the
-/// constraint.
+fn with_egds(base: &Theory, constraints: &Theory) -> Theory {
+    let mut out = base.clone();
+    out.dependencies.extend(
+        constraints
+            .dependencies
+            .iter()
+            .filter(|d| matches!(d, Dependency::Egd(_)))
+            .cloned(),
+    );
+    out
+}
+
+/// Schema compatibility: error when no tuple of a source relation can be exchanged,
+/// warning with verified witness when source + mapping can break a target constraint.
 #[must_use]
 pub fn check_schema_compatibility(exchange: &Exchange<'_>, budget: ChaseBudget) -> Vec<Diagnostic> {
     check_schema_compatibility_with_work(exchange, budget, &AdmissionWork::new(usize::MAX))
@@ -82,46 +77,45 @@ pub(crate) fn check_schema_compatibility_with_work(
     budget: ChaseBudget,
     work: &AdmissionWork,
 ) -> Vec<Diagnostic> {
-    if let Err(error) = exchange.validate() {
-        return vec![refusal(exchange.mapping, &error)];
+    if let Err(err) = exchange.validate() {
+        return vec![refusal(exchange.mapping, &err)];
     }
     let merged = exchange.merged();
     let mut findings = Vec::new();
-    for (relation, columns) in exchange.source_schema {
+    for (rel, cols) in exchange.source_schema {
         let frozen = Fact {
-            relation: relation.clone(),
-            values: (0..columns.len()).map(Value::Null).collect(),
+            relation: rel.clone(),
+            values: (0..cols.len()).map(Value::Null).collect(),
         };
         match chase_with_work(&merged, &[frozen], budget, work) {
             Ok(ChaseOutcome::Model(_)) => {}
-            Ok(ChaseOutcome::Conflict(conflict)) => findings.push(finding(
+            Ok(ChaseOutcome::Conflict(c)) => findings.push(finding(
                 codes::INCOMPATIBLE,
                 DiagnosticSeverity::Error,
-                format!(
-                    "no {relation} tuple can be mapped: {}",
-                    conflict_message(&conflict)
-                ),
-                origin_of(&merged, &conflict.egd),
+                format!("no {rel} tuple can be mapped: {}", conflict_message(&c)),
+                origin_of(&merged, &c.egd),
             )),
-            Err(error) => {
-                findings.push(refusal(&merged, &error));
+            Err(err) => {
+                findings.push(refusal(&merged, &err));
                 return findings;
             }
         }
     }
-    let source_side = join(&[exchange.source, exchange.mapping], |_| true);
-    let source_signature = exchange.source.signature().unwrap_or_default();
+    let source_side = join(&[exchange.source, exchange.mapping]);
+    let equations = with_egds(exchange.mapping, exchange.target);
+    let source_sig = exchange.source.signature().unwrap_or_default();
     let source: BTreeSet<&str> = exchange
         .source_schema
         .keys()
-        .chain(source_signature.keys())
+        .chain(source_sig.keys())
         .map(String::as_str)
         .collect();
+    let heads = index_mapping_heads(exchange.mapping);
     for constraint in &exchange.target.dependencies {
         match unpreserved(
             constraint,
-            exchange.mapping,
-            exchange.target,
+            &heads,
+            &equations,
             &source_side,
             &source,
             budget,
@@ -134,12 +128,12 @@ pub(crate) fn check_schema_compatibility_with_work(
                 format!(
                     "the source admits data that breaks {}: {}",
                     constraint.id(),
-                    render(&witness)
+                    render_facts(&witness)
                 ),
                 Some(constraint.origin()),
             )),
-            Err(error) => {
-                findings.push(refusal(&merged, &error));
+            Err(err) => {
+                findings.push(refusal(&merged, &err));
                 return findings;
             }
         }
@@ -147,59 +141,60 @@ pub(crate) fn check_schema_compatibility_with_work(
     findings
 }
 
-/// A source instance, chased with the source constraints and the mapping,
-/// whose image violates `constraint` closed-world. Candidates come from
-/// unfolding the constraint's body through the mapping heads. Each one is
-/// verified as concrete data (its nulls grounded to distinct values) the way
-/// [`check_instance`] checks it, so a reported witness is genuine, while an
-/// unfolding the procedure does not try can be missed.
+type HeadIndex<'a> = BTreeMap<(&'a str, usize), Vec<(&'a [Atom], &'a Atom)>>;
+
+fn index_mapping_heads(mapping: &Theory) -> HeadIndex<'_> {
+    let mut idx: HeadIndex<'_> = BTreeMap::new();
+    for dep in &mapping.dependencies {
+        if let Dependency::Tgd(tgd) = dep {
+            for head in &tgd.head {
+                idx.entry((head.relation.as_str(), head.terms.len()))
+                    .or_default()
+                    .push((tgd.body.as_slice(), head));
+            }
+        }
+    }
+    idx
+}
+
 fn unpreserved(
     constraint: &Dependency,
-    mapping: &Theory,
-    target: &Theory,
+    heads: &HeadIndex<'_>,
+    equations: &Theory,
     source_side: &Theory,
     source: &BTreeSet<&str>,
     budget: ChaseBudget,
     work: &AdmissionWork,
 ) -> Result<Option<Vec<Fact>>, ChaseError> {
-    let body = match constraint {
-        Dependency::Tgd(tgd) => &tgd.body,
-        Dependency::Egd(egd) => &egd.body,
+    let single = Theory {
+        dependencies: vec![constraint.clone()],
     };
-    let mut equations = mapping.clone();
-    equations.dependencies.extend(
-        target
-            .dependencies
-            .iter()
-            .filter(|d| matches!(d, Dependency::Egd(_)))
-            .cloned(),
-    );
-    for candidate in unfoldings(body, mapping, budget, work)? {
+    for candidate in unfoldings(constraint.body(), heads, budget, work)? {
         let ChaseOutcome::Model(model) = chase_with_work(source_side, &candidate, budget, work)?
         else {
             continue;
         };
         let witness: Vec<Fact> = model
             .into_iter()
-            .filter(|fact| source.contains(fact.relation.as_str()))
+            .filter(|f| BTreeSet::contains(source, f.relation.as_str()))
             .collect();
-        let prefix = fresh_prefix(&[source_side, &equations, &single(constraint)], &witness);
+        let prefix = fresh_prefix(&[source_side, equations, &single], &witness);
         let grounded: Vec<Fact> = witness
             .iter()
-            .map(|fact| Fact {
-                relation: fact.relation.clone(),
-                values: fact
+            .map(|f| Fact {
+                relation: f.relation.clone(),
+                values: f
                     .values
                     .iter()
-                    .map(|value| match value {
+                    .map(|v| match v {
                         Value::Null(id) => Value::Const(format!("{prefix}{id}")),
-                        Value::Const(_) => value.clone(),
+                        Value::Const(_) => v.clone(),
                     })
                     .collect(),
             })
             .collect();
-        let violated = match chase_with_work(&equations, &grounded, budget, work)? {
-            ChaseOutcome::Conflict(conflict) => conflict.egd == constraint.id(),
+        let violated = match chase_with_work(equations, &grounded, budget, work)? {
+            ChaseOutcome::Conflict(c) => c.egd == constraint.id(),
             ChaseOutcome::Model(mapped) => {
                 matches!(constraint, Dependency::Tgd(_))
                     && first_violation_with_work(constraint, &mapped, budget, work)?.is_some()
@@ -221,9 +216,9 @@ enum Key {
 
 fn key(term: &Term, copy: Option<usize>) -> Key {
     match (term, copy) {
-        (Term::Const(text), _) => Key::Const(text.clone()),
-        (Term::Var(name), None) => Key::Body(name.clone()),
-        (Term::Var(name), Some(copy)) => Key::Copy(copy, name.clone()),
+        (Term::Const(t), _) => Key::Const(t.clone()),
+        (Term::Var(n), None) => Key::Body(n.clone()),
+        (Term::Var(n), Some(c)) => Key::Copy(c, n.clone()),
     }
 }
 
@@ -234,36 +229,44 @@ fn find(parent: &BTreeMap<Key, Key>, mut node: Key) -> Key {
     node
 }
 
-/// Source instances whose mapping produces every atom of `body`: one mapping
-/// head per atom (renamed apart), unified, with each class frozen to its
-/// constant or a fresh null.
+fn unify(body: &[Atom], combo: &[(&[Atom], &Atom)]) -> Option<BTreeMap<Key, Key>> {
+    let mut parent = BTreeMap::new();
+    for (copy, (atom, (_, head))) in body.iter().zip(combo).enumerate() {
+        for (l, r) in atom.terms.iter().zip(&head.terms) {
+            let (a, b) = (
+                find(&parent, key(l, None)),
+                find(&parent, key(r, Some(copy))),
+            );
+            if a == b {
+                continue;
+            }
+            match (matches!(a, Key::Const(_)), matches!(b, Key::Const(_))) {
+                (true, true) => return None,
+                (true, false) => {
+                    parent.insert(b, a);
+                }
+                (false, _) => {
+                    parent.insert(a, b);
+                }
+            }
+        }
+    }
+    Some(parent)
+}
+
 fn unfoldings(
     body: &[Atom],
-    mapping: &Theory,
+    heads: &HeadIndex<'_>,
     budget: ChaseBudget,
     work: &AdmissionWork,
 ) -> Result<Vec<Vec<Fact>>, ChaseError> {
-    let options: Vec<Vec<(&[Atom], &Atom)>> = body
-        .iter()
-        .map(|atom| {
-            mapping
-                .dependencies
-                .iter()
-                .filter_map(|dependency| match dependency {
-                    Dependency::Tgd(tgd) => Some(tgd),
-                    Dependency::Egd(_) => None,
-                })
-                .flat_map(|tgd| tgd.head.iter().map(move |head| (tgd.body.as_slice(), head)))
-                .filter(|(_, head)| {
-                    head.relation == atom.relation && head.terms.len() == atom.terms.len()
-                })
-                .collect()
-        })
-        .collect();
-    let mut combinations: Vec<Vec<(&[Atom], &Atom)>> = vec![Vec::new()];
-    for choices in &options {
+    let mut combos: Vec<Vec<(&[Atom], &Atom)>> = vec![Vec::new()];
+    for atom in body {
+        let choices = heads
+            .get(&(atom.relation.as_str(), atom.terms.len()))
+            .map_or(&[][..], Vec::as_slice);
         let mut next = Vec::new();
-        for prefix in &combinations {
+        for prefix in &combos {
             for &choice in choices {
                 work.charge()?;
                 if next.len() >= budget.max_facts {
@@ -272,57 +275,29 @@ fn unfoldings(
                         limit: budget.max_facts,
                     });
                 }
-                let mut extended = prefix.clone();
-                extended.push(choice);
-                next.push(extended);
+                let mut ext = prefix.clone();
+                ext.push(choice);
+                next.push(ext);
             }
         }
-        combinations = next;
+        combos = next;
     }
     let mut candidates = Vec::new();
-    for combination in combinations {
-        let mut parent: BTreeMap<Key, Key> = BTreeMap::new();
-        for (copy, (atom, (_, head))) in body.iter().zip(&combination).enumerate() {
-            for (left, right) in atom.terms.iter().zip(&head.terms) {
-                let (a, b) = (
-                    find(&parent, key(left, None)),
-                    find(&parent, key(right, Some(copy))),
-                );
-                let (a_const, b_const) = (matches!(a, Key::Const(_)), matches!(b, Key::Const(_)));
-                if a == b || (a_const && b_const) {
-                    continue;
-                }
-                if a_const {
-                    parent.insert(b, a);
-                } else {
-                    parent.insert(a, b);
-                }
-            }
-        }
-        let inconsistent =
-            body.iter()
-                .zip(&combination)
-                .enumerate()
-                .any(|(copy, (atom, (_, head)))| {
-                    atom.terms.iter().zip(&head.terms).any(|(left, right)| {
-                        find(&parent, key(left, None)) != find(&parent, key(right, Some(copy)))
-                    })
-                });
-        if inconsistent {
+    for combo in combos {
+        let Some(parent) = unify(body, &combo) else {
             continue;
-        }
-        let mut nulls: BTreeMap<Key, usize> = BTreeMap::new();
-        let mut facts = BTreeSet::new();
-        for (copy, (source_body, _)) in combination.iter().enumerate() {
-            for atom in *source_body {
+        };
+        let (mut nulls, mut facts) = (BTreeMap::new(), BTreeSet::new());
+        for (copy, &(src_body, _)) in combo.iter().enumerate() {
+            for atom in src_body {
                 let values = atom
                     .terms
                     .iter()
-                    .map(|term| match find(&parent, key(term, Some(copy))) {
+                    .map(|t| match find(&parent, key(t, Some(copy))) {
                         Key::Const(text) => Value::Const(text),
-                        class @ (Key::Body(_) | Key::Copy(..)) => {
-                            let next = nulls.len();
-                            Value::Null(*nulls.entry(class).or_insert(next))
+                        cls @ (Key::Body(_) | Key::Copy(..)) => {
+                            let n = nulls.len();
+                            Value::Null(*nulls.entry(cls).or_insert(n))
                         }
                     })
                     .collect();
@@ -344,79 +319,65 @@ fn unfoldings(
     Ok(candidates)
 }
 
-/// Instance validation: `facts` (sample or real source data) checked
-/// closed-world against the source constraints, then mapped and checked
-/// against the target constraints. Every finding is an error with the rows
-/// that break the rule.
+/// Instance validation: check source data closed-world, then map and check target constraints.
 #[must_use]
 pub fn check_instance(
     exchange: &Exchange<'_>,
     facts: &[Fact],
     budget: ChaseBudget,
 ) -> Vec<Diagnostic> {
-    if let Err(error) = exchange.validate() {
-        return vec![refusal(exchange.mapping, &error)];
+    if let Err(err) = exchange.validate() {
+        return vec![refusal(exchange.mapping, &err)];
     }
-    let empty = Theory::default();
-    let (mut findings, normalized) = closed_world(exchange.source, &empty, facts, budget);
+    let (mut findings, normalized) =
+        closed_world(exchange.source, &Theory::default(), facts, budget);
     let mapped = normalized.as_deref().unwrap_or(facts);
     findings.extend(closed_world(exchange.target, exchange.mapping, mapped, budget).0);
     findings
 }
 
-/// Chase `facts` with `derivations` and the EGDs of `constraints` (only nulls
-/// may be equated), then require every TGD of `constraints` to hold as is.
 fn closed_world(
     constraints: &Theory,
     derivations: &Theory,
     facts: &[Fact],
     budget: ChaseBudget,
 ) -> (Vec<Diagnostic>, Option<Vec<Fact>>) {
-    let mut equations = derivations.clone();
-    equations.dependencies.extend(
-        constraints
-            .dependencies
-            .iter()
-            .filter(|d| matches!(d, Dependency::Egd(_)))
-            .cloned(),
-    );
+    let equations = with_egds(derivations, constraints);
     let model = match chase(&equations, facts, budget) {
-        Ok(ChaseOutcome::Model(model)) => model,
-        Ok(ChaseOutcome::Conflict(conflict)) => {
-            let violation = finding(
-                codes::INSTANCE_VIOLATION,
-                DiagnosticSeverity::Error,
-                format!(
-                    "the data breaks {}: {}",
-                    conflict.egd,
-                    conflict_message(&conflict)
-                ),
-                origin_of(&equations, &conflict.egd),
+        Ok(ChaseOutcome::Model(m)) => m,
+        Ok(ChaseOutcome::Conflict(c)) => {
+            return (
+                vec![finding(
+                    codes::INSTANCE_VIOLATION,
+                    DiagnosticSeverity::Error,
+                    format!("the data breaks {}: {}", c.egd, conflict_message(&c)),
+                    origin_of(&equations, &c.egd),
+                )],
+                None,
             );
-            return (vec![violation], None);
         }
-        Err(error) => return (vec![refusal(&equations, &error)], None),
+        Err(err) => return (vec![refusal(&equations, &err)], None),
     };
     let mut findings = Vec::new();
-    for constraint in constraints
+    for c in constraints
         .dependencies
         .iter()
         .filter(|d| matches!(d, Dependency::Tgd(_)))
     {
-        match first_violation(constraint, &model, budget) {
+        match first_violation(c, &model, budget) {
             Ok(None) => {}
             Ok(Some(matched)) => findings.push(finding(
                 codes::INSTANCE_VIOLATION,
                 DiagnosticSeverity::Error,
                 format!(
                     "the data breaks {}: {} has no required match",
-                    constraint.id(),
-                    render(&matched)
+                    c.id(),
+                    render_facts(&matched)
                 ),
-                Some(constraint.origin()),
+                Some(c.origin()),
             )),
-            Err(error) => {
-                findings.push(refusal(constraints, &error));
+            Err(err) => {
+                findings.push(refusal(constraints, &err));
                 return (findings, None);
             }
         }
@@ -424,203 +385,185 @@ fn closed_world(
     (findings, Some(model))
 }
 
-/// Mapping totality: a warning for every source relation no mapping reads
-/// and every source column whose value never reaches the target, unless it
-/// is a declared gap (`Relation` or `Relation.column`). A constant, or a
-/// variable that occurs twice in the core of a mapping body (a join or
-/// filter, not a redundant copy), counts as a use of its column. A mapping
-/// containing an EGD is refused.
+fn column_used(reads: &[(&Atom, BTreeSet<&str>)], position: usize) -> bool {
+    reads
+        .iter()
+        .any(|(atom, used)| match atom.terms.get(position) {
+            Some(Term::Const(_)) => true,
+            Some(Term::Var(name)) => used.contains(name.as_str()),
+            None => false,
+        })
+}
+
+/// Mapping totality: warn on source relations and columns that never reach the target.
 #[must_use]
 pub fn check_mapping_totality(exchange: &Exchange<'_>, gaps: &BTreeSet<String>) -> Vec<Diagnostic> {
-    if let Err(error) = exchange.validate() {
-        return vec![refusal(exchange.mapping, &error)];
+    if let Err(err) = exchange.validate() {
+        return vec![refusal(exchange.mapping, &err)];
     }
+    let mut reads_by_rel: BTreeMap<&str, Vec<(&Atom, BTreeSet<&str>)>> = BTreeMap::new();
+    for dep in &exchange.mapping.dependencies {
+        let Dependency::Tgd(tgd) = dep else {
+            continue;
+        };
+        let core = match core_body(tgd) {
+            Ok(c) => c,
+            Err(err) => return vec![refusal(exchange.mapping, &err)],
+        };
+        let mut used = variables(&tgd.head);
+        let mut seen = BTreeSet::new();
+        for term in core.iter().flat_map(|a| &a.terms) {
+            if let Term::Var(name) = term
+                && !seen.insert(name.as_str())
+            {
+                used.insert(name.as_str());
+            }
+        }
+        for atom in core {
+            reads_by_rel
+                .entry(atom.relation.as_str())
+                .or_default()
+                .push((atom, used.clone()));
+        }
+    }
+    let warn = |msg: String| finding(codes::NON_TOTAL, DiagnosticSeverity::Warning, msg, None);
     let mut findings = Vec::new();
-    let tgds: Vec<_> = exchange
-        .mapping
-        .dependencies
-        .iter()
-        .filter_map(|dependency| match dependency {
-            Dependency::Tgd(tgd) => Some(tgd),
-            Dependency::Egd(_) => None,
-        })
-        .collect();
-    let mut cores = Vec::new();
-    for tgd in tgds {
-        match core_body(tgd) {
-            Ok(core) => cores.push((tgd, core)),
-            Err(error) => return vec![refusal(exchange.mapping, &error)],
-        }
-    }
-    for (relation, columns) in exchange.source_schema {
-        if gaps.contains(relation) {
+    for (rel, cols) in exchange.source_schema {
+        if BTreeSet::contains(gaps, rel) {
             continue;
         }
-        let reads: Vec<(&Atom, BTreeSet<&str>)> = cores
-            .iter()
-            .flat_map(|(tgd, core)| {
-                let mut used = super::theory::variables(&tgd.head);
-                let mut seen = BTreeSet::new();
-                for term in core.iter().flat_map(|atom| &atom.terms) {
-                    if let Term::Var(name) = term
-                        && !seen.insert(name.as_str())
-                    {
-                        used.insert(name.as_str());
-                    }
-                }
-                core.iter().map(move |atom| (*atom, used.clone()))
-            })
-            .filter(|(atom, _)| &atom.relation == relation)
-            .collect();
-        if reads.is_empty() {
-            findings.push(non_total(format!(
-                "source relation {relation} is not mapped"
-            )));
+        let Some(reads) = reads_by_rel.get(rel.as_str()) else {
+            findings.push(warn(format!("source relation {rel} is not mapped")));
             continue;
-        }
-        for (position, column) in columns.iter().enumerate() {
-            let used = reads
-                .iter()
-                .any(|(atom, head)| match atom.terms.get(position) {
-                    Some(Term::Const(_)) => true,
-                    Some(Term::Var(name)) => head.contains(name.as_str()),
-                    None => false,
-                });
-            if !used && !gaps.contains(&format!("{relation}.{column}")) {
-                findings.push(non_total(format!(
-                    "{relation}.{column} never reaches the target"
-                )));
+        };
+        for (pos, col) in cols.iter().enumerate() {
+            if !column_used(reads, pos) && !BTreeSet::contains(gaps, &format!("{rel}.{col}")) {
+                findings.push(warn(format!("{rel}.{col} never reaches the target")));
             }
         }
     }
     findings
 }
 
-/// The atoms of `tgd`'s body that no homomorphism fixing the head's
-/// variables makes redundant (its core), so a variable repeated only across
-/// a redundant copy, as in `S(id, n), S(other, n) -> T(id)`, is not taken for
-/// a join.
 fn core_body(tgd: &Tgd) -> Result<Vec<&Atom>, ChaseError> {
-    let head = super::theory::variables(&tgd.head);
-    let fixed: Vec<&str> = super::theory::variables(&tgd.body)
+    let head = variables(&tgd.head);
+    let fixed: BTreeSet<&str> = variables(&tgd.body)
         .into_iter()
-        .filter(|name| head.contains(name))
+        .filter(|n| BTreeSet::contains(&head, n))
         .collect();
     let mut core: Vec<&Atom> = tgd.body.iter().collect();
-    let mut index = 0;
-    while index < core.len() {
+    let mut idx = 0;
+    while idx < core.len() {
         let rest: Vec<&Atom> = core
             .iter()
             .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, atom)| *atom)
+            .filter(|&(i, _)| i != idx)
+            .map(|(_, a)| *a)
             .collect();
         if !rest.is_empty() && maps_into(&core, &rest, &fixed)? {
-            core.remove(index);
+            core.remove(idx);
         } else {
-            index = index.saturating_add(1);
+            idx = idx.saturating_add(1);
         }
     }
     Ok(core)
 }
 
-/// Whether `atoms` map into the frozen `target` with every `fixed` variable
-/// sent to itself, checked by chasing a probe rule over the frozen atoms.
-fn maps_into(atoms: &[&Atom], target: &[&Atom], fixed: &[&str]) -> Result<bool, ChaseError> {
-    const PROBE: &str = "\u{0}probe";
-    let freeze = |term: &Term| match term {
-        Term::Const(text) => format!("c:{text}"),
-        Term::Var(name) => format!("v:{name}"),
-    };
-    let frozen = |atom: &Atom| Fact {
-        relation: atom.relation.clone(),
-        values: atom.terms.iter().map(|t| Value::Const(freeze(t))).collect(),
-    };
-    let probe = Theory {
-        dependencies: vec![Dependency::Tgd(Tgd {
-            id: PROBE.to_owned(),
-            origin: RuleOrigin::default(),
-            body: atoms
-                .iter()
-                .map(|atom| Atom {
-                    relation: atom.relation.clone(),
-                    terms: atom
-                        .terms
-                        .iter()
-                        .map(|term| match term {
-                            Term::Const(_) => Term::Const(freeze(term)),
-                            Term::Var(_) => term.clone(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-            head: vec![Atom {
-                relation: PROBE.to_owned(),
-                terms: fixed
-                    .iter()
-                    .map(|name| Term::Var((*name).to_owned()))
-                    .collect(),
-            }],
-        })],
-    };
-    let facts: Vec<Fact> = target.iter().copied().map(frozen).collect();
-    let identity = Fact {
-        relation: PROBE.to_owned(),
-        values: fixed
-            .iter()
-            .map(|name| Value::Const(format!("v:{name}")))
-            .collect(),
-    };
-    Ok(match chase(&probe, &facts, ChaseBudget::default())? {
-        ChaseOutcome::Model(model) => model.contains(&identity),
-        ChaseOutcome::Conflict(_) => false,
-    })
-}
-
-fn single(dependency: &Dependency) -> Theory {
-    Theory {
-        dependencies: vec![dependency.clone()],
+fn maps_into<'a>(
+    atoms: &[&'a Atom],
+    target: &[&'a Atom],
+    fixed: &BTreeSet<&'a str>,
+) -> Result<bool, ChaseError> {
+    fn go<'a>(
+        atoms: &[&'a Atom],
+        target: &[&'a Atom],
+        env: &mut BTreeMap<&'a str, &'a Term>,
+        steps: &mut usize,
+    ) -> Result<bool, ChaseError> {
+        let Some((atom, rest)) = atoms.split_first() else {
+            return Ok(true);
+        };
+        for cand in target {
+            let limit = ChaseBudget::default().max_steps;
+            if *steps >= limit {
+                return Err(ChaseError::BudgetExceeded {
+                    resource: "steps",
+                    limit,
+                });
+            }
+            *steps = steps.saturating_add(1);
+            if cand.relation != atom.relation || cand.terms.len() != atom.terms.len() {
+                continue;
+            }
+            let mut bound = Vec::new();
+            let ok = atom.terms.iter().zip(&cand.terms).all(|(l, r)| match l {
+                Term::Const(_) => l == r,
+                Term::Var(name) => {
+                    if let Some(&existing) = env.get(name.as_str()) {
+                        existing == r
+                    } else {
+                        env.insert(name.as_str(), r);
+                        bound.push(name.as_str());
+                        true
+                    }
+                }
+            });
+            if ok && go(rest, target, env, steps)? {
+                return Ok(true);
+            }
+            for name in bound {
+                env.remove(name);
+            }
+        }
+        Ok(false)
     }
+    let mut env = BTreeMap::new();
+    for term in target.iter().flat_map(|a| &a.terms) {
+        if let Term::Var(name) = term
+            && BTreeSet::contains(fixed, name.as_str())
+        {
+            env.insert(name.as_str(), term);
+        }
+    }
+    for &name in fixed {
+        if !env.contains_key(name) {
+            return Ok(false);
+        }
+    }
+    go(atoms, target, &mut env, &mut 0)
 }
 
-/// A prefix no constant of `theories` or `facts` starts with, so
-/// `{prefix}{id}` never equals a real constant and distinct ids stay
-/// distinct.
+fn any_starts_with(constants: &BTreeSet<&str>, prefix: &str) -> bool {
+    constants.iter().any(|t| t.starts_with(prefix))
+}
+
 fn fresh_prefix(theories: &[&Theory], facts: &[Fact]) -> String {
     let mut constants: BTreeSet<&str> = facts
         .iter()
-        .flat_map(|fact| &fact.values)
-        .filter_map(|value| match value {
-            Value::Const(text) => Some(text.as_str()),
+        .flat_map(|f| &f.values)
+        .filter_map(|v| match v {
+            Value::Const(t) => Some(t.as_str()),
             Value::Null(_) => None,
         })
         .collect();
-    for dependency in theories.iter().flat_map(|theory| &theory.dependencies) {
-        let sides = match dependency {
-            Dependency::Egd(egd) => vec![&egd.left, &egd.right],
-            Dependency::Tgd(_) => Vec::new(),
+    for dep in theories.iter().flat_map(|t| &t.dependencies) {
+        let sides: &[&Term] = match dep {
+            Dependency::Egd(e) => &[&e.left, &e.right],
+            Dependency::Tgd(_) => &[],
         };
-        for term in dependency.atoms().flat_map(|atom| &atom.terms).chain(sides) {
-            if let Term::Const(text) = term {
-                constants.insert(text.as_str());
+        for term in dep
+            .atoms()
+            .flat_map(|a| &a.terms)
+            .chain(sides.iter().copied())
+        {
+            if let Term::Const(t) = term {
+                constants.insert(t.as_str());
             }
         }
     }
     let mut prefix = "\u{0}witness:".to_owned();
-    while constants.iter().any(|text| text.starts_with(&prefix)) {
+    while any_starts_with(&constants, &prefix) {
         prefix.push('#');
     }
     prefix
-}
-
-fn non_total(message: String) -> Diagnostic {
-    finding(codes::NON_TOTAL, DiagnosticSeverity::Warning, message, None)
-}
-
-fn render(facts: &[Fact]) -> String {
-    facts
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }

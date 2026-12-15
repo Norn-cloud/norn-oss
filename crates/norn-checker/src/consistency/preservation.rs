@@ -1,129 +1,275 @@
-//! U7: chase certificates for path-mapping preservation.
-//!
-//! A path mapping lowers to mapping rules (full TGDs, one head atom each)
-//! that pull source data into the target. It preserves a target EGD when
-//! every source instance satisfying the source theory pulls back to an
-//! instance satisfying that EGD.
-//!
-//! - [`check`] (`preservation/check.rs`) is the trusted decision. Charon and
-//!   Aeneas extract it, and `Checker/Preservation/Proof.lean` proves that its
-//!   acceptance implies `check` in
-//!   `verification/semantics-v1/NornSem/Exchange.lean`, whose `check_sound`
-//!   proves preservation for every source instance over every domain.
-//! - [`certify`] is untrusted search. For each way the target body can be
-//!   produced, it chases the canonical source instance and records the steps.
-//!   Its output counts only once [`check`] accepts it.
-//!
-//! The bounded counterexample search stays in place for refutation, and for
-//! every obligation this module cannot certify.
-//!
-//! The search is bounded twice. Its own limits (`MAX_CASES`, `MAX_STEPS`,
-//! `MAX_ATOMS`, counted before anything is enumerated) make it give up, and the
-//! caller falls back to the bounded search. The work is also charged to the
-//! admission's `AdmissionWork` before it is done, in proportion to the loops
-//! that do it: counting and enumerating the choices, setting up each case,
-//! every match attempt and every chase step. Setup and steps are charged
-//! twice, because the proved `check` repeats them and cannot charge. Exhausting
-//! the allowance refuses the admission, as it does in the search.
-
-mod check;
+//! Chase certificates for path-mapping preservation (trusted check + bounded search).
 
 use std::collections::BTreeMap;
 
 use super::chase::{AdmissionWork, ChaseError};
 use super::theory::{Atom as NamedAtom, Dependency, Term, Theory};
-use check::check;
-use check::{
-    Atom, Dep, Rule, State, Step, apply, case_choices, contains_var, initial, rep_of, value_at,
-    width,
-};
 
-/// Search limits for [`certify`]; exceeding one gives up (never refuses).
 const MAX_CASES: usize = 64;
 const MAX_STEPS: usize = 512;
 const MAX_ATOMS: usize = 2048;
 const MAX_MATCHES: usize = 4096;
 
-/// The number of rule choices `case_choices` would enumerate: `None` above
-/// `MAX_CASES`, and `Some(0)` as soon as one atom has no producing rule.
-/// Nothing is built, and no atom after a zero or an overflow is looked at.
-fn case_count(rules: &[Rule], body: &[Atom]) -> Option<usize> {
-    let mut count = 1_usize;
-    for atom in body {
-        let producers = rules
-            .iter()
-            .filter(|rule| rule.head.rel == atom.rel && rule.head.args.len() == atom.args.len())
-            .count();
-        if producers == 0 {
-            return Some(0);
-        }
-        count = count.checked_mul(producers)?;
-        if count > MAX_CASES {
-            return None;
-        }
-    }
-    Some(count)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Atom {
+    rel: usize,
+    args: Vec<usize>,
 }
 
-/// Atoms plus arguments: what one pass over `atoms` costs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Dep {
+    Tgd {
+        body: Vec<Atom>,
+        head: Vec<Atom>,
+    },
+    Egd {
+        body: Vec<Atom>,
+        left: usize,
+        right: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    body: Vec<Atom>,
+    head: Atom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    dep: usize,
+    asg: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct State {
+    atoms: Vec<Atom>,
+    rep: Vec<usize>,
+}
+
+fn rep_of(rep: &[usize], x: usize) -> usize {
+    rep.get(x).copied().unwrap_or(x)
+}
+
+fn value_at(asg: &[usize], v: usize) -> usize {
+    asg.get(v).copied().unwrap_or(0)
+}
+
+fn merge_in_place(rep: &mut [usize], a: usize, b: usize) {
+    let (into, from) = (rep_of(rep, a), rep_of(rep, b));
+    if into != from {
+        for entry in rep.iter_mut() {
+            if *entry == from {
+                *entry = into;
+            }
+        }
+    }
+}
+
+fn max_var(atoms: &[Atom], acc: usize) -> usize {
+    atoms
+        .iter()
+        .flat_map(|a| a.args.iter().copied())
+        .fold(acc, usize::max)
+}
+
+fn width(atoms: &[Atom]) -> Option<usize> {
+    max_var(atoms, 0).checked_add(1)
+}
+
+fn contains_var(atoms: &[Atom], v: usize) -> bool {
+    atoms.iter().any(|a| a.args.contains(&v))
+}
+
+fn has_atom(state: &State, rel: usize, asg: &[usize], args: &[usize]) -> bool {
+    state.atoms.iter().any(|a| {
+        a.rel == rel
+            && a.args.len() == args.len()
+            && a.args
+                .iter()
+                .zip(args)
+                .all(|(&e, &v)| rep_of(&state.rep, e) == rep_of(&state.rep, value_at(asg, v)))
+    })
+}
+
+fn body_matches(state: &State, body: &[Atom], asg: &[usize]) -> bool {
+    let next = state.rep.len();
+    body.iter().all(|a| {
+        a.args.iter().all(|&v| value_at(asg, v) < next) && has_atom(state, a.rel, asg, &a.args)
+    })
+}
+
+fn apply(theory: &[Dep], mut state: State, step: &Step) -> Option<State> {
+    match theory.get(step.dep)? {
+        Dep::Egd { body, left, right } => {
+            let (a, b, next) = (
+                value_at(&step.asg, *left),
+                value_at(&step.asg, *right),
+                state.rep.len(),
+            );
+            (body_matches(&state, body, &step.asg) && a < next && b < next).then(|| {
+                merge_in_place(&mut state.rep, a, b);
+                state
+            })
+        }
+        Dep::Tgd { body, head } => {
+            if !body_matches(&state, body, &step.asg) {
+                return None;
+            }
+            let base = state.rep.len();
+            let size = base.checked_add(width(head)?)?;
+            for atom in head {
+                let args = atom
+                    .args
+                    .iter()
+                    .map(|&v| {
+                        if contains_var(body, v) {
+                            Some(value_at(&step.asg, v))
+                        } else {
+                            base.checked_add(v)
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                state.atoms.push(Atom {
+                    rel: atom.rel,
+                    args,
+                });
+            }
+            state.rep.extend(base..size);
+            Some(state)
+        }
+    }
+}
+
+fn case_elem(nb: usize, w: usize, i: usize, v: usize) -> Option<usize> {
+    nb.checked_add(i.checked_mul(w)?)?.checked_add(v)
+}
+
+fn initial(rules: &[Rule], body: &[Atom], choice: &[usize]) -> Option<State> {
+    let nb = width(body)?;
+    let mut w = 1_usize;
+    for rule in rules {
+        let head_max = rule.head.args.iter().copied().max().unwrap_or(0);
+        w = w.max(max_var(&rule.body, head_max).checked_add(1)?);
+    }
+    let size = nb.checked_add(choice.len().checked_mul(w)?)?;
+    let mut atoms = Vec::new();
+    let mut rep: Vec<usize> = (0..size).collect();
+    for (i, &rule_idx) in choice.iter().enumerate() {
+        let (rule, target) = (rules.get(rule_idx)?, body.get(i)?);
+        for atom in &rule.body {
+            let args = atom
+                .args
+                .iter()
+                .map(|&v| case_elem(nb, w, i, v))
+                .collect::<Option<Vec<_>>>()?;
+            atoms.push(Atom {
+                rel: atom.rel,
+                args,
+            });
+        }
+        for (&hv, &bv) in rule.head.args.iter().zip(&target.args) {
+            let a = case_elem(nb, w, i, hv)?;
+            if a >= rep.len() || bv >= rep.len() {
+                return None;
+            }
+            merge_in_place(&mut rep, a, bv);
+        }
+    }
+    Some(State { atoms, rep })
+}
+
+fn case_choices(rules: &[Rule], body: &[Atom]) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new()];
+    for atom in body.iter().rev() {
+        let mut next = Vec::new();
+        for (index, rule) in rules.iter().enumerate() {
+            if rule.head.rel == atom.rel && rule.head.args.len() == atom.args.len() {
+                for tail in &out {
+                    let mut row = Vec::with_capacity(tail.len().saturating_add(1));
+                    row.push(index);
+                    row.extend_from_slice(tail);
+                    next.push(row);
+                }
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+fn check(
+    theory: &[Dep],
+    rules: &[Rule],
+    body: &[Atom],
+    left: usize,
+    right: usize,
+    traces: &[Vec<Step>],
+) -> bool {
+    if !contains_var(body, left) || !contains_var(body, right) {
+        return false;
+    }
+    let all = case_choices(rules, body);
+    all.len() == traces.len()
+        && all.iter().zip(traces).all(|(choice, trace)| {
+            initial(rules, body, choice)
+                .and_then(|start| trace.iter().try_fold(start, |cur, s| apply(theory, cur, s)))
+                .is_some_and(|last| rep_of(&last.rep, left) == rep_of(&last.rep, right))
+        })
+}
+
 fn span(atoms: &[Atom]) -> usize {
     atoms
         .iter()
-        .fold(atoms.len(), |sum, atom| sum.saturating_add(atom.args.len()))
+        .fold(atoms.len(), |s, a| s.saturating_add(a.args.len()))
 }
 
-/// The rule choices of `body`, enumerated only once their count is known to
-/// be between 1 and `MAX_CASES`; `Ok(None)` otherwise (the caller gives up).
-/// This is the module's only call of `case_choices`. The count, and twice the
-/// enumeration (`check` repeats it), are charged first.
 fn bounded_choices(
     rules: &[Rule],
     body: &[Atom],
     work: &AdmissionWork,
 ) -> Result<Option<Vec<Vec<usize>>>, ChaseError> {
-    work.charge_units(body.len().saturating_mul(rules.len()))?;
-    let count = match case_count(rules, body) {
-        Some(count) if count > 0 => count,
-        _ => return Ok(None),
-    };
-    let enumeration = count.saturating_mul(body.len().saturating_add(1));
-    work.charge_units(
-        enumeration
-            .saturating_add(body.len().saturating_mul(rules.len()))
-            .saturating_mul(2),
-    )?;
+    let prod = body.len().saturating_mul(rules.len());
+    work.charge_units(prod)?;
+    let mut count = 1_usize;
+    for atom in body {
+        let n = rules
+            .iter()
+            .filter(|r| r.head.rel == atom.rel && r.head.args.len() == atom.args.len())
+            .count();
+        if n == 0 {
+            return Ok(None);
+        }
+        let Some(next) = count.checked_mul(n).filter(|&c| c <= MAX_CASES) else {
+            return Ok(None);
+        };
+        count = next;
+    }
+    let cost = count
+        .saturating_mul(body.len().saturating_add(1))
+        .saturating_add(prod);
+    work.charge_units(cost.saturating_mul(2))?;
     Ok(Some(case_choices(rules, body)))
 }
 
-/// What `initial` does for one choice, in loop iterations: it measures the
-/// body and every rule, builds `nb + n * w` classes, copies the chosen
-/// bodies, and copies all classes once per merged head argument.
 fn setup_cost(rules: &[Rule], body: &[Atom], choice: &[usize]) -> usize {
-    let most = |atoms: &[Atom]| {
-        atoms
-            .iter()
-            .flat_map(|atom| atom.args.iter().copied())
-            .max()
-            .unwrap_or(0)
-    };
     let mut measured = span(body);
     let mut w = 1_usize;
-    for rule in rules {
+    for r in rules {
         measured = measured
-            .saturating_add(span(&rule.body))
-            .saturating_add(rule.head.args.len());
-        let widest = most(&rule.body).max(rule.head.args.iter().copied().max().unwrap_or(0));
-        w = w.max(widest.saturating_add(1));
+            .saturating_add(span(&r.body))
+            .saturating_add(r.head.args.len());
+        let hm = r.head.args.iter().copied().max().unwrap_or(0);
+        w = w.max(max_var(&r.body, hm).saturating_add(1));
     }
-    let size = most(body)
+    let size = max_var(body, 0)
         .saturating_add(1)
         .saturating_add(choice.len().saturating_mul(w));
-    let mut copied = 0_usize;
-    let mut merges = 0_usize;
-    for (index, target) in choice.iter().zip(body) {
-        if let Some(rule) = rules.get(*index) {
-            copied = copied.saturating_add(span(&rule.body));
-            merges = merges.saturating_add(rule.head.args.len().min(target.args.len()));
+    let (mut copied, mut merges) = (0_usize, 0_usize);
+    for (idx, target) in choice.iter().zip(body) {
+        if let Some(r) = rules.get(*idx) {
+            copied = copied.saturating_add(span(&r.body));
+            merges = merges.saturating_add(r.head.args.len().min(target.args.len()));
         }
     }
     measured
@@ -132,122 +278,123 @@ fn setup_cost(rules: &[Rule], body: &[Atom], choice: &[usize]) -> usize {
         .saturating_add(merges.saturating_mul(size))
 }
 
-/// What `apply` does for one step, in loop iterations: it looks every body
-/// atom up in the state, then merges all classes (EGD) or builds the head
-/// (TGD).
 fn step_cost(theory: &[Dep], state: &State, step: &Step) -> usize {
     let (body, head) = match theory.get(step.dep) {
         Some(Dep::Egd { body, .. }) => (span(body), 0),
         Some(Dep::Tgd { body, head }) => (span(body), span(head)),
         None => (0, 0),
     };
-    let facts = state
+    let b = body.saturating_add(1);
+    state
         .atoms
         .len()
         .saturating_add(1)
-        .saturating_mul(body.saturating_add(1));
-    facts
-        .saturating_add(head.saturating_mul(body.saturating_add(1)))
+        .saturating_mul(b)
+        .saturating_add(head.saturating_mul(b))
         .saturating_add(state.rep.len())
 }
 
-/// Every assignment of `body`'s variables to elements that matches it in
-/// `state`, up to `MAX_MATCHES`. Each fact tried is charged to `work`.
+fn match_atoms(
+    state: &State,
+    atoms: &[Atom],
+    asg: &mut [Option<usize>],
+    out: &mut Vec<Vec<usize>>,
+    limit: usize,
+    work: &AdmissionWork,
+) -> Result<(), ChaseError> {
+    if out.len() >= limit {
+        return Ok(());
+    }
+    let Some((atom, rest)) = atoms.split_first() else {
+        work.charge_units(asg.len())?;
+        out.push(asg.iter().map(|e| e.unwrap_or(0)).collect());
+        return Ok(());
+    };
+    let mut set = Vec::new();
+    for fact in &state.atoms {
+        work.charge()?;
+        if fact.rel != atom.rel || fact.args.len() != atom.args.len() {
+            continue;
+        }
+        work.charge_units(asg.len().saturating_mul(2).saturating_add(fact.args.len()))?;
+        set.clear();
+        let mut ok = true;
+        for (&v, &e) in atom.args.iter().zip(&fact.args) {
+            let Some(slot) = asg.get_mut(v) else {
+                ok = false;
+                break;
+            };
+            match *slot {
+                Some(b) if rep_of(&state.rep, b) != rep_of(&state.rep, e) => {
+                    ok = false;
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    *slot = Some(e);
+                    set.push(v);
+                }
+            }
+        }
+        if ok {
+            match_atoms(state, rest, asg, out, limit, work)?;
+        }
+        for &v in &set {
+            if let Some(slot) = asg.get_mut(v) {
+                *slot = None;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn matches(
     state: &State,
     body: &[Atom],
     work: &AdmissionWork,
 ) -> Result<Vec<Vec<usize>>, ChaseError> {
-    fn go(
-        state: &State,
-        body: &[Atom],
-        asg: &mut Vec<Option<usize>>,
-        out: &mut Vec<Vec<usize>>,
-        work: &AdmissionWork,
-    ) -> Result<(), ChaseError> {
-        if out.len() >= MAX_MATCHES {
-            return Ok(());
-        }
-        let Some((atom, rest)) = body.split_first() else {
-            work.charge_units(asg.len())?;
-            out.push(asg.iter().map(|e| e.unwrap_or(0)).collect());
-            return Ok(());
-        };
-        for fact in &state.atoms {
-            work.charge()?;
-            let es = &fact.args;
-            if fact.rel != atom.rel || es.len() != atom.args.len() {
-                continue;
-            }
-            work.charge_units(asg.len().saturating_mul(2).saturating_add(es.len()))?;
-            let saved = asg.clone();
-            let mut ok = true;
-            for (v, e) in atom.args.iter().zip(es) {
-                let Some(slot) = asg.get_mut(*v) else {
-                    ok = false;
-                    break;
-                };
-                match slot {
-                    Some(bound) if rep_of(&state.rep, *bound) != rep_of(&state.rep, *e) => {
-                        ok = false;
-                        break;
-                    }
-                    Some(_) => {}
-                    None => *slot = Some(*e),
-                }
-            }
-            if ok {
-                go(state, rest, asg, out, work)?;
-            }
-            *asg = saved;
-        }
-        Ok(())
-    }
-    let size = width(body).unwrap_or(1);
     let mut out = Vec::new();
-    go(state, body, &mut vec![None; size], &mut out, work)?;
+    match_atoms(
+        state,
+        body,
+        &mut vec![None; width(body).unwrap_or(1)],
+        &mut out,
+        MAX_MATCHES,
+        work,
+    )?;
     Ok(out)
 }
 
-/// Whether a TGD's head already holds for some extension of `asg`.
-fn head_holds(
-    state: &State,
-    body: &[Atom],
-    head: &[Atom],
-    asg: &[usize],
-    work: &AdmissionWork,
-) -> Result<bool, ChaseError> {
-    work.charge_units(span(body).saturating_add(span(head)))?;
-    let mut all = body.to_vec();
-    all.extend(head.iter().cloned());
-    Ok(matches(state, &all, work)?.iter().any(|found| {
-        body.iter().flat_map(|atom| atom.args.iter()).all(|v| {
-            rep_of(&state.rep, value_at(found, *v)) == rep_of(&state.rep, value_at(asg, *v))
-        })
-    }))
-}
-
-/// The next step the chase can take from `state`, if any.
 fn next_step(
     theory: &[Dep],
     state: &State,
     work: &AdmissionWork,
 ) -> Result<Option<Step>, ChaseError> {
-    for (index, dep) in theory.iter().enumerate() {
-        match dep {
+    for (dep, item) in theory.iter().enumerate() {
+        match item {
             Dep::Egd { body, left, right } => {
                 for asg in matches(state, body, work)? {
                     if rep_of(&state.rep, value_at(&asg, *left))
                         != rep_of(&state.rep, value_at(&asg, *right))
                     {
-                        return Ok(Some(Step { dep: index, asg }));
+                        return Ok(Some(Step { dep, asg }));
                     }
                 }
             }
             Dep::Tgd { body, head } => {
                 for asg in matches(state, body, work)? {
-                    if !head_holds(state, body, head, &asg, work)? {
-                        return Ok(Some(Step { dep: index, asg }));
+                    work.charge_units(span(body).saturating_add(span(head)))?;
+                    let size = width(body).unwrap_or(1).max(width(head).unwrap_or(1));
+                    let mut seeded = vec![None; size];
+                    for &v in body.iter().flat_map(|a| &a.args) {
+                        if let Some(slot) = seeded.get_mut(v) {
+                            *slot = Some(value_at(&asg, v));
+                        }
+                    }
+                    let mut found = Vec::new();
+                    match_atoms(state, head, &mut seeded, &mut found, 1, work)?;
+                    if found.is_empty() {
+                        return Ok(Some(Step { dep, asg }));
                     }
                 }
             }
@@ -256,39 +403,7 @@ fn next_step(
     Ok(None)
 }
 
-/// Chase one case until `left` and `right` merge, recording each step.
-/// `Ok(None)` gives up; `Err` is exhausted admission work.
-fn chase_case(
-    theory: &[Dep],
-    mut state: State,
-    left: usize,
-    right: usize,
-    work: &AdmissionWork,
-) -> Result<Option<Vec<Step>>, ChaseError> {
-    let mut trace = Vec::new();
-    while rep_of(&state.rep, left) != rep_of(&state.rep, right) {
-        if trace.len() >= MAX_STEPS || state.atoms.len() >= MAX_ATOMS {
-            return Ok(None);
-        }
-        let Some(step) = next_step(theory, &state, work)? else {
-            return Ok(None);
-        };
-        work.charge_units(step_cost(theory, &state, &step).saturating_mul(2))?;
-        let Some(next) = apply(theory, state, &step) else {
-            return Ok(None);
-        };
-        state = next;
-        trace.push(step);
-    }
-    Ok(Some(trace))
-}
-
-/// Untrusted search: a certificate for the target EGD, or `Ok(None)` when the
-/// search gives up. Its output still has to pass [`check`].
-///
-/// # Errors
-/// The admission's work allowance is exhausted.
-pub(crate) fn certify(
+fn certify(
     theory: &[Dep],
     rules: &[Rule],
     body: &[Atom],
@@ -299,49 +414,53 @@ pub(crate) fn certify(
     let Some(choices) = bounded_choices(rules, body, work)? else {
         return Ok(None);
     };
-    let mut traces = Vec::new();
+    let mut traces = Vec::with_capacity(choices.len());
     for choice in choices {
         work.charge_units(setup_cost(rules, body, &choice).saturating_mul(2))?;
-        let Some(state) = initial(rules, body, &choice) else {
+        let Some(mut state) = initial(rules, body, &choice) else {
             return Ok(None);
         };
-        let Some(trace) = chase_case(theory, state, left, right, work)? else {
-            return Ok(None);
-        };
+        let mut trace = Vec::new();
+        while rep_of(&state.rep, left) != rep_of(&state.rep, right) {
+            if trace.len() >= MAX_STEPS || state.atoms.len() >= MAX_ATOMS {
+                return Ok(None);
+            }
+            let Some(step) = next_step(theory, &state, work)? else {
+                return Ok(None);
+            };
+            work.charge_units(step_cost(theory, &state, &step).saturating_mul(2))?;
+            let Some(next) = apply(theory, state, &step) else {
+                return Ok(None);
+            };
+            state = next;
+            trace.push(step);
+        }
         traces.push(trace);
     }
     Ok(Some(traces))
 }
 
-/// Interns relation names and each dependency's variables.
 #[derive(Default)]
-struct Interner {
-    relations: BTreeMap<String, usize>,
-}
+struct Interner(BTreeMap<String, usize>);
 
 impl Interner {
-    fn relation(&mut self, name: &str) -> usize {
-        let next = self.relations.len();
-        *self.relations.entry(name.to_owned()).or_insert(next)
-    }
-
-    /// Lower atoms, numbering variables in order of first appearance.
     fn atoms(
         &mut self,
         atoms: &[NamedAtom],
-        variables: &mut BTreeMap<String, usize>,
+        vars: &mut BTreeMap<String, usize>,
     ) -> Option<Vec<Atom>> {
         atoms
             .iter()
-            .map(|atom| {
-                let rel = self.relation(&atom.relation);
-                let args = atom
+            .map(|a| {
+                let n = self.0.len();
+                let rel = *self.0.entry(a.relation.clone()).or_insert(n);
+                let args = a
                     .terms
                     .iter()
-                    .map(|term| match term {
+                    .map(|t| match t {
                         Term::Var(name) => {
-                            let next = variables.len();
-                            Some(*variables.entry(name.clone()).or_insert(next))
+                            let v = vars.len();
+                            Some(*vars.entry(name.clone()).or_insert(v))
                         }
                         Term::Const(_) => None,
                     })
@@ -351,56 +470,45 @@ impl Interner {
             .collect()
     }
 
-    fn var(variables: &BTreeMap<String, usize>, term: &Term) -> Option<usize> {
-        match term {
-            Term::Var(name) => variables.get(name).copied(),
-            Term::Const(_) => None,
-        }
-    }
-
-    fn dependency(&mut self, dependency: &Dependency) -> Option<Dep> {
-        let mut variables = BTreeMap::new();
-        match dependency {
-            Dependency::Tgd(tgd) => {
-                let body = self.atoms(&tgd.body, &mut variables)?;
-                let head = self.atoms(&tgd.head, &mut variables)?;
-                Some(Dep::Tgd { body, head })
-            }
-            Dependency::Egd(egd) => {
-                let body = self.atoms(&egd.body, &mut variables)?;
-                let left = Self::var(&variables, &egd.left)?;
-                let right = Self::var(&variables, &egd.right)?;
-                Some(Dep::Egd { body, left, right })
+    fn dependency(&mut self, dep: &Dependency) -> Option<Dep> {
+        let mut vars = BTreeMap::new();
+        match dep {
+            Dependency::Tgd(t) => Some(Dep::Tgd {
+                body: self.atoms(&t.body, &mut vars)?,
+                head: self.atoms(&t.head, &mut vars)?,
+            }),
+            Dependency::Egd(e) => {
+                let body = self.atoms(&e.body, &mut vars)?;
+                let var = |t: &Term| match t {
+                    Term::Var(name) => vars.get(name).copied(),
+                    Term::Const(_) => None,
+                };
+                Some(Dep::Egd {
+                    body,
+                    left: var(&e.left)?,
+                    right: var(&e.right)?,
+                })
             }
         }
     }
 
-    fn rule(&mut self, dependency: &Dependency) -> Option<Rule> {
-        let Dependency::Tgd(tgd) = dependency else {
+    fn rule(&mut self, dep: &Dependency) -> Option<Rule> {
+        let Dependency::Tgd(t) = dep else {
             return None;
         };
-        let mut variables = BTreeMap::new();
-        let body = self.atoms(&tgd.body, &mut variables)?;
-        let [head] = tgd.head.as_slice() else {
+        let [head_atom] = t.head.as_slice() else {
             return None;
         };
-        let head = self.atoms(std::slice::from_ref(head), &mut variables)?;
-        let head = head.into_iter().next()?;
-        if head.args.iter().any(|v| !contains_var(&body, *v)) {
-            return None;
-        }
-        Some(Rule { body, head })
+        let mut vars = BTreeMap::new();
+        let body = self.atoms(&t.body, &mut vars)?;
+        let head = self
+            .atoms(std::slice::from_ref(head_atom), &mut vars)?
+            .into_iter()
+            .next()?;
+        (!head.args.iter().any(|&v| !contains_var(&body, v))).then_some(Rule { body, head })
     }
 }
 
-/// Certify every dependency of `target` (all EGDs) under `source` and the
-/// mapping rules `mapping`: `true` only when every certificate passes the
-/// proved [`check`]. Anything this module does not model (constants, target
-/// TGDs, non-full mapping rules, search limits) returns `false`, and the caller
-/// keeps its bounded evidence.
-///
-/// # Errors
-/// The admission's work allowance is exhausted; the admission refuses.
 pub(crate) fn certified(
     source: &Theory,
     mapping: &Theory,
@@ -424,8 +532,8 @@ pub(crate) fn certified(
     else {
         return Ok(false);
     };
-    for dependency in &target.dependencies {
-        let Some(Dep::Egd { body, left, right }) = interner.dependency(dependency) else {
+    for dep in &target.dependencies {
+        let Some(Dep::Egd { body, left, right }) = interner.dependency(dep) else {
             return Ok(false);
         };
         let Some(traces) = certify(&theory, &rules, &body, left, right, work)? else {
