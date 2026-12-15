@@ -29,6 +29,7 @@ pub(crate) mod incremental;
 mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
+pub mod join_graph;
 pub mod labels;
 pub mod law_honesty;
 pub mod lifecycle_guard;
@@ -98,6 +99,10 @@ pub use formal::{
 };
 pub use incremental::{Admission, AdmissionCache, EvidenceOrigin, JobEvidence};
 pub use jdm_profile::{RuleClosure, RuleClosureError, rule_closure};
+pub use join_graph::{
+    DEFAULT_MAX_JOIN_HOPS, JoinEdge, JoinEdgeCardinality, JoinGraph, JoinNode, JoinPath,
+    JoinPathError, JoinPathOptions, JoinResolution, JoinStep, SharedHubBridge,
+};
 pub use lifecycles::{DeclaredLifecycle, declared_lifecycles};
 pub use markings::{marking_catalog_from_artifacts, path_markings};
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
