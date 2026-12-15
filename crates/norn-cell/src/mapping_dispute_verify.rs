@@ -314,8 +314,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let commit_seq = crate::read::to_u64(row.get(1)?, "commit_seq")?;
             let world: String = row.get(2)?;
             let event_raw: String = row.get(3)?;
-            let prev_hash: String = row.get(4)?;
-            let hash: String = row.get(5)?;
+            let prev_hash = crate::codec::decode_ledger_hash(&row, 4)?;
+            let hash = crate::codec::decode_ledger_hash(&row, 5)?;
             if seq != expected_seq
                 || commit_seq != receipt.body.commit_seq
                 || world != receipt.body.world
