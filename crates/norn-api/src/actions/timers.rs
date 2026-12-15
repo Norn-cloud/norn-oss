@@ -68,11 +68,11 @@ struct V2ActionDecl {
     timers: Vec<ActionTimerSpec>,
 }
 
-struct RetainedActions {
-    version: u64,
-    receipt_sha256: String,
-    actions: Vec<(ArtifactEnvelope, ActionRoot)>,
-    policy: V2Policy,
+pub(super) struct RetainedActions {
+    pub(super) version: u64,
+    pub(super) receipt_sha256: String,
+    pub(super) actions: Vec<(ArtifactEnvelope, ActionRoot)>,
+    pub(super) policy: V2Policy,
 }
 
 struct InstancePin<'a> {
@@ -378,7 +378,9 @@ fn read_instance_pin<'a>(
     }
 }
 
-fn load_retained_actions<E: SqlEngine>(cell: &ActionCell<E>) -> Result<RetainedActions, Refusal> {
+pub(super) fn load_retained_actions<E: SqlEngine>(
+    cell: &ActionCell<E>,
+) -> Result<RetainedActions, Refusal> {
     let installed = cell
         .owner()
         .read()

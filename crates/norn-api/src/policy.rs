@@ -288,6 +288,31 @@ impl PolicySnapshot {
             fail_closed: true,
         }
     }
+
+    fn target_visible(
+        &self,
+        read_caller: &ReadCaller<'_>,
+        request: &ActionAuthzRequest<'_>,
+    ) -> bool {
+        let object_type = request.target.object_type.as_str();
+        if !self.declared_reads.governs(object_type) {
+            return true;
+        }
+        let Some(scope) = actions::scope_key_from_map(request.scope) else {
+            return false;
+        };
+        let row_attrs = request.target_values.map(row_attributes);
+        let stage = row_attrs
+            .as_ref()
+            .map_or(ReadStage::Collection, ReadStage::Row);
+        self.declared_reads.permits_slice(
+            read_caller,
+            Some(&scope),
+            (object_type, &request.target.key, &scope),
+            read_capability_name(ReadCapability::Values),
+            stage,
+        )
+    }
 }
 
 /// Shared, thread-safe single `PolicyEngine` for a cell runtime.
@@ -471,40 +496,30 @@ impl Authorizer for PolicyEngine {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         };
+        let snapshot = self.snapshot();
+        if snapshot.fail_closed {
+            return Err(ActionDenial::Forbidden {
+                reason: codes::AUTHZ_DENIED.into(),
+            });
+        }
+        let read_caller = ReadCaller {
+            subject_id: &caller.actor.user_id,
+            roles: &caller.actor.roles,
+            actor_kind: if caller.internal_timer {
+                "service"
+            } else {
+                "user"
+            },
+            attributes: &caller.actor.attributes,
+        };
         if caller.internal_timer {
-            let snapshot = self.snapshot();
-            if snapshot.fail_closed {
+            if actions::scope_key_from_map(request.scope).is_none() {
                 return Err(ActionDenial::Forbidden {
                     reason: codes::AUTHZ_DENIED.into(),
                 });
             }
-            let Some(scope) = actions::scope_key_from_map(request.scope) else {
-                return Err(ActionDenial::Forbidden {
-                    reason: codes::AUTHZ_DENIED.into(),
-                });
-            };
-            let read_caller = ReadCaller {
-                subject_id: &caller.actor.user_id,
-                roles: &caller.actor.roles,
-                actor_kind: "service",
-                attributes: &caller.actor.attributes,
-            };
-            let object_type = request.target.object_type.as_str();
-            if snapshot.declared_reads.governs(object_type) {
-                let row_attrs = request.target_values.map(row_attributes);
-                let stage = row_attrs
-                    .as_ref()
-                    .map_or(ReadStage::Collection, ReadStage::Row);
-                let visible = snapshot.declared_reads.permits_slice(
-                    &read_caller,
-                    Some(&scope),
-                    (object_type, &request.target.key, &scope),
-                    read_capability_name(ReadCapability::Values),
-                    stage,
-                );
-                if !visible {
-                    return Err(ActionDenial::Invisible);
-                }
+            if !snapshot.target_visible(&read_caller, request) {
+                return Err(ActionDenial::Invisible);
             }
             return if snapshot.declared_actions.permits(&read_caller, request) {
                 Ok(())
@@ -512,6 +527,18 @@ impl Authorizer for PolicyEngine {
                 Err(ActionDenial::Forbidden {
                     reason: codes::AUTHZ_DENIED.into(),
                 })
+            };
+        }
+        if request.action.access.is_some() {
+            if snapshot.declared_actions.permits(&read_caller, request) {
+                return Ok(());
+            }
+            return if snapshot.target_visible(&read_caller, request) {
+                Err(ActionDenial::Forbidden {
+                    reason: codes::AUTHZ_DENIED.into(),
+                })
+            } else {
+                Err(ActionDenial::Invisible)
             };
         }
         if caller.actor.has_any(&["member", "admin", "owner"]) {
@@ -530,20 +557,27 @@ impl Authorizer for PolicyEngine {
         let Some(caller) = current_caller(request.actor) else {
             return Err(ActionDenial::Invisible);
         };
-        if caller.internal_timer {
-            let snapshot = self.snapshot();
+        let snapshot = self.snapshot();
+        if snapshot.fail_closed {
+            return Err(ActionDenial::Invisible);
+        }
+        let object_type = request.object_type.as_str();
+        let governed = snapshot.declared_reads.governs(object_type);
+        if caller.internal_timer || governed {
             let Some(scope) = actions::scope_key_from_map(request.scope) else {
                 return Err(ActionDenial::Invisible);
             };
             let read_caller = ReadCaller {
                 subject_id: &caller.actor.user_id,
                 roles: &caller.actor.roles,
-                actor_kind: "service",
+                actor_kind: if caller.internal_timer {
+                    "service"
+                } else {
+                    "user"
+                },
                 attributes: &caller.actor.attributes,
             };
-            let object_type = request.object_type.as_str();
-            let allowed = !snapshot.fail_closed
-                && snapshot.declared_reads.governs(object_type)
+            let allowed = governed
                 && snapshot.declared_reads.permits_slice(
                     &read_caller,
                     Some(&scope),
@@ -564,24 +598,31 @@ impl Authorizer for PolicyEngine {
         let Some(caller) = current_caller(request.actor) else {
             return Err(ActionDenial::Invisible);
         };
-        if caller.internal_timer {
-            let snapshot = self.snapshot();
+        let snapshot = self.snapshot();
+        if snapshot.fail_closed {
+            return Err(ActionDenial::Invisible);
+        }
+        let object_type = request.target.object_type.as_str();
+        let governed = snapshot.declared_reads.governs(object_type);
+        if caller.internal_timer || governed {
             let Some(scope) = actions::scope_key_from_map(request.scope) else {
                 return Err(ActionDenial::Invisible);
             };
             let read_caller = ReadCaller {
                 subject_id: &caller.actor.user_id,
                 roles: &caller.actor.roles,
-                actor_kind: "service",
+                actor_kind: if caller.internal_timer {
+                    "service"
+                } else {
+                    "user"
+                },
                 attributes: &caller.actor.attributes,
             };
-            let object_type = request.target.object_type.as_str();
             let row_attrs = request.target_values.map(row_attributes);
             let stage = row_attrs
                 .as_ref()
                 .map_or(ReadStage::Collection, ReadStage::Row);
-            let allowed = !snapshot.fail_closed
-                && snapshot.declared_reads.governs(object_type)
+            let allowed = governed
                 && snapshot.declared_reads.permits_slice(
                     &read_caller,
                     Some(&scope),

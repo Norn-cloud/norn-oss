@@ -1364,3 +1364,230 @@ fn wal_checkpoint_policy_and_sustained_writes_stay_bounded_without_stalling() {
     let records = doc["records"].as_array().expect("records array");
     assert_eq!(records.len(), total_items);
 }
+
+const HR_SOD_SYSTEM_PARAMS_TS: &str = r#"
+import { Norn, T } from "@norn/authoring/v2"
+
+export const hr = Norn.domain({
+  namespace: "hr_sod",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "hr_sod.desk",
+})
+
+export const PayrollRun = Norn.object(hr, {
+  name: "PayrollRun",
+  implements: ["inventory.Location"],
+  properties: {
+    prepared_by: T.text({ maxBytes: 64 }),
+    prepared_on: T.date(),
+  },
+  lifecycle: { states: ["draft", "approved"], initial: "draft" },
+})
+
+export const NotDraft = Norn.refusal(hr, { code: "not_draft", status: "conflict" })
+
+export const prepare = Norn.action(hr, {
+  id: "prepare",
+  produces: { run: PayrollRun },
+  decide: (ctx) => ({
+    write: {
+      run: {
+        prepared_by: ctx.actor.id,
+        prepared_on: ctx.today,
+        status: "draft",
+      },
+    },
+  }),
+})
+
+export const approve = Norn.action(hr, {
+  id: "approve",
+  pins: { run: PayrollRun },
+  refusal: [NotDraft],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.run.status !== "draft", NotDraft)],
+    write: { run: { status: "approved" } },
+  }),
+})
+
+export const desk = Norn.access(hr, {
+  id: "desk",
+  roles: ["hr_manager"],
+  separationOfDuties: [
+    {
+      kind: "independentActor",
+      action: approve,
+      resource: PayrollRun,
+      binding: "run",
+      actorFields: ["prepared_by"],
+    },
+  ],
+})
+"#;
+
+fn boot_hr_sod_cell(scratch: &ScratchDir) -> (super::LocalCell, ServeState, String) {
+    let db_path = scratch.path().join("sod.db");
+    let pack_path = scratch.write("hr_sod.ts", HR_SOD_SYSTEM_PARAMS_TS).unwrap();
+    let app_pack = PackInput::Source(pack_path);
+    // 2026-12-15T12:00:00Z in epoch milliseconds.
+    let clock_ms: u64 = 1_797_336_000_000;
+    let cell = boot_durable_cell(
+        ("org_demo", "dev"),
+        Some(clock_ms),
+        &db_path,
+        &[],
+        Some(&app_pack),
+        None,
+    )
+    .map_err(boot_err)
+    .unwrap();
+    let scope = local_scope("org_demo", "dev");
+    let token = test_token('s');
+    let tok_path = write_owner_only(scratch, "token", &format!("{token}\n"));
+    let state = ServeState::new(
+        ServeAuth {
+            token: Some(StaticToken::load_scoped(&tok_path, scope).unwrap()),
+            host: None,
+        },
+        "127.0.0.1:1".parse().unwrap(),
+    );
+    (cell, state, token)
+}
+
+fn assert_scenario_call_action_replay(cell: &super::LocalCell) {
+    let query = norn_api::actions::ActionQuery {
+        org_id: Some("org_demo".to_owned()),
+        environment_id: Some("dev".to_owned()),
+        version: None,
+    };
+    let alice_actor =
+        norn_api::policy::LocalActor::new("alice".to_owned(), vec!["hr_manager".to_owned()]);
+    let scenario_body = json!({
+        "idempotencyKey": "scenario-prep-2",
+        "input": { "ids": { "run": "pr_2" }, "input": {} }
+    })
+    .to_string();
+    let first = cell
+        .call_action(&query, Some(&alice_actor), "hr_sod.prepare", &scenario_body)
+        .unwrap();
+    let norn_api::actions::ActionAnswer::Receipt(receipt) = first else {
+        panic!("expected committed receipt");
+    };
+    assert_eq!(
+        receipt.outcome,
+        norn_api::actions::ActionCallOutcome::Committed
+    );
+    assert_eq!(receipt.object_type, "hr_sod.PayrollRun");
+    assert_eq!(receipt.object_id, "pr_2");
+    assert!(receipt.receipt.commit_seq > 0);
+
+    let replay = cell
+        .call_action(&query, Some(&alice_actor), "hr_sod.prepare", &scenario_body)
+        .unwrap();
+    let norn_api::actions::ActionAnswer::Receipt(replayed) = replay else {
+        panic!("expected replayed receipt");
+    };
+    assert_eq!(
+        replayed.outcome,
+        norn_api::actions::ActionCallOutcome::Replayed
+    );
+    assert_eq!(replayed.receipt.commit_seq, receipt.receipt.commit_seq);
+}
+
+#[test]
+fn v2_server_executes_system_params_and_enforces_projected_sod_end_to_end() {
+    let scratch = ScratchDir::new("norn-v2-kernel-sod").unwrap();
+    let (cell, state, token) = boot_hr_sod_cell(&scratch);
+
+    let alice = [
+        ("x-norn-dev-token", token.as_str()),
+        ("x-norn-actor", "alice"),
+        ("x-norn-roles", "hr_manager"),
+    ];
+    let bob = [
+        ("x-norn-dev-token", token.as_str()),
+        ("x-norn-actor", "bob"),
+        ("x-norn-roles", "hr_manager"),
+    ];
+
+    let prepare_body = json!({
+        "ids": { "run": "pr_1" },
+        "input": {},
+        "idempotencyKey": "prep-1"
+    })
+    .to_string();
+    let prepared = dispatch_serve(
+        &cell,
+        &state,
+        &make_request(
+            "POST",
+            "/v2/actions/hr_sod.prepare",
+            Q_DEV,
+            &alice,
+            &prepare_body,
+        ),
+    );
+    assert_eq!(prepared.status, 200, "{}", prepared.body);
+    let prepared_json: Value = serde_json::from_str(&prepared.body).unwrap();
+    assert_eq!(prepared_json["ok"], json!(true));
+    assert_eq!(
+        prepared_json["output"]["run"]["prepared_by"],
+        json!("alice")
+    );
+    assert_eq!(
+        prepared_json["output"]["run"]["prepared_on"],
+        json!("2026-12-15")
+    );
+    assert_eq!(prepared_json["output"]["run"]["status"], json!("draft"));
+    assert!(
+        prepared_json["receiptHash"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("sha256:")),
+        "{}",
+        prepared.body
+    );
+
+    let self_approve_body = json!({
+        "ids": { "run": "pr_1" },
+        "input": {},
+        "idempotencyKey": "approve-self"
+    })
+    .to_string();
+    let self_approved = dispatch_serve(
+        &cell,
+        &state,
+        &make_request(
+            "POST",
+            "/v2/actions/hr_sod.approve",
+            Q_DEV,
+            &alice,
+            &self_approve_body,
+        ),
+    );
+    assert_eq!(self_approved.status, 403, "{}", self_approved.body);
+
+    let peer_approve_body = json!({
+        "ids": { "run": "pr_1" },
+        "input": {},
+        "idempotencyKey": "approve-bob"
+    })
+    .to_string();
+    let peer_approved = dispatch_serve(
+        &cell,
+        &state,
+        &make_request(
+            "POST",
+            "/v2/actions/hr_sod.approve",
+            Q_DEV,
+            &bob,
+            &peer_approve_body,
+        ),
+    );
+    assert_eq!(peer_approved.status, 200, "{}", peer_approved.body);
+    let approved_json: Value = serde_json::from_str(&peer_approved.body).unwrap();
+    assert_eq!(approved_json["ok"], json!(true));
+    assert_eq!(approved_json["output"]["run"]["status"], json!("approved"));
+
+    assert_scenario_call_action_replay(&cell);
+}

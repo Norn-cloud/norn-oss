@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ed25519_dalek::{Signer as _, SigningKey};
+use norn_authz::cedar_projection::{CedarPrincipalAttribute, CedarSchemaProjection};
 use norn_authz::{
-    AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput, ScopeKey,
-    UnboundProfile, ValidatedPolicySet, VerifiedPrincipal,
+    AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput,
+    ScopeKey, UnboundProfile, ValidatedPolicySet, VerifiedPrincipal,
 };
 use norn_ir::access::AccessIr;
 use norn_ir::canonical::{HashProfile, canonical_json_of};
@@ -18,6 +19,7 @@ use crate::defs::{Definitions, DefsError};
 
 pub struct Policies {
     compiled: BTreeMap<String, (ValidatedPolicySet, String)>,
+    principal_attrs: BTreeMap<String, BTreeMap<String, CedarPrincipalAttribute>>,
     scope: ScopeKey,
 }
 
@@ -49,6 +51,43 @@ impl Policies {
         }
         Ok(Self {
             compiled,
+            principal_attrs: BTreeMap::new(),
+            scope: scope_key(scope.clone())?,
+        })
+    }
+
+    /// Compile policies against a full `EntityIR` Cedar schema projection so
+    /// rules with resource or principal-attribute comparisons (such as
+    /// separation of duties) validate cleanly.
+    pub fn compile_projected(
+        cedar_fragments: &[&str],
+        projection: &CedarSchemaProjection,
+        access: &[AccessIr],
+        scope: &BTreeMap<String, String>,
+    ) -> Result<Self, DefsError> {
+        let fail = |what: &str, detail: &dyn fmt::Display| DefsError(format!("{what}: {detail}"));
+        let schema = AuthzSchema::from_projected_cedarschema_fragments(cedar_fragments)
+            .map_err(|e| fail("cedar schema", &e))?;
+        let mut compiled = BTreeMap::new();
+        let mut principal_attrs = BTreeMap::new();
+        for policy in access {
+            let inferred =
+                norn_authz::infer_principal_attributes(std::slice::from_ref(policy), projection)
+                    .map_err(|e| fail("access policy", &e))?;
+            let set = norn_authz::compile_all_projected(
+                &schema,
+                std::slice::from_ref(policy),
+                projection,
+            )
+            .map_err(|e| fail("access policy", &e))?;
+            let bytes = canonical_json_of(policy).map_err(|e| fail("access policy", &e))?;
+            let hash = format!("sha256:{}", HashProfile::Norn1.hash_canonical_bytes(&bytes));
+            principal_attrs.insert(policy.policy_id.clone(), inferred);
+            compiled.insert(policy.policy_id.clone(), (set, hash));
+        }
+        Ok(Self {
+            compiled,
+            principal_attrs,
             scope: scope_key(scope.clone())?,
         })
     }
@@ -181,12 +220,23 @@ impl Policies {
         let Ok(pdp) = Pdp::new(policies.clone(), &[grant]) else {
             return false;
         };
+        let mut principal_attributes = BTreeMap::new();
+        if let Some(expected) = self.principal_attrs.get(access) {
+            for (name, kind) in expected {
+                if (name == "id" || name == "subject_id")
+                    && matches!(kind, CedarPrincipalAttribute::String)
+                {
+                    principal_attributes
+                        .insert(name.clone(), AttrValue::String(principal.subject.clone()));
+                }
+            }
+        }
         let who = VerifiedPrincipal::new(
             principal.subject.clone(),
             kind,
             None,
             principal.roles.clone(),
-            BTreeMap::new(),
+            principal_attributes,
         );
         let resource = ResourceInput {
             object_type: object.object_type.clone(),

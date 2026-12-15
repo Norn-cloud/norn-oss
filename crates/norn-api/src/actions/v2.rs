@@ -5,24 +5,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ed25519_dalek::SigningKey;
 use http::StatusCode;
 use norn_cell::compute::lineage::keyed_receipt_handle;
-use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
+use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, Model, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
 };
-use norn_ir::RuntimeObject;
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessIr, PolicyRoot};
+use norn_ir::{
+    ActionRoot, ArtifactEnvelope, ArtifactKind, EntityRoot, InterfaceDef, ObjectTypeDef,
+    PropertyTypeDef, RuntimeObject, RuntimeValue,
+};
+use norn_kernel::authz::cedar_projection::{
+    project_cedar_schema_with_catalog, project_cedar_schema_with_catalog_and_principal_attributes,
+    project_host_access_schema,
+};
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
-    RefusalCategory,
+    ACTION_CALL_TYPE, ActionCallRecord, ActionOutcome, CellCommit, CellHost, CommitError,
+    DecisionTurn, FactEvent, FactKey, LogicalTime, Refusable as _, RefusalCategory, World,
+    commit_action,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::MAX_ACTION_BODY_BYTES;
+use super::{ActionAnswer, ActionCallOutcome, ActionCommit, ActionReceipt, MAX_ACTION_BODY_BYTES};
+use crate::authz::KernelAuthorizer;
 use crate::host::DevHost;
 use crate::object_routes::{ObjectAccess, row_readable};
+use crate::refusal::Refusal;
 use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
@@ -66,13 +76,13 @@ impl Mount {
     }
 }
 
-fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
+fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<(Arc<HostedCell>, bool), String> {
     let mut mount = host
         .hosted_v2
         .lock()
         .map_err(|_poisoned| "the hosted cell is unavailable".to_owned())?;
     if let Some(pinned) = &mount.pinned {
-        return Ok(Arc::clone(pinned));
+        return Ok((Arc::clone(pinned), true));
     }
     let version = host
         .active_definitions_version()
@@ -81,7 +91,7 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     if let Some((derived, hosted)) = &mount.derived
         && *derived == version
     {
-        return hosted.clone();
+        return hosted.clone().map(|cell| (cell, false));
     }
     let set = host
         .active_definitions()
@@ -94,7 +104,7 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
                 .ok_or_else(|| "the installed definitions declare no v2 action".to_owned())
         });
     mount.derived = Some((set.version, hosted.clone()));
-    hosted
+    hosted.map(|cell| (cell, false))
 }
 
 pub fn serve<E: SqlEngine>(
@@ -104,7 +114,7 @@ pub fn serve<E: SqlEngine>(
     (method, path, body): (&str, &str, &str),
     now_ms: u64,
 ) -> Option<(StatusCode, Value)> {
-    path.strip_prefix(ROUTE_PREFIX)?;
+    let rest = path.strip_prefix(ROUTE_PREFIX)?;
     if method != "POST" {
         let refused = refusal(
             "route.method_not_allowed",
@@ -113,8 +123,8 @@ pub fn serve<E: SqlEngine>(
         );
         return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
     }
-    let hosted = match mounted(host) {
-        Ok(hosted) => hosted,
+    let (hosted, is_pinned) = match mounted(host) {
+        Ok(found) => found,
         Err(reason) => {
             return Some(refused(&refusal(
                 "route.v2_not_mounted",
@@ -140,7 +150,113 @@ pub fn serve<E: SqlEngine>(
     let Ok(mut cell) = host.cell() else {
         return Some(refused(&internal()));
     };
-    Some(hosted.dispatch(&mut *cell, &caller, path, body.as_bytes()))
+    let (action_id, verb) = rest.split_once('/').unwrap_or((rest, ""));
+    if !is_pinned && verb.is_empty() {
+        return Some(
+            match commit_via_kernel(
+                host,
+                &hosted,
+                &mut cell,
+                &caller,
+                action_id,
+                body.as_bytes(),
+            ) {
+                Ok(done) => (
+                    StatusCode::OK,
+                    json!({"ok": true, "output": done.output, "receiptHash": done.receipt_hash}),
+                ),
+                Err(error) => (status(&error), json!({"ok": false, "refusal": error})),
+            },
+        );
+    }
+    Some(hosted.dispatch(&mut cell, &caller, path, body.as_bytes()))
+}
+
+pub(crate) fn call_action_receipt<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    access: &dyn ObjectAccess,
+    action_id: &str,
+    body: &str,
+    now_ms: u64,
+) -> Result<ActionAnswer, Refusal> {
+    let (hosted, is_pinned) = mounted(host).map_err(|reason| {
+        Refusal::new(
+            StatusCode::NOT_FOUND,
+            "route.v2_not_mounted",
+            format!("this host serves no v2 actions: {reason}"),
+            format!("this host serves no v2 actions: {reason}"),
+        )
+    })?;
+    let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "authz.unverified",
+            "no verified principal",
+            "no verified principal",
+        ));
+    };
+    let subject = principal.subject.clone();
+    let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
+    let caller = Caller {
+        principal,
+        now_ms,
+        readable: &readable,
+    };
+    let mut cell = host.cell()?;
+    let normalized = normalize_call_body(body);
+    if !is_pinned {
+        let done = commit_via_kernel(
+            host,
+            &hosted,
+            &mut cell,
+            &caller,
+            action_id,
+            normalized.as_bytes(),
+        )
+        .map_err(|error| {
+            Refusal::new(status(&error), error.code, error.message, error.explanation)
+        })?;
+        return Ok(ActionAnswer::Receipt(done.receipt));
+    }
+    let path = format!("{ROUTE_PREFIX}{action_id}");
+    let (code, value) = hosted.dispatch(&mut cell, &caller, &path, normalized.as_bytes());
+    if code.is_success() {
+        let receipt_hash = value
+            .get("receiptHash")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let output = value
+            .get("output")
+            .and_then(|v| RuntimeValue::from_json_text(v.to_string()).ok())
+            .unwrap_or(RuntimeValue::Null);
+        return Ok(ActionAnswer::Receipt(ActionReceipt {
+            outcome: ActionCallOutcome::Committed,
+            action_id: action_id.to_owned(),
+            idempotency_key: String::new(),
+            object_type: String::new(),
+            object_id: String::new(),
+            version: 0,
+            receipt: ActionCommit {
+                commit_seq: 0,
+                receipt_hash,
+                definitions_version: host.active_definitions_version()?.unwrap_or(1),
+                model_hash: cell.owner().model().model_hash().to_owned(),
+            },
+            output,
+        }));
+    }
+    let err_obj = value.get("refusal").unwrap_or(&value);
+    let err_code = err_obj
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("action.refused");
+    let err_message = err_obj
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("action refused");
+    Err(Refusal::new(code, err_code, err_message, err_message))
 }
 
 fn key_readable<E: SqlEngine>(
@@ -221,9 +337,10 @@ impl HostedCell {
         key: SigningKey,
         ttl_ms: u64,
     ) -> Result<Option<Self>, String> {
+        let artifacts = crate::kernel_set::retained_artifacts(&set.canonical_set)?;
         let envelopes: Vec<Value> =
             serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
-        let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut definitions, mut markings) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
@@ -237,16 +354,6 @@ impl HostedCell {
             }) else {
                 continue;
             };
-            if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
-                let mut policy = payload.clone();
-                if let Some(fields) = policy.as_object_mut() {
-                    fields.remove("extensions");
-                }
-                access.push(
-                    serde_json::from_value::<AccessIr>(policy)
-                        .map_err(|error| error.to_string())?,
-                );
-            }
             if let Some(object) = extension.get("object") {
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
@@ -284,7 +391,7 @@ impl HostedCell {
             "checkerReceipt": set.receipt_sha256,
         });
         let mut defs = Definitions::from_json(&wire.to_string()).map_err(|error| error.0)?;
-        let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
+        let policies = compile_projected_policies(&defs, &artifacts)?;
         defs.authz.policies = policies.hashes();
         if let Some(slot) = wire.pointer_mut("/authz/policies") {
             *slot = json!(defs.authz.policies);
@@ -670,4 +777,448 @@ fn internal() -> Box<RefusalV2> {
         RefusalCategory::Internal,
         "the cell could not decide this request",
     )
+}
+
+struct KernelCommitOutcome {
+    receipt: ActionReceipt,
+    output: BTreeMap<String, RuntimeObject>,
+    receipt_hash: String,
+}
+
+struct ProjectionCatalog {
+    objects: Vec<ObjectTypeDef>,
+    interfaces: Vec<InterfaceDef>,
+    property_types: Vec<PropertyTypeDef>,
+    actions: Vec<ActionRoot>,
+    access: Vec<AccessIr>,
+}
+
+fn extract_projection_catalog(artifacts: &[ArtifactEnvelope]) -> Result<ProjectionCatalog, String> {
+    let (mut objects, mut interfaces, mut property_types) = (Vec::new(), Vec::new(), Vec::new());
+    let mut extensions = Vec::new();
+    let mut actions = Vec::new();
+    let mut access = Vec::new();
+    for artifact in artifacts {
+        match artifact.kind() {
+            ArtifactKind::Entity => {
+                let payload = serde_json::to_value(artifact.payload.to_json_value())
+                    .map_err(|error| error.to_string())?;
+                match EntityRoot::deserialize(&payload).map_err(|error| error.to_string())? {
+                    EntityRoot::V2(root) => objects.push(root.object_type),
+                    EntityRoot::V2Interface(root) => interfaces.push(root.interface),
+                    EntityRoot::V2PropertyTypes(root) => property_types.extend(root.property_types),
+                    EntityRoot::V2Markings(_) => {}
+                    EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
+                }
+            }
+            ArtifactKind::Action => {
+                if let Ok(action) = artifact.payload.to_json_value().decode::<ActionRoot>() {
+                    actions.push(action);
+                }
+            }
+            ArtifactKind::Policy => {
+                if let Ok(PolicyRoot::Access(policy)) =
+                    artifact.payload.to_json_value().decode::<PolicyRoot>()
+                {
+                    access.push(policy);
+                }
+            }
+            ArtifactKind::Law
+            | ArtifactKind::Setting
+            | ArtifactKind::Function
+            | ArtifactKind::Rule
+            | ArtifactKind::Workflow
+            | ArtifactKind::View
+            | ArtifactKind::Interface
+            | ArtifactKind::Ui => {}
+        }
+    }
+    Model::apply_extensions(&mut objects, extensions).map_err(|error| error.to_string())?;
+    Ok(ProjectionCatalog {
+        objects,
+        interfaces,
+        property_types,
+        actions,
+        access,
+    })
+}
+
+fn compile_projected_policies(
+    defs: &Definitions,
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Policies, String> {
+    let catalog = extract_projection_catalog(artifacts)?;
+    let plain = project_cedar_schema_with_catalog(
+        &catalog.objects,
+        &catalog.interfaces,
+        &catalog.property_types,
+        &catalog.actions,
+    );
+    let known_types: BTreeSet<&str> = catalog
+        .objects
+        .iter()
+        .map(|obj| obj.name.as_str())
+        .chain(catalog.interfaces.iter().map(|iface| iface.name.as_str()))
+        .collect();
+    let mut governed = Vec::with_capacity(catalog.access.len());
+    for mut policy in catalog.access {
+        let generic_matches = norn_kernel::authz::expand_generic_access_rules(&policy, &plain)
+            .ok()
+            .is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    rule.actions
+                        .iter()
+                        .any(|act_id| defs.actions.contains_key(act_id))
+                })
+            });
+        if !generic_matches {
+            policy.generic_rules.clear();
+        }
+        policy.rules.retain_mut(|rule| {
+            if !known_types.contains(rule.resource_type.as_str()) {
+                return false;
+            }
+            rule.actions.retain(|id| defs.actions.contains_key(id));
+            !rule.actions.is_empty()
+        });
+        governed.push(policy);
+    }
+    let principal = norn_kernel::authz::infer_principal_attributes(&governed, &plain)
+        .map_err(|error| format!("access policy: {error}"))?;
+    let projection = project_cedar_schema_with_catalog_and_principal_attributes(
+        &catalog.objects,
+        &catalog.interfaces,
+        &catalog.property_types,
+        &catalog.actions,
+        &principal,
+    );
+    let host_schema = project_host_access_schema(&catalog.objects);
+    Policies::compile_projected(
+        &[&projection.schema, &host_schema],
+        &projection,
+        &governed,
+        &defs.scope,
+    )
+    .map_err(|error| error.0)
+}
+
+fn normalize_call_body(body: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return body.to_owned();
+    };
+    if obj.contains_key("ids") {
+        return body.to_owned();
+    }
+    let Some(Value::Object(mut inner)) = obj.remove("input") else {
+        return body.to_owned();
+    };
+    let ids = match inner.remove("ids") {
+        Some(Value::Object(ids)) => Value::Object(ids),
+        Some(other) => {
+            inner.insert("ids".to_owned(), other);
+            Value::Object(serde_json::Map::new())
+        }
+        None => Value::Object(serde_json::Map::new()),
+    };
+    let fields = match inner.remove("input") {
+        Some(Value::Object(fields)) if inner.is_empty() => Value::Object(fields),
+        Some(other) => {
+            inner.insert("input".to_owned(), other);
+            Value::Object(inner)
+        }
+        None => Value::Object(inner),
+    };
+    obj.insert("ids".to_owned(), ids);
+    obj.insert("input".to_owned(), fields);
+    value.to_string()
+}
+
+fn build_kernel_call<'a>(
+    scope: &CellScope,
+    (artifact, action_root): (&'a ArtifactEnvelope, &'a ActionRoot),
+    subject: &str,
+    msg: &ActionMsg,
+    now: LogicalTime,
+) -> norn_kernel::ActionCall<'a> {
+    let ids_obj: RuntimeObject = msg
+        .ids
+        .iter()
+        .map(|(k, v)| (k.clone(), RuntimeValue::String(v.clone())))
+        .collect();
+    let call_input = RuntimeObject::from([
+        ("ids".to_owned(), RuntimeValue::Object(ids_obj)),
+        ("input".to_owned(), RuntimeValue::Object(msg.input.clone())),
+    ]);
+    let scope_map = BTreeMap::from([
+        ("orgId".to_owned(), scope.org_id.clone()),
+        ("environmentId".to_owned(), scope.environment_id.clone()),
+    ]);
+    norn_kernel::ActionCall {
+        action: action_root,
+        action_artifact_id: &artifact.artifact_id,
+        action_version: &artifact.version,
+        scope: scope_map,
+        actor: subject.to_owned(),
+        approved_intent: None,
+        input: call_input,
+        idempotency_key: msg.idempotency_key.clone(),
+        object_type: None,
+        turn: DecisionTurn {
+            id: msg.idempotency_key.clone(),
+            now,
+            world: World::Main,
+            consumes: None,
+        },
+        trace: None,
+    }
+}
+
+fn commit_via_kernel<E: SqlEngine>(
+    host: &DevHost<E>,
+    hosted: &HostedCell,
+    cell: &mut Cell<E>,
+    caller: &Caller<'_, E>,
+    action_id: &str,
+    body: &[u8],
+) -> Result<KernelCommitOutcome, Box<RefusalV2>> {
+    let msg = message(action_id, "", body)?;
+    if crate::principal::is_reserved_principal(&caller.principal.subject) {
+        return Err(refusal(
+            "authz.denied",
+            RefusalCategory::Permission,
+            "reserved principal",
+        ));
+    }
+    if msg
+        .idempotency_key
+        .starts_with(crate::principal::TIMER_KEY_PREFIX)
+    {
+        return Err(refusal(
+            "action.idempotency_key",
+            RefusalCategory::Invalid,
+            "reserved for timer delivery",
+        ));
+    }
+    let retained = super::timers::load_retained_actions(cell).map_err(|_| internal())?;
+    let Some((artifact, action_root)) = retained
+        .actions
+        .iter()
+        .find(|(_, act)| act.action_id == msg.action_id)
+    else {
+        return Err(refusal(
+            "action.unknown",
+            RefusalCategory::Invalid,
+            &format!("{} is not a declared action", msg.action_id),
+        ));
+    };
+    let now = LogicalTime::from_millis(caller.now_ms);
+    let kernel_call = build_kernel_call(
+        host.scope(),
+        (artifact, action_root),
+        &caller.principal.subject,
+        &msg,
+        now,
+    );
+    if !norn_kernel::action_commit::v2_exec::declares_v2(&kernel_call) {
+        return Err(refusal(
+            "action.unknown",
+            RefusalCategory::Invalid,
+            &format!("{} is not a declared v2 action", msg.action_id),
+        ));
+    }
+    cell.advance_to(now);
+    let model = cell.owner().model().clone();
+    let catalog = model
+        .type_catalog()
+        .with_governing_laws(model.law_artifacts());
+    let authority = KernelAuthorizer(
+        host.authorizer.as_ref(),
+        host.scope(),
+        Some(&retained.policy),
+    );
+    let outcome = cell
+        .with_definitions_version(retained.version, |cell| {
+            commit_action(cell, &catalog, &kernel_call, &authority)
+        })
+        .map_err(|_| internal())?
+        .map_err(|error| kernel_refusal_to_v2(&error))?;
+    if super::confidential::should_redact_outcome(
+        host,
+        &retained.policy,
+        action_root,
+        &caller.principal.subject,
+    ) {
+        let opaque = super::confidential::opaque_receipt(
+            &msg.action_id,
+            &msg.idempotency_key,
+            &outcome,
+            &hosted.handle,
+        );
+        let receipt_hash = format!("sha256:{}", opaque.receipt.receipt_hash);
+        return Ok(KernelCommitOutcome {
+            receipt: opaque,
+            output: BTreeMap::new(),
+            receipt_hash,
+        });
+    }
+    build_kernel_outcome(hosted, cell, caller, &msg, &outcome, retained.version)
+}
+
+fn build_kernel_outcome<E: SqlEngine>(
+    hosted: &HostedCell,
+    cell: &Cell<E>,
+    caller: &Caller<'_, E>,
+    msg: &ActionMsg,
+    outcome: &ActionOutcome,
+    definitions_version: u64,
+) -> Result<KernelCommitOutcome, Box<RefusalV2>> {
+    let (call_outcome, commit_seq, raw_hash, record, target_version) = match outcome {
+        ActionOutcome::Committed {
+            receipt,
+            record,
+            target_version,
+        } => {
+            let stored = cell
+                .owner()
+                .read()
+                .receipt_at(receipt.seq.0)
+                .ok()
+                .flatten()
+                .ok_or_else(internal)?;
+            (
+                ActionCallOutcome::Committed,
+                receipt.seq.0,
+                stored.hash,
+                record,
+                target_version.0,
+            )
+        }
+        ActionOutcome::Replayed { record } => {
+            let orig = original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
+                .map_err(|_| internal())?;
+            let version = cell
+                .owner()
+                .read()
+                .version(
+                    MAIN_WORLD,
+                    record.object.object_type.as_str(),
+                    &record.object.key,
+                )
+                .map_or(0, |ver| ver.0);
+            (
+                ActionCallOutcome::Replayed,
+                orig.body.commit_seq,
+                orig.hash,
+                record,
+                version,
+            )
+        }
+    };
+    let receipt_hash = hosted.receipt_handle(&raw_hash);
+    let output = committed_output(hosted, cell, caller, msg, outcome);
+    let output_value = serde_json::to_string(&output)
+        .ok()
+        .and_then(|text| RuntimeValue::from_json_text(text).ok())
+        .unwrap_or(RuntimeValue::Null);
+    let receipt = ActionReceipt {
+        outcome: call_outcome,
+        action_id: msg.action_id.clone(),
+        idempotency_key: msg.idempotency_key.clone(),
+        object_type: record.object.object_type.as_str().to_owned(),
+        object_id: record.object.key.clone(),
+        version: target_version,
+        receipt: ActionCommit {
+            commit_seq,
+            receipt_hash: receipt_hash.clone(),
+            definitions_version,
+            model_hash: cell.owner().model().model_hash().to_owned(),
+        },
+        output: output_value,
+    };
+    Ok(KernelCommitOutcome {
+        receipt,
+        output,
+        receipt_hash,
+    })
+}
+
+fn committed_output<E: SqlEngine>(
+    hosted: &HostedCell,
+    cell: &Cell<E>,
+    caller: &Caller<'_, E>,
+    msg: &ActionMsg,
+    outcome: &ActionOutcome,
+) -> BTreeMap<String, RuntimeObject> {
+    let Some(action) = hosted.defs.actions.get(&msg.action_id) else {
+        return BTreeMap::new();
+    };
+    let record = match outcome {
+        ActionOutcome::Committed { record, .. } | ActionOutcome::Replayed { record } => record,
+    };
+    let written_keys: Vec<&FactKey> = match outcome {
+        ActionOutcome::Committed { receipt, .. } => {
+            receipt.written.iter().map(|w| &w.key).collect()
+        }
+        ActionOutcome::Replayed { .. } => Vec::new(),
+    };
+    let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
+    let read = cell.owner().read();
+    for write in &action.def.writes {
+        let cleared = hosted
+            .defs
+            .properties
+            .get(&(write.object_type.clone(), write.property.0.clone()))
+            .is_none_or(|markings| {
+                markings
+                    .iter()
+                    .all(|marking| caller.principal.clearance.contains(marking))
+            });
+        if !cleared {
+            continue;
+        }
+        let object_id = msg
+            .ids
+            .get(&write.binding)
+            .map(String::as_str)
+            .or_else(|| {
+                (record.object.object_type == write.object_type)
+                    .then_some(record.object.key.as_str())
+            })
+            .or_else(|| {
+                written_keys
+                    .iter()
+                    .find(|key| key.object_type == write.object_type)
+                    .map(|key| key.key.as_str())
+            });
+        let Some(object_id) = object_id else {
+            continue;
+        };
+        if let Ok(Some(row)) = read.object(MAIN_WORLD, write.object_type.as_str(), object_id)
+            && let Some(value) = row.values.get(write.property.as_str())
+        {
+            output
+                .entry(write.binding.clone())
+                .or_default()
+                .insert(write.property.0.clone(), value.clone());
+        }
+    }
+    output
+}
+
+fn kernel_refusal_to_v2(
+    error: &norn_kernel::ActionRefusal<norn_cell::CellError>,
+) -> Box<RefusalV2> {
+    let kernel = error.refusal();
+    Box::new(RefusalV2 {
+        format: REFUSAL_FORMAT.to_owned(),
+        code: kernel.code,
+        category: kernel.category,
+        message: kernel.message,
+        explanation: kernel.explanation,
+        retryable: kernel.retryable,
+        reason: kernel.reason,
+    })
 }
