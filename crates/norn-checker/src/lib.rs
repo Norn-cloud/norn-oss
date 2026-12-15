@@ -264,33 +264,59 @@ pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
     if let Some(finding) = definition_catalog::catalog_write(artifact) {
         return vec![finding];
     }
-    let (normalized, findings) = if matches!(artifact.payload, norn_ir::ArtifactPayload::Rule(_)) {
-        match crate::layout::normalize_artifact(artifact) {
-            Ok((normalized, _layout)) => (Cow::Owned(normalized), Vec::new()),
-            Err(findings) => (Cow::Borrowed(artifact), findings),
-        }
-    } else {
-        (Cow::Borrowed(artifact), Vec::new())
+    let (normalized, findings) = match crate::layout::normalize_artifact_cow(artifact) {
+        Ok((normalized, _layout)) => (normalized, Vec::new()),
+        Err(findings) => (Cow::Borrowed(artifact), findings),
     };
-    let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(&normalized);
+    let mut checked = check_normalized_artifact_inner(artifact, &normalized);
+    merge_unique_findings(&mut checked, findings);
+    checked
+}
+
+pub(crate) fn check_normalized_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
+    if let Some(finding) = definition_catalog::catalog_write(artifact) {
+        return vec![finding];
+    }
+    check_normalized_artifact_inner(artifact, artifact)
+}
+
+fn check_normalized_artifact_inner(
+    source_artifact: &norn_ir::ArtifactEnvelope,
+    normalized: &norn_ir::ArtifactEnvelope,
+) -> Vec<Diagnostic> {
+    let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(normalized);
     let document = if legacy.is_empty() {
         None
     } else {
-        serde_json::to_value(artifact).ok()
+        serde_json::to_value(source_artifact).ok()
     };
-    let mut checked =
-        expression_diagnostics::convert(artifact, legacy, locations, document.as_ref());
-    for finding in findings {
-        if !checked.iter().any(|existing| {
-            existing.code == finding.code
-                && existing.artifact_id == finding.artifact_id
-                && existing.span.as_ref().map(|span| &span.pointer)
-                    == finding.span.as_ref().map(|span| &span.pointer)
-        }) {
+    expression_diagnostics::convert(source_artifact, legacy, locations, document.as_ref())
+}
+
+pub(crate) fn merge_unique_findings(checked: &mut Vec<Diagnostic>, extra: Vec<Diagnostic>) {
+    if extra.is_empty() {
+        return;
+    }
+    let mut seen: std::collections::BTreeSet<(String, Option<String>, Option<String>)> = checked
+        .iter()
+        .map(|existing| {
+            (
+                existing.code.as_str().to_owned(),
+                existing.artifact_id.clone(),
+                existing.span.as_ref().map(|span| span.pointer.clone()),
+            )
+        })
+        .collect();
+    for finding in extra {
+        let key = (
+            finding.code.as_str().to_owned(),
+            finding.artifact_id.clone(),
+            finding.span.as_ref().map(|span| span.pointer.clone()),
+        );
+        if seen.insert(key) {
             checked.push(finding);
         }
     }
-    checked
 }
 
 /// Decode an artifact envelope from its wire JSON and check it: the JSON/UI

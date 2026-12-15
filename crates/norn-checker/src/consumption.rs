@@ -25,15 +25,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode,
-    DiagnosticRemediation, DiagnosticSeverity, EntityRoot, FactChangeOp, InterfaceDef, Lifecycle,
-    ObjectTypeDef, ObjectTypeExtension, Property, PropertyId, PropertyType, PropertyTypeDef,
-    ScopeRef, UpsertWriteMode, WriteChange, effective_lifecycles_with_interfaces,
+    EntityRoot, FactChangeOp, InterfaceDef, Lifecycle, ObjectTypeDef, ObjectTypeExtension,
+    Property, PropertyId, PropertyType, PropertyTypeDef, ScopeRef, UpsertWriteMode, WriteChange,
+    effective_lifecycles_with_interfaces,
 };
 
+use crate::Diagnostic;
 use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::entity_scopes::scope_visible;
 use crate::lifecycle_writes::{FactSchema, fact_decisions, rule_emitted_transitions};
-use crate::{Diagnostic, DiagnosticCode, Span};
 
 #[path = "consumption_v2.rs"]
 pub mod v2;
@@ -858,13 +858,5 @@ fn reverse_reachable_states<'a>(
 }
 
 fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }

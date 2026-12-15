@@ -3,18 +3,31 @@ use std::collections::BTreeSet;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 
 use crate::Diagnostic;
-use crate::entity_artifacts::{EntityArtifactSetContext, check_entity_layer_with_markings};
+use crate::entity_artifacts::{
+    EntityArtifactSetContext, check_entity_layer_with_markings, dedupe_findings,
+};
 use crate::entity_scopes::AdmissionViews;
 
 use super::pack_instances::check_pack_instances;
 use super::parallel::{join, workers};
 use super::timing::{CheckPhase, Observe};
-use super::{Ring0ArtifactSetPhases, normalize_artifacts, resolve_artifact_set, scope_findings};
+use super::{Ring0ArtifactSetPhases, normalize_artifacts_cow, resolve_artifact_set_with_scopes};
+
+struct RawPhases<'a> {
+    resolved_ok: bool,
+    norm: std::borrow::Cow<'a, [ArtifactEnvelope]>,
+    base: std::borrow::Cow<'a, [ArtifactEnvelope]>,
+    per_artifact: Vec<Vec<Diagnostic>>,
+    pre_ux_set: Vec<Diagnostic>,
+    post_ux_set: Vec<Diagnostic>,
+}
+
+type LocalCheck<'a> = Option<&'a mut dyn FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>>;
 
 pub(super) fn check_phases<T: Default>(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
-    local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
+    local: LocalCheck<'_>,
     observe: Observe<'_>,
     after_ring0: impl for<'a> FnOnce(
         &'a [ArtifactEnvelope],
@@ -23,18 +36,71 @@ pub(super) fn check_phases<T: Default>(
         bool,
     ) -> T,
 ) -> (Ring0ArtifactSetPhases, T) {
-    let mut layout = Vec::new();
-    let norm = observe.run(CheckPhase::NormalizeCandidates, || {
-        normalize_artifacts(artifacts, &mut layout)
+    let (raw, after) = run_phases(artifacts, context, local, observe, after_ring0);
+    (
+        Ring0ArtifactSetPhases {
+            resolved_ok: raw.resolved_ok,
+            normalized_artifacts: raw.norm.into_owned(),
+            normalized_base: raw.base.into_owned(),
+            per_artifact: raw.per_artifact,
+            pre_ux_set: raw.pre_ux_set,
+            post_ux_set: raw.post_ux_set,
+        },
+        after,
+    )
+}
+
+pub(super) fn check_phases_merged<T: Default>(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    local: LocalCheck<'_>,
+    observe: Observe<'_>,
+    after_ring0: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (Vec<Diagnostic>, T) {
+    let (raw, after) = run_phases(artifacts, context, local, observe, after_ring0);
+    let merged = observe.run(CheckPhase::Deduplicate, || {
+        dedupe_findings(
+            raw.per_artifact
+                .into_iter()
+                .flatten()
+                .chain(raw.pre_ux_set)
+                .chain(raw.post_ux_set),
+        )
     });
-    let base = observe.run(CheckPhase::NormalizeBase, || {
-        normalize_artifacts(context.base, &mut layout)
+    (merged, after)
+}
+
+fn run_phases<'input, T: Default>(
+    artifacts: &'input [ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'input>,
+    local: LocalCheck<'_>,
+    observe: Observe<'_>,
+    after_ring0: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (RawPhases<'input>, T) {
+    let mut layout = Vec::new();
+    let (norm, candidate_layout_errors) = observe.run(CheckPhase::NormalizeCandidates, || {
+        normalize_artifacts_cow(artifacts, &mut layout)
+    });
+    let (base, _) = observe.run(CheckPhase::NormalizeBase, || {
+        normalize_artifacts_cow(context.base, &mut layout)
     });
     let ctx = EntityArtifactSetContext {
         base: &base,
         ..*context
     };
-    let resolution = observe.run(CheckPhase::Resolve, || resolve_artifact_set(&norm, &base));
+    let resolution = observe.run(CheckPhase::Resolve, || {
+        resolve_artifact_set_with_scopes(&norm, &base)
+    });
     let kinds: BTreeSet<_> = norm.iter().map(ArtifactEnvelope::kind).collect();
     let set = SetPasses {
         artifacts: &norm,
@@ -44,17 +110,22 @@ pub(super) fn check_phases<T: Default>(
     };
     let views = AdmissionViews::new(&norm, &base, ctx.registry);
     let raw_pins = (context.base, artifacts);
-    let lanes = if norm.len() >= 24 { workers(4) } else { 1 };
-    let (per_artifact, (resolved_ok, pre_ux_set, mut post_ux_set, units)) = join(
+    let lanes = if norm.len() >= 6 { workers(4) } else { 1 };
+    let (mut per_artifact, (resolved_ok, pre_ux_set, mut post_ux_set, units)) = join(
         lanes > 1,
         || {
-            observe.run(CheckPhase::PerArtifact, || {
-                norm.iter().map(local).collect::<Vec<_>>()
+            observe.run(CheckPhase::PerArtifact, || match local {
+                Some(custom) => norm.iter().map(custom).collect::<Vec<_>>(),
+                None => norm
+                    .iter()
+                    .map(crate::check_normalized_artifact)
+                    .collect::<Vec<_>>(),
             })
         },
         || match &resolution {
-            Ok(_) => {
-                let (pre, post, units) = set.resolved(raw_pins, lanes, &views);
+            Ok((_resolved, ref_scope_findings)) => {
+                let (pre, post, units) =
+                    set.resolved(raw_pins, lanes, &views, ref_scope_findings.as_slice());
                 (true, pre, post, units)
             }
             Err(resolution) => {
@@ -64,6 +135,11 @@ pub(super) fn check_phases<T: Default>(
             }
         },
     );
+    for (index, extra) in candidate_layout_errors {
+        if let Some(slot) = per_artifact.get_mut(index) {
+            crate::merge_unique_findings(slot, extra);
+        }
+    }
     post_ux_set.extend(layout);
     post_ux_set.extend(units);
     let concepts = kinds.contains(&ArtifactKind::DefinedConcept);
@@ -96,11 +172,12 @@ pub(super) fn check_phases<T: Default>(
     } else {
         T::default()
     };
+    drop(views);
     (
-        Ring0ArtifactSetPhases {
+        RawPhases {
             resolved_ok,
-            normalized_artifacts: norm,
-            normalized_base: base,
+            norm,
+            base,
             per_artifact,
             pre_ux_set,
             post_ux_set,
@@ -131,6 +208,7 @@ impl<'a> SetPasses<'a> {
         raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
         lanes: usize,
         views: &AdmissionViews<'a>,
+        ref_scope_findings: &[Diagnostic],
     ) -> (Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>) {
         let (
             Independent {
@@ -144,7 +222,7 @@ impl<'a> SetPasses<'a> {
             (((actions, rules), later), mapping),
         ) = join(
             lanes > 2,
-            || self.independent(views.registered()),
+            || self.independent(views.registered(), ref_scope_findings),
             || {
                 join(
                     lanes > 3 && self.has_mappings(),
@@ -194,7 +272,11 @@ impl<'a> SetPasses<'a> {
         })
     }
 
-    fn independent(&self, views: &crate::entity_scopes::ScopedViews<'a>) -> Independent {
+    fn independent(
+        &self,
+        views: &crate::entity_scopes::ScopedViews<'a>,
+        ref_scope_findings: &[Diagnostic],
+    ) -> Independent {
         let artifacts = self.artifacts;
         let base = self.context.base;
         let observe = self.observe;
@@ -203,9 +285,7 @@ impl<'a> SetPasses<'a> {
         let mut early = observe.run(CheckPhase::EntityModel, || {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
-        early.extend(observe.run(CheckPhase::ReferenceScopes, || {
-            scope_findings(artifacts, base)
-        }));
+        early.extend(observe.run(CheckPhase::ReferenceScopes, || ref_scope_findings.to_vec()));
         early.extend(observe.run(CheckPhase::V2Programs, || {
             crate::v2_ext::check(artifacts, base)
         }));

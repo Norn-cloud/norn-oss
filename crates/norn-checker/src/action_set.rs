@@ -66,14 +66,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, FieldSource, RecordType, Type, ZenTypeEnv};
+use norn_expr::{FieldSource, RecordType, Type, ZenTypeEnv};
 use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionAggregateInput, ActionEffectProgram, ActionEffectTarget, ActionRoot, AggregateFunction,
-    ArtifactEnvelope, ArtifactKind, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity,
-    EntityMutationAuthority, JsonObject, JsonValue, ObjectTypeName, OwnedCollectionAction,
-    PropertyAdditivity, PropertyId, ResourceLimitProfile, SliceKey, TransitionId, UpsertWriteMode,
-    WriteChange,
+    ArtifactEnvelope, ArtifactKind, ArtifactPayload, EntityMutationAuthority, JsonObject,
+    JsonValue, ObjectTypeName, OwnedCollectionAction, PropertyAdditivity, PropertyId,
+    ResourceLimitProfile, SliceKey, TransitionId, UpsertWriteMode, WriteChange,
 };
 
 use crate::artifact_set::scope_finding;
@@ -93,7 +92,7 @@ use crate::property_types::error;
 use crate::typed_roots::{
     action_input_field_type, check_action_slice_derivations, check_action_slice_preconditions,
 };
-use crate::{Diagnostic, DiagnosticCode, Span};
+use crate::{Diagnostic, Span};
 
 mod actor_binding;
 mod compensation;
@@ -255,6 +254,26 @@ pub(crate) fn check_action_set_in<'a>(
         return findings;
     }
 
+    let rules_by_pin: BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>> = if actions
+        .iter()
+        .any(|(_, root)| root.synchronous_rule.is_some())
+        || base
+            .iter()
+            .any(|artifact| artifact.kind() == ArtifactKind::Action)
+    {
+        let mut index: BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>> = BTreeMap::new();
+        for candidate in artifacts.iter().chain(base) {
+            if candidate.kind() == ArtifactKind::Rule {
+                index
+                    .entry((candidate.artifact_id.as_str(), candidate.version.as_str()))
+                    .or_default()
+                    .push(candidate);
+            }
+        }
+        index
+    } else {
+        BTreeMap::new()
+    };
     let mut action_ids: BTreeSet<String> = base
         .iter()
         .filter_map(decode_action)
@@ -273,9 +292,21 @@ pub(crate) fn check_action_set_in<'a>(
             ));
         }
         let model = views.known(artifact).model();
-        findings.extend(check_action(artifact, root, model, artifacts, base));
+        findings.extend(check_action(
+            artifact,
+            root,
+            model,
+            artifacts,
+            base,
+            &rules_by_pin,
+        ));
     }
-    findings.extend(transition_guard_findings(&actions, artifacts, base, views));
+    findings.extend(transition_guard_findings(
+        &actions,
+        base,
+        views,
+        &rules_by_pin,
+    ));
     findings.extend(compensation_findings(&actions, base, views));
     findings
 }
@@ -352,68 +383,64 @@ pub fn check_action_firing(
 }
 
 /// TXN-RULE-1: bind the exact admitted writer without an ambient latest lookup.
-fn synchronous_rule_findings(
+fn check_synchronous_rule(
     artifact: &ArtifactEnvelope,
     root: &ActionRoot,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let mut findings = Vec::new();
-    if let Some(pin) = &root.synchronous_rule {
-        let matched: Vec<_> = artifacts
-            .iter()
-            .chain(base)
-            .filter(|candidate| {
-                candidate.artifact_id == pin.artifact_id
-                    && candidate.version == pin.version
-                    && candidate.kind() == ArtifactKind::Rule
-            })
-            .collect();
-        let valid = !pin.artifact_id.trim().is_empty()
-            && !pin.version.trim().is_empty()
-            && matches!(
-                root.effect_program.as_ref(),
-                Some(
-                    ActionEffectProgram::FireTransition { .. }
-                        | ActionEffectProgram::UpsertInputObject {
-                            write_mode: UpsertWriteMode::CreateOnly,
-                            ..
-                        }
-                )
+    rules_by_pin: &BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>>,
+) -> (Vec<Diagnostic>, Option<serde_json::Value>) {
+    let Some(pin) = &root.synchronous_rule else {
+        return (Vec::new(), None);
+    };
+    let matched = rules_by_pin
+        .get(&(pin.artifact_id.as_str(), pin.version.as_str()))
+        .map_or(&[][..], Vec::as_slice);
+    let writer_payload = matched
+        .first()
+        .and_then(|candidate| serde_json::to_value(candidate.payload.to_json_value()).ok());
+    let valid = !pin.artifact_id.trim().is_empty()
+        && !pin.version.trim().is_empty()
+        && matches!(
+            root.effect_program.as_ref(),
+            Some(
+                ActionEffectProgram::FireTransition { .. }
+                    | ActionEffectProgram::UpsertInputObject {
+                        write_mode: UpsertWriteMode::CreateOnly,
+                        ..
+                    }
             )
-            && matched.len() == 1
-            && artifact.dependencies.iter().any(|dependency| {
-                dependency.artifact_id == pin.artifact_id
-                    && dependency.kind == ArtifactKind::Rule
-                    && dependency.version.as_deref() == Some(pin.version.as_str())
-                    && dependency.required
-            })
-            && matched
-                .first()
-                .and_then(|candidate| serde_json::to_value(candidate.payload.to_json_value()).ok())
-                .and_then(|payload| serde_json::from_value::<norn_ir::RuleRoot>(payload).ok())
-                .is_some_and(|rule| {
-                    rule.contract == Some(norn_ir::RuleContractV2::Decide)
-                        && rule
-                            .scope_required
-                            .iter()
-                            .all(|scope| root.scope_required.contains(scope))
-                });
-        if valid {
-            if let Some(candidate) = matched.first() {
-                findings.extend(scope_finding(
-                    artifact,
-                    candidate,
-                    "/payload/synchronousRule",
-                ));
-            }
-        } else {
-            findings.push(finding("action.validation.invalid_payload",
-                "synchronousRule requires a transition or create-only action, one exact decide artifact and a required dependency at that version, with scope covered by the action".to_owned(),
-                artifact, "/payload/synchronousRule"));
+        )
+        && matched.len() == 1
+        && artifact.dependencies.iter().any(|dependency| {
+            dependency.artifact_id == pin.artifact_id
+                && dependency.kind == ArtifactKind::Rule
+                && dependency.version.as_deref() == Some(pin.version.as_str())
+                && dependency.required
+        })
+        && writer_payload
+            .as_ref()
+            .and_then(|payload| serde_json::from_value::<norn_ir::RuleRoot>(payload.clone()).ok())
+            .is_some_and(|rule| {
+                rule.contract == Some(norn_ir::RuleContractV2::Decide)
+                    && rule
+                        .scope_required
+                        .iter()
+                        .all(|scope| root.scope_required.contains(scope))
+            });
+    let mut findings = Vec::new();
+    if valid {
+        if let Some(candidate) = matched.first() {
+            findings.extend(scope_finding(
+                artifact,
+                candidate,
+                "/payload/synchronousRule",
+            ));
         }
+    } else {
+        findings.push(finding("action.validation.invalid_payload",
+            "synchronousRule requires a transition or create-only action, one exact decide artifact and a required dependency at that version, with scope covered by the action".to_owned(),
+            artifact, "/payload/synchronousRule"));
     }
-    findings
+    (findings, writer_payload)
 }
 
 /// TXN-CLOSED-1: every permitted fact writer contributes to admission's footprint.
@@ -441,20 +468,14 @@ fn synchronous_writer_targets(
     Some(result)
 }
 
-fn synchronous_writer_payload(
+fn synchronous_writer_payload_in(
     root: &ActionRoot,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
+    rules_by_pin: &BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>>,
 ) -> Option<serde_json::Value> {
-    root.synchronous_rule
-        .as_ref()
-        .and_then(|pin| {
-            artifacts.iter().chain(base).find(|candidate| {
-                candidate.artifact_id == pin.artifact_id
-                    && candidate.version == pin.version
-                    && candidate.kind() == ArtifactKind::Rule
-            })
-        })
+    let pin = root.synchronous_rule.as_ref()?;
+    rules_by_pin
+        .get(&(pin.artifact_id.as_str(), pin.version.as_str()))
+        .and_then(|matched| matched.first())
         .and_then(|artifact| serde_json::to_value(artifact.payload.to_json_value()).ok())
 }
 
@@ -465,9 +486,11 @@ fn check_action(
     model: &Model<'_>,
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
+    rules_by_pin: &BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>>,
 ) -> Vec<Diagnostic> {
     let mut findings = action_slice_findings(artifact, root, model);
-    findings.extend(synchronous_rule_findings(artifact, root, artifacts, base));
+    let (sync_findings, writer) = check_synchronous_rule(artifact, root, rules_by_pin);
+    findings.extend(sync_findings);
     findings.extend(quantity_effect_findings(artifact, root, model));
     findings.extend(quantity_bindings::posting_template_finding(
         artifact, root, artifacts, base,
@@ -475,7 +498,6 @@ fn check_action(
     findings.extend(create_link_findings(artifact, root, model));
     findings.extend(interval::interval_findings(artifact, root, model));
     findings.extend(actor_binding_findings(artifact, root, model));
-    let writer = synchronous_writer_payload(root, artifacts, base);
     let mut targets: BTreeSet<(&str, WriteChange)> = BTreeSet::new();
     if let Some(writer) = &writer {
         if let Some(writes) = synchronous_writer_targets(writer) {
@@ -2324,7 +2346,7 @@ impl<'a> Model<'a> {
         let base = view.installed().iter().map(|&artifact| (artifact, false));
         let candidates = view.candidates().iter().map(|&artifact| (artifact, local));
         let pool = base.chain(candidates);
-        let environment = view.type_env(EnvOptions::default(), true);
+        let environment = view.checking_env().clone();
         let hidden = view
             .hidden()
             .iter()
@@ -2646,15 +2668,7 @@ const fn change_name(change: WriteChange) -> &'static str {
 }
 
 fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }
 
 #[allow(
@@ -2841,20 +2855,26 @@ mod synchronous_rule_tests {
             let version = format!("1.0.{}", tc.draw(crate::ints(0_u16, 999)));
             let (action, root, mut rule) = fixture(&version);
             let pin = |wire| serde_json::from_value::<norn_ir::ActionRuleRef>(wire);
-            let sequence = serde_json::json!(["demo.rule", version.as_str()]);
-            let object = serde_json::json!({"artifactId":"demo.rule", "version":version.as_str()});
-            assert!(pin(sequence).is_err(), "sequence pins refuse");
-            assert!(pin(object).is_ok(), "object pins decode");
-            let single = std::slice::from_ref(&rule);
-            assert_eq!(
-                synchronous_rule_findings(&action, &root, single, &[]).len(),
-                0
+            assert!(
+                pin(serde_json::json!(["demo.rule", version.as_str()])).is_err(),
+                "sequence pins refuse"
             );
+            assert!(
+                pin(serde_json::json!({"artifactId":"demo.rule", "version":version.as_str()}))
+                    .is_ok(),
+                "object pins decode"
+            );
+            let check = |r: &ArtifactEnvelope| {
+                check_synchronous_rule(
+                    &action,
+                    &root,
+                    &BTreeMap::from([((r.artifact_id.as_str(), r.version.as_str()), vec![r])]),
+                )
+                .0
+            };
+            assert_eq!(check(&rule), Vec::new());
             rule.version.push_str("-changed");
-            assert_ne!(
-                synchronous_rule_findings(&action, &root, &[rule], &[]).len(),
-                0
-            );
+            assert_ne!(check(&rule), Vec::new());
         });
     }
 }

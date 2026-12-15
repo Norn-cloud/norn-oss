@@ -14,12 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use norn_ir::{
-    DECIMAL_LITERAL_PATTERN, DecimalLiteral, DiagnosticSeverity, MarkingId,
-    PROPERTY_TYPE_NAME_PATTERN, PropertyAdditivity, PropertyConstraints, PropertyId, PropertyKind,
-    PropertyType, PropertyTypeDef, PropertyTypeName,
+    DECIMAL_LITERAL_PATTERN, DecimalLiteral, MarkingId, PROPERTY_TYPE_NAME_PATTERN,
+    PropertyAdditivity, PropertyConstraints, PropertyId, PropertyKind, PropertyType,
+    PropertyTypeDef, PropertyTypeName,
 };
 
-use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, Span};
+use crate::{Diagnostic, Span};
 
 mod index;
 pub(crate) use index::TypeIndex;
@@ -1027,13 +1027,5 @@ pub(crate) fn span_at(base: &[&str], segments: &[&str]) -> Span {
 }
 
 pub(crate) fn error(code: &str, message: String, at: Span) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(at),
-        artifact_id: None,
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::error_at(code, message, at)
 }

@@ -32,10 +32,11 @@ pub struct ScopedView<'a> {
     base: Vec<&'a ArtifactEnvelope>,
     pool: Vec<&'a ArtifactEnvelope>,
     registry: BTreeSet<PropertyTypeName>,
-    catalog: OnceLock<EffectiveCatalog>,
+    model_and_catalog: OnceLock<(Vec<crate::Diagnostic>, EffectiveCatalog)>,
     law_type_owners: OnceLock<crate::verification::LawTypeOwners<'a>>,
     layer: OnceLock<Layer>,
     env: OnceLock<Option<ZenTypeEnv>>,
+    checking_env: OnceLock<Result<ZenTypeEnv, Vec<EnvError>>>,
     installed_model: OnceLock<Model<'a>>,
     model: OnceLock<Model<'a>>,
     mapping_model: OnceLock<Result<crate::mapping::MappingModel, Vec<crate::Diagnostic>>>,
@@ -91,10 +92,11 @@ impl<'a> ScopedView<'a> {
             base: visible_base,
             pool,
             registry: registry.clone(),
-            catalog: OnceLock::new(),
+            model_and_catalog: OnceLock::new(),
             law_type_owners: OnceLock::new(),
             layer: OnceLock::new(),
             env: OnceLock::new(),
+            checking_env: OnceLock::new(),
             installed_model: OnceLock::new(),
             model: OnceLock::new(),
             mapping_model: OnceLock::new(),
@@ -159,12 +161,43 @@ impl<'a> ScopedView<'a> {
         &self.registry
     }
 
+    fn has_v1_entities(&self) -> bool {
+        self.pool.iter().any(|artifact| {
+            matches!(&artifact.payload, ArtifactPayload::Entity(payload) if !payload.is_entity_ir_v2())
+        })
+    }
+
+    fn model_and_catalog(&self) -> &(Vec<crate::Diagnostic>, EffectiveCatalog) {
+        self.model_and_catalog.get_or_init(|| {
+            let layer = self.layer();
+            let (findings, effective, expr_env) =
+                crate::entity_artifacts::check_catalog_model_with_env(
+                    &self.pool,
+                    layer,
+                    &self.registry,
+                );
+            if let Some(expr_env) = expr_env
+                && !self.has_v1_entities()
+            {
+                drop(self.checking_env.set(expr_env));
+            }
+            let catalog = crate::entity_artifacts::with_cached_catalog_model(
+                findings.clone(),
+                effective,
+                || EffectiveCatalog::build_single_layer(&self.pool, layer, &self.registry),
+            );
+            (findings, catalog)
+        })
+    }
+
+    pub(crate) fn entity_model_findings(&self) -> &[crate::Diagnostic] {
+        &self.model_and_catalog().0
+    }
+
     /// The effective catalog of the visible definitions.
     #[must_use]
     pub fn catalog(&self) -> &EffectiveCatalog {
-        self.catalog.get_or_init(|| {
-            EffectiveCatalog::build_single_layer(&self.pool, self.layer(), &self.registry)
-        })
+        &self.model_and_catalog().1
     }
 
     pub(crate) fn law_type_owners(&self) -> &crate::verification::LawTypeOwners<'a> {
@@ -175,7 +208,7 @@ impl<'a> ScopedView<'a> {
     /// [`Self::catalog`], owned.
     #[must_use]
     pub fn into_catalog(self) -> EffectiveCatalog {
-        if let Some(catalog) = self.catalog.into_inner() {
+        if let Some((_, catalog)) = self.model_and_catalog.into_inner() {
             return catalog;
         }
         let layer = self
@@ -225,6 +258,12 @@ impl<'a> ScopedView<'a> {
         self.type_env(EnvOptions::from_limit_profile(&limits), false)
     }
 
+    /// The cached expression-checking environment under default options.
+    pub(crate) fn checking_env(&self) -> &Result<ZenTypeEnv, Vec<EnvError>> {
+        self.checking_env
+            .get_or_init(|| self.type_env(EnvOptions::default(), true))
+    }
+
     /// The expression environment of the visible definitions; `for_checking`
     /// derives it from every object type, v1 included, as action checking does.
     ///
@@ -237,7 +276,8 @@ impl<'a> ScopedView<'a> {
     ) -> Result<ZenTypeEnv, Vec<EnvError>> {
         let layer = self.layer();
         let property_types = catalog_of(layer);
-        let checked: Vec<_> = if for_checking {
+        let needs_v1_lowering = for_checking && self.has_v1_entities();
+        let checked: Vec<_> = if needs_v1_lowering {
             self.pool
                 .iter()
                 .filter_map(|artifact| {
@@ -254,7 +294,7 @@ impl<'a> ScopedView<'a> {
         let definitions = EntityDefinitions {
             property_types: &property_types,
             interfaces: &layer.interfaces,
-            object_types: if for_checking {
+            object_types: if needs_v1_lowering {
                 &checked
             } else {
                 &layer.object_types
@@ -275,6 +315,17 @@ impl<'a> ScopedView<'a> {
     /// # Errors
     /// Every [`EnvError`] of the derivation.
     pub fn receipt_env(&self, limits: &ResourceLimitProfile) -> Result<ZenTypeEnv, Vec<EnvError>> {
+        let default_depth = ResourceLimitProfile::norn_limits_v1()
+            .slice
+            .max_relation_depth;
+        if self.registry.is_empty() && limits.slice.max_relation_depth == default_depth {
+            if let Some(Some(base_env)) = self.env.get() {
+                return bind_exact_schemas(base_env.clone(), self.pool.iter().copied());
+            }
+            let base_env = self.limited_env()?;
+            drop(self.env.set(Some(base_env.clone())));
+            return bind_exact_schemas(base_env, self.pool.iter().copied());
+        }
         definitions_env(self.layer(), self.pool.iter().copied(), limits)
     }
 }
@@ -439,8 +490,14 @@ pub(crate) fn definitions_env<'a>(
         object_types: &layer.object_types,
         extensions: &layer.extensions,
     };
-    let mut env =
-        ZenTypeEnv::from_artifact_set(&definitions, EnvOptions::from_limit_profile(limits))?;
+    let env = ZenTypeEnv::from_artifact_set(&definitions, EnvOptions::from_limit_profile(limits))?;
+    bind_exact_schemas(env, pool)
+}
+
+fn bind_exact_schemas<'a>(
+    mut env: ZenTypeEnv,
+    pool: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+) -> Result<ZenTypeEnv, Vec<EnvError>> {
     for artifact in pool {
         let action = matches!(artifact.payload, ArtifactPayload::Action(_));
         if !action && !matches!(artifact.payload, ArtifactPayload::Rule(_)) {

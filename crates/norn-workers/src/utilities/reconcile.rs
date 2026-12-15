@@ -6,7 +6,7 @@ use microlp::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{EvidenceProvenance, Result, WorkerError, invalid};
+use crate::{EvidenceProvenance, Result, ResultExt as _, WorkerError, canonical_json, invalid};
 
 const MAX_SIDE: usize = 10;
 const MAX_LINES: usize = 18;
@@ -268,15 +268,20 @@ fn candidates(invoices: &[Line], payments: &[Line], tolerance: u32) -> Result<Ve
 }
 
 fn subsets(lines: &[Line]) -> Vec<(u32, u64)> {
-    let mut sums = vec![(0_u32, 0_u64)];
+    let cap = 1_usize
+        .checked_shl(u32::try_from(lines.len()).unwrap_or(0))
+        .unwrap_or(1);
+    let mut sums = Vec::with_capacity(cap);
+    sums.push((0_u32, 0_u64));
     for (index, line) in lines.iter().enumerate() {
         let total = u64::from(line.amount);
-        let bit = bit(index);
-        let next: Vec<_> = sums
-            .iter()
-            .map(|&(mask, value)| (mask | bit, value.saturating_add(total)))
-            .collect();
-        sums.extend(next);
+        let b = bit(index);
+        let len = sums.len();
+        for pos in 0..len {
+            if let Some(&(mask, value)) = sums.get(pos) {
+                sums.push((mask | b, value.saturating_add(total)));
+            }
+        }
     }
     sums
 }
@@ -300,10 +305,8 @@ fn model(groups: &[Group], count: usize) -> Result<(Problem, Vec<microlp::Variab
         .iter()
         .map(|group| {
             let volume = group.invoice.min(group.payment);
-            let low = u32::try_from(volume & u64::from(u32::MAX))
-                .map_err(|error| invalid("MILP objective", error))?;
-            let high =
-                u32::try_from(volume >> 32).map_err(|error| invalid("MILP objective", error))?;
+            let low = u32::try_from(volume & u64::from(u32::MAX)).or_invalid("MILP objective")?;
+            let high = u32::try_from(volume >> 32).or_invalid("MILP objective")?;
             Ok(model.add_binary_var(f64::from(high).mul_add(4_294_967_296.0, f64::from(low))))
         })
         .collect::<Result<_>>()?;
@@ -323,10 +326,7 @@ fn model(groups: &[Group], count: usize) -> Result<(Problem, Vec<microlp::Variab
 fn optimum(model: &Problem) -> Result<Option<microlp::Solution>> {
     let mut options = SolveOptions::default();
     options.node_limit = Some(4096);
-    match model
-        .solve_with(options)
-        .map_err(|error| invalid("MILP", error))?
-    {
+    match model.solve_with(options).or_invalid("MILP")? {
         SolveOutcome::Solution(solution) if solution.status() == SolutionStatus::Optimal => {
             Ok(Some(solution))
         }
@@ -375,7 +375,6 @@ fn certify(
 }
 
 fn fingerprint<T: Serialize>(input: &T) -> Result<EvidenceProvenance> {
-    let bytes = norn_canonical::canonical_json_exact_of(input)
-        .map_err(|error| invalid("reconciliation input", error))?;
+    let bytes = canonical_json("reconciliation input", input)?;
     Ok(EvidenceProvenance::of(&bytes))
 }

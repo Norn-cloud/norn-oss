@@ -6,7 +6,7 @@ use image::{
 };
 use resvg::{tiny_skia, usvg};
 
-use crate::{Artifact, LossKind, Result, WorkerError, invalid, limit_input, loss};
+use crate::{Artifact, LossKind, Result, ResultExt as _, WorkerError, invalid, limit_input, loss};
 
 const MAX_PIXELS: u32 = 24_000_000;
 const MAX_EDGE: u32 = 8192;
@@ -38,7 +38,7 @@ pub fn transform(bytes: &[u8], operation: Operation, format: ImageFormat) -> Res
     limit_input(bytes)?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|error| invalid("image", error))?;
+        .or_invalid("image")?;
     if !matches!(
         reader.format(),
         Some(Codec::Png | Codec::Jpeg | Codec::WebP)
@@ -50,12 +50,10 @@ pub fn transform(bytes: &[u8], operation: Operation, format: ImageFormat) -> Res
     limits.max_image_height = Some(MAX_EDGE);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let decoder = reader
-        .into_decoder()
-        .map_err(|error| invalid("image", error))?;
+    let decoder = reader.into_decoder().or_invalid("image")?;
     let (width, height) = decoder.dimensions();
     check_size(Size { width, height })?;
-    let image = DynamicImage::from_decoder(decoder).map_err(|error| invalid("image", error))?;
+    let image = DynamicImage::from_decoder(decoder).or_invalid("image")?;
     let (width, height) = image.dimensions();
     let output = match operation {
         Operation::Convert => image,
@@ -92,21 +90,22 @@ pub fn transform(bytes: &[u8], operation: Operation, format: ImageFormat) -> Res
                 "JPEG",
                 "JPEG re-encoding is lossy and does not preserve transparency",
             ));
-            (Codec::Jpeg, DynamicImage::ImageRgb8(output.to_rgb8()))
+            (Codec::Jpeg, DynamicImage::ImageRgb8(output.into_rgb8()))
         }
-        ImageFormat::WebP => (Codec::WebP, DynamicImage::ImageRgba8(output.to_rgba8())),
+        ImageFormat::WebP => (Codec::WebP, DynamicImage::ImageRgba8(output.into_rgba8())),
     };
     let mut encoded = Cursor::new(Vec::new());
     output
         .write_to(&mut encoded, codec)
-        .map_err(|error| invalid("image encoder", error))?;
+        .or_invalid("image encoder")?;
     Ok(Artifact::new(bytes, encoded.into_inner(), losses))
 }
 
 /// Rasterize SVG. External image references and host fonts are disabled.
 pub fn svg_to_png(bytes: &[u8], font_bytes: &[u8]) -> Result<Artifact> {
-    let pixmap = rasterize_svg(bytes, &[font_bytes])?;
-    let png = pixmap.encode_png().map_err(|error| invalid("PNG", error))?;
+    let options = svg_options(&[font_bytes])?;
+    let pixmap = rasterize_svg_with(bytes, &options)?;
+    let png = pixmap.encode_png().or_invalid("PNG")?;
     let losses = vec![loss(
         LossKind::Layout,
         "SVG",
@@ -115,8 +114,7 @@ pub fn svg_to_png(bytes: &[u8], font_bytes: &[u8]) -> Result<Artifact> {
     Ok(Artifact::new(bytes, png, losses))
 }
 
-pub(crate) fn rasterize_svg(bytes: &[u8], fonts: &[&[u8]]) -> Result<tiny_skia::Pixmap> {
-    limit_input(bytes)?;
+pub(crate) fn svg_options(fonts: &[&[u8]]) -> Result<usvg::Options<'static>> {
     let mut options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
@@ -133,7 +131,15 @@ pub(crate) fn rasterize_svg(bytes: &[u8], fonts: &[&[u8]]) -> Result<tiny_skia::
             return Err(invalid("SVG font", "invalid or unsupported font data"));
         }
     }
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|error| invalid("SVG", error))?;
+    Ok(options)
+}
+
+pub(crate) fn rasterize_svg_with(
+    bytes: &[u8],
+    options: &usvg::Options<'_>,
+) -> Result<tiny_skia::Pixmap> {
+    limit_input(bytes)?;
+    let tree = usvg::Tree::from_data(bytes, options).or_invalid("SVG")?;
     let size = tree.size().to_int_size();
     check_size(Size {
         width: size.width(),
