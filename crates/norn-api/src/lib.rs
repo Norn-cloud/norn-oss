@@ -25,6 +25,8 @@ pub mod host;
 pub mod http_server;
 /// Compiler identifier parser retained for CLI compatibility.
 pub mod intelligence_routes;
+/// Agent self-reporting V1: governed issue submission, receipt binding, and root-cause clustering (#407).
+pub mod issue_routes;
 /// Admission of a cell's full kernel artifact set.
 pub mod kernel_set;
 /// Resolved layered label catalog read route (`GET /v1/labels`).

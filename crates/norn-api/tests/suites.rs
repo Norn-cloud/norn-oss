@@ -51,6 +51,8 @@ mod query_support;
 
 mod catalog_counts;
 mod host_perimeter;
+#[cfg(not(target_arch = "wasm32"))]
+mod issues;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;

@@ -228,6 +228,23 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
+    /// Append a host-owned privacy or governance event to the ledger under `idempotency_key`.
+    pub fn record_privacy_event(
+        &mut self,
+        idempotency_key: &str,
+        event: Value,
+    ) -> Result<CommitOutcome, CellError> {
+        let t = self.idempotent_time(idempotency_key)?;
+        self.store.apply_system(
+            &at(&self.scope, MAIN_WORLD, t),
+            SystemWrite::Privacy {
+                idempotency_key: idempotency_key.to_owned(),
+                event,
+                declassification: None,
+            },
+        )
+    }
+
     /// Commit a standalone quantity request under `idempotency_key`.
     pub fn commit_quantity(
         &mut self,
