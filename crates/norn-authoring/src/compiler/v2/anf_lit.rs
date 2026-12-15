@@ -144,11 +144,24 @@ impl<'a> Core<'a> {
     }
 }
 
-/// The type both branches fit; a literal branch takes the other branch's type first.
+/// The type both branches fit; a literal or untyped empty-list branch takes the
+/// other branch's type first.
 pub(super) fn join_branches(
     (then, then_ty): (&mut Block, CoreType),
     (otherwise, else_ty): (&mut Block, CoreType),
 ) -> Option<CoreType> {
+    if is_untyped_empty_list(&else_ty)
+        && matches!(&then_ty, CoreType::List { elem, .. } if !matches!(elem.as_ref(), CoreType::JsonExt))
+        && retype_empty_list_in_block(otherwise, otherwise.result, &then_ty)
+    {
+        return Some(then_ty);
+    }
+    if is_untyped_empty_list(&then_ty)
+        && matches!(&else_ty, CoreType::List { elem, .. } if !matches!(elem.as_ref(), CoreType::JsonExt))
+        && retype_empty_list_in_block(then, then.result, &else_ty)
+    {
+        return Some(else_ty);
+    }
     if let Some(joined) = core_ty::join(&then_ty, &else_ty) {
         return Some(joined);
     }
@@ -226,10 +239,142 @@ fn comparable(a: &CoreType, b: &CoreType, ordered: bool) -> bool {
     }
 }
 
-/// Re-types the binding `id` of `lets` as `hint` when it is a bare literal or a
-/// conditional of them; the new type, or `None` when nothing changed.
+fn is_untyped_empty_list(ty: &CoreType) -> bool {
+    matches!(
+        ty,
+        CoreType::List { elem, max_len: 0 } if matches!(elem.as_ref(), CoreType::JsonExt)
+    )
+}
+
+fn can_retype_empty_list_in_lets(lets: &[Let], id: ValueId) -> bool {
+    let Some(binding) = lets.iter().find(|binding| binding.id == id) else {
+        return false;
+    };
+    if !is_untyped_empty_list(&binding.ty) {
+        return false;
+    }
+    match &binding.op {
+        Op::List { items } if items.is_empty() => true,
+        Op::If {
+            then, otherwise, ..
+        } => {
+            can_retype_empty_list_in_lets(&then.lets, then.result)
+                && can_retype_empty_list_in_lets(&otherwise.lets, otherwise.result)
+        }
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::Tally { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => false,
+    }
+}
+
+fn apply_retype_empty_list_in_lets(lets: &mut [Let], id: ValueId, elem: &CoreType) {
+    let Some(binding) = lets.iter_mut().find(|binding| binding.id == id) else {
+        return;
+    };
+    let typed = CoreType::List {
+        elem: Box::new(elem.clone()),
+        max_len: 0,
+    };
+    match &mut binding.op {
+        Op::List { items } if items.is_empty() => {
+            binding.ty = typed;
+        }
+        Op::If {
+            then, otherwise, ..
+        } => {
+            let then_id = then.result;
+            let else_id = otherwise.result;
+            apply_retype_empty_list_in_lets(&mut then.lets, then_id, elem);
+            apply_retype_empty_list_in_lets(&mut otherwise.lets, else_id, elem);
+            binding.ty = typed;
+        }
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::Tally { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => {}
+    }
+}
+
+fn retype_empty_list_in_lets(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType> {
+    let CoreType::List { elem, .. } = core_ty::unwrap_option(hint) else {
+        return None;
+    };
+    if matches!(elem.as_ref(), CoreType::JsonExt) || !can_retype_empty_list_in_lets(lets, id) {
+        return None;
+    }
+    apply_retype_empty_list_in_lets(lets, id, elem);
+    Some(CoreType::List {
+        elem: elem.clone(),
+        max_len: 0,
+    })
+}
+
+fn retype_empty_list_in_block(block: &mut Block, id: ValueId, hint: &CoreType) -> bool {
+    retype_empty_list_in_lets(&mut block.lets, id, hint).is_some()
+}
+
+/// Re-types the binding `id` of `lets` as `hint` when it is a bare literal,
+/// untyped empty list, or a conditional of them; the new type, or `None` when
+/// nothing changed.
 fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType> {
+    if let Some(retyped) = retype_empty_list_in_lets(lets, id, hint) {
+        return Some(retyped);
+    }
     let binding = lets.iter_mut().find(|binding| binding.id == id)?;
+    if is_untyped_empty_list(&binding.ty) {
+        return None;
+    }
     let ty = match &mut binding.op {
         Op::Const { value } => literal_as(value, hint)?,
         Op::If {
@@ -316,5 +461,227 @@ fn literal_as(value: &mut Literal, hint: &CoreType) -> Option<CoreType> {
         | Literal::Enum(_)
         | Literal::Date(_)
         | Literal::None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use norn_ir::v2::core::{Block, Let, Literal, Op};
+    use norn_ir::v2::idx::{Idx, ValueId};
+    use norn_ir::v2::ty::CoreType;
+
+    use super::{join_branches, retype_empty_list_in_block, retype_in};
+
+    #[test]
+    fn join_branches_preserves_typed_record_list_over_empty_list() {
+        let rec_ty = CoreType::Record {
+            members: BTreeMap::from([("op".to_owned(), CoreType::Text { max_bytes: 3 })]),
+        };
+        let yes_ty = CoreType::List {
+            elem: Box::new(rec_ty.clone()),
+            max_len: 1,
+        };
+        let no_ty = CoreType::List {
+            elem: Box::new(CoreType::JsonExt),
+            max_len: 0,
+        };
+        let mut then_block = Block {
+            lets: Vec::new(),
+            result: ValueId::from_raw(0),
+        };
+        let mut else_block = Block {
+            lets: vec![Let {
+                id: ValueId::from_raw(1),
+                ty: no_ty.clone(),
+                op: Op::List { items: Vec::new() },
+            }],
+            result: ValueId::from_raw(1),
+        };
+        let joined = join_branches((&mut then_block, yes_ty.clone()), (&mut else_block, no_ty))
+            .expect("empty list joins cleanly with typed record list");
+        assert_eq!(joined, yes_ty);
+        assert_eq!(
+            else_block.lets.first().map(|binding| &binding.ty),
+            Some(&CoreType::List {
+                elem: Box::new(rec_ty),
+                max_len: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn retype_empty_list_in_block_refines_declared_record_list() {
+        let empty_record = CoreType::Record {
+            members: BTreeMap::new(),
+        };
+        let hint = CoreType::List {
+            elem: Box::new(empty_record.clone()),
+            max_len: 1000,
+        };
+        let mut block = Block {
+            lets: vec![Let {
+                id: ValueId::from_raw(0),
+                ty: CoreType::List {
+                    elem: Box::new(CoreType::JsonExt),
+                    max_len: 0,
+                },
+                op: Op::List { items: Vec::new() },
+            }],
+            result: ValueId::from_raw(0),
+        };
+        assert!(retype_empty_list_in_block(
+            &mut block,
+            ValueId::from_raw(0),
+            &hint
+        ));
+        assert_eq!(
+            block.lets.first().map(|binding| &binding.ty),
+            Some(&CoreType::List {
+                elem: Box::new(empty_record),
+                max_len: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn retype_empty_list_in_block_does_not_partially_mutate_if() {
+        let empty_record = CoreType::Record {
+            members: BTreeMap::new(),
+        };
+        let hint = CoreType::List {
+            elem: Box::new(empty_record),
+            max_len: 1000,
+        };
+        let untyped_empty = CoreType::List {
+            elem: Box::new(CoreType::JsonExt),
+            max_len: 0,
+        };
+        let mut block = Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: CoreType::Bool,
+                    op: Op::Const {
+                        value: Literal::Bool(true),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: untyped_empty.clone(),
+                    op: Op::List { items: Vec::new() },
+                },
+                Let {
+                    id: ValueId::from_raw(3),
+                    ty: untyped_empty.clone(),
+                    op: Op::If {
+                        cond: ValueId::from_raw(0),
+                        then: Block {
+                            lets: vec![Let {
+                                id: ValueId::from_raw(2),
+                                ty: untyped_empty,
+                                op: Op::List { items: Vec::new() },
+                            }],
+                            result: ValueId::from_raw(2),
+                        },
+                        otherwise: Block {
+                            lets: Vec::new(),
+                            result: ValueId::from_raw(1),
+                        },
+                    },
+                },
+            ],
+            result: ValueId::from_raw(3),
+        };
+        let original = block.clone();
+        assert!(!retype_empty_list_in_block(
+            &mut block,
+            ValueId::from_raw(3),
+            &hint
+        ));
+        assert_eq!(block, original);
+        assert_eq!(
+            retype_in(&mut block.lets, ValueId::from_raw(3), &hint),
+            None
+        );
+        assert_eq!(block, original);
+    }
+
+    #[test]
+    fn retype_empty_list_in_block_retypes_both_local_if_branches() {
+        let empty_record = CoreType::Record {
+            members: BTreeMap::new(),
+        };
+        let hint = CoreType::List {
+            elem: Box::new(empty_record.clone()),
+            max_len: 1000,
+        };
+        let untyped_empty = CoreType::List {
+            elem: Box::new(CoreType::JsonExt),
+            max_len: 0,
+        };
+        let mut both_local = Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: CoreType::Bool,
+                    op: Op::Const {
+                        value: Literal::Bool(true),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(3),
+                    ty: untyped_empty.clone(),
+                    op: Op::If {
+                        cond: ValueId::from_raw(0),
+                        then: Block {
+                            lets: vec![Let {
+                                id: ValueId::from_raw(1),
+                                ty: untyped_empty.clone(),
+                                op: Op::List { items: Vec::new() },
+                            }],
+                            result: ValueId::from_raw(1),
+                        },
+                        otherwise: Block {
+                            lets: vec![Let {
+                                id: ValueId::from_raw(2),
+                                ty: untyped_empty,
+                                op: Op::List { items: Vec::new() },
+                            }],
+                            result: ValueId::from_raw(2),
+                        },
+                    },
+                },
+            ],
+            result: ValueId::from_raw(3),
+        };
+        assert!(retype_empty_list_in_block(
+            &mut both_local,
+            ValueId::from_raw(3),
+            &hint
+        ));
+        let expected_ty = CoreType::List {
+            elem: Box::new(empty_record),
+            max_len: 0,
+        };
+        let Some(if_binding) = both_local.lets.last() else {
+            panic!("expected if binding");
+        };
+        assert_eq!(if_binding.ty, expected_ty);
+        let Op::If {
+            then, otherwise, ..
+        } = &if_binding.op
+        else {
+            panic!("expected Op::If");
+        };
+        assert_eq!(
+            then.lets.first().map(|binding| &binding.ty),
+            Some(&expected_ty)
+        );
+        assert_eq!(
+            otherwise.lets.first().map(|binding| &binding.ty),
+            Some(&expected_ty)
+        );
     }
 }

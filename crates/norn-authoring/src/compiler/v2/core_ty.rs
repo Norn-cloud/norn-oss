@@ -3,6 +3,8 @@
 //! result scale), so range, overflow and totality are decided by the core
 //! checker, never assumed here.
 
+use std::collections::BTreeMap;
+
 use norn_ir::v2::core::BinOp;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, UnitRef};
@@ -132,6 +134,28 @@ pub(super) fn join(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
         (CoreType::Enum { values }, CoreType::Enum { values: other }) => Some(CoreType::Enum {
             values: values.union(other).cloned().collect(),
         }),
+        (
+            CoreType::List { elem, max_len },
+            CoreType::List {
+                elem: other_elem,
+                max_len: other_len,
+            },
+        ) => Some(CoreType::List {
+            elem: Box::new(join(elem, other_elem)?),
+            max_len: *max_len.max(other_len),
+        }),
+        (
+            CoreType::Record { members },
+            CoreType::Record {
+                members: other_members,
+            },
+        ) if members.keys().eq(other_members.keys()) => {
+            let mut joined = BTreeMap::new();
+            for ((name, left_ty), right_ty) in members.iter().zip(other_members.values()) {
+                joined.insert(name.clone(), join(left_ty, right_ty)?);
+            }
+            Some(CoreType::Record { members: joined })
+        }
         (CoreType::Option { inner }, other) | (other, CoreType::Option { inner }) => {
             let joined = if let CoreType::Option { inner: nested } = other {
                 join(inner, nested)?
@@ -190,13 +214,88 @@ pub(super) fn unwrap_option(ty: &CoreType) -> &CoreType {
 /// reads of types declared outside the module are the core checker's to decide.
 pub(super) fn fits(value: &CoreType, declared: &CoreType) -> bool {
     match (value, declared) {
-        (CoreType::JsonExt, _) => true,
+        (CoreType::JsonExt, _) | (CoreType::Record { .. }, CoreType::JsonExt) => true,
         (CoreType::Enum { values }, CoreType::Enum { values: allowed }) => {
             values.is_subset(allowed)
         }
         (CoreType::Option { inner }, CoreType::Option { inner: allowed }) => fits(inner, allowed),
         (CoreType::Option { .. }, _) => false,
         (_, CoreType::Option { inner: allowed }) => fits(value, allowed),
+        (
+            CoreType::List { elem, .. },
+            CoreType::List {
+                elem: allowed_elem, ..
+            },
+        ) => fits(elem, allowed_elem),
+        (
+            CoreType::Record { members },
+            CoreType::Record {
+                members: allowed_members,
+            },
+        ) => {
+            members.keys().eq(allowed_members.keys())
+                && members
+                    .values()
+                    .zip(allowed_members.values())
+                    .all(|(field, expected)| fits(field, expected))
+        }
         (lhs, rhs) => join(lhs, rhs).is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use norn_ir::v2::ty::CoreType;
+
+    use super::{fits, join};
+
+    #[test]
+    fn join_and_fits_support_typed_lists_and_closed_records() {
+        let narrow_rec = CoreType::Record {
+            members: BTreeMap::from([("op".to_owned(), CoreType::Text { max_bytes: 3 })]),
+        };
+        let wide_rec = CoreType::Record {
+            members: BTreeMap::from([("op".to_owned(), CoreType::Text { max_bytes: 32 })]),
+        };
+        let short_list = CoreType::List {
+            elem: Box::new(narrow_rec.clone()),
+            max_len: 1,
+        };
+        let long_list = CoreType::List {
+            elem: Box::new(wide_rec.clone()),
+            max_len: 4,
+        };
+        assert_eq!(join(&short_list, &long_list), Some(long_list.clone()));
+        assert!(fits(&short_list, &long_list));
+        assert!(fits(
+            &short_list,
+            &CoreType::List {
+                elem: Box::new(CoreType::JsonExt),
+                max_len: 2,
+            }
+        ));
+
+        let bad_enum_list = CoreType::List {
+            elem: Box::new(CoreType::Enum {
+                values: BTreeSet::from(["z".to_owned()]),
+            }),
+            max_len: 1,
+        };
+        let declared_enum_list = CoreType::List {
+            elem: Box::new(CoreType::Enum {
+                values: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            }),
+            max_len: 2,
+        };
+        assert!(!fits(&bad_enum_list, &declared_enum_list));
+        assert!(!fits(
+            &narrow_rec,
+            &CoreType::Record {
+                members: BTreeMap::new()
+            }
+        ));
+        assert!(fits(&narrow_rec, &wide_rec));
     }
 }

@@ -200,8 +200,10 @@ impl<'a> Core<'a> {
         at: P<Node>,
         depth: usize,
     ) -> Result<Lowered, CompileError> {
-        let (lhs_id, lhs_ty) = self.lower(lhs, depth)?;
-        let (rhs_id, rhs_ty) = self.lower(rhs, depth)?;
+        let lhs = self.lower(lhs, depth)?;
+        let rhs = self.lower(rhs, depth)?;
+        let (lhs_id, lhs_ty) = self.retype(lhs, &rhs.1);
+        let (rhs_id, rhs_ty) = self.retype(rhs, &lhs_ty);
         let (
             CoreType::List {
                 elem: lhs_elem,

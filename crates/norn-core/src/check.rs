@@ -12,7 +12,7 @@ use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
 use norn_ir::v2::ty::CoreType;
 
-use crate::abs::{Abs, fit};
+use crate::abs::{Abs, abs_list_item_worst_canonical_bytes, fit};
 use crate::compiled::{self, CompiledProgram};
 use crate::footprint::{self, Footprints};
 use crate::ops::{self, Traps};
@@ -350,6 +350,26 @@ fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckErro
         .ok_or_else(|| err(at, ErrorCode::Unbound, format!("{id:?} is not in scope")))
 }
 
+fn accumulate_list_item_bytes(
+    total: u64,
+    index: usize,
+    source: &Abs,
+    fitted: &Abs,
+    elem_ty: &CoreType,
+) -> u64 {
+    let byte_abs = if matches!(elem_ty, CoreType::JsonExt) && matches!(source, Abs::Record(_)) {
+        source
+    } else {
+        fitted
+    };
+    let with_sep = if index > 0 {
+        total.saturating_add(1)
+    } else {
+        total
+    };
+    with_sep.saturating_add(abs_list_item_worst_canonical_bytes(byte_abs))
+}
+
 impl<'p> Analyzer<'p> {
     fn define(&mut self, id: ValueId) -> Result<(), CheckError> {
         if self.seen.insert(id) {
@@ -378,9 +398,10 @@ impl<'p> Analyzer<'p> {
         let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
         let mut kinds = Traps::new();
         let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
-        let abs = if matches!(binding.op, Op::Read { .. })
-            && matches!(binding.ty, CoreType::List { .. })
-            && inferred == declared
+        let abs = if matches!(binding.op, Op::List { .. })
+            || (matches!(binding.op, Op::Read { .. })
+                && matches!(binding.ty, CoreType::List { .. })
+                && inferred == declared)
         {
             inferred
         } else {
@@ -437,17 +458,23 @@ impl<'p> Analyzer<'p> {
         let CoreType::List { elem, max_len } = &binding.ty else {
             return Err(typed("list requires a list type".into()));
         };
+        let limits = norn_ir::ValueLimits::DEFAULT;
         let len = u32::try_from(items.len()).map_err(|error| typed(error.to_string()))?;
-        if len > norn_ir::ValueLimits::DEFAULT.effective_collection_max_items(Some(*max_len)) {
+        if len > limits.effective_collection_max_items(Some(*max_len)) {
             return Err(typed("list exceeds its declared or hard item limit".into()));
         }
         let mut cost = 0_u64;
         let mut range: Option<Abs> = None;
-        for id in items {
+        let mut total_bytes = 2_u64;
+        for (index, id) in items.iter().enumerate() {
             let source = lookup(env, at, *id)?;
             cost = cost.saturating_add(source.weight());
             let item = fit(source, elem, kinds).map_err(typed)?;
+            total_bytes = accumulate_list_item_bytes(total_bytes, index, source, &item, elem);
             range = Some(join(range, &item, at)?);
+        }
+        if total_bytes > limits.hard_collection_max_canonical_bytes {
+            kinds.insert(TrapKind::ListTooLong);
         }
         let item = match range {
             Some(item) => item,
@@ -924,7 +951,8 @@ impl<'p> Analyzer<'p> {
         let report = norn_match::analyze_match(&pat::narrowed(table, &columns), MATCH_BUDGET)
             .map_err(|error| typed(format!("{table_id:?}: {error}")))?;
         let mut joined: Option<Abs> = None;
-        for arm in table.arms.iter() {
+        let mut total_bytes = 2_u64;
+        for (index, arm) in table.arms.iter().enumerate() {
             tests = tests.saturating_add(width);
             if let Some(guard) = &arm.guard {
                 let (abs, cost) = self.block(guard, env)?;
@@ -937,6 +965,10 @@ impl<'p> Analyzer<'p> {
             most = most.max(cost);
             all = all.saturating_add(cost);
             let fitted = fit(&body, target, kinds).map_err(typed)?;
+            if collect {
+                total_bytes =
+                    accumulate_list_item_bytes(total_bytes, index, &body, &fitted, target);
+            }
             joined = Some(join(joined, &fitted, at)?);
         }
         if table.hit_policy == HitPolicyV3::Unique {
@@ -951,6 +983,10 @@ impl<'p> Analyzer<'p> {
             None => Abs::of(target).map_err(typed)?,
         };
         if collect {
+            let limits = norn_ir::ValueLimits::DEFAULT;
+            if total_bytes > limits.hard_collection_max_canonical_bytes {
+                kinds.insert(TrapKind::ListTooLong);
+            }
             let max_len = u32::try_from(table.arms.len()).unwrap_or(u32::MAX);
             let list = Abs::List {
                 max_len,
@@ -991,5 +1027,327 @@ impl<'p> Analyzer<'p> {
         let per_item = declared.weight().saturating_add(1).saturating_add(cost);
         let nested = u64::from(max_len).saturating_mul(per_item);
         Ok((join(Some(start), &stepped, at)?, 0, nested))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use norn_ir::PropertyId;
+    use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource, TrapKind};
+    use norn_ir::v2::idx::{Idx, IdxVec, TableId, ValueId};
+    use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+    use norn_ir::v2::ty::CoreType;
+
+    use super::{CoreEnv, Totality, admit_core};
+
+    fn vid(raw: u32) -> ValueId {
+        ValueId::from_raw(raw)
+    }
+
+    fn text_lit(id: u32, value: &str) -> Let {
+        let max_bytes = u32::try_from(value.len()).unwrap_or(u32::MAX);
+        Let {
+            id: vid(id),
+            ty: CoreType::Text { max_bytes },
+            op: Op::Const {
+                value: Literal::Text(value.to_owned()),
+            },
+        }
+    }
+
+    fn text_read(id: u32, alias: &str, property: &str) -> Let {
+        Let {
+            id: vid(id),
+            ty: CoreType::Text { max_bytes: 65_536 },
+            op: Op::Read {
+                path: ReadPath {
+                    alias: alias.to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId(property.to_owned()),
+                },
+            },
+        }
+    }
+
+    fn record_let(id: u32, fields: Vec<(&str, ValueId, CoreType)>) -> (Let, CoreType) {
+        let mut field_ids = BTreeMap::new();
+        let mut members = BTreeMap::new();
+        for (name, field_id, ty) in fields {
+            field_ids.insert(name.to_owned(), field_id);
+            members.insert(name.to_owned(), ty);
+        }
+        let ty = CoreType::Record { members };
+        let binding = Let {
+            id: vid(id),
+            ty: ty.clone(),
+            op: Op::Record { fields: field_ids },
+        };
+        (binding, ty)
+    }
+
+    fn core_env() -> CoreEnv {
+        CoreEnv {
+            aliases: BTreeMap::from([("event".to_owned(), ReadSource::Snapshot)]),
+            budget: 5_000_000,
+        }
+    }
+
+    fn program(lets: Vec<Let>, result: u32) -> CoreProgram {
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets,
+                result: vid(result),
+            },
+        }
+    }
+
+    #[test]
+    fn bounded_heterogeneous_record_list_is_total_and_oversized_traps() {
+        let (rec_set, _) = record_let(
+            2,
+            vec![
+                ("op", vid(0), CoreType::Text { max_bytes: 3 }),
+                ("key", vid(1), CoreType::Text { max_bytes: 65_536 }),
+            ],
+        );
+        let (rec_tr, _) = record_let(
+            6,
+            vec![
+                ("op", vid(3), CoreType::Text { max_bytes: 10 }),
+                ("key", vid(4), CoreType::Text { max_bytes: 65_536 }),
+                ("transition", vid(5), CoreType::Text { max_bytes: 5 }),
+            ],
+        );
+        let base_lets = vec![
+            text_lit(0, "set"),
+            text_read(1, "event", "id"),
+            rec_set,
+            text_lit(3, "transition"),
+            text_read(4, "event", "id"),
+            text_lit(5, "count"),
+            rec_tr,
+        ];
+        let mut bounded_lets = base_lets.clone();
+        bounded_lets.push(Let {
+            id: vid(7),
+            ty: CoreType::List {
+                elem: Box::new(CoreType::JsonExt),
+                max_len: 2,
+            },
+            op: Op::List {
+                items: vec![vid(2), vid(6)],
+            },
+        });
+        let admitted = admit_core(program(bounded_lets, 7), &core_env())
+            .expect("bounded heterogeneous list admits");
+        assert_eq!(admitted.totality(), Totality::Total);
+
+        let mut oversized_lets = base_lets;
+        oversized_lets.push(Let {
+            id: vid(7),
+            ty: CoreType::List {
+                elem: Box::new(CoreType::JsonExt),
+                max_len: 3,
+            },
+            op: Op::List {
+                items: vec![vid(2), vid(6), vid(2)],
+            },
+        });
+        let oversized_core =
+            admit_core(program(oversized_lets, 7), &core_env()).expect("oversized list analyzes");
+        assert_eq!(
+            oversized_core.totality(),
+            Totality::Fallible {
+                kinds: BTreeSet::from([TrapKind::ListTooLong]),
+                over_budget: false,
+            }
+        );
+    }
+
+    #[test]
+    fn conditional_record_or_empty_list_is_total() {
+        let (rec, rec_ty) = record_let(
+            3,
+            vec![
+                ("op", vid(1), CoreType::Text { max_bytes: 3 }),
+                ("key", vid(2), CoreType::Text { max_bytes: 65_536 }),
+            ],
+        );
+        let cond_prog = program(
+            vec![
+                Let {
+                    id: vid(0),
+                    ty: CoreType::Bool,
+                    op: Op::Read {
+                        path: ReadPath {
+                            alias: "event".to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId("flag".to_owned()),
+                        },
+                    },
+                },
+                Let {
+                    id: vid(6),
+                    ty: CoreType::List {
+                        elem: Box::new(CoreType::JsonExt),
+                        max_len: 1,
+                    },
+                    op: Op::If {
+                        cond: vid(0),
+                        then: Block {
+                            lets: vec![
+                                text_lit(1, "set"),
+                                text_read(2, "event", "id"),
+                                rec,
+                                Let {
+                                    id: vid(4),
+                                    ty: CoreType::List {
+                                        elem: Box::new(rec_ty),
+                                        max_len: 1,
+                                    },
+                                    op: Op::List {
+                                        items: vec![vid(3)],
+                                    },
+                                },
+                            ],
+                            result: vid(4),
+                        },
+                        otherwise: Block {
+                            lets: vec![Let {
+                                id: vid(5),
+                                ty: CoreType::List {
+                                    elem: Box::new(CoreType::JsonExt),
+                                    max_len: 0,
+                                },
+                                op: Op::List { items: Vec::new() },
+                            }],
+                            result: vid(5),
+                        },
+                    },
+                },
+            ],
+            6,
+        );
+        let admitted = admit_core(cond_prog, &core_env()).expect("conditional list admits");
+        assert_eq!(admitted.totality(), Totality::Total);
+    }
+
+    #[test]
+    fn opaque_json_list_still_traps_with_list_too_long() {
+        let opaque_prog = program(
+            vec![
+                Let {
+                    id: vid(0),
+                    ty: CoreType::JsonExt,
+                    op: Op::Read {
+                        path: ReadPath {
+                            alias: "event".to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId("raw".to_owned()),
+                        },
+                    },
+                },
+                Let {
+                    id: vid(1),
+                    ty: CoreType::List {
+                        elem: Box::new(CoreType::JsonExt),
+                        max_len: 1,
+                    },
+                    op: Op::List {
+                        items: vec![vid(0)],
+                    },
+                },
+            ],
+            1,
+        );
+        let opaque_core = admit_core(opaque_prog, &core_env()).expect("opaque json analyzes");
+        assert_eq!(
+            opaque_core.totality(),
+            Totality::Fallible {
+                kinds: BTreeSet::from([TrapKind::ListTooLong]),
+                over_budget: false,
+            }
+        );
+    }
+
+    #[test]
+    fn collect_match_table_enforces_canonical_byte_limit() {
+        let bool_read = Let {
+            id: vid(0),
+            ty: CoreType::Bool,
+            op: Op::Read {
+                path: ReadPath {
+                    alias: "event".to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId("flag".to_owned()),
+                },
+            },
+        };
+        let build_collect = |item_let: Let, elem_ty: CoreType| -> CoreProgram {
+            let mut arms = IdxVec::new();
+            for _ in 0..3 {
+                arms.push(Arm {
+                    pats: vec![Pat::Wild],
+                    guard: None,
+                    body: Block {
+                        lets: Vec::new(),
+                        result: vid(1),
+                    },
+                })
+                .expect("push arm");
+            }
+            let mut tables = IdxVec::new();
+            tables
+                .push(MatchTable {
+                    hit_policy: HitPolicyV3::Collect,
+                    columns: vec![CoreType::Bool],
+                    arms,
+                })
+                .expect("push table");
+            CoreProgram {
+                params: IdxVec::new(),
+                tables,
+                body: Block {
+                    lets: vec![
+                        bool_read.clone(),
+                        item_let,
+                        Let {
+                            id: vid(2),
+                            ty: CoreType::List {
+                                elem: Box::new(elem_ty),
+                                max_len: 3,
+                            },
+                            op: Op::Match {
+                                table: TableId::from_raw(0),
+                                scrutinees: vec![vid(0)],
+                            },
+                        },
+                    ],
+                    result: vid(2),
+                },
+            }
+        };
+
+        let oversized = build_collect(
+            text_read(1, "event", "id"),
+            CoreType::Text { max_bytes: 65_536 },
+        );
+        let oversized_core =
+            admit_core(oversized, &core_env()).expect("oversized collect analyzes");
+        assert_eq!(
+            oversized_core.totality(),
+            Totality::Fallible {
+                kinds: BTreeSet::from([TrapKind::ListTooLong]),
+                over_budget: false,
+            }
+        );
+
+        let bounded = build_collect(text_lit(1, "ok"), CoreType::Text { max_bytes: 2 });
+        let bounded_core = admit_core(bounded, &core_env()).expect("bounded collect admits");
+        assert_eq!(bounded_core.totality(), Totality::Total);
     }
 }

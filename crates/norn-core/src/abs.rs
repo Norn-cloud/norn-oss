@@ -568,8 +568,9 @@ pub(crate) fn fit(
             let fitted_elem = fit(elem, ty, traps)?;
             let fitted_len = (*max_len).min(cap);
             if *max_len > cap
-                || abs_list_worst_canonical_bytes(fitted_len, &fitted_elem)
-                    > limits.hard_collection_max_canonical_bytes
+                || (conform_may_grow_canonical_bytes(elem, ty)
+                    && abs_list_worst_canonical_bytes(fitted_len, &fitted_elem)
+                        > limits.hard_collection_max_canonical_bytes)
             {
                 traps.insert(TrapKind::ListTooLong);
             }
@@ -877,6 +878,50 @@ pub(crate) fn core_item_bytes_within(item: &Value, remaining: u64) -> Option<u64
     let mut acc = 0_u64;
     core_value_bytes_acc(item, 1, &mut acc, Some(remaining))?;
     remaining.checked_sub(acc)
+}
+
+/// Whether conforming a value in `inferred` to `ty` can produce a larger
+/// canonical JSON encoding than the input value already has.
+///
+/// Every value already contained in an `Abs::List` satisfies
+/// `hard_collection_max_canonical_bytes`, so re-conforming an existing list
+/// cannot overflow the canonical byte cap unless element conformance can
+/// expand an element (such as decimal rescaling).
+fn conform_may_grow_canonical_bytes(inferred: &Abs, ty: &CoreType) -> bool {
+    if let Some((target, _)) = dec_target(ty) {
+        return !matches!(inferred, Abs::Dec { scale, .. } if *scale == target.scale);
+    }
+    match (inferred, ty) {
+        (Abs::Bool, CoreType::Bool)
+        | (Abs::Int { .. }, CoreType::Int(_))
+        | (Abs::Currency, CoreType::Currency)
+        | (Abs::Text { .. }, CoreType::Text { .. })
+        | (Abs::Enum(_), CoreType::Enum { .. })
+        | (Abs::Instant, CoreType::Instant)
+        | (Abs::Date { .. }, CoreType::Date)
+        | (Abs::Duration, CoreType::Duration)
+        | (Abs::Json | Abs::Record(_), CoreType::JsonExt) => false,
+        (Abs::Opt { inner, .. }, CoreType::Option { inner: target }) => {
+            conform_may_grow_canonical_bytes(inner, target)
+        }
+        (other, CoreType::Option { inner: target }) => {
+            conform_may_grow_canonical_bytes(other, target)
+        }
+        (Abs::List { elem, .. }, CoreType::List { elem: target, .. }) => {
+            conform_may_grow_canonical_bytes(elem, target)
+        }
+        (Abs::Record(fields), CoreType::Record { members }) if fields.keys().eq(members.keys()) => {
+            fields
+                .values()
+                .zip(members.values())
+                .any(|(field, member)| conform_may_grow_canonical_bytes(field, member))
+        }
+        _ => true,
+    }
+}
+
+pub(crate) fn abs_list_item_worst_canonical_bytes(item: &Abs) -> u64 {
+    abs_worst_canonical_bytes_at(item, 1)
 }
 
 pub(crate) fn abs_list_worst_canonical_bytes(max_len: u32, elem: &Abs) -> u64 {
