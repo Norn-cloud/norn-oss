@@ -436,9 +436,16 @@ fn action_touches_related(act: &ActionRoot, is_related: &dyn Fn(&str) -> bool) -
     if act.writes.iter().any(|w| is_related(&w.entity_kind)) {
         return true;
     }
-    if let Some(v2_action) = is_pure_v2_action(act) {
+    if act
+        .effect_program
+        .as_ref()
+        .is_some_and(|prog| is_related(prog.target().object_kind))
+    {
+        return true;
+    }
+    if let Some(v2_action) = action_v2_decl(act) {
         let parsed = parse_v2_bindings(v2_action);
-        if parsed.mentioned_types.iter().any(|t| is_related(t)) {
+        if parsed.malformed || parsed.mentioned_types.iter().any(|t| is_related(t)) {
             return true;
         }
     }
