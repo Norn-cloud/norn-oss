@@ -1,5 +1,7 @@
 use super::{Evidence, Law};
 
+pub(crate) const REGISTRY_GENERATION: u32 = 2;
+
 pub(crate) const ALLOWED_OUTBOX_WRITERS: &[&str] = &[
     "crates/norn-cell/src/write.rs",
     "crates/norn-cell/src/outbox_generations.rs",

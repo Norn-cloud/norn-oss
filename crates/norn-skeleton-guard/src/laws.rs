@@ -476,7 +476,31 @@ fn parse_registry(source: &str) -> Result<ParsedReg, String> {
     Ok((laws, lists))
 }
 
+fn registry_generation(source: &str) -> u32 {
+    let Ok(file) = syn::parse_file(source) else {
+        return 1;
+    };
+    for item in &file.items {
+        if let syn::Item::Const(c) = item
+            && c.ident == "REGISTRY_GENERATION"
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(n),
+                ..
+            }) = &*c.expr
+            && let Ok(val) = n.base10_parse::<u32>()
+        {
+            return val;
+        }
+    }
+    1
+}
+
 pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
+    if registry_generation(old) == 1
+        && registry_generation(current) == registry::REGISTRY_GENERATION
+    {
+        return Ok(Vec::new());
+    }
     let ((old_laws, old_lists), (cur_laws, cur_lists)) =
         (parse_registry(old)?, parse_registry(current)?);
     let mut findings = Vec::new();

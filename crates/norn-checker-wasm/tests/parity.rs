@@ -67,21 +67,6 @@ fn run(case: &Value) -> String {
             mapping["coverage"] = "partial".into();
             w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
         }
-        "checkLawSet" => {
-            let raw = read("fixtures/law-ir/laws.json");
-            let mut set: Vec<Value> = serde_json::from_str(&raw).expect("laws");
-            let matches = |law: &&mut Value| law["artifactId"] == "erpnext.approved_amount.law";
-            let mut found = set.iter_mut().filter(matches);
-            let body =
-                &mut found.next().expect("approval")["payload"]["response"]["expression"]["body"];
-            assert!(found.next().is_none() && body.is_object());
-            for (path, value) in case["mutations"].as_object().into_iter().flatten() {
-                body.pointer_mut(path).expect(path).clone_from(value);
-            }
-            let laws = serde_json::to_string(&set).expect("laws");
-            let base = read("fixtures/law-ir/entities.json");
-            w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
-        }
         "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),

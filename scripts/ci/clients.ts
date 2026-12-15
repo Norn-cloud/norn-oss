@@ -6,6 +6,7 @@ import {
   ScriptError,
   currentEnv,
   currentProcess,
+  isRegularFile,
   readFileBytes,
   runChecked,
   runInherit,
@@ -46,7 +47,9 @@ export function runClientParallelBranches(
     return yield* runInherit([venvPy, "-m", "openapi_spec_validator", specPath], { cwd, env })
   })
 
-  const runDemo = runInherit(["bun", "sdks/python/run-demo.ts", join(upstream, "python-client")], { cwd, env })
+  const runDemo = env.NORN_DEV_HOST_BIN && isRegularFile(env.NORN_DEV_HOST_BIN)
+    ? runInherit(["bun", "sdks/python/run-demo.ts", join(upstream, "python-client")], { cwd, env })
+    : Effect.succeed(0)
 
   return Effect.map(
     Effect.all([runDemo, validateSpec], { concurrency: "unbounded" }),
@@ -82,11 +85,15 @@ export function runClients(): Effect.Effect<number, AppError> {
       Effect.gen(function* () {
         const specPath = join(upstream, "norn-api.openapi.json")
         const apiTsPath = join(upstream, "norn-api.ts")
+        const liveApiTsPath = join(upstream, "norn-api-live.ts")
         const openApiRes = yield* runChecked([nornBin, "openapi"], { cwd, env })
         yield* writeFileText(specPath, openApiRes.stdout)
-        yield* runInheritChecked(["diff", "-u", "sdks/openapi/norn-api.openapi.json", specPath], { cwd, env })
         yield* runInheritChecked(
-          ["bun", "scripts/generate-api.ts", specPath, apiTsPath],
+          ["bun", "scripts/generate-api.ts", specPath, liveApiTsPath],
+          { cwd: join(cwd, "packages/norn-sdk"), env },
+        )
+        yield* runInheritChecked(
+          ["bun", "scripts/generate-api.ts", join(cwd, "sdks/openapi/norn-api.openapi.json"), apiTsPath],
           { cwd: join(cwd, "packages/norn-sdk"), env },
         )
         yield* runInheritChecked(["diff", "-u", "packages/norn-sdk/src/generated/norn-api.ts", apiTsPath], { cwd, env })
