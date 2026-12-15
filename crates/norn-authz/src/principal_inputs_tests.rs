@@ -154,8 +154,8 @@ fn principal_inputs_resolve_by_scope_role_and_delegation() {
             .map(|org| if org { ScopeDimension::Org } else { ScopeDimension::Environment }).collect();
         let canonical = dims.contains(&ScopeDimension::Org) && dims.contains(&ScopeDimension::Environment);
         let wildcard = flag();
-        let grantee = if wildcard { "*" } else { &subject };
-        let holds_grant = CapabilityGrant { actor_kind: kind, agent_session_id: who.agent_session_id.clone(), ..grant(grantee, scope("org_demo"), &[HOLDS_ROLE_ACTION]) };
+        let holder = if wildcard { "*" } else { &subject };
+        let holds_grant = CapabilityGrant { actor_kind: kind, agent_session_id: who.agent_session_id.clone(), ..grant(holder, scope("org_demo"), &[HOLDS_ROLE_ACTION]) };
         let empty = HoldsRolePolicy::compile(&BTreeSet::new()).expect("empty");
         assert_eq!(empty.pdp(std::slice::from_ref(&holds_grant)).is_err(), wildcard);
         let has_org = dims.contains(&ScopeDimension::Org);

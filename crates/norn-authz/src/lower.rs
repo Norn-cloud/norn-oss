@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! @id("<ruleId>")
-//! permit.
+//! permit (
 //!   principal is Norn::Actor,
 //!   action in [Norn::Action::"<actionId>", ...],
 //!   resource is <a::b::Type>
@@ -30,8 +30,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
-use cedar_policy::{EntityId, EntityTypeName, EntityUid};
+use cedar_policy::EntityTypeName;
 use norn_ir::access::{
     AccessCondition, AccessIr, AccessLiteral, AccessRule, CompareOp, ContextCondition,
     EntitlementMatchKind, MarkingCondition, PrincipalAttributeOperand, RelCondition, RelEndpoint,
@@ -42,12 +43,13 @@ use norn_projections::{CedarAttribute, CedarPrincipalAttribute, CedarSchemaProje
 use crate::admit::{CompiledPolicy, ValidatedPolicySet, admit};
 use crate::base::AuthzSchema;
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
+use crate::grants::cached_uid;
 use crate::request::EntitlementCatalog;
 
 mod generic;
 
 pub use self::generic::expand_generic_access_rules;
-use self::generic::generic_expansions;
+use self::generic::{entitlement_kind_spec, lower_generic_rules};
 
 /// Cedar entity type of every principal.
 pub const ACTOR_TYPE: &str = "Norn::Actor";
@@ -67,6 +69,9 @@ pub const DECLASSIFY_ACTION_ID: &str = "norn.declassify";
 /// Entity literal whose `scope` attribute is typed `Norn::Scope` in the base
 /// fragment; used only by the admission-time scope-type probe.
 const SCOPE_WITNESS: &str = r#"Norn::ScopeWitness::"scope""#;
+
+static ACTION_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
+static ROLE_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 
 /// Compile an `AccessIR` document and admit the result at T2: lower every rule
 /// to one Cedar `permit`, then parse and strictly validate the set against
@@ -213,7 +218,7 @@ pub(crate) fn is_reserved_principal_attribute(name: &str) -> bool {
     )
 }
 
-fn validate_principal_attribute_name(name: &str) -> Result<(), AuthzDiagnostic> {
+pub(crate) fn validate_principal_attribute_name(name: &str) -> Result<(), AuthzDiagnostic> {
     if !is_context_name(name) {
         return Err(AuthzDiagnostic::new(
             AuthzCode::AccessNameInvalid,
@@ -229,89 +234,106 @@ fn validate_principal_attribute_name(name: &str) -> Result<(), AuthzDiagnostic> 
     Ok(())
 }
 
+fn push_diag(diagnostics: &mut Vec<AuthzDiagnostic>, code: AuthzCode, message: impl Into<String>) {
+    diagnostics.push(AuthzDiagnostic::new(code, message));
+}
+
+#[derive(Clone, Copy)]
+enum ScalarKind {
+    Bool,
+    Long,
+    String,
+}
+
+fn projected_scalar_attribute(
+    resource_type: &str,
+    property: &str,
+    projection: Option<&CedarSchemaProjection>,
+    missing_projection_msg: &str,
+    decimal_msg: &str,
+    missing_property_msg: &str,
+) -> Result<ScalarKind, AuthzDiagnostic> {
+    if !is_context_name(property) {
+        return Err(AuthzDiagnostic::new(
+            AuthzCode::AccessNameInvalid,
+            format!("resource property '{property}' is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"),
+        ));
+    }
+    let Some(projection) = projection else {
+        return Err(AuthzDiagnostic::new(
+            AuthzCode::AccessProjectionRequired,
+            missing_projection_msg,
+        ));
+    };
+    match projection
+        .attributes
+        .get(resource_type)
+        .and_then(|attributes| attributes.get(property))
+    {
+        Some(CedarAttribute::Bool) => Ok(ScalarKind::Bool),
+        Some(CedarAttribute::Long) => Ok(ScalarKind::Long),
+        Some(CedarAttribute::String) => Ok(ScalarKind::String),
+        Some(CedarAttribute::Decimal) => Err(AuthzDiagnostic::new(
+            AuthzCode::AccessDecimalComparison,
+            decimal_msg,
+        )),
+        Some(CedarAttribute::Link { .. }) => Err(AuthzDiagnostic::new(
+            AuthzCode::AccessNameInvalid,
+            format!("resource property '{resource_type}.{property}' is a link, not a scalar"),
+        )),
+        None => Err(AuthzDiagnostic::new(
+            AuthzCode::AccessNameInvalid,
+            missing_property_msg,
+        )),
+    }
+}
+
 fn inferred_principal_attribute(
     resource_type: &str,
     resource: &ResourceCondition,
     principal: &PrincipalAttributeOperand,
     projection: Option<&CedarSchemaProjection>,
 ) -> Result<(String, CedarPrincipalAttribute), AuthzDiagnostic> {
-    let expected = infer_principal_attribute_type(resource_type, resource, projection)?;
-    let name = principal.principal_attribute.as_str();
-    validate_principal_attribute_name(name)?;
-    Ok((name.to_owned(), expected))
-}
-
-fn infer_principal_attribute_type(
-    resource_type: &str,
-    resource: &ResourceCondition,
-    projection: Option<&CedarSchemaProjection>,
-) -> Result<CedarPrincipalAttribute, AuthzDiagnostic> {
-    if !is_context_name(&resource.name) {
-        return Err(AuthzDiagnostic::new(
-            AuthzCode::AccessNameInvalid,
-            format!(
-                "resource property '{}' is not an identifier ([A-Za-z_][A-Za-z0-9_]*)",
-                resource.name
-            ),
-        ));
-    }
-    let Some(projection) = projection else {
-        return Err(AuthzDiagnostic::new(
-            AuthzCode::AccessProjectionRequired,
-            "principal comparisons require EntityIR Cedar projection metadata",
-        ));
-    };
-    let Some(attribute) = projection
-        .attributes
-        .get(resource_type)
-        .and_then(|attributes| attributes.get(&resource.name))
-    else {
-        return Err(AuthzDiagnostic::new(
-            AuthzCode::AccessNameInvalid,
-            format!(
-                "'{resource_type}.{}' is not a projected scalar property",
-                resource.name
-            ),
-        ));
-    };
-    match (attribute, resource.op) {
-        (CedarAttribute::Bool, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
-            Ok(CedarPrincipalAttribute::Bool)
+    let property = resource.name.as_str();
+    let kind = projected_scalar_attribute(
+        resource_type,
+        property,
+        projection,
+        "principal comparisons require EntityIR Cedar projection metadata",
+        &format!(
+            "decimal property '{resource_type}.{property}' cannot be compared to a principal attribute"
+        ),
+        &format!("'{resource_type}.{property}' is not a projected scalar property"),
+    )?;
+    let expected = match (kind, resource.op) {
+        (ScalarKind::Bool, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
+            CedarPrincipalAttribute::Bool
         }
-        (CedarAttribute::Long, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
-            Ok(CedarPrincipalAttribute::Long)
+        (ScalarKind::Long, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
+            CedarPrincipalAttribute::Long
         }
-        (CedarAttribute::String, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
-            Ok(CedarPrincipalAttribute::String)
+        (ScalarKind::String, ResourceCompareOp::Eq | ResourceCompareOp::Ne) => {
+            CedarPrincipalAttribute::String
         }
-        (CedarAttribute::Bool, ResourceCompareOp::In) => Ok(CedarPrincipalAttribute::BoolSet),
-        (CedarAttribute::Long, ResourceCompareOp::In) => Ok(CedarPrincipalAttribute::LongSet),
-        (CedarAttribute::String, ResourceCompareOp::In) => Ok(CedarPrincipalAttribute::StringSet),
-        (CedarAttribute::Decimal, _) => Err(AuthzDiagnostic::new(
-            AuthzCode::AccessDecimalComparison,
-            format!(
-                "decimal property '{resource_type}.{}' cannot be compared to a principal attribute",
-                resource.name
-            ),
-        )),
-        (CedarAttribute::Link { .. }, _) => Err(AuthzDiagnostic::new(
-            AuthzCode::AccessNameInvalid,
-            format!(
-                "resource property '{resource_type}.{}' is a link, not a scalar",
-                resource.name
-            ),
-        )),
+        (ScalarKind::Bool, ResourceCompareOp::In) => CedarPrincipalAttribute::BoolSet,
+        (ScalarKind::Long, ResourceCompareOp::In) => CedarPrincipalAttribute::LongSet,
+        (ScalarKind::String, ResourceCompareOp::In) => CedarPrincipalAttribute::StringSet,
         (
-            _,
+            ScalarKind::Bool | ScalarKind::Long | ScalarKind::String,
             ResourceCompareOp::Lt
             | ResourceCompareOp::Le
             | ResourceCompareOp::Gt
             | ResourceCompareOp::Ge,
-        ) => Err(AuthzDiagnostic::new(
-            AuthzCode::AccessPrincipalOperator,
-            "principal operands support only `eq`, `ne`, and `in`",
-        )),
-    }
+        ) => {
+            return Err(AuthzDiagnostic::new(
+                AuthzCode::AccessPrincipalOperator,
+                "principal operands support only `eq`, `ne`, and `in`",
+            ));
+        }
+    };
+    let name = principal.principal_attribute.as_str();
+    validate_principal_attribute_name(name)?;
+    Ok((name.to_owned(), expected))
 }
 
 fn register_principal_attribute(
@@ -372,6 +394,12 @@ fn compile_all_with_projection(
     admit(schema, compiled)
 }
 
+fn has_entitlement_condition(conditions: &[AccessCondition]) -> bool {
+    conditions
+        .iter()
+        .any(|condition| matches!(condition, AccessCondition::Entitlement(_)))
+}
+
 fn lower_document(
     access: &AccessIr,
     projection: Option<&CedarSchemaProjection>,
@@ -380,10 +408,7 @@ fn lower_document(
     diagnostics: &mut Vec<AuthzDiagnostic>,
 ) {
     if access.policy_id.trim().is_empty() {
-        diagnostics.push(AuthzDiagnostic::new(
-            AuthzCode::AccessIdEmpty,
-            "policyId is empty",
-        ));
+        push_diag(diagnostics, AuthzCode::AccessIdEmpty, "policyId is empty");
     }
     let mut seen = BTreeSet::new();
     for rule in &access.rules {
@@ -398,11 +423,7 @@ fn lower_document(
             );
             continue;
         }
-        if rule
-            .all_of
-            .iter()
-            .any(|condition| matches!(condition, AccessCondition::Entitlement(_)))
-        {
+        if has_entitlement_condition(&rule.all_of) {
             diagnostics.push(
                 AuthzDiagnostic::new(
                     AuthzCode::AccessGenericRuleInvalid,
@@ -436,100 +457,6 @@ fn lower_document(
     );
 }
 
-fn validate_generic_rule<'a, 'c>(
-    rule: &'a norn_ir::access::GenericAccessRule,
-    projection: Option<&CedarSchemaProjection>,
-    catalog: Option<&'c EntitlementCatalog>,
-    seen: &mut BTreeSet<&'a str>,
-) -> Result<&'c EntitlementCatalog, (AuthzCode, String)> {
-    if !seen.insert(rule.rule_id.as_str()) {
-        return Err((
-            AuthzCode::AccessRuleDuplicate,
-            format!("rule id '{}' is declared twice", rule.rule_id),
-        ));
-    }
-    let Some(catalog) = catalog else {
-        return Err((
-            AuthzCode::AccessProjectionRequired,
-            "generic entitlement rules require an admitted type/action catalog".to_owned(),
-        ));
-    };
-    let Some((condition_kind, expected_id)) = (match rule.all_of.as_slice() {
-        [AccessCondition::Entitlement(EntitlementMatchKind::None)] => {
-            Some(("none", "entitlement.none"))
-        }
-        [AccessCondition::Entitlement(EntitlementMatchKind::OwnerOnly)] => {
-            Some(("ownerOnly", "entitlement.owner_only"))
-        }
-        [AccessCondition::Entitlement(EntitlementMatchKind::LinkedRecord)] => {
-            Some(("linkedRecord", "entitlement.linked_record"))
-        }
-        _ => None,
-    }) else {
-        return Err((
-            AuthzCode::AccessGenericRuleInvalid,
-            "generic entitlement rules require exactly one closed entitlement condition".to_owned(),
-        ));
-    };
-    if rule.rule_id != expected_id {
-        return Err((
-            AuthzCode::AccessGenericRuleInvalid,
-            format!(
-                "generic entitlement rule id must be '{expected_id}' for kind '{condition_kind}'"
-            ),
-        ));
-    }
-    if projection.is_none() {
-        return Err((
-            AuthzCode::AccessProjectionRequired,
-            "generic entitlement rules require Cedar projection metadata".to_owned(),
-        ));
-    }
-    if !rule.scope.dimensions.contains(&ScopeDimension::Org) {
-        return Err((
-            AuthzCode::AccessScopeOrgRequired,
-            "the scope conjunct must list `org`".to_owned(),
-        ));
-    }
-    Ok(catalog)
-}
-
-fn lower_generic_rules<'a>(
-    access: &'a AccessIr,
-    projection: Option<&CedarSchemaProjection>,
-    catalog: Option<&EntitlementCatalog>,
-    seen: &mut BTreeSet<&'a str>,
-    compiled: &mut Vec<CompiledPolicy>,
-    diagnostics: &mut Vec<AuthzDiagnostic>,
-) {
-    for rule in &access.generic_rules {
-        let id = format!("{}/{}", access.policy_id, rule.rule_id);
-        let catalog = match validate_generic_rule(rule, projection, catalog, seen) {
-            Ok(catalog) => catalog,
-            Err((code, message)) => {
-                diagnostics.push(AuthzDiagnostic::new(code, message).for_policy(id.as_str()));
-                continue;
-            }
-        };
-        for lowered in generic_expansions(rule, catalog) {
-            let cedar_id = format!("{}/{}", access.policy_id, lowered.rule_id);
-            let mut rule_diagnostics = Vec::new();
-            let result = lower_rule(&lowered, projection, &mut rule_diagnostics);
-            CompiledPolicy::record(
-                cedar_id,
-                &access.policy_id,
-                &rule.rule_id,
-                &lowered.actions,
-                result,
-                true,
-                rule_diagnostics,
-                compiled,
-                diagnostics,
-            );
-        }
-    }
-}
-
 /// Lower one rule to its policy text, its scope-type probe, and its Cedar
 /// resource entity type name. Findings go to `diagnostics`; the texts are
 /// meaningful only when none were pushed.
@@ -539,23 +466,22 @@ fn lower_rule(
     diagnostics: &mut Vec<AuthzDiagnostic>,
 ) -> (String, String, String) {
     if rule.rule_id.trim().is_empty() {
-        diagnostics.push(AuthzDiagnostic::new(
-            AuthzCode::AccessIdEmpty,
-            "ruleId is empty",
-        ));
+        push_diag(diagnostics, AuthzCode::AccessIdEmpty, "ruleId is empty");
     }
     if rule.actions.is_empty() {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessActionsEmpty,
             "a rule must permit at least one action",
-        ));
+        );
     }
     let actions: Vec<String> = rule
         .actions
         .iter()
-        .filter_map(|action| entity_uid(ACTION_TYPE, action, diagnostics))
+        .filter_map(|action| cached_entity_uid(&ACTION_NAME, ACTION_TYPE, action, diagnostics))
         .collect();
-    let resource = cedar_type_name(rule.resource_type.as_str(), diagnostics);
+    let resource = parse_cedar_type_name(rule.resource_type.as_str(), diagnostics)
+        .map(|name| name.to_string());
 
     let mut conjuncts = scope_conjuncts(&rule.scope.dimensions, diagnostics);
     let has_marking_condition = rule
@@ -564,22 +490,24 @@ fn lower_rule(
         .any(|condition| matches!(condition, AccessCondition::Marking(_)));
     if has_marking_condition {
         if rule.resource_type.as_str() != MARKING_RESOURCE_TYPE {
-            diagnostics.push(AuthzDiagnostic::new(
+            push_diag(
+                diagnostics,
                 AuthzCode::AccessMarkingResource,
                 format!("a marking condition requires resourceType '{MARKING_RESOURCE_TYPE}'"),
-            ));
+            );
         }
         if rule
             .actions
             .iter()
             .any(|action| !matches!(action.as_str(), REVEAL_ACTION_ID | DECLASSIFY_ACTION_ID))
         {
-            diagnostics.push(AuthzDiagnostic::new(
+            push_diag(
+                diagnostics,
                 AuthzCode::AccessMarkingAction,
                 format!(
                     "a marking condition is only valid for '{REVEAL_ACTION_ID}' or '{DECLASSIFY_ACTION_ID}'"
                 ),
-            ));
+            );
         }
     }
     for condition in &rule.all_of {
@@ -627,10 +555,11 @@ fn scope_conjuncts(
 ) -> Vec<String> {
     let listed: BTreeSet<ScopeDimension> = dimensions.iter().copied().collect();
     if !listed.contains(&ScopeDimension::Org) {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessScopeOrgRequired,
             "the scope conjunct must list `org`",
-        ));
+        );
     }
     let mut conjuncts = vec![
         format!("principal.{SCOPE_ATTRIBUTE} == context.{SCOPE_ATTRIBUTE}"),
@@ -645,9 +574,7 @@ fn scope_conjuncts(
     conjuncts
 }
 
-/// The `Norn::Scope` attribute of an optional dimension; `None` for `org`,
-/// which the record type already requires.
-fn optional_dimension_attribute(dimension: ScopeDimension) -> Option<&'static str> {
+const fn optional_dimension_attribute(dimension: ScopeDimension) -> Option<&'static str> {
     match dimension {
         ScopeDimension::Org => None,
         ScopeDimension::Tenant => Some("tenant"),
@@ -678,15 +605,7 @@ fn lower_condition(
 /// Semantic admission of the IR's `MARKING_ID_PATTERN` at the authorization
 /// boundary, including directly constructed policies and PDP requests.
 pub(crate) fn canonical_marking_id(value: &str) -> bool {
-    value.split('.').all(|segment| {
-        segment
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_lowercase)
-            && segment
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    })
+    value.split('.').all(is_member_id)
 }
 
 /// A marking condition is compiled only against the synthetic, scoped marking
@@ -700,20 +619,22 @@ fn lower_marking(
         return None;
     }
     if marking.any_of.is_empty() {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessMarkingsEmpty,
             "a marking condition must name at least one marking id",
-        ));
+        );
         return None;
     }
     let mut comparisons = Vec::with_capacity(marking.any_of.len());
     for id in &marking.any_of {
         let id = id.as_str();
         if !canonical_marking_id(id) {
-            diagnostics.push(AuthzDiagnostic::new(
+            push_diag(
+                diagnostics,
                 AuthzCode::AccessMarkingIdInvalid,
                 "a marking condition requires a canonical lowercase dotted marking id",
-            ));
+            );
             continue;
         }
         comparisons.push(format!(
@@ -735,11 +656,7 @@ fn lower_marking(
 /// This reserved principal set is populated only by the PDP from its typed
 /// entitlement snapshot; caller-supplied values are rejected before Cedar.
 fn lower_entitlement_kind(kind: EntitlementMatchKind) -> String {
-    let value = match kind {
-        EntitlementMatchKind::None => "none",
-        EntitlementMatchKind::OwnerOnly => "ownerOnly",
-        EntitlementMatchKind::LinkedRecord => "linkedRecord",
-    };
+    let (value, _) = entitlement_kind_spec(kind);
     format!(
         "(principal has \"entitlement_kinds\" && principal[\"entitlement_kinds\"].contains({}))",
         string_literal(value)
@@ -749,20 +666,18 @@ fn lower_entitlement_kind(kind: EntitlementMatchKind) -> String {
 /// `principal in [Norn::Role::"a", ...]`: membership in any listed role.
 fn lower_role(role: &RoleCondition, diagnostics: &mut Vec<AuthzDiagnostic>) -> Option<String> {
     if role.any_of.is_empty() {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessRolesEmpty,
             "a role condition must name at least one role",
-        ));
+        );
         return None;
     }
     let mut roles = Vec::with_capacity(role.any_of.len());
     for name in &role.any_of {
         if name.trim().is_empty() {
-            diagnostics.push(AuthzDiagnostic::new(
-                AuthzCode::AccessIdEmpty,
-                "a role id is empty",
-            ));
-        } else if let Some(uid) = entity_uid(ROLE_TYPE, name, diagnostics) {
+            push_diag(diagnostics, AuthzCode::AccessIdEmpty, "a role id is empty");
+        } else if let Some(uid) = cached_entity_uid(&ROLE_NAME, ROLE_TYPE, name, diagnostics) {
             roles.push(uid);
         }
     }
@@ -780,10 +695,11 @@ fn lower_rel(
 ) -> Option<String> {
     let role = rel.role.as_str();
     if !is_member_id(role) {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessNameInvalid,
             format!("link role '{role}' is not a member id ([a-z][a-z0-9_]*)"),
-        ));
+        );
         return None;
     }
     let attribute = string_literal(role);
@@ -803,10 +719,11 @@ fn lower_rel(
         ));
     }
     if rel.from != RelEndpoint::Resource {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessRelUnsupported,
             "projected rel conditions currently require a resource-side ontology link",
-        ));
+        );
         return None;
     }
     let Some(CedarAttribute::Link { many }) = projection
@@ -814,10 +731,11 @@ fn lower_rel(
         .get(resource_type)
         .and_then(|attributes| attributes.get(role))
     else {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessNameInvalid,
             format!("'{resource_type}.{role}' is not a projected ontology link"),
-        ));
+        );
         return None;
     };
     let represents = string_literal("represents");
@@ -838,20 +756,30 @@ fn lower_context(
 ) -> Option<String> {
     let name = context.name.as_str();
     if !is_context_name(name) {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessNameInvalid,
             format!("context name '{name}' is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"),
-        ));
+        );
         return None;
     }
     if name == SCOPE_ATTRIBUTE {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessContextReserved,
             "context `scope` is the structural scope conjunct; it is not a condition",
-        ));
+        );
         return None;
     }
-    Some(lower_comparison("context", context))
+    let op = match context.op {
+        CompareOp::Eq => "==",
+        CompareOp::Ne => "!=",
+        CompareOp::Lt => "<",
+        CompareOp::Le => "<=",
+        CompareOp::Gt => ">",
+        CompareOp::Ge => ">=",
+    };
+    Some(lower_typed_comparison("context", name, op, &context.value))
 }
 
 /// `resource.<name> <op> <operand>` over a declared projected scalar.
@@ -862,81 +790,33 @@ fn lower_resource(
     diagnostics: &mut Vec<AuthzDiagnostic>,
 ) -> Option<String> {
     let name = resource.name.as_str();
-    if !is_context_name(name) {
-        diagnostics.push(AuthzDiagnostic::new(
-            AuthzCode::AccessNameInvalid,
-            format!("resource property '{name}' is not an identifier ([A-Za-z_][A-Za-z0-9_]*)"),
-        ));
+    if let Err(diagnostic) = projected_scalar_attribute(
+        resource_type,
+        name,
+        projection,
+        "resource comparisons require EntityIR Cedar projection metadata",
+        &format!("decimal property '{resource_type}.{name}' cannot be compared in AccessIR"),
+        &format!("resource property '{resource_type}.{name}' is not projected"),
+    ) {
+        diagnostics.push(diagnostic);
         return None;
     }
-    let Some(projection) = projection else {
-        diagnostics.push(AuthzDiagnostic::new(
-            AuthzCode::AccessProjectionRequired,
-            "resource comparisons require EntityIR Cedar projection metadata",
-        ));
-        return None;
-    };
-    match projection
-        .attributes
-        .get(resource_type)
-        .and_then(|attributes| attributes.get(name))
-    {
-        Some(CedarAttribute::Decimal) => {
-            diagnostics.push(AuthzDiagnostic::new(
-                AuthzCode::AccessDecimalComparison,
-                format!("decimal property '{resource_type}.{name}' cannot be compared in AccessIR"),
-            ));
-            None
+    match &resource.value {
+        ResourceOperand::Literal(value) => {
+            let Some(op) = resource_literal_op(resource.op) else {
+                push_diag(
+                    diagnostics,
+                    AuthzCode::AccessResourceOperator,
+                    "`in` requires a principal attribute operand",
+                );
+                return None;
+            };
+            Some(lower_typed_comparison("resource", name, op, value))
         }
-        Some(CedarAttribute::Bool | CedarAttribute::Long | CedarAttribute::String) => {
-            match &resource.value {
-                ResourceOperand::Literal(value) => {
-                    let Some(op) = resource_literal_op(resource.op) else {
-                        diagnostics.push(AuthzDiagnostic::new(
-                            AuthzCode::AccessResourceOperator,
-                            "`in` requires a principal attribute operand",
-                        ));
-                        return None;
-                    };
-                    Some(lower_typed_comparison(
-                        "resource",
-                        &resource.name,
-                        op,
-                        value,
-                    ))
-                }
-                ResourceOperand::PrincipalAttribute(principal) => {
-                    lower_principal_comparison(resource, principal, diagnostics)
-                }
-            }
-        }
-        Some(CedarAttribute::Link { .. }) => {
-            diagnostics.push(AuthzDiagnostic::new(
-                AuthzCode::AccessNameInvalid,
-                format!("resource property '{resource_type}.{name}' is a link, not a scalar"),
-            ));
-            None
-        }
-        None => {
-            diagnostics.push(AuthzDiagnostic::new(
-                AuthzCode::AccessNameInvalid,
-                format!("resource property '{resource_type}.{name}' is not projected"),
-            ));
-            None
+        ResourceOperand::PrincipalAttribute(principal) => {
+            lower_principal_comparison(resource, principal, diagnostics)
         }
     }
-}
-
-fn lower_comparison(subject: &str, condition: &ContextCondition) -> String {
-    let op = match condition.op {
-        CompareOp::Eq => "==",
-        CompareOp::Ne => "!=",
-        CompareOp::Lt => "<",
-        CompareOp::Le => "<=",
-        CompareOp::Gt => ">",
-        CompareOp::Ge => ">=",
-    };
-    lower_typed_comparison(subject, &condition.name, op, &condition.value)
 }
 
 fn lower_typed_comparison(subject: &str, name: &str, op: &str, value: &AccessLiteral) -> String {
@@ -949,7 +829,7 @@ fn lower_typed_comparison(subject: &str, name: &str, op: &str, value: &AccessLit
     format!("({subject} has {attribute} && {subject}[{attribute}] {op} {value})")
 }
 
-fn resource_literal_op(op: ResourceCompareOp) -> Option<&'static str> {
+const fn resource_literal_op(op: ResourceCompareOp) -> Option<&'static str> {
     Some(match op {
         ResourceCompareOp::Eq => "==",
         ResourceCompareOp::Ne => "!=",
@@ -987,10 +867,11 @@ fn lower_principal_comparison(
         | ResourceCompareOp::Le
         | ResourceCompareOp::Gt
         | ResourceCompareOp::Ge => {
-            diagnostics.push(AuthzDiagnostic::new(
+            push_diag(
+                diagnostics,
                 AuthzCode::AccessPrincipalOperator,
                 "principal operands support only `eq`, `ne`, and `in`",
-            ));
+            );
             return None;
         }
     };
@@ -999,50 +880,50 @@ fn lower_principal_comparison(
     ))
 }
 
-/// `a.b.C` → the Cedar entity type `a::b::C`, checked by Cedar's own parser
-/// (which also rejects Cedar-reserved segments).
-pub(crate) fn cedar_type_name(
+/// `a.b.C` → the parsed Cedar [`EntityTypeName`] `a::b::C`, checked by Cedar's
+/// own parser (which also rejects Cedar-reserved segments).
+pub(crate) fn parse_cedar_type_name(
     object_type: &str,
     diagnostics: &mut Vec<AuthzDiagnostic>,
-) -> Option<String> {
+) -> Option<EntityTypeName> {
     if !is_object_type_name(object_type) {
-        diagnostics.push(AuthzDiagnostic::new(
+        push_diag(
+            diagnostics,
             AuthzCode::AccessNameInvalid,
             format!("resource type '{object_type}' is not an object type name (domain.Type)"),
-        ));
+        );
         return None;
     }
     let cedar = object_type.replace('.', "::");
     match EntityTypeName::from_str(&cedar) {
-        Ok(name) => Some(name.to_string()),
+        Ok(name) => Some(name),
         Err(error) => {
-            diagnostics.push(AuthzDiagnostic::new(
+            push_diag(
+                diagnostics,
                 AuthzCode::AccessNameInvalid,
                 format!("resource type '{object_type}' is not a Cedar type name: {error}"),
-            ));
+            );
             None
         }
     }
 }
 
-/// `Type::"id"` rendered by `cedar-policy` (escaped id).
-pub(crate) fn entity_uid(
+/// `Type::"id"` rendered by `cedar-policy` using a cached [`EntityTypeName`].
+fn cached_entity_uid(
+    cache: &OnceLock<Option<EntityTypeName>>,
     entity_type: &str,
     id: &str,
     diagnostics: &mut Vec<AuthzDiagnostic>,
 ) -> Option<String> {
-    match EntityTypeName::from_str(entity_type) {
-        Ok(type_name) => {
-            Some(EntityUid::from_type_name_and_id(type_name, EntityId::new(id)).to_string())
-        }
-        Err(error) => {
-            diagnostics.push(AuthzDiagnostic::new(
-                AuthzCode::AccessNameInvalid,
-                format!("entity type '{entity_type}': {error}"),
-            ));
-            None
-        }
+    if let Some(uid) = cached_uid(cache, entity_type, id) {
+        return Some(uid.to_string());
     }
+    push_diag(
+        diagnostics,
+        AuthzCode::AccessNameInvalid,
+        format!("entity type '{entity_type}' is not a valid Cedar type name"),
+    );
+    None
 }
 
 /// A Cedar string literal, escaped exactly as Cedar's printer escapes one
@@ -1053,7 +934,7 @@ pub(crate) fn string_literal(value: &str) -> String {
 
 /// `EntityIR` v2 object type name: one or more `[a-z][a-z0-9_]*` domain
 /// segments, then a `[A-Z][A-Za-z0-9]*` local name, joined by `.`.
-fn is_object_type_name(value: &str) -> bool {
+pub(crate) fn is_object_type_name(value: &str) -> bool {
     match value.rsplit_once('.') {
         Some((domain, local)) => {
             let mut chars = local.chars();
@@ -1066,7 +947,7 @@ fn is_object_type_name(value: &str) -> bool {
 }
 
 /// `[a-z][a-z0-9_]*`, the `EntityIR` v2 member id grammar.
-fn is_member_id(value: &str) -> bool {
+pub(crate) fn is_member_id(value: &str) -> bool {
     let mut chars = value.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')

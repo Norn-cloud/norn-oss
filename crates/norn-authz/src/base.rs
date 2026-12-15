@@ -29,11 +29,13 @@
 //! ([`crate::AuthzCode::PolicyInvalid`], or
 //! [`crate::AuthzCode::SchemaScopeType`] when a `scope` is mistyped).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
-use cedar_policy::{Schema, SchemaFragment};
+use cedar_policy::{EntityTypeName, Schema, SchemaFragment, Validator};
 
 use crate::diag::{AuthzCode, AuthzError};
+use crate::narrow::SchemaNarrower;
 
 /// The Norn-owned base Cedar schema fragment (Cedar schema syntax).
 ///
@@ -64,6 +66,9 @@ pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
 struct AuthzSchemaInner {
     schema: Schema,
     fragments: Vec<SchemaFragment>,
+    entity_types: HashMap<String, EntityTypeName>,
+    narrower: OnceLock<Option<SchemaNarrower>>,
+    validator: OnceLock<Validator>,
 }
 
 /// A composed, validated authorization schema: the Norn base fragment plus
@@ -150,15 +155,28 @@ impl AuthzSchema {
     }
 
     fn compose_all(projected: Vec<SchemaFragment>) -> Result<Self, AuthzError> {
-        let base = base_schema_fragment()?;
+        let base = base_schema_fragment()?.clone();
         let mut fragments = Vec::with_capacity(projected.len().saturating_add(1));
         fragments.push(base);
         fragments.extend(projected);
         let schema = Schema::from_schema_fragments(fragments.iter().cloned()).map_err(|error| {
             AuthzError::one(AuthzCode::SchemaInvalid, format!("schema: {error}"))
         })?;
+        let mut entity_types = HashMap::new();
+        for type_name in schema.principals().chain(schema.resources()) {
+            let norn_name = type_name.to_string().replace("::", ".");
+            entity_types
+                .entry(norn_name)
+                .or_insert_with(|| type_name.clone());
+        }
         Ok(Self {
-            inner: Arc::new(AuthzSchemaInner { schema, fragments }),
+            inner: Arc::new(AuthzSchemaInner {
+                schema,
+                fragments,
+                entity_types,
+                narrower: OnceLock::new(),
+                validator: OnceLock::new(),
+            }),
         })
     }
 
@@ -166,30 +184,30 @@ impl AuthzSchema {
         &self.inner.schema
     }
 
-    pub(crate) fn fragments(&self) -> &[SchemaFragment] {
-        &self.inner.fragments
+    pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
+        self.inner.entity_types.get(object_type)
+    }
+
+    pub(crate) fn narrower(&self) -> Option<&SchemaNarrower> {
+        self.inner
+            .narrower
+            .get_or_init(|| SchemaNarrower::from_fragments(&self.inner.fragments))
+            .as_ref()
+    }
+
+    pub(crate) fn validator(&self) -> &Validator {
+        self.inner
+            .validator
+            .get_or_init(|| Validator::new(self.inner.schema.clone()))
     }
 }
 
-fn base_schema_fragment() -> Result<SchemaFragment, AuthzError> {
-    static PARSED: std::sync::OnceLock<Result<SchemaFragment, (AuthzCode, String)>> =
-        std::sync::OnceLock::new();
+fn base_schema_fragment() -> Result<&'static SchemaFragment, AuthzError> {
+    static PARSED: OnceLock<Result<SchemaFragment, AuthzError>> = OnceLock::new();
     PARSED
-        .get_or_init(|| {
-            let (fragment, warnings) = SchemaFragment::from_cedarschema_str(NORN_BASE_SCHEMA)
-                .map_err(|error| (AuthzCode::SchemaParse, format!("Norn base schema: {error}")))?;
-            let warnings: Vec<String> = warnings.map(|warning| warning.to_string()).collect();
-            if warnings.is_empty() {
-                Ok(fragment)
-            } else {
-                Err((
-                    AuthzCode::SchemaInvalid,
-                    format!("Norn base schema: warnings: {}", warnings.join("; ")),
-                ))
-            }
-        })
-        .clone()
-        .map_err(|(code, message)| AuthzError::one(code, message))
+        .get_or_init(|| parse_cedarschema("Norn base schema", NORN_BASE_SCHEMA))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn parse_cedarschema(what: &str, src: &str) -> Result<SchemaFragment, AuthzError> {
