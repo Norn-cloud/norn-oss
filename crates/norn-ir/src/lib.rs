@@ -106,6 +106,7 @@ pub mod widget;
 pub mod widget_ux;
 pub use access::{
     AccessIr, ApprovalPolicyRoot, ObligationPolicyRoot, PolicyObligation, PolicyRoot,
+    SeparationOfDutiesDecl,
 };
 pub use action::{
     ACTOR_SUBJECT_STAMP, AccessRef, ActionCommand, ActionCommandChildMerge, ActionCommandOperation,
@@ -1329,7 +1330,8 @@ define_payload_root!(
             access_version => "accessVersion" as IrVersion01,
             rules => "rules" as Vec<access::AccessRule>,
             generic_rules => "genericRules" as Vec<access::GenericAccessRule>,
-            principal_catalog => "principalCatalog" as Vec<access::PrincipalCatalogEntry>
+            principal_catalog => "principalCatalog" as Vec<access::PrincipalCatalogEntry>,
+            separation_of_duties => "separationOfDuties" as Vec<access::SeparationOfDutiesDecl>
         }
     }
 );

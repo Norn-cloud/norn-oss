@@ -116,6 +116,37 @@ impl UnauthenticatedSettlementFinding {
     }
 }
 
+/// Diagnostic classification for separation-of-duties findings.
+///
+/// All three classes remain strictly fail-closed at admission until proof is
+/// available, while separating missing policy intent, conservative unknowns,
+/// and demonstrated self-approval or bypass witnesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SodClassification {
+    /// No typed independence, prior-approval, or emergency-stop policy covers
+    /// this sensitive transition path.
+    UnspecifiedPolicy,
+    /// Conservative refusal: static analysis could not prove every required
+    /// independence, binding, or immutability invariant on all paths.
+    UnprovenPath,
+    /// Demonstrated violation: a concrete self-approval, bypass, term-mutation,
+    /// cross-object substitution, reopened-cycle, or non-restrictive stop
+    /// witness refutes separation of duties.
+    DemonstratedViolation,
+}
+
+impl SodClassification {
+    /// Canonical snake_case wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnspecifiedPolicy => "unspecified_policy",
+            Self::UnprovenPath => "unproven_path",
+            Self::DemonstratedViolation => "demonstrated_violation",
+        }
+    }
+}
+
 /// A possible path from a role's transition to a sensitive state.
 /// This is structural reachability, not an execution from an initial state.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -137,6 +168,11 @@ pub struct SelfRatifiableFinding {
     pub state_path: Vec<String>,
     /// Why the last state is sensitive.
     pub sensitivity: &'static str,
+    /// Diagnostic classification distinguishing unspecified policy, unproven
+    /// conservative reachability, and demonstrated violations.
+    pub classification: SodClassification,
+    /// Actionable explanation of why this path was refused.
+    pub reason: String,
 }
 
 impl SelfRatifiableFinding {
@@ -150,6 +186,8 @@ impl SelfRatifiableFinding {
             "unguardedPrefix": self.unguarded_prefix,
             "statePath": self.state_path,
             "sensitivity": self.sensitivity,
+            "classification": self.classification.as_str(),
+            "reason": self.reason,
         })
     }
 }

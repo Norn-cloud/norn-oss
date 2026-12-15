@@ -328,7 +328,7 @@ export interface LedgerDef<Id extends string = string, D = unknown> {
   readonly negative: boolean
 }
 
-/** `Norn.access`: the roles that run a policy's actions, extra per-role grants, and per-role marking reveals. */
+/** `Norn.access`: the roles that run a policy's actions, extra per-role grants, per-role marking reveals, and separation-of-duties declarations. */
 export interface AccessDef<Id extends string = string> {
   readonly kind: "access"
   readonly policyId: Id
@@ -337,7 +337,41 @@ export interface AccessDef<Id extends string = string> {
   readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
   readonly declassify: Readonly<Record<string, ReadonlyArray<string>>>
   readonly abac: Abac | null
+  readonly separationOfDuties: ReadonlyArray<SeparationOfDutiesSpec>
 }
+
+/** Typed separation-of-duties policy declarations for `Norn.access`. */
+export type SeparationOfDutiesSpec =
+  | {
+      readonly kind: "independentActor"
+      readonly action: ActionRef
+      readonly resource?: ObjectRef
+      readonly binding?: string
+      readonly actorFields: readonly [string, ...string[]]
+      readonly cycleField?: string
+    }
+  | {
+      readonly kind: "priorApproval"
+      readonly action: ActionRef
+      readonly resource?: ObjectRef
+      readonly binding?: string
+      readonly lifecycle?: string
+      readonly approvalActions: readonly [ActionRef, ...ActionRef[]]
+      readonly approvalResource?: ObjectRef
+      readonly approvalBinding?: string
+      readonly subjectBindingField?: string
+      readonly subjectIdField?: string
+      readonly cycleField?: string
+      readonly approvalCycleField?: string
+      readonly immutableTerms?: ReadonlyArray<string>
+    }
+  | {
+      readonly kind: "emergencyStop"
+      readonly action: ActionRef
+      readonly resource?: ObjectRef
+      readonly binding?: string
+      readonly lifecycle?: string
+    }
 
 /** Attribute-based access: maker-checker separation and resource-attribute permits. */
 export interface Abac {
@@ -552,6 +586,7 @@ export const Define = {
       readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
       readonly declassify?: Readonly<Record<string, ReadonlyArray<string>>>
       readonly abac?: Abac
+      readonly separationOfDuties?: ReadonlyArray<SeparationOfDutiesSpec>
     },
   ): AccessDef<`${NS}.${Id}`> => ({
     kind: "access",
@@ -561,6 +596,7 @@ export const Define = {
     reveal: spec.reveal ?? {},
     declassify: spec.declassify ?? {},
     abac: spec.abac ?? null,
+    separationOfDuties: spec.separationOfDuties ?? [],
   }),
   noOverlap: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,

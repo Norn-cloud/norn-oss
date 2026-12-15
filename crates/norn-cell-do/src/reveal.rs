@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use norn_api::scope::CellScope;
 use norn_cell::Model;
+use norn_ir::ArtifactEnvelope;
 use norn_ir::access::{
     AccessIr, AccessRule, DECLASSIFY_ACTION, MARKING_RESOURCE_TYPE, REVEAL_ACTION,
 };
-use norn_ir::{ArtifactEnvelope, IrVersion01};
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, Pdp, PdpDecision,
     ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
@@ -189,14 +189,7 @@ impl RevealPolicy {
         let schema =
             AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
                 .map_err(|error| SeedError(format!("reveal schema: {error}")))?;
-        let policy = AccessIr {
-            access_version: IrVersion01::V0_1,
-            policy_id: REVEAL_POLICY_ID.into(),
-            rules,
-            generic_rules: vec![],
-            principal_catalog: vec![],
-            extensions: None,
-        };
+        let policy = AccessIr::with_rules(REVEAL_POLICY_ID, rules);
         let access = authz::compile(&schema, &policy)
             .map_err(|error| SeedError(format!("reveal policy: {error}")))?;
         let base =

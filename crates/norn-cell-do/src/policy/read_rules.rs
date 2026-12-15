@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use norn_api::authz::ReadCapability;
 use norn_ir::{
-    IrVersion01, ObjectTypeDef,
+    ObjectTypeDef,
     access::{AccessIr, AccessRule, AccessScope, ScopeDimension},
 };
 use norn_kernel::authz::{self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, ScopeKey};
@@ -38,10 +38,9 @@ impl ReadRules {
         let schema =
             AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
                 .map_err(|e| SeedError(format!("read schema: {e}")))?;
-        let policy = AccessIr {
-            access_version: IrVersion01::V0_1,
-            policy_id: READ_POLICY_ID.into(),
-            rules: types
+        let policy = AccessIr::with_rules(
+            READ_POLICY_ID,
+            types
                 .iter()
                 .map(|object_type| AccessRule {
                     rule_id: format!("read_{}", object_type.name.as_str()),
@@ -53,10 +52,7 @@ impl ReadRules {
                     all_of: vec![],
                 })
                 .collect(),
-            generic_rules: vec![],
-            principal_catalog: vec![],
-            extensions: None,
-        };
+        );
         let compiled =
             authz::compile(&schema, &policy).map_err(|e| SeedError(format!("read policy: {e}")))?;
         Pdp::new(compiled, &[]).map_err(|e| SeedError(format!("read policy: {e}")))

@@ -30,7 +30,15 @@ use crate::compiler::types::CompileError;
 
 const SETTING_MEMBERS: [&str; 5] = ["key", "type", "value", "effectiveFrom", "effectiveTo"];
 const LEDGER_MEMBERS: [&str; 5] = ["id", "on", "quantity", "unit", "negative"];
-const ACCESS_MEMBERS: [&str; 6] = ["id", "roles", "grants", "reveal", "declassify", "abac"];
+const ACCESS_MEMBERS: [&str; 7] = [
+    "id",
+    "roles",
+    "grants",
+    "reveal",
+    "declassify",
+    "abac",
+    "separationOfDuties",
+];
 const ROW: &str = "row";
 
 /// Lowers one `Norn.setting(domain, spec)`.
@@ -404,11 +412,16 @@ fn access(
         Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
         None => None,
     };
+    let separation_of_duties = match record.get("separationOfDuties") {
+        Some(node) => super::dx_sod::separation_of_duties(scope, registry, node)?,
+        None => Vec::new(),
+    };
     if roles.is_empty()
         && grants.is_empty()
         && reveal.is_empty()
         && declassify.is_empty()
         && abac.is_none()
+        && separation_of_duties.is_empty()
     {
         return Err(CompileError::new(
             "NORN-V2-ACCESS",
@@ -423,6 +436,7 @@ fn access(
         reveal,
         declassify,
         abac,
+        separation_of_duties,
         version: domain.version.clone(),
     })
 }

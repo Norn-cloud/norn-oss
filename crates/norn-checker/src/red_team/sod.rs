@@ -1,16 +1,23 @@
 //! Recursive lifecycle separation-of-duties (`SoD`) Datalog check for `RED-TEAM-1`.
 
+mod classify;
+mod emergency_stop;
+mod prior_approval;
+mod term_immutability;
 mod v2_creators;
 mod v2_guard;
+mod v2_predicates;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
-use norn_ir::access::{AccessCondition, AccessRule, ResourceCompareOp, ResourceOperand};
+use norn_ir::access::{
+    AccessCondition, AccessRule, ResourceCompareOp, ResourceOperand, SeparationOfDutiesDecl,
+};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
-use norn_ir::{ActionEffectProgram, ActionRoot, LifecycleOutcome, UpsertWriteMode, WriteChange};
+use norn_ir::{ActionEffectProgram, ActionRoot, UpsertWriteMode, WriteChange};
 
 use super::{
     ExtractedSet, SelfRatifiableFinding, action_v2_accepts_receipt, action_v2_decl, as_str, atom,
@@ -18,6 +25,10 @@ use super::{
     is_principal_identity_attr, pred, push_fact, s, v2_action_transitions, v2_json_array,
     v2_json_get, v2_json_str,
 };
+use classify::{LifecyclePaths, classify_finding, sensitive_states, trace_path};
+use emergency_stop::{EmergencyStopAnalysis, analyze_emergency_stops};
+use prior_approval::{DirectSodFacts, PriorApprovalAnalysis, analyze_prior_approvals};
+use v2_creators::V2CreatorAnalysis;
 
 /// Resource predicates run on the primary row only. A type is a sufficient
 /// key only when the action binds exactly one row of that type.
@@ -117,6 +128,7 @@ fn collect_sod_entity_facts(
     set: &ExtractedSet,
     v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
     actor_tracked_types: &BTreeSet<String>,
+    verified_terminal_stops: &BTreeSet<(String, String, String)>,
     facts: &mut Facts,
 ) {
     for (type_name, ty) in &set.object_types {
@@ -128,7 +140,15 @@ fn collect_sod_entity_facts(
         for lc in effective_object_lifecycles(set, ty) {
             let lc_prop = lc.property.as_str();
             let v2 = set.entity_v2_extensions.contains_key(type_name);
-            for (state, _) in sensitive_states(lc, v2) {
+            for (state, reason) in sensitive_states(lc, v2) {
+                if reason == "v2 terminal"
+                    && BTreeSet::contains(
+                        verified_terminal_stops,
+                        &(type_name.clone(), lc_prop.to_owned(), state.to_owned()),
+                    )
+                {
+                    continue;
+                }
                 push_fact(
                     facts,
                     "sensitive_state",
@@ -159,93 +179,190 @@ fn collect_sod_entity_facts(
     }
 }
 
-fn collect_sod_facts(set: &ExtractedSet) -> Facts {
+pub(super) struct SodCollection {
+    pub(super) facts: Facts,
+    pub(super) ambiguous: BTreeSet<String>,
+    pub(super) v2_creators: V2CreatorAnalysis,
+    pub(super) emergency_stops: EmergencyStopAnalysis,
+    pub(super) prior_approvals: PriorApprovalAnalysis,
+    pub(super) independent_decls: BTreeSet<(String, String)>,
+    pub(super) policy_sod_subjects: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
     let ambiguous = ambiguous_actions(set);
     let v2_creators = v2_creators::analyze_v2_creators(set, &ambiguous);
+    let emergency_stops = analyze_emergency_stops(set, &ambiguous, &v2_creators);
     let mut facts = Facts::new();
-    let mut subjects = BTreeMap::new();
-    collect_sod_entity_facts(
+    let mut acc = SodActionAccumulators {
+        subjects: BTreeMap::new(),
+        create_actions: BTreeMap::new(),
+        transition_actions: BTreeMap::new(),
+        direct: DirectSodFacts {
+            action_independent: BTreeSet::new(),
+            action_has_sod: BTreeSet::new(),
+            action_transition_sod: BTreeSet::new(),
+        },
+        facts,
+    };
+    for action in &set.actions {
+        collect_action_sod_facts(
+            set,
+            action,
+            !BTreeSet::contains(&ambiguous, action.action_id.as_str()),
+            &v2_creators.immutable_creator_props,
+            &mut acc,
+        );
+    }
+    let policy_sod_subjects = collect_sod_policy_facts(
         set,
         &v2_creators.immutable_creator_props,
-        &v2_creators.actor_tracked_types,
-        &mut facts,
+        &acc.subjects,
+        &acc.create_actions,
+        &acc.transition_actions,
+        &mut acc.direct.action_has_sod,
+        &mut acc.facts,
     );
-    let mut create_actions = BTreeMap::<String, Vec<String>>::new();
-    let mut transition_actions = BTreeMap::<String, Vec<(String, String, String)>>::new();
-    for action in &set.actions {
-        let unique = !BTreeSet::contains(&ambiguous, action.action_id.as_str());
-        if unique && let Some(subject) = policy_subject(action) {
-            subjects.insert(action.action_id.as_str(), subject);
+    let prior_approvals = analyze_prior_approvals(set, &ambiguous, &v2_creators, &acc.direct);
+    emit_policy_credit_facts(&emergency_stops, &prior_approvals, &mut acc.facts);
+    let independent_decls = collect_independent_decls(set);
+    SodCollection {
+        facts: acc.facts,
+        ambiguous: ambiguous.into_iter().map(str::to_owned).collect(),
+        v2_creators,
+        emergency_stops,
+        prior_approvals,
+        independent_decls,
+        policy_sod_subjects,
+    }
+}
+
+struct SodActionAccumulators<'a> {
+    subjects: BTreeMap<&'a str, &'a str>,
+    create_actions: BTreeMap<String, Vec<String>>,
+    transition_actions: BTreeMap<String, Vec<(String, String, String)>>,
+    direct: DirectSodFacts,
+    facts: Facts,
+}
+
+fn collect_action_sod_facts<'a>(
+    set: &'a ExtractedSet,
+    action: &'a ActionRoot,
+    unique: bool,
+    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
+    acc: &mut SodActionAccumulators<'a>,
+) {
+    if unique && let Some(subject) = policy_subject(action) {
+        acc.subjects.insert(action.action_id.as_str(), subject);
+    }
+    if unique && !action.independent_of.is_empty() {
+        push_fact(
+            &mut acc.facts,
+            "action_independent",
+            vec![s(&action.action_id)],
+        );
+        acc.direct
+            .action_independent
+            .insert(action.action_id.clone());
+    }
+    match &action.effect_program {
+        Some(ActionEffectProgram::UpsertInputObject {
+            object_kind,
+            write_mode: UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert,
+            ..
+        }) => {
+            acc.create_actions
+                .entry(action.action_id.clone())
+                .or_default()
+                .push(object_kind.clone());
         }
-        if unique && !action.independent_of.is_empty() {
-            push_fact(&mut facts, "action_independent", vec![s(&action.action_id)]);
+        Some(ActionEffectProgram::FireTransition {
+            object_kind,
+            lifecycle,
+            transition,
+            accept_receipt,
+            ..
+        }) => {
+            if unique && accept_receipt.is_some() {
+                push_fact(&mut acc.facts, "uses_receipt", vec![s(&action.action_id)]);
+            }
+            push_fact(
+                &mut acc.facts,
+                "transition_action",
+                vec![
+                    s(&action.action_id),
+                    s(object_kind),
+                    s(lifecycle.as_str()),
+                    s(transition.as_str()),
+                ],
+            );
+            acc.transition_actions
+                .entry(action.action_id.clone())
+                .or_default()
+                .push((
+                    object_kind.clone(),
+                    lifecycle.as_str().to_owned(),
+                    transition.as_str().to_owned(),
+                ));
         }
-        match &action.effect_program {
-            Some(ActionEffectProgram::UpsertInputObject {
-                object_kind,
-                write_mode: UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert,
+        Some(
+            ActionEffectProgram::UpsertInputObject {
+                write_mode: UpsertWriteMode::UpdateOnly | UpsertWriteMode::DraftOnly { .. },
                 ..
-            }) => {
-                create_actions
-                    .entry(action.action_id.clone())
-                    .or_default()
-                    .push(object_kind.clone());
             }
-            Some(ActionEffectProgram::FireTransition {
-                object_kind,
-                lifecycle,
-                transition,
-                accept_receipt,
-                ..
-            }) => {
-                if unique && accept_receipt.is_some() {
-                    push_fact(&mut facts, "uses_receipt", vec![s(&action.action_id)]);
-                }
-                push_fact(
-                    &mut facts,
-                    "transition_action",
-                    vec![
-                        s(&action.action_id),
-                        s(object_kind),
-                        s(lifecycle.as_str()),
-                        s(transition.as_str()),
-                    ],
-                );
-                transition_actions
-                    .entry(action.action_id.clone())
-                    .or_default()
-                    .push((
-                        object_kind.clone(),
-                        lifecycle.as_str().to_owned(),
-                        transition.as_str().to_owned(),
-                    ));
-            }
-            Some(
-                ActionEffectProgram::UpsertInputObject {
-                    write_mode: UpsertWriteMode::UpdateOnly | UpsertWriteMode::DraftOnly { .. },
-                    ..
-                }
-                | ActionEffectProgram::MutateParentWithRows { .. },
-            ) => {}
-            None => collect_v2_sod_action_facts(
-                set,
+            | ActionEffectProgram::MutateParentWithRows { .. },
+        ) => {}
+        None => collect_v2_sod_action_facts(
+            set,
+            action,
+            unique.then_some(immutable_creator_props),
+            &mut acc.create_actions,
+            &mut acc.transition_actions,
+            &mut acc.direct.action_transition_sod,
+            &mut acc.facts,
+        ),
+    }
+}
+
+fn emit_policy_credit_facts(
+    emergency_stops: &EmergencyStopAnalysis,
+    prior_approvals: &PriorApprovalAnalysis,
+    facts: &mut Facts,
+) {
+    for (act, ty, lc, tr) in &prior_approvals.credited {
+        push_fact(
+            facts,
+            "action_prior_approval",
+            vec![s(act), s(ty), s(lc), s(tr)],
+        );
+    }
+    for (act, ty, lc, tr) in &emergency_stops.credited {
+        push_fact(
+            facts,
+            "action_emergency_stop",
+            vec![s(act), s(ty), s(lc), s(tr)],
+        );
+    }
+    for (ty, lc, tr) in &emergency_stops.authority_restorations {
+        push_fact(facts, "authority_restore", vec![s(ty), s(lc), s(tr)]);
+    }
+}
+
+fn collect_independent_decls(set: &ExtractedSet) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for policy in &set.policies {
+        for decl in &policy.separation_of_duties {
+            if let SeparationOfDutiesDecl::IndependentActor {
                 action,
-                unique.then_some(&v2_creators.immutable_creator_props),
-                &mut create_actions,
-                &mut transition_actions,
-                &mut facts,
-            ),
+                resource_type,
+                ..
+            } = decl
+            {
+                out.insert((action.clone(), resource_type.as_str().to_owned()));
+            }
         }
     }
-    collect_sod_policy_facts(
-        set,
-        &v2_creators.immutable_creator_props,
-        &subjects,
-        &create_actions,
-        &transition_actions,
-        &mut facts,
-    );
-    facts
+    out
 }
 
 fn collect_v2_sod_action_facts(
@@ -254,6 +371,7 @@ fn collect_v2_sod_action_facts(
     immutable_creator_props: Option<&BTreeMap<String, BTreeSet<String>>>,
     create_actions: &mut BTreeMap<String, Vec<String>>,
     transition_actions: &mut BTreeMap<String, Vec<(String, String, String)>>,
+    action_transition_sod: &mut BTreeSet<(String, String, String, String)>,
     facts: &mut Facts,
 ) {
     let transitions = v2_action_transitions(set, action);
@@ -294,6 +412,12 @@ fn collect_v2_sod_action_facts(
             &guarded_transitions,
             &(object_type.clone(), lc_prop.clone(), tr_id.clone()),
         ) {
+            action_transition_sod.insert((
+                action.action_id.clone(),
+                object_type.clone(),
+                lc_prop.clone(),
+                tr_id.clone(),
+            ));
             push_fact(
                 facts,
                 "action_transition_sod",
@@ -328,9 +452,11 @@ fn collect_sod_policy_facts(
     subjects: &BTreeMap<&str, String>,
     create_actions: &BTreeMap<String, Vec<String>>,
     transition_actions: &BTreeMap<String, Vec<(String, String, String)>>,
+    action_has_sod: &mut BTreeSet<(String, String)>,
     facts: &mut Facts,
-) {
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut seen_create_grant = BTreeSet::<(String, String)>::new();
+    let mut policy_sod_subjects = BTreeMap::<String, BTreeSet<String>>::new();
     let mut all_policy_roles = BTreeSet::from(["*".to_owned()]);
     for policy in &set.policies {
         for rule in &policy.rules {
@@ -360,6 +486,12 @@ fn collect_sod_policy_facts(
                 }
                 if let Some(transitions) = transition_actions.get(action_id) {
                     let subject = rule.resource_type.as_str();
+                    if sod {
+                        policy_sod_subjects
+                            .entry(action_id.clone())
+                            .or_default()
+                            .insert(subject.to_owned());
+                    }
                     let covered = sod
                         && subjects
                             .get(action_id.as_str())
@@ -390,9 +522,11 @@ fn collect_sod_policy_facts(
     }
     for (action, covered) in coverage {
         if covered && let Some(subject) = subjects.get(action) {
+            action_has_sod.insert((action.to_owned(), subject.clone()));
             push_fact(facts, "action_has_sod", vec![s(action), s(subject)]);
         }
     }
+    policy_sod_subjects
 }
 
 fn sod_reachability_program() -> Program {
@@ -406,6 +540,9 @@ fn sod_reachability_program() -> Program {
             pred("action_independent", 1, RelationKind::Input),
             pred("action_has_sod", 2, RelationKind::Input),
             pred("action_transition_sod", 4, RelationKind::Input),
+            pred("action_prior_approval", 4, RelationKind::Input),
+            pred("action_emergency_stop", 4, RelationKind::Input),
+            pred("authority_restore", 3, RelationKind::Input),
             pred("rule_has_sod", 3, RelationKind::Input),
             pred("create_grant", 2, RelationKind::Input),
             pred("transition_grant", 6, RelationKind::Input),
@@ -416,73 +553,101 @@ fn sod_reachability_program() -> Program {
             pred("reaches_sensitive_without_sod", 3, RelationKind::Derived),
             pred("self_ratifiable", 6, RelationKind::Derived),
         ],
-        rules: vec![
-            Rule {
-                id: "transition_has_action_rule".to_owned(),
-                mode: Mode::Entailment,
-                head: atom("transition_has_action", &["T", "L", "Tr"]),
-                body: vec![Literal::Positive(atom(
-                    "transition_action",
-                    &["A", "T", "L", "Tr"],
-                ))],
-            },
-            Rule {
-                id: "edge_without_sod_by_action".to_owned(),
-                mode: Mode::Entailment,
-                head: atom("edge_without_sod", &["T", "L", "S1", "S2"]),
-                body: vec![
-                    Literal::Positive(atom("transition_edge", &["T", "L", "Tr", "S1", "S2"])),
-                    Literal::Positive(atom("transition_action", &["A", "T", "L", "Tr"])),
-                    Literal::Negative(atom("action_independent", &["A"])),
-                    Literal::Negative(atom("action_has_sod", &["A", "T"])),
-                    Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
-                ],
-            },
-            Rule {
-                id: "edge_without_sod_auto".to_owned(),
-                mode: Mode::Entailment,
-                head: atom("edge_without_sod", &["T", "L", "S1", "S2"]),
-                body: vec![
-                    Literal::Positive(atom("transition_edge", &["T", "L", "Tr", "S1", "S2"])),
-                    Literal::Negative(atom("transition_has_action", &["T", "L", "Tr"])),
-                ],
-            },
-            Rule {
-                id: "reach_base".to_owned(),
-                mode: Mode::Entailment,
-                head: atom("reaches_sensitive_without_sod", &["T", "L", "S"]),
-                body: vec![Literal::Positive(atom("sensitive_state", &["T", "L", "S"]))],
-            },
-            Rule {
-                id: "reach_step".to_owned(),
-                mode: Mode::Entailment,
-                head: atom("reaches_sensitive_without_sod", &["T", "L", "S1"]),
-                body: vec![
-                    Literal::Positive(atom("edge_without_sod", &["T", "L", "S1", "S2"])),
-                    Literal::Positive(atom("reaches_sensitive_without_sod", &["T", "L", "S2"])),
-                ],
-            },
-            Rule {
-                id: "self_ratifiable_rule".to_owned(),
-                mode: Mode::Validation,
-                head: atom("self_ratifiable", &["R", "A", "T", "Tr", "L", "S"]),
-                body: vec![
-                    Literal::Positive(atom("protected_creator", &["T"])),
-                    Literal::Positive(atom("create_grant", &["R", "T"])),
-                    Literal::Positive(atom(
-                        "transition_grant",
-                        &["RuleKey", "R", "A", "T", "L", "Tr"],
-                    )),
-                    Literal::Positive(atom("transition_target", &["T", "L", "Tr", "S"])),
-                    Literal::Positive(atom("reaches_sensitive_without_sod", &["T", "L", "S"])),
-                    Literal::Negative(atom("action_independent", &["A"])),
-                    Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
-                    Literal::Negative(atom("rule_has_sod", &["RuleKey", "A", "T"])),
-                    Literal::Negative(atom("uses_receipt", &["A"])),
-                ],
-            },
-        ],
+        rules: sod_reachability_rules(),
     }
+}
+
+fn sod_reachability_rules() -> Vec<Rule> {
+    vec![
+        Rule {
+            id: "transition_has_action_rule".to_owned(),
+            mode: Mode::Entailment,
+            head: atom("transition_has_action", &["T", "L", "Tr"]),
+            body: vec![Literal::Positive(atom(
+                "transition_action",
+                &["A", "T", "L", "Tr"],
+            ))],
+        },
+        Rule {
+            id: "edge_without_sod_by_action".to_owned(),
+            mode: Mode::Entailment,
+            head: atom("edge_without_sod", &["T", "L", "S1", "S2"]),
+            body: vec![
+                Literal::Positive(atom("transition_edge", &["T", "L", "Tr", "S1", "S2"])),
+                Literal::Positive(atom("transition_action", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_independent", &["A"])),
+                Literal::Negative(atom("action_has_sod", &["A", "T"])),
+                Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_prior_approval", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_emergency_stop", &["A", "T", "L", "Tr"])),
+            ],
+        },
+        Rule {
+            id: "edge_without_sod_auto".to_owned(),
+            mode: Mode::Entailment,
+            head: atom("edge_without_sod", &["T", "L", "S1", "S2"]),
+            body: vec![
+                Literal::Positive(atom("transition_edge", &["T", "L", "Tr", "S1", "S2"])),
+                Literal::Negative(atom("transition_has_action", &["T", "L", "Tr"])),
+            ],
+        },
+        Rule {
+            id: "reach_base".to_owned(),
+            mode: Mode::Entailment,
+            head: atom("reaches_sensitive_without_sod", &["T", "L", "S"]),
+            body: vec![Literal::Positive(atom("sensitive_state", &["T", "L", "S"]))],
+        },
+        Rule {
+            id: "reach_step".to_owned(),
+            mode: Mode::Entailment,
+            head: atom("reaches_sensitive_without_sod", &["T", "L", "S1"]),
+            body: vec![
+                Literal::Positive(atom("edge_without_sod", &["T", "L", "S1", "S2"])),
+                Literal::Positive(atom("reaches_sensitive_without_sod", &["T", "L", "S2"])),
+            ],
+        },
+        Rule {
+            id: "self_ratifiable_rule".to_owned(),
+            mode: Mode::Validation,
+            head: atom("self_ratifiable", &["R", "A", "T", "Tr", "L", "S"]),
+            body: vec![
+                Literal::Positive(atom("protected_creator", &["T"])),
+                Literal::Positive(atom("create_grant", &["R", "T"])),
+                Literal::Positive(atom(
+                    "transition_grant",
+                    &["RuleKey", "R", "A", "T", "L", "Tr"],
+                )),
+                Literal::Positive(atom("transition_target", &["T", "L", "Tr", "S"])),
+                Literal::Positive(atom("reaches_sensitive_without_sod", &["T", "L", "S"])),
+                Literal::Negative(atom("action_independent", &["A"])),
+                Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_prior_approval", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_emergency_stop", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("rule_has_sod", &["RuleKey", "A", "T"])),
+                Literal::Negative(atom("uses_receipt", &["A"])),
+            ],
+        },
+        Rule {
+            id: "self_ratifiable_authority_restore".to_owned(),
+            mode: Mode::Validation,
+            head: atom("self_ratifiable", &["R", "A", "T", "Tr", "L", "S"]),
+            body: vec![
+                Literal::Positive(atom("protected_creator", &["T"])),
+                Literal::Positive(atom("create_grant", &["R", "T"])),
+                Literal::Positive(atom(
+                    "transition_grant",
+                    &["RuleKey", "R", "A", "T", "L", "Tr"],
+                )),
+                Literal::Positive(atom("authority_restore", &["T", "L", "Tr"])),
+                Literal::Positive(atom("transition_target", &["T", "L", "Tr", "S"])),
+                Literal::Negative(atom("action_independent", &["A"])),
+                Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("action_prior_approval", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("rule_has_sod", &["RuleKey", "A", "T"])),
+                Literal::Negative(atom("uses_receipt", &["A"])),
+            ],
+        },
+    ]
 }
 
 /// Admission rejects duplicate IDs separately. Standalone analysis still
@@ -503,8 +668,13 @@ pub(super) fn run_sod_reachability(
     eval_errors: &mut Vec<String>,
 ) -> Vec<SelfRatifiableFinding> {
     let program = sod_reachability_program();
-    let facts = collect_sod_facts(set);
-    let eval = match evaluate(&program, &facts, Budget::default(), ExecBudget::default()) {
+    let collected = collect_sod_facts(set);
+    let eval = match evaluate(
+        &program,
+        &collected.facts,
+        Budget::default(),
+        ExecBudget::default(),
+    ) {
         Ok(eval) => eval,
         Err(err) => {
             eval_errors.push(format!("sod_reachability: {err:?}"));
@@ -514,25 +684,49 @@ pub(super) fn run_sod_reachability(
     if eval.tuples("self_ratifiable").is_empty() {
         return Vec::new();
     }
-    let paths = LifecyclePaths::new(set, &eval);
+    let paths = LifecyclePaths::new(set, &eval, &collected.emergency_stops);
+    let actions_by_id: BTreeMap<&str, &ActionRoot> = set
+        .actions
+        .iter()
+        .map(|a| (a.action_id.as_str(), a))
+        .collect();
     let mut out = Vec::new();
     for row in eval.tuples("self_ratifiable") {
         let [r, a, t, tr, l, target] = row.as_slice() else {
             eval_errors.push("sod_reachability: invalid finding".to_owned());
             continue;
         };
-        let start = (as_str(t), as_str(l), as_str(target));
-        let (state_path, sensitivity) = trace_path(&paths.suffix, start);
-        let unguarded_prefix = paths.approach(start.0, start.1, as_str(tr));
+        let (action_id, object_type, tr_id, lc_prop, target_state) =
+            (as_str(a), as_str(t), as_str(tr), as_str(l), as_str(target));
+        let start = (object_type, lc_prop, target_state);
+        let (mut state_path, mut sensitivity) = trace_path(&paths.suffix, start);
+        let is_restore = BTreeSet::contains(
+            &collected.emergency_stops.authority_restorations,
+            &(object_type.to_owned(), lc_prop.to_owned(), tr_id.to_owned()),
+        );
+        if is_restore && sensitivity == "unknown sensitivity" {
+            sensitivity = "authority restoration";
+            state_path = vec![target_state.to_owned()];
+        }
+        let unguarded_prefix = paths.approach(object_type, lc_prop, tr_id);
+        let (classification, reason) = classify_finding(
+            &collected,
+            actions_by_id.get(action_id).copied(),
+            (action_id, object_type, lc_prop, tr_id),
+            sensitivity,
+            unguarded_prefix.is_some(),
+        );
         out.push(SelfRatifiableFinding {
             role: as_str(r).to_owned(),
-            action_id: as_str(a).to_owned(),
-            object_type: as_str(t).to_owned(),
-            transition_id: as_str(tr).to_owned(),
-            lifecycle: as_str(l).to_owned(),
+            action_id: action_id.to_owned(),
+            object_type: object_type.to_owned(),
+            transition_id: tr_id.to_owned(),
+            lifecycle: lc_prop.to_owned(),
             unguarded_prefix,
             state_path,
             sensitivity,
+            classification,
+            reason,
         });
     }
     out.sort();
@@ -545,134 +739,10 @@ pub(super) fn run_sod_reachability(
     out
 }
 
-fn sensitive_states(
-    lc: &norn_ir::Lifecycle,
-    v2: bool,
-) -> impl Iterator<Item = (&str, &'static str)> {
-    let completed = lc
-        .endings
-        .iter()
-        .filter(|ending| matches!(ending.outcome, LifecycleOutcome::Completed))
-        .map(|ending| (ending.state.as_str(), "completed"));
-    let immutable = lc
-        .immutable
-        .iter()
-        .map(|state| (state.as_str(), "immutable"));
-    let terminal = lc
-        .terminal
-        .iter()
-        .filter(move |_| v2)
-        .map(|state| (state.as_str(), "v2 terminal"));
-    immutable.chain(completed).chain(terminal)
-}
-
-type State<'a> = (&'a str, &'a str, &'a str);
-type Paths<'a> = BTreeMap<State<'a>, (Option<&'a str>, &'static str)>;
-
-type Edges<'a> = BTreeMap<State<'a>, BTreeSet<&'a str>>;
-
-struct LifecyclePaths<'a> {
-    prefix: Paths<'a>,
-    suffix: Paths<'a>,
-    sources: Edges<'a>,
-}
-
-impl<'a> LifecyclePaths<'a> {
-    fn new(set: &'a ExtractedSet, eval: &'a norn_datalog::Evaluation) -> Self {
-        let mut prefix = Paths::new();
-        let mut suffix = Paths::new();
-        let mut sources = Edges::new();
-        for (name, ty) in &set.object_types {
-            let v2 = set.entity_v2_extensions.contains_key(name);
-            let name = name.as_str();
-            for lc in effective_object_lifecycles(set, ty) {
-                let property = lc.property.as_str();
-                for state in &lc.initial {
-                    prefix.insert((name, property, state.as_str()), (None, "initial"));
-                }
-                for (state, reason) in sensitive_states(lc, v2) {
-                    suffix
-                        .entry((name, property, state))
-                        .or_insert((None, reason));
-                }
-                for tr in &lc.transitions {
-                    sources
-                        .entry((name, property, tr.id.as_str()))
-                        .or_default()
-                        .extend(tr.from.iter().map(String::as_str));
-                }
-            }
-        }
-        let mut incoming = Edges::new();
-        let mut outgoing = Edges::new();
-        for row in eval.tuples("edge_without_sod") {
-            if let [t, l, from, to] = row.as_slice() {
-                let (ty, lc) = (as_str(t), as_str(l));
-                incoming
-                    .entry((ty, lc, as_str(to)))
-                    .or_default()
-                    .insert(as_str(from));
-                outgoing
-                    .entry((ty, lc, as_str(from)))
-                    .or_default()
-                    .insert(as_str(to));
-            }
-        }
-        Self {
-            prefix: expand_paths(prefix, &outgoing),
-            suffix: expand_paths(suffix, &incoming),
-            sources,
-        }
-    }
-
-    fn approach(&self, ty: &'a str, lc: &'a str, tr: &'a str) -> Option<Vec<String>> {
-        let from = self
-            .sources
-            .get(&(ty, lc, tr))?
-            .iter()
-            .copied()
-            .find(|state| self.prefix.contains_key(&(ty, lc, *state)))?;
-        let (mut states, _) = trace_path(&self.prefix, (ty, lc, from));
-        states.reverse();
-        Some(states)
-    }
-}
-
-/// Multi-source breadth-first search over only the edges derived by the checker.
-/// Store one step toward the nearest seed per reachable state, even in cycles.
-fn expand_paths<'a>(mut paths: Paths<'a>, edges: &Edges<'a>) -> Paths<'a> {
-    let mut queue: VecDeque<_> = paths
-        .iter()
-        .map(|(&key, &(_, reason))| (key, reason))
-        .collect();
-    while let Some(((ty, lc, to), reason)) = queue.pop_front() {
-        for &from in edges.get(&(ty, lc, to)).into_iter().flatten() {
-            let key = (ty, lc, from);
-            if let std::collections::btree_map::Entry::Vacant(slot) = paths.entry(key) {
-                slot.insert((Some(to), reason));
-                queue.push_back((key, reason));
-            }
-        }
-    }
-    paths
-}
-
-fn trace_path<'a>(paths: &Paths<'a>, (ty, lc, start): State<'a>) -> (Vec<String>, &'static str) {
-    let mut states = vec![start.to_owned()];
-    let mut current = start;
-    while let Some(&(next, reason)) = paths.get(&(ty, lc, current)) {
-        let Some(next) = next else {
-            return (states, reason);
-        };
-        states.push(next.to_owned());
-        current = next;
-    }
-    (states, "unknown sensitivity")
-}
-
 #[cfg(test)]
 #[test]
 fn shortest_sensitive_path_stays_in_its_lifecycle_and_terminates_on_cycles() {
+    use classify::{Edges, Paths, expand_paths};
     crate::hegel(32, |tc| {
         let direct = tc.draw(norn_testkit::hegel::generators::booleans());
         let key = |state| ("object", "status", state);

@@ -9,11 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue};
 
 use crate::entity_scopes::{ScopedViews, scope_key};
-use crate::{Diagnostic, DiagnosticCode, DiagnosticSeverity, RemediationHint, Span};
+use crate::{
+    CounterexampleWitness, Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticWitness,
+    RemediationHint, Span,
+};
 
 use super::{
     MissingReadPolicyFinding, MissingWritePolicyFinding, ScopeConfinementFinding,
-    SelfRatifiableFinding, UnauthenticatedSettlementFinding, analyze_red_team,
+    SelfRatifiableFinding, SodClassification, UnauthenticatedSettlementFinding, analyze_red_team,
 };
 
 /// Extension slot carrying auditable `RED-TEAM-1` admission waivers on an
@@ -398,25 +401,46 @@ fn emit_self_ratifiable(finding: &SelfRatifiableFinding, index: &ArtifactIndex) 
         .get(&finding.action_id)
         .cloned()
         .or_else(|| Some(finding.action_id.clone()));
+    let heading = match finding.classification {
+        SodClassification::UnspecifiedPolicy => "Unspecified separation-of-duties policy",
+        SodClassification::UnprovenPath => "Unproven separation-of-duties path",
+        SodClassification::DemonstratedViolation => "Demonstrated separation-of-duties violation",
+    };
     let prefix = finding.unguarded_prefix.as_ref().map_or_else(
-        || "No ungated route from a declared initial state found. Check prior approvals".to_owned(),
-        |states| format!("Possible ungated approach via {}", states.join(" -> ")),
+        || "No ungated route from a declared initial state found".to_owned(),
+        |states| format!("Ungated approach via {}", states.join(" -> ")),
     );
-    error_diag(
+    let mut diag = error_diag(
         RED_TEAM_SELF_RATIFIABLE_TRANSITION,
         artifact_id,
         Some("/payload/independentOf".to_owned()),
         format!(
-            "Role `{}` can create `{}` and fire transition `{}` via `{}`. Separation of duties unproven on possible `{}` path {} ({}). {prefix}.",
+            "{heading}: role `{}` can create `{}` and fire transition `{}` via `{}` on `{}` path {} ({}). {prefix}. {}",
             finding.role,
             finding.object_type,
             finding.transition_id,
             finding.action_id,
             finding.lifecycle,
             finding.state_path.join(" -> "),
-            finding.sensitivity
+            finding.sensitivity,
+            finding.reason,
         ),
-    )
+    );
+    diag.witness = Some(DiagnosticWitness::from_counterexample(
+        CounterexampleWitness::SeparationOfDuties {
+            classification: finding.classification.as_str().to_owned(),
+            role: finding.role.clone(),
+            action_id: finding.action_id.clone(),
+            object_type: finding.object_type.clone(),
+            lifecycle: finding.lifecycle.clone(),
+            transition_id: finding.transition_id.clone(),
+            unguarded_prefix: finding.unguarded_prefix.clone(),
+            state_path: finding.state_path.clone(),
+            sensitivity: finding.sensitivity.to_owned(),
+            reason: finding.reason.clone(),
+        },
+    ));
+    diag
 }
 
 /// Run compulsory `RED-TEAM-1` admission checks over every candidate scope's

@@ -121,6 +121,13 @@
             "$ref": "#/$defs/AccessRule"
           },
           "type": "array"
+        },
+        "separationOfDuties": {
+          "description": "Typed separation-of-duties declarations: direct actor independence,\nall-path prior-approval continuations, and restrictive emergency stops.",
+          "items": {
+            "$ref": "#/$defs/SeparationOfDutiesDecl"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -655,6 +662,11 @@
       ],
       "type": "object"
     },
+    "PropertyId": {
+      "description": "Id of a property within its object type (`sku_code`), unique there.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
     "RelCondition": {
       "additionalProperties": false,
       "description": "Directional `rel(from, role)`.",
@@ -768,6 +780,222 @@
         "businessUnit"
       ],
       "type": "string"
+    },
+    "SeparationOfDutiesDecl": {
+      "description": "Typed separation-of-duties policy declarations carried by [`AccessIr`].\n\nEach entry specifies the exact actor independence, all-path prior-approval\ncontinuation, or restrictive emergency-stop policy for a specific action\nand resource type.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The caller executing `action` must be independent of every named\nimmutable actor property on `resource_type`, optionally scoped to a\nbinding name and decision-cycle property.",
+          "properties": {
+            "action": {
+              "description": "`ActionIR` id governed by this independence requirement.",
+              "type": "string"
+            },
+            "actorFields": {
+              "description": "Immutable host-stamped actor properties on `resource_type` that\nmust differ from the executing principal.",
+              "items": {
+                "$ref": "#/$defs/PropertyId"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "description": "Optional v2 binding name when the action binds multiple objects or\na non-primary object of `resource_type`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cycleField": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional decision-cycle or version property scoping this check."
+            },
+            "kind": {
+              "const": "independentActor",
+              "type": "string"
+            },
+            "resourceType": {
+              "$ref": "#/$defs/ObjectTypeName",
+              "description": "Target object type carrying the actor stamp(s)."
+            }
+          },
+          "required": [
+            "kind",
+            "action",
+            "resourceType",
+            "actorFields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Continuation `action` on `resource_type` relies on an earlier\nindependent approval (`approval_actions`), credited only when every\nreachable path binds that approval to the exact subject, version/cycle,\nand immutable business terms with no bypass or reopened cycle.\nExecution itself still requires explicit [`AccessRule`] authorization.",
+          "properties": {
+            "action": {
+              "description": "Continuation `ActionIR` id (for example execute, disburse, archive).",
+              "type": "string"
+            },
+            "approvalActions": {
+              "description": "Earlier action ids whose independent approval must dominate every\nreachable path to `action`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "approvalBinding": {
+              "description": "Binding name of the approval object on `action` (two-object flows).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "approvalCycleField": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Decision-cycle or version property on the approval object when\ndifferent from `cycle_field` (two-object flows)."
+            },
+            "approvalResourceType": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObjectTypeName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Object type carrying the approval lifecycle when separate from\n`resource_type` (for example an `ApprovalRequest` linked to a\n`Document`). Defaults to `resource_type`."
+            },
+            "binding": {
+              "description": "Optional binding name of `resource_type` on `action`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cycleField": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Decision-cycle or version property on `resource_type` that must not\nbe reopened or mismatched across approval and continuation."
+            },
+            "immutableTerms": {
+              "description": "Business-term properties on `resource_type` proven immutable from\napproval through continuation.",
+              "items": {
+                "$ref": "#/$defs/PropertyId"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "priorApproval",
+              "type": "string"
+            },
+            "lifecycle": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lifecycle property on `resource_type` (defaults to `\"status\"`)."
+            },
+            "resourceType": {
+              "$ref": "#/$defs/ObjectTypeName",
+              "description": "Target object type transitioned by `action`."
+            },
+            "subjectBindingField": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Immutable property or link on the approval object binding it to the\nexact subject object (required for two-object flows)."
+            },
+            "subjectIdField": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Immutable identity property on `resource_type` matched against\n`subject_binding_field` (for property-based two-object binding)."
+            }
+          },
+          "required": [
+            "kind",
+            "action",
+            "resourceType",
+            "approvalActions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Restrictive emergency stop (for example revoking or pausing access).\nCredited only when positive structural evidence proves the action is\nstrictly authority-reducing with zero external commands, timers,\nvalue transfers, object creations, or privilege restoration.",
+          "properties": {
+            "action": {
+              "description": "Emergency-stop `ActionIR` id.",
+              "type": "string"
+            },
+            "binding": {
+              "description": "Optional binding name of `resource_type` on `action`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "emergencyStop",
+              "type": "string"
+            },
+            "lifecycle": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PropertyId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lifecycle property on `resource_type` (defaults to `\"status\"`)."
+            },
+            "resourceType": {
+              "$ref": "#/$defs/ObjectTypeName",
+              "description": "Target object type whose access/authority is restricted."
+            }
+          },
+          "required": [
+            "kind",
+            "action",
+            "resourceType"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

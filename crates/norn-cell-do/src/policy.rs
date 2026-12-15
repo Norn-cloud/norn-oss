@@ -36,7 +36,7 @@ use norn_ir::access::{
     AccessCondition, AccessIr, AccessRule, AccessScope, DISCLOSE_REFUSAL_DETAIL_ACTION,
     REFUSAL_DETAIL_RESOURCE, RoleCondition, ScopeDimension,
 };
-use norn_ir::{IrVersion01, ObjectTypeDef, ObjectTypeName};
+use norn_ir::{ObjectTypeDef, ObjectTypeName};
 use norn_kernel::authz::{
     self, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput,
     ScopeKey, UnboundProfile, VerifiedPrincipal,
@@ -215,10 +215,9 @@ impl RefusalDisclosers {
     /// roles in the cell's org and environment.
     #[must_use]
     pub fn access_policy(&self) -> AccessIr {
-        AccessIr {
-            access_version: IrVersion01::V0_1,
-            policy_id: self.version.into(),
-            rules: vec![AccessRule {
+        AccessIr::with_rules(
+            self.version,
+            vec![AccessRule {
                 rule_id: "refusal_detail".into(),
                 actions: vec![DISCLOSE_REFUSAL_DETAIL_ACTION.into()],
                 resource_type: ObjectTypeName(REFUSAL_DETAIL_RESOURCE.to_owned()),
@@ -229,10 +228,7 @@ impl RefusalDisclosers {
                     any_of: self.roles.iter().map(|role| (*role).to_owned()).collect(),
                 })],
             }],
-            generic_rules: vec![],
-            principal_catalog: vec![],
-            extensions: None,
-        }
+        )
     }
 
     /// The compiled policy with no grant; each decision adds its caller's.
