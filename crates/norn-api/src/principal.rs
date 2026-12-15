@@ -20,10 +20,7 @@ use http::StatusCode;
 use jwt_compact::{Algorithm, AlgorithmExt as _, AlgorithmSignature, UntrustedToken};
 use norn_kernel::authz::ActorKind;
 pub use norn_kernel::authz::AttrValue;
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
-    signature::Verifier as _,
-};
+use p256::ecdsa::{Signature as P256Signature, signature::Verifier as _};
 use rsa::pkcs1v15::{
     Signature as RsaSignature, SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey,
 };
@@ -167,7 +164,7 @@ pub enum VerifyingKeyKind {
     /// Strict RFC 8032 Ed25519 (`kty = "OKP"`, `crv = "Ed25519"`, `alg = "EdDSA"`).
     Ed25519(VerifyingKey),
     /// NIST P-256 ECDSA (`kty = "EC"`, `crv = "P-256"`, `alg = "ES256"`).
-    Es256(P256VerifyingKey),
+    Es256(p256::ecdsa::VerifyingKey),
     /// RSASSA-PKCS1-v1_5 SHA-256 (`kty = "RSA"`, `alg = "RS256"`, 2048..=8192-bit modulus).
     Rs256(Box<RsaVerifyingKey<rsa::sha2::Sha256>>),
 }
@@ -256,8 +253,8 @@ impl AlgorithmSignature for Es256Signature {
 }
 
 impl Algorithm for Es256Alg {
-    type SigningKey = P256SigningKey;
-    type VerifyingKey = P256VerifyingKey;
+    type SigningKey = p256::ecdsa::SigningKey;
+    type VerifyingKey = p256::ecdsa::VerifyingKey;
     type Signature = Es256Signature;
 
     fn name(&self) -> Cow<'static, str> {
@@ -405,7 +402,7 @@ fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
             *sec1.first_mut()? = 0x04;
             sec1.get_mut(1..33)?.copy_from_slice(&x);
             sec1.get_mut(33..65)?.copy_from_slice(&y);
-            VerifyingKeyKind::Es256(P256VerifyingKey::from_sec1_bytes(&sec1).ok()?)
+            VerifyingKeyKind::Es256(p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).ok()?)
         }
         "RSA" => {
             let n_bytes = URL_SAFE_NO_PAD.decode(key.n?).ok()?;
