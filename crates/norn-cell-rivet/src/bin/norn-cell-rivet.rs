@@ -4,10 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use norn_api::http_server::{
-    HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken, install_post_quantum_tls_provider,
-};
+use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
@@ -63,32 +62,12 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    let audience = std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
-    let jwks = if let Ok(oidc_issuer) = std::env::var("NORN_OIDC_ISSUER") {
-        JwksVerifier::from_oidc_issuer(oidc_issuer, audience).ok()
-    } else {
-        match (
-            std::env::var("NORN_JWKS_URL").ok(),
-            std::env::var("NORN_JWT_ISSUER").ok(),
-        ) {
-            (Some(url), Some(issuer)) => JwksVerifier::new(url, issuer, audience).ok(),
-            _ => None,
-        }
-    };
-    let static_token = std::env::var("NORN_TOKEN_FILE")
-        .ok()
-        .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
-    if static_token.is_some() && jwks.is_none() {
-        tracing::warn!(
-            "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
-        );
-    }
-    let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
-    install_resolver(Arc::new(PrincipalResolver {
-        dev_token,
-        static_token,
-        jwks,
-    }));
+    let auth_config = RivetAuthConfig::from_env()
+        .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
+    let principal_resolver = auth_config
+        .build_resolver()
+        .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
+    install_resolver(Arc::new(principal_resolver));
     let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
         .ok()
         .as_deref()

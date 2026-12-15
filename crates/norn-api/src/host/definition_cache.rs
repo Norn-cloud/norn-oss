@@ -1,5 +1,6 @@
 //! Verified definitions work shared by hosts and their committed copies.
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -23,21 +24,109 @@ pub(super) struct CachedViews {
     index: Arc<crate::view_routes::ViewIndex>,
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 const MAX_CACHED_VIEW_RESULTS: usize = 32;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 const MAX_CACHED_VIEW_ROWS: usize = 256;
+/// Byte ceiling per tenant for cached `Norn.view` results (256 KiB), replacing
+/// the uncapped 32 x 256 row FIFO that could retain 24+ MiB per tenant.
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+const MAX_CACHED_VIEW_BYTES: usize = 256 * 1024;
 
-pub(crate) type LoadedViewIndex = (Option<u64>, Arc<crate::view_routes::ViewIndex>);
+pub(crate) type LoadedViewIndex = (u64, Option<u64>, Arc<crate::view_routes::ViewIndex>);
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 pub(crate) type ViewResultRows = Arc<[serde_json::Map<String, serde_json::Value>]>;
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+struct CachedViewEntry {
+    key: [u8; 32],
+    rows: ViewResultRows,
+    bytes: usize,
+}
 
 #[derive(Default)]
 pub(super) struct CachedViewResults {
-    entries: VecDeque<([u8; 32], ViewResultRows)>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    entries: VecDeque<CachedViewEntry>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    total_bytes: usize,
 }
 
 impl CachedViewResults {
+    #[cfg_attr(
+        not(all(feature = "datafusion", not(target_arch = "wasm32"))),
+        allow(clippy::unused_self, reason = "entries are compiled only with datafusion")
+    )]
     pub(super) fn clear(&mut self) {
-        self.entries.clear();
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        {
+            self.entries.clear();
+            self.total_bytes = 0;
+        }
     }
+
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    fn get_lru(&mut self, key: &[u8; 32]) -> Option<ViewResultRows> {
+        let pos = self.entries.iter().position(|entry| &entry.key == key)?;
+        let entry = self.entries.remove(pos)?;
+        let rows = Arc::clone(&entry.rows);
+        self.entries.push_back(entry);
+        Some(rows)
+    }
+
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    fn insert_lru(&mut self, key: [u8; 32], rows: ViewResultRows, bytes: usize) {
+        if bytes > MAX_CACHED_VIEW_BYTES {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|entry| entry.key == key)
+            && let Some(removed) = self.entries.remove(pos)
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
+        while self.entries.len() >= MAX_CACHED_VIEW_RESULTS
+            || self.total_bytes.saturating_add(bytes) > MAX_CACHED_VIEW_BYTES
+        {
+            let Some(evicted) = self.entries.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.push_back(CachedViewEntry { key, rows, bytes });
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn estimate_value_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => 16,
+        serde_json::Value::Number(_) => 24,
+        serde_json::Value::String(s) => s.len().saturating_add(24),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(estimate_value_bytes)
+            .fold(24_usize, usize::saturating_add),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| k.len().saturating_add(24).saturating_add(estimate_value_bytes(v)))
+            .fold(48_usize, usize::saturating_add),
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn estimate_rows_bytes(rows: &[serde_json::Map<String, serde_json::Value>]) -> usize {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|(k, v)| {
+                    k.len()
+                        .saturating_add(24)
+                        .saturating_add(estimate_value_bytes(v))
+                })
+                .fold(48_usize, usize::saturating_add)
+        })
+        .fold(64_usize, usize::saturating_add)
 }
 
 impl<E: SqlEngine> DevHost<E> {
@@ -62,12 +151,21 @@ impl<E: SqlEngine> DevHost<E> {
             {
                 cached
             }
-            _ => CachedCatalog {
-                receipt,
-                foreign,
-                declared: crate::privacy::catalog_of(reader)?.1,
-                stored: None,
-            },
+            _ => {
+                let declared = if let Some(receipt_digest) = receipt.as_deref()
+                    && let Some(pack) = self.compiled_pack_for_receipt(receipt_digest)
+                {
+                    pack.markings()
+                } else {
+                    crate::privacy::catalog_of(reader)?.1
+                };
+                CachedCatalog {
+                    receipt,
+                    foreign,
+                    declared,
+                    stored: None,
+                }
+            }
         };
         let mut catalog = Arc::clone(&cached.declared);
         if catalog.is_empty() {
@@ -93,7 +191,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// Poisoned synchronization, invalid JSON, or a store failure.
     pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
         let _epoch = self.definition_read()?;
-        Ok(self.view_index_under_epoch()?.map(|(_, index)| index))
+        Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
     }
 
     /// Cached `Norn.view` index and observed foreign-write revision when the
@@ -121,21 +219,24 @@ impl<E: SqlEngine> DevHost<E> {
             && cached.receipt == identity.1
             && cached.foreign == foreign
         {
-            return Ok(Some((Some(foreign), Arc::clone(&cached.index))));
+            return Ok(Some((identity.0, Some(foreign), Arc::clone(&cached.index))));
         }
         *cache = None;
-        let installed = reader
-            .installed_definitions(Some(identity.0))
-            .map_err(Refusal::host)?
-            .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
-        if installed.version != identity.0 || installed.receipt_sha256 != identity.1 {
-            return Err(Refusal::host("the active definitions changed while read"));
-        }
-        let index = Arc::new(crate::view_routes::ViewIndex::from_canonical_set(
-            identity.0,
-            identity.1.clone(),
-            &installed.canonical_set,
-        )?);
+        let index = if let Some(pack) = self.compiled_pack_for_receipt(&identity.1) {
+            pack.views()
+        } else {
+            let installed = reader
+                .installed_definitions(Some(identity.0))
+                .map_err(Refusal::host)?
+                .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
+            if installed.version != identity.0 || installed.receipt_sha256 != identity.1 {
+                return Err(Refusal::host("the active definitions changed while read"));
+            }
+            Arc::new(crate::view_routes::ViewIndex::from_canonical_set(
+                &identity.1,
+                &installed.canonical_set,
+            )?)
+        };
         if let Some(foreign) = foreign {
             *cache = Some(CachedViews {
                 version: identity.0,
@@ -144,30 +245,28 @@ impl<E: SqlEngine> DevHost<E> {
                 index: Arc::clone(&index),
             });
         }
-        Ok(Some((foreign, index)))
+        Ok(Some((identity.0, foreign, index)))
     }
 
     /// Look up previously answered `Norn.view` rows by exact snapshot/clearance digest.
     ///
     /// # Errors
     /// Poisoned cache lock.
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) fn cached_view_rows(
         &self,
         key: &[u8; 32],
     ) -> Result<Option<ViewResultRows>, Refusal> {
-        let cache = self.view_results.lock().map_err(Refusal::host)?;
-        Ok(cache
-            .entries
-            .iter()
-            .find(|(cached_key, _)| cached_key == key)
-            .map(|(_, rows)| Arc::clone(rows)))
+        let mut cache = self.view_results.lock().map_err(Refusal::host)?;
+        Ok(cache.get_lru(key))
     }
 
-    /// Store answered `Norn.view` rows in the bounded FIFO cache unless the
-    /// result exceeds [`MAX_CACHED_VIEW_ROWS`].
+    /// Store answered `Norn.view` rows in the byte-capped LRU cache unless the
+    /// result exceeds [`MAX_CACHED_VIEW_ROWS`] or [`MAX_CACHED_VIEW_BYTES`].
     ///
     /// # Errors
     /// Poisoned cache lock.
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) fn cache_view_rows(
         &self,
         key: [u8; 32],
@@ -176,12 +275,12 @@ impl<E: SqlEngine> DevHost<E> {
         if rows.len() > MAX_CACHED_VIEW_ROWS {
             return Ok(());
         }
-        let mut cache = self.view_results.lock().map_err(Refusal::host)?;
-        cache.entries.retain(|(cached_key, _)| cached_key != &key);
-        if cache.entries.len() >= MAX_CACHED_VIEW_RESULTS {
-            cache.entries.pop_front();
+        let bytes = estimate_rows_bytes(rows);
+        if bytes > MAX_CACHED_VIEW_BYTES {
+            return Ok(());
         }
-        cache.entries.push_back((key, Arc::from(rows)));
+        let mut cache = self.view_results.lock().map_err(Refusal::host)?;
+        cache.insert_lru(key, Arc::from(rows), bytes);
         Ok(())
     }
 }

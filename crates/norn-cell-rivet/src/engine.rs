@@ -205,6 +205,12 @@ impl SqlEngine for RivetEngine {
         Ok(self.revision.current(self.active.borrow().is_some()))
     }
 
+    fn shrink_memory(&self) {
+        if self.active.borrow().is_none() {
+            let _shrunk = self.runtime.block_on(self.db.exec("PRAGMA shrink_memory;"));
+        }
+    }
+
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.run(sql, params).map(|_| ())
     }

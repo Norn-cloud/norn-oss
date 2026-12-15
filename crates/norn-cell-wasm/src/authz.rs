@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use norn_ir::canonical::canonical_json_of;
@@ -53,12 +54,49 @@ pub struct CapabilityToken {
     pub signature: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthzKeys {
     pub key: String,
     #[serde(default)]
     pub policies: BTreeMap<String, String>,
+    #[serde(skip)]
+    cached_key: OnceLock<(String, Option<VerifyingKey>)>,
+}
+
+impl Clone for AuthzKeys {
+    fn clone(&self) -> Self {
+        let cached_key = OnceLock::new();
+        if let Some(entry) = self.cached_key.get() {
+            let _set = cached_key.set(entry.clone());
+        }
+        Self {
+            key: self.key.clone(),
+            policies: self.policies.clone(),
+            cached_key,
+        }
+    }
+}
+
+impl PartialEq for AuthzKeys {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.policies == other.policies
+    }
+}
+
+impl Eq for AuthzKeys {}
+
+impl AuthzKeys {
+    fn verifying_key(&self) -> Option<VerifyingKey> {
+        let (cached_hex, cached_vk) = self
+            .cached_key
+            .get_or_init(|| (self.key.clone(), decode_verifying_key(&self.key)));
+        if cached_hex == &self.key {
+            *cached_vk
+        } else {
+            decode_verifying_key(&self.key)
+        }
+    }
 }
 
 impl Capability {
@@ -102,7 +140,7 @@ impl Authorize for TokenGate<'_> {
         call: &ActionCallRecord,
     ) -> Result<(), String> {
         let token = self.token.ok_or(MISSING)?;
-        verify(&defs.authz.key, token).ok_or(INVALID)?;
+        verify(&defs.authz, token).ok_or(INVALID)?;
         let claims = &token.claims;
         let matches = claims.actor == principal.subject
             && claims.kind == principal.kind
@@ -145,8 +183,12 @@ fn roles_match(claimed: &BTreeSet<String>, principal_roles: &[String]) -> bool {
     seen.len() == claimed.len()
 }
 
-fn verify(key: &str, token: &CapabilityToken) -> Option<()> {
-    let key = VerifyingKey::from_bytes(&unhex(key)?.try_into().ok()?).ok()?;
+fn decode_verifying_key(key: &str) -> Option<VerifyingKey> {
+    VerifyingKey::from_bytes(&unhex(key)?.try_into().ok()?).ok()
+}
+
+fn verify(authz: &AuthzKeys, token: &CapabilityToken) -> Option<()> {
+    let key = authz.verifying_key()?;
     let signature = Signature::from_slice(&unhex(&token.signature)?).ok()?;
     key.verify_strict(&token.claims.signing_bytes()?, &signature)
         .ok()

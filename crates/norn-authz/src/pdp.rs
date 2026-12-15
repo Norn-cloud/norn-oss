@@ -23,18 +23,20 @@ use cedar_policy::{
 };
 
 use crate::admit::ValidatedPolicySet;
-use crate::base::AuthzSchema;
+use crate::base::RuntimeAuthzSchema;
 use crate::diag::AuthzError;
 use crate::entitlement::{
     EntitlementEvaluation, EntitlementMatches, evaluate_enforced_kinds, evaluate_entitlements,
 };
-use crate::grants::{CapabilityQuery, CompiledGrants, cached_uid, scope_record};
+use crate::grants::{
+    CapabilityQuery, CompiledGrants, allows_direct_grant, allows_grants, cached_uid, scope_record,
+};
 use crate::lower::{
     ACTION_TYPE, ACTOR_TYPE, DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID,
     ROLE_TYPE, SCOPE_ATTRIBUTE, parse_cedar_type_name,
 };
 use crate::request::{
-    AccessRequest, AttrValue, CapabilityGrant, Delegation, EntitlementInput, EntityRef,
+    AccessRequest, ActorKind, AttrValue, CapabilityGrant, Delegation, EntitlementInput, EntityRef,
     ResourceInput, ScopeKey, is_exact_value,
 };
 
@@ -193,20 +195,68 @@ impl Pdp {
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
     ) -> PdpDecision {
+        self.decide_inner(request, entitlements, |capability, scope| {
+            self.grants.allows(capability, scope)
+        })
+    }
+
+    /// Decide one request against explicit `grants` (replacing this PDP's
+    /// compiled grants for this evaluation), using the exact same fail-closed
+    /// grant validation and AND rule as [`Pdp::new`] + [`Pdp::decide`].
+    #[must_use]
+    pub fn decide_with_grants(
+        &self,
+        request: &AccessRequest,
+        grants: &[CapabilityGrant],
+    ) -> PdpDecision {
+        self.decide_inner(request, &self.entitlements, |capability, scope| {
+            allows_grants(grants, capability, scope)
+        })
+    }
+
+    /// Decide one request against a single unbound, session-less scoped grant
+    /// without allocating a [`CapabilityGrant`] or [`Pdp`].
+    #[must_use]
+    pub fn decide_with_direct_grant(
+        &self,
+        request: &AccessRequest,
+        subject_id: &str,
+        actor_kind: ActorKind,
+        grant_scope: &ScopeKey,
+        capabilities: &[&str],
+    ) -> PdpDecision {
+        self.decide_inner(request, &self.entitlements, |capability, scope| {
+            allows_direct_grant(
+                subject_id,
+                actor_kind,
+                grant_scope,
+                capabilities,
+                capability,
+                scope,
+            )
+        })
+    }
+
+    fn decide_inner(
+        &self,
+        request: &AccessRequest,
+        entitlements: &[EntitlementInput],
+        capability_ok: impl FnOnce(&CapabilityQuery<'_>, &ScopeKey) -> bool,
+    ) -> PdpDecision {
         if !is_well_formed(request) {
             return PdpDecision::Deny(DenyReason::InvalidRequest);
         }
         let Some(scope) = &request.scope else {
             return PdpDecision::Deny(DenyReason::AbsentScope);
         };
-        let scope_expr = scope_record(scope);
         let capability = capability_query(request);
-        if !self.grants.allows(&capability, scope_expr.as_ref()) {
+        if !capability_ok(&capability, scope) {
             return PdpDecision::Deny(DenyReason::Capability);
         }
         if request.delegation != Delegation::Direct {
             return PdpDecision::Deny(DenyReason::Delegation);
         }
+        let scope_expr = scope_record(scope);
         let enforced_kinds = if self.access.uses_entitlements() && !entitlements.is_empty() {
             evaluate_enforced_kinds(request, scope, entitlements)
         } else {
@@ -256,12 +306,11 @@ impl Pdp {
             explanation.decision = PdpDecision::Deny(DenyReason::AbsentScope);
             return explanation;
         };
-        let scope_expr = scope_record(scope);
         let entitlement_matches = evaluate_entitlements(request, scope, entitlements);
         explanation.entitlement_evaluation = entitlement_matches.evaluation.clone();
 
         let capability = capability_query(request);
-        if !self.grants.allows(&capability, scope_expr.as_ref()) {
+        if !self.grants.allows(&capability, scope) {
             explanation.capability = ConjunctOutcome::Deny;
             explanation.decision = PdpDecision::Deny(DenyReason::Capability);
             explanation.entitlement_evaluation.outcome = ConjunctOutcome::NotEvaluated;
@@ -277,6 +326,8 @@ impl Pdp {
             return explanation;
         }
         explanation.delegation = ConjunctOutcome::Allow;
+
+        let scope_expr = scope_record(scope);
 
         let access = self.access_evaluation(
             request,
@@ -493,7 +544,7 @@ fn capability_query(request: &AccessRequest) -> CapabilityQuery<'_> {
     let principal = &request.principal;
     CapabilityQuery {
         subject_id: &principal.subject_id,
-        actor_kind: principal.actor_kind.as_str(),
+        actor_kind: principal.actor_kind,
         agent_session_id: principal.agent_session_id.as_deref(),
         capability: &request.capability,
         binding: request.binding(),
@@ -510,7 +561,10 @@ const fn access_decision(outcome: ConjunctOutcome) -> PdpDecision {
     }
 }
 
-fn resolve_entity_type(schema: &AuthzSchema, object_type: &str) -> Result<EntityTypeName, String> {
+fn resolve_entity_type(
+    schema: &RuntimeAuthzSchema,
+    object_type: &str,
+) -> Result<EntityTypeName, String> {
     if let Some(cached) = schema.lookup_entity_type(object_type) {
         return Ok(cached.clone());
     }
@@ -609,7 +663,7 @@ fn is_well_formed(request: &AccessRequest) -> bool {
 }
 
 fn build_attributes(
-    schema: &AuthzSchema,
+    schema: &RuntimeAuthzSchema,
     scope_expr: &RestrictedExpression,
     values: &BTreeMap<String, AttrValue>,
     mode: AttributeMode<'_>,
@@ -642,7 +696,7 @@ fn build_attributes(
     Some(out)
 }
 
-fn restricted(schema: &AuthzSchema, value: &AttrValue) -> Option<RestrictedExpression> {
+fn restricted(schema: &RuntimeAuthzSchema, value: &AttrValue) -> Option<RestrictedExpression> {
     Some(match value {
         AttrValue::Bool(value) => RestrictedExpression::new_bool(*value),
         AttrValue::Long(value) => RestrictedExpression::new_long(*value),
@@ -666,7 +720,7 @@ fn restricted(schema: &AuthzSchema, value: &AttrValue) -> Option<RestrictedExpre
     })
 }
 
-fn entity_ref(schema: &AuthzSchema, reference: &EntityRef) -> Option<EntityUid> {
+fn entity_ref(schema: &RuntimeAuthzSchema, reference: &EntityRef) -> Option<EntityUid> {
     match reference {
         EntityRef::Actor(id) => cached_uid(&ACTOR_NAME, ACTOR_TYPE, id),
         EntityRef::Object { object_type, id } => {

@@ -43,6 +43,8 @@ pub struct DevHost<E: SqlEngine> {
     /// Bounded cache of answered `Norn.view` rows keyed by definitions
     /// identity, database revision, clearance, limit, and visible row keys.
     view_results: Mutex<CachedViewResults>,
+    /// Shared immutable compiled pack attached for the cell's active revision.
+    compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     scenario: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
@@ -217,6 +219,7 @@ impl<E: SqlEngine> DevHost<E> {
             markings: Mutex::new(None),
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
+            compiled_pack: RwLock::new(None),
             scenario,
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
@@ -234,6 +237,60 @@ impl<E: SqlEngine> DevHost<E> {
     #[must_use]
     pub const fn is_scenario(&self) -> bool {
         self.scenario
+    }
+
+    /// Attach a shared content-addressed [`CompiledPack`](crate::pack_registry::CompiledPack)
+    /// for the cell's active definitions revision.
+    #[must_use]
+    pub(crate) fn with_compiled_pack(
+        self,
+        pack: Arc<crate::pack_registry::CompiledPack>,
+    ) -> Self {
+        self.set_compiled_pack(Some(pack));
+        self
+    }
+
+    pub(crate) fn set_compiled_pack(&self, pack: Option<Arc<crate::pack_registry::CompiledPack>>) {
+        match self.compiled_pack.write() {
+            Ok(mut guard) => *guard = pack,
+            Err(poisoned) => *poisoned.into_inner() = pack,
+        }
+    }
+
+    pub(crate) fn compiled_pack_for_receipt(
+        &self,
+        receipt_sha256: &str,
+    ) -> Option<Arc<crate::pack_registry::CompiledPack>> {
+        let guard = self.compiled_pack.read().ok()?;
+        guard
+            .as_ref()
+            .filter(|pack| pack.receipt_sha256() == receipt_sha256)
+            .map(Arc::clone)
+    }
+
+    /// Clear tenant-private transient caches and ask the underlying SQLite
+    /// engine to release free pages (`PRAGMA shrink_memory`).
+    pub(crate) fn shrink_memory(&self) {
+        match self.markings.lock() {
+            Ok(mut cached) => *cached = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
+        match self.views.lock() {
+            Ok(mut cached) => *cached = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
+        match self.view_results.lock() {
+            Ok(mut cached) => cached.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.hosted_v2.lock() {
+            Ok(mut mount) => mount.invalidate_derived(),
+            Err(poisoned) => poisoned.into_inner().invalidate_derived(),
+        }
+        if let Ok(cell) = self.cell() {
+            cell.owner().shrink_memory();
+        }
     }
 
     /// Supply the trusted server policy before sharing this host.
@@ -961,6 +1018,12 @@ impl<E: SqlEngine> DevHost<E> {
             Ok(mut cached) => cached.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.hosted_v2.lock() {
+            Ok(mut mount) => mount.invalidate_derived(),
+            Err(poisoned) => poisoned.into_inner().invalidate_derived(),
+        }
+        self.set_compiled_pack(None);
         let types: Vec<norn_ir::ObjectTypeDef> =
             cell.owner().model().object_types().cloned().collect();
         self.authorizer.model_changed(&types);

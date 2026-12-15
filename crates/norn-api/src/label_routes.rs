@@ -205,6 +205,127 @@ pub fn is_rtl_locale(locale: &str) -> bool {
         .any(|rtl| primary.eq_ignore_ascii_case(rtl))
 }
 
+/// Version-independent resolved labels for one canonical BCP 47 locale,
+/// shared across all tenants running the same content-addressed pack.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedLabelsTemplate {
+    pub(crate) locale: String,
+    pub(crate) direction: String,
+    pub(crate) rtl: bool,
+    pub(crate) entries: BTreeMap<String, NornResolvedLabel>,
+    pub(crate) ui_strings: BTreeMap<String, NornResolvedLabel>,
+    pub(crate) glossary: Vec<NornGlossaryLock>,
+    pub(crate) required_locales: Vec<String>,
+}
+
+impl ResolvedLabelsTemplate {
+    pub(crate) fn materialize(&self, definitions_version: u64) -> NornLabelsCatalog {
+        NornLabelsCatalog {
+            definitions_version,
+            locale: self.locale.clone(),
+            direction: self.direction.clone(),
+            rtl: self.rtl,
+            etag: labels_etag(definitions_version, &self.locale),
+            entries: self.entries.clone(),
+            ui_strings: self.ui_strings.clone(),
+            glossary: self.glossary.clone(),
+            required_locales: self.required_locales.clone(),
+        }
+    }
+}
+
+/// Outcome of a conditional `GET /v1/labels` lookup that short-circuits
+/// `304 Not Modified` before reading or parsing `canonical_set`.
+#[derive(Debug, Clone)]
+pub enum LabelsOutcome {
+    /// Request's `If-None-Match` matched the deterministic `(version, locale)` `ETag`.
+    NotModified {
+        /// Strong HTTP `ETag` header value.
+        etag: String,
+    },
+    /// Full resolved label catalog for a `200 OK` response.
+    Catalog(NornLabelsCatalog),
+}
+
+fn version_not_found() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "defs.version_not_found",
+        "no such definitions version",
+        "the requested version has never been installed",
+    )
+}
+
+/// Conditional variant of [`get_labels`] that checks `If-None-Match` against
+/// lightweight active-definitions metadata (`version`, `receipt_sha256`) BEFORE
+/// reading or parsing `canonical_set`, and reuses pack-shared per-locale label
+/// caches on `200 OK`.
+///
+/// # Errors
+/// Same refusals as [`get_labels`].
+pub fn get_labels_conditional<E: SqlEngine>(
+    host: &DevHost<E>,
+    query: &LabelsQuery,
+    actor: Option<&str>,
+    if_none_match: Option<&str>,
+) -> Result<LabelsOutcome, Refusal> {
+    let _epoch = admit_definition_read(
+        host,
+        query.org_id.as_deref(),
+        query.environment_id.as_deref(),
+        actor,
+    )?;
+    let locale = canonical_locale(&query.locale);
+    if locale.is_empty() || !is_valid_locale_tag(&locale) {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "labels.invalid_locale",
+            "locale must be a valid BCP 47 language tag",
+            "pass ?locale=<bcp47>, for example ?locale=en or ?locale=ar-EG",
+        ));
+    }
+    let cell = host.cell()?;
+    let reader = cell.owner().read();
+    let active_identity = reader
+        .active_definitions_identity()
+        .map_err(Refusal::host)?;
+    // Fast path for the active revision (query.version is None or matches active):
+    // avoids reading or parsing the 321 KB canonical_set on 304 AND on pack-cache hits.
+    if let Some((active_ver, active_receipt)) = active_identity
+        && query.version.is_none_or(|wanted| wanted == active_ver)
+    {
+        let etag = labels_etag(active_ver, &locale);
+        if etag_matches(if_none_match, &etag) {
+            return Ok(LabelsOutcome::NotModified { etag });
+        }
+        if let Some(pack) = host.compiled_pack_for_receipt(&active_receipt) {
+            if let Some(template) = pack.cached_labels(&locale) {
+                return Ok(LabelsOutcome::Catalog(template.materialize(active_ver)));
+            }
+            let installed = reader
+                .installed_definitions(Some(active_ver))
+                .map_err(Refusal::host)?
+                .ok_or_else(version_not_found)?;
+            let template = resolve_template_from_canonical_set(&installed.canonical_set, &locale)?;
+            let catalog = template.materialize(installed.version);
+            pack.cache_labels(locale, template);
+            return Ok(LabelsOutcome::Catalog(catalog));
+        }
+    } else if query.version.is_none() {
+        return Err(version_not_found());
+    }
+    let installed = reader
+        .installed_definitions(query.version)
+        .map_err(Refusal::host)?
+        .ok_or_else(version_not_found)?;
+    let etag = labels_etag(installed.version, &locale);
+    if etag_matches(if_none_match, &etag) {
+        return Ok(LabelsOutcome::NotModified { etag });
+    }
+    let catalog = resolve_from_canonical_set(installed.version, &installed.canonical_set, &locale)?;
+    Ok(LabelsOutcome::Catalog(catalog))
+}
+
 /// Resolve the active (or requested) definitions' layered label catalogs for one
 /// BCP 47 locale (`GET /v1/labels?locale=<bcp47>`).
 ///
@@ -230,36 +351,12 @@ pub fn get_labels<E: SqlEngine>(
     query: &LabelsQuery,
     actor: Option<&str>,
 ) -> Result<NornLabelsCatalog, Refusal> {
-    let _epoch = admit_definition_read(
-        host,
-        query.org_id.as_deref(),
-        query.environment_id.as_deref(),
-        actor,
-    )?;
-    let locale = canonical_locale(&query.locale);
-    if locale.is_empty() || !is_valid_locale_tag(&locale) {
-        return Err(Refusal::new(
-            StatusCode::BAD_REQUEST,
-            "labels.invalid_locale",
-            "locale must be a valid BCP 47 language tag",
-            "pass ?locale=<bcp47>, for example ?locale=en or ?locale=ar-EG",
-        ));
+    match get_labels_conditional(host, query, actor, None)? {
+        LabelsOutcome::Catalog(catalog) => Ok(catalog),
+        LabelsOutcome::NotModified { .. } => {
+            Err(Refusal::host("unexpected 304 without If-None-Match"))
+        }
     }
-    let installed = host
-        .cell()?
-        .owner()
-        .read()
-        .installed_definitions(query.version)
-        .map_err(Refusal::host)?
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::NOT_FOUND,
-                "defs.version_not_found",
-                "no such definitions version",
-                "the requested version has never been installed",
-            )
-        })?;
-    resolve_from_canonical_set(installed.version, &installed.canonical_set, &locale)
 }
 
 /// Pure resolver over a retained `canonical_set` JSON array, shared by live
@@ -273,6 +370,14 @@ pub(crate) fn resolve_from_canonical_set(
     canonical_set: &str,
     locale: &str,
 ) -> Result<NornLabelsCatalog, Refusal> {
+    let template = resolve_template_from_canonical_set(canonical_set, locale)?;
+    Ok(template.materialize(definitions_version))
+}
+
+pub(crate) fn resolve_template_from_canonical_set(
+    canonical_set: &str,
+    locale: &str,
+) -> Result<ResolvedLabelsTemplate, Refusal> {
     let locale = canonical_locale(locale);
     let locale = locale.as_str();
     let layers = label_layers(canonical_set)?;
@@ -321,8 +426,7 @@ pub(crate) fn resolve_from_canonical_set(
     let glossary = glossary_for(glossary_locks, locale, primary);
 
     let rtl = is_rtl_locale(locale);
-    Ok(NornLabelsCatalog {
-        definitions_version,
+    Ok(ResolvedLabelsTemplate {
         locale: locale.to_owned(),
         direction: if rtl {
             "rtl".to_owned()
@@ -330,7 +434,6 @@ pub(crate) fn resolve_from_canonical_set(
             "ltr".to_owned()
         },
         rtl,
-        etag: labels_etag(definitions_version, locale),
         entries,
         ui_strings,
         glossary,

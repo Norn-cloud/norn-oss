@@ -3,8 +3,8 @@ use std::fmt;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use norn_authz::{
-    AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput, ScopeKey,
-    UnboundProfile, ValidatedPolicySet, VerifiedPrincipal,
+    AccessRequest, ActorKind, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
+    VerifiedPrincipal,
 };
 use norn_ir::access::AccessIr;
 use norn_ir::canonical::{HashProfile, canonical_json_of};
@@ -17,7 +17,7 @@ use crate::decide::{ActionMsg, Principal};
 use crate::defs::{Definitions, DefsError};
 
 pub struct Policies {
-    compiled: BTreeMap<String, (ValidatedPolicySet, String)>,
+    compiled: BTreeMap<String, (Pdp, String)>,
     scope: ScopeKey,
 }
 
@@ -43,9 +43,10 @@ impl Policies {
         for policy in access {
             let set =
                 norn_authz::compile(&schema, policy).map_err(|e| fail("access policy", &e))?;
+            let pdp = Pdp::new(set, &[]).map_err(|e| fail("access policy", &e))?;
             let bytes = canonical_json_of(policy).map_err(|e| fail("access policy", &e))?;
             let hash = format!("sha256:{}", HashProfile::Norn1.hash_canonical_bytes(&bytes));
-            compiled.insert(policy.policy_id.clone(), (set, hash));
+            compiled.insert(policy.policy_id.clone(), (pdp, hash));
         }
         Ok(Self {
             compiled,
@@ -112,6 +113,18 @@ impl Policies {
         msg: &ActionMsg,
         grant: Grant<'_>,
     ) -> Result<CapabilityToken, IssueError> {
+        self.issue_in_scope(defs, principal, msg, &defs.scope, &self.scope, grant)
+    }
+
+    pub fn issue_in_scope(
+        &self,
+        defs: &Definitions,
+        principal: &Principal,
+        msg: &ActionMsg,
+        scope_wire: &BTreeMap<String, String>,
+        scope: &ScopeKey,
+        grant: Grant<'_>,
+    ) -> Result<CapabilityToken, IssueError> {
         let unknown = || IssueError(format!("{} is not a declared action", msg.action_id));
         let action = defs.actions.get(&msg.action_id).ok_or_else(unknown)?;
         let binding = action.trigger().ok_or_else(unknown)?;
@@ -131,8 +144,14 @@ impl Policies {
             .compiled
             .get(&action.def.access)
             .ok_or_else(|| IssueError(format!("no access policy {}", action.def.access)))?;
-        let decision = if self.allows(defs, &action.def.access, principal, &msg.action_id, &object)
-        {
+        let decision = if self.allows_in_scope(
+            defs,
+            &action.def.access,
+            principal,
+            &msg.action_id,
+            &object,
+            scope,
+        ) {
             Decision::Allow
         } else {
             Decision::Deny
@@ -143,7 +162,7 @@ impl Policies {
             roles: authority(principal),
             action_id: msg.action_id.clone(),
             object: Some(object),
-            scope: defs.scope.clone(),
+            scope: scope_wire.clone(),
             decision,
             issued_ms: grant.now_ms,
             expires_ms: grant.now_ms.saturating_add(grant.ttl_ms),
@@ -157,28 +176,43 @@ impl Policies {
         Ok(CapabilityToken { claims, signature })
     }
 
-    fn allows(
+    /// Evaluate action authorization under an explicit tenant `scope`, enabling
+    /// one compiled [`Policies`] instance to be shared across tenants running
+    /// the same pack.
+    pub fn authorize_in_scope(
+        &self,
+        defs: &Definitions,
+        access: &str,
+        principal: &Principal,
+        call: &ActionCallRecord,
+        scope: &ScopeKey,
+    ) -> Result<(), String> {
+        let object = ObjectRef {
+            object_type: call.object.object_type.as_str().to_owned(),
+            key: call.object.key.clone(),
+        };
+        if self.allows_in_scope(defs, access, principal, &call.action_id, &object, scope) {
+            Ok(())
+        } else {
+            Err(DENIED.to_owned())
+        }
+    }
+
+    fn allows_in_scope(
         &self,
         defs: &Definitions,
         access: &str,
         principal: &Principal,
         action_id: &str,
         object: &ObjectRef,
+        scope: &ScopeKey,
     ) -> bool {
-        let (Some(kind), Some((policies, _))) =
+        if !defs.actions.contains_key(action_id) {
+            return false;
+        }
+        let (Some(kind), Some((pdp, _))) =
             (ActorKind::parse(&principal.kind), self.compiled.get(access))
         else {
-            return false;
-        };
-        let grant = CapabilityGrant {
-            subject_id: principal.subject.clone(),
-            actor_kind: kind,
-            agent_session_id: None,
-            scope: Some(self.scope.clone()),
-            capabilities: defs.actions.keys().cloned().collect(),
-            binding: None,
-        };
-        let Ok(pdp) = Pdp::new(policies.clone(), &[grant]) else {
             return false;
         };
         let who = VerifiedPrincipal::new(
@@ -191,19 +225,20 @@ impl Policies {
         let resource = ResourceInput {
             object_type: object.object_type.clone(),
             id: object.key.clone(),
-            scope: self.scope.clone(),
+            scope: scope.clone(),
             attributes: BTreeMap::new(),
         };
         let request = AccessRequest::new(
             &who,
-            Some(self.scope.clone()),
+            Some(scope.clone()),
             action_id.to_owned(),
             action_id.to_owned(),
             resource,
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedAction),
         );
-        pdp.decide(&request).is_allow()
+        pdp.decide_with_direct_grant(&request, &principal.subject, kind, scope, &[action_id])
+            .is_allow()
     }
 }
 
@@ -215,15 +250,7 @@ impl Authorize for Policies {
         principal: &Principal,
         call: &ActionCallRecord,
     ) -> Result<(), String> {
-        let object = ObjectRef {
-            object_type: call.object.object_type.as_str().to_owned(),
-            key: call.object.key.clone(),
-        };
-        if self.allows(defs, access, principal, &call.action_id, &object) {
-            Ok(())
-        } else {
-            Err(DENIED.to_owned())
-        }
+        self.authorize_in_scope(defs, access, principal, call, &self.scope)
     }
 }
 

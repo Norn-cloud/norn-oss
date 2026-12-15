@@ -60,6 +60,14 @@ pub trait ObjectAccess: Send + Sync {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
 
+    /// Whether [`Self::access`] maps every row of one `object_type` to the same
+    /// principal, request scope, and resource scope (varying only `resource.id`
+    /// and `resource.attributes`), allowing scans to cache uniform type-level
+    /// policy decisions across rows. Defaults to `false` (fail-closed).
+    fn is_row_independent_mapping(&self) -> bool {
+        false
+    }
+
     /// A local read's policy and data revision, captured before authorization.
     /// Every read section must agree with this fence.
     #[doc(hidden)]
@@ -327,6 +335,7 @@ pub fn get_object_page<E: SqlEngine>(
     let mut quarantine_count: u64 = 0;
     let mut snapshot = None;
     let mut cursor = after.map(str::to_owned);
+    let mut visibility_cache = RowVisibilityCache::new(access);
     loop {
         let batch = locked(host, access, &mut snapshot, |reader| {
             if !reader.model().has_type(object_type) {
@@ -346,7 +355,9 @@ pub fn get_object_page<E: SqlEngine>(
         let visible: Vec<_> = batch
             .into_iter()
             .map(|(row, sources)| {
-                let allowed = row_readable(host, access, &actor, &row)
+                let (pop, vals) = visibility_cache.decide(host, access, &actor, &row);
+                let allowed = pop
+                    && vals
                     && question_sources_permitted(host, access, &actor, &sources, Population)
                     && question_sources_permitted(host, access, &actor, &sources, Values);
                 (allowed, row)
@@ -556,21 +567,66 @@ pub(crate) fn rows_with_sources<E: SqlEngine>(
     Ok(rows.into_iter().zip(sources).collect())
 }
 
-pub(crate) fn grid_visibility<E: SqlEngine>(
+/// Per-scan cache of uniform (row-independent) `(Population, Values)` read
+/// decisions keyed by concrete `object_type`. For uniform policies, reduces
+/// 10,000-row scans from 40,000 Cedar evaluations to 2.
+pub(crate) struct RowVisibilityCache {
+    uniform_mapping: bool,
+    by_type: std::collections::BTreeMap<String, Option<(bool, bool)>>,
+}
+
+impl RowVisibilityCache {
+    pub(crate) fn new(access: &dyn ObjectAccess) -> Self {
+        Self {
+            uniform_mapping: access.is_row_independent_mapping(),
+            by_type: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn decide<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        access: &dyn ObjectAccess,
+        actor: &str,
+        row: &ObjectRecord,
+    ) -> (bool, bool) {
+        if self.uniform_mapping {
+            if let Some(cached) = self.by_type.get(&row.object_type) {
+                if let Some(pair) = *cached {
+                    return pair;
+                }
+            } else if host.authorizer.read_is_row_independent(&row.object_type) {
+                let pop = permitted(host, access, actor, row, Population);
+                let vals = pop && permitted(host, access, actor, row, Values);
+                self.by_type
+                    .insert(row.object_type.clone(), Some((pop, vals)));
+                return (pop, vals);
+            } else {
+                self.by_type.insert(row.object_type.clone(), None);
+            }
+        }
+        let pop = permitted(host, access, actor, row, Population);
+        let vals = pop && permitted(host, access, actor, row, Values);
+        (pop, vals)
+    }
+}
+
+pub(crate) fn grid_visibility_cached<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
     rows: Vec<RowWithSources>,
+    cache: &mut RowVisibilityCache,
 ) -> Vec<(bool, ObjectRecord)> {
     rows.into_iter()
-        .filter(|(row, sources)| {
-            permitted(host, access, actor, row, Population)
-                && question_sources_permitted(host, access, actor, sources, Population)
-        })
-        .map(|(row, sources)| {
-            let readable = permitted(host, access, actor, &row, Values)
-                && question_sources_permitted(host, access, actor, &sources, Values);
-            (readable, row)
+        .filter_map(|(row, sources)| {
+            let (pop, vals) = cache.decide(host, access, actor, &row);
+            if !pop || !question_sources_permitted(host, access, actor, &sources, Population) {
+                return None;
+            }
+            let readable =
+                vals && question_sources_permitted(host, access, actor, &sources, Values);
+            Some((readable, row))
         })
         .collect()
 }
@@ -603,6 +659,7 @@ fn scan_listed_where<E: SqlEngine>(
         version: (0, None),
     };
     let mut cursor = after.map(str::to_owned);
+    let mut visibility_cache = RowVisibilityCache::new(access);
     loop {
         let take = SCAN_BATCH;
         let batch = locked(host, access, &mut start, |reader| {
@@ -629,7 +686,7 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility(host, access, actor, batch);
+        let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
         let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
         scan.version = start.unwrap_or_default();
         for ((((readable, row), quarantined), markings), disclosed) in seen

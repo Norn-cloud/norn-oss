@@ -142,6 +142,13 @@ pub trait Authorizer: Send + Sync {
     fn read_unconditional(&self, _request: &ReadRequest<'_>) -> bool {
         false
     }
+    /// Whether read decisions for `object_type` depend solely on the caller,
+    /// scope, and capability (independent of individual row ids or attribute
+    /// values). Defaults to `false` (fail-closed) so custom authorizers always
+    /// evaluate every row.
+    fn read_is_row_independent(&self, _object_type: &str) -> bool {
+        false
+    }
     /// Whether this action’s authorization checks are independent of stored row values.
     fn supports_action_reference_lineage(&self, _action: &norn_ir::ActionRoot) -> bool {
         false

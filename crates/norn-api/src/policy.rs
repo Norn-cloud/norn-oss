@@ -301,23 +301,15 @@ impl Default for PolicySnapshot {
 }
 
 impl PolicySnapshot {
-    /// Compile a policy snapshot from the active store definitions.
-    pub fn from_store<E: SqlEngine>(store: &HostStore<E>) -> Self {
-        let Ok(active) = store.read().installed_definitions(None) else {
+    /// Compile a policy snapshot from a prepared `model` and decoded `artifacts`.
+    #[must_use]
+    pub(crate) fn from_artifacts(model: &norn_cell::Model, artifacts: &[norn_ir::ArtifactEnvelope]) -> Self {
+        let Ok(declared_reads) = DeclaredReads::compile_model(model, artifacts) else {
             return Self::failed();
         };
-        let Some(set) = active else {
-            return Self::default();
-        };
-        let Ok(artifacts) = kernel_set::retained_artifacts(&set.canonical_set) else {
-            return Self::failed();
-        };
-        let Ok(declared_reads) = DeclaredReads::compile_model(store.model(), &artifacts) else {
-            return Self::failed();
-        };
-        let declared_actions = actions::DeclaredActions::compile_model(store.model(), &artifacts);
+        let declared_actions = actions::DeclaredActions::compile_model(model, artifacts);
         let mut reveal_rules = Vec::new();
-        for artifact in &artifacts {
+        for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
             }
@@ -337,6 +329,20 @@ impl PolicySnapshot {
             reveal_rules,
             fail_closed: false,
         }
+    }
+
+    /// Compile a policy snapshot from the active store definitions.
+    pub fn from_store<E: SqlEngine>(store: &HostStore<E>) -> Self {
+        let Ok(active) = store.read().installed_definitions(None) else {
+            return Self::failed();
+        };
+        let Some(set) = active else {
+            return Self::default();
+        };
+        let Ok(artifacts) = kernel_set::retained_artifacts(&set.canonical_set) else {
+            return Self::failed();
+        };
+        Self::from_artifacts(store.model(), &artifacts)
     }
 
     fn failed() -> Self {
@@ -370,15 +376,24 @@ impl PolicyEngine {
         }
     }
 
+    /// Install a precompiled shared [`PolicySnapshot`] (from the content-addressed
+    /// pack registry) without recompiling Cedar schemas or policies.
+    ///
+    /// # Errors
+    /// Returns a host refusal if the policy lock is poisoned.
+    pub(crate) fn set_snapshot(&self, next: Arc<PolicySnapshot>) -> Result<(), Refusal> {
+        let mut guard = self.slot.write().map_err(Refusal::host)?;
+        *guard = next;
+        Ok(())
+    }
+
     /// Recompile the policy snapshot from `store`.
     ///
     /// # Errors
     /// Returns a host refusal if the policy lock is poisoned.
     pub fn refresh<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
         let next = Arc::new(PolicySnapshot::from_store(store));
-        let mut guard = self.slot.write().map_err(Refusal::host)?;
-        *guard = next;
-        Ok(())
+        self.set_snapshot(next)
     }
 
     fn snapshot(&self) -> Arc<PolicySnapshot> {
@@ -493,6 +508,11 @@ impl Authorizer for PolicyEngine {
 
     fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
         self.evaluate_read(request, true)
+    }
+
+    fn read_is_row_independent(&self, object_type: &str) -> bool {
+        let snapshot = self.snapshot();
+        !snapshot.fail_closed && snapshot.declared_reads.is_row_independent(object_type)
     }
 
     fn reveal(&self, actor_id: &str, marking_id: &str) -> bool {
@@ -639,6 +659,10 @@ impl Authorizer for PolicyEngine {
 pub struct PolicyObjectAccess;
 
 impl ObjectAccess for PolicyObjectAccess {
+    fn is_row_independent_mapping(&self) -> bool {
+        true
+    }
+
     fn access(
         &self,
         scope: &CellScope,
