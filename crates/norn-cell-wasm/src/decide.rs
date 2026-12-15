@@ -128,6 +128,12 @@ impl From<Box<RefusalV2>> for Stopped {
     }
 }
 
+impl From<RefusalV2> for Stopped {
+    fn from(refusal: RefusalV2) -> Self {
+        Self::from(Box::new(refusal))
+    }
+}
+
 pub struct Ctx<'a, H: ?Sized> {
     pub defs: &'a Definitions,
     pub host: &'a H,
@@ -150,7 +156,7 @@ type Evaluated = Result<Value, Box<RefusalV2>>;
 pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decided {
     let Some(action) = ctx.defs.actions.get(&msg.action_id) else {
         return refused(
-            *fail(
+            fail(
                 "action.unknown",
                 RefusalCategory::Invalid,
                 format!("{} is not a declared action", msg.action_id),
@@ -161,7 +167,7 @@ pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decide
     };
     if let Some(clause) = action.def.unsupported_wasm_clause() {
         return refused(
-            *fail(
+            fail(
                 "v2.wasm.unsupported_clause",
                 RefusalCategory::Invalid,
                 format!(
@@ -335,7 +341,10 @@ fn build_writes<H: CellHost + ?Sized>(
     });
     for claim in &delta.consume {
         let key = claim_key(claim);
-        let expected = host.load(&key).map_err(|_error| internal())?.version;
+        let expected = host
+            .load(&key)
+            .map_err(|_error| Box::new(internal()))?
+            .version;
         writes.push(FactWrite {
             key,
             expected,
@@ -345,7 +354,7 @@ fn build_writes<H: CellHost + ?Sized>(
         });
     }
     for (name, row_values) in after {
-        let row = rows.get(name).ok_or_else(internal)?;
+        let row = rows.get(name).ok_or_else(|| Box::new(internal()))?;
         writes.push(FactWrite {
             key: row.key.clone(),
             expected: row.state.version,
@@ -441,10 +450,10 @@ fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, B
         let value = to_core(ty, raw)
             .filter(|value| Abs::of(ty).is_ok_and(|abs| Abs::contains(&abs, value)));
         let value = value.ok_or_else(|| {
-            invalid(
+            Box::new(invalid(
                 "input.invalid",
                 &format!("/input/{name} does not fit its declared type"),
-            )
+            ))
         })?;
         out.insert(name.clone(), value);
     }
@@ -453,10 +462,10 @@ fn inputs(action: &Action, msg: &ActionMsg) -> Result<BTreeMap<String, Value>, B
         .keys()
         .find(|name| !action.def.input_schema.contains_key(*name))
     {
-        return Err(invalid(
+        return Err(Box::new(invalid(
             "input.invalid",
             &format!("/input/{extra} is not an input of {}", msg.action_id),
-        ));
+        )));
     }
     Ok(out)
 }
@@ -469,16 +478,16 @@ fn bind<H: CellHost + ?Sized>(
     let mut out = Vec::with_capacity(action.def.contract.bindings.len());
     for binding in &action.def.contract.bindings {
         let id = msg.ids.get(&binding.name).ok_or_else(|| {
-            invalid(
+            Box::new(invalid(
                 "input.invalid",
                 &format!("/ids/{} is missing", binding.name),
-            )
+            ))
         })?;
         let key = FactKey {
             object_type: binding.object_type.clone(),
             key: id.clone(),
         };
-        let state = host.load(&key).map_err(|_error| internal())?;
+        let state = host.load(&key).map_err(|_error| Box::new(internal()))?;
         out.push(Bound {
             name: binding.name.clone(),
             mode: binding.mode,
@@ -523,10 +532,8 @@ fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> Result<Claims, Box<
     Ok((delta, reads))
 }
 
-fn unauthorized(code: String) -> Box<RefusalV2> {
-    Box::new(
-        token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal())),
-    )
+fn unauthorized(code: String) -> RefusalV2 {
+    token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal()))
 }
 
 fn record<H: CellHost + ?Sized>(
@@ -576,7 +583,9 @@ fn record<H: CellHost + ?Sized>(
         row_operations: Vec::new(),
         trace: None,
         principal_inputs: None,
-        claim_binding: ClaimBinding::Delta(claim_delta_digest(delta).map_err(|_error| internal())?),
+        claim_binding: ClaimBinding::Delta(
+            claim_delta_digest(delta).map_err(|_error| Box::new(internal()))?,
+        ),
     })
 }
 
@@ -606,14 +615,19 @@ fn evaluate(
         .iter()
         .map(|param| inputs.get(&param.name).cloned())
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| invalid("input.invalid", "an input the rule reads is missing"))?;
+        .ok_or_else(|| {
+            Box::new(invalid(
+                "input.invalid",
+                "an input the rule reads is missing",
+            ))
+        })?;
     let mut reads = BTreeMap::new();
     for (path, ty) in admitted.read_types() {
         if !path.hops.is_empty() {
-            return Err(invalid(
+            return Err(Box::new(invalid(
                 "core.read",
                 "link hops are not read by the local cell",
-            ));
+            )));
         }
         let present = if let CoreType::Option { inner } = ty {
             inner
@@ -628,34 +642,37 @@ fn evaluate(
             reads.insert(
                 path.clone(),
                 to_core(present, raw).ok_or_else(|| {
-                    invalid("core.read", "a stored value does not fit its declared type")
+                    Box::new(invalid(
+                        "core.read",
+                        "a stored value does not fit its declared type",
+                    ))
                 })?,
             );
         }
     }
     let validated = ValidatedInputs::new(admitted, params, reads)
-        .map_err(|e| invalid("core.contract", &format!("{e:?}")))?;
-    let report =
-        eval(admitted, &validated).map_err(|e| invalid("core.contract", &format!("{e:?}")))?;
+        .map_err(|e| Box::new(invalid("core.contract", &format!("{e:?}"))))?;
+    let report = eval(admitted, &validated)
+        .map_err(|e| Box::new(invalid("core.contract", &format!("{e:?}"))))?;
     match report.exit {
         EvalExit::Value(value) if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) => {
             Ok(value)
         }
-        EvalExit::Value(_) => Err(fail(
+        EvalExit::Value(_) => Err(Box::new(fail(
             "core.out_of_range",
             RefusalCategory::Precondition,
             format!("{} leaves its declared range", rule.id),
-        )),
-        EvalExit::Trap(site) => Err(fail(
+        ))),
+        EvalExit::Trap(site) => Err(Box::new(fail(
             "core.trap",
             RefusalCategory::Precondition,
             format!("{} traps: {site:?}", rule.id),
-        )),
-        EvalExit::OutOfFuel => Err(fail(
+        ))),
+        EvalExit::OutOfFuel => Err(Box::new(fail(
             "core.fuel",
             RefusalCategory::Limit,
             format!("{} ran out of fuel", rule.id),
-        )),
+        ))),
     }
 }
 
@@ -856,14 +873,14 @@ fn fix_for(refusal: &Refusal) -> String {
     text.to_owned()
 }
 
-fn fail(code: &str, category: RefusalCategory, message: impl std::fmt::Display) -> Box<RefusalV2> {
-    Box::new(refuse(Refusal::new(code, category, message)))
+fn fail(code: &str, category: RefusalCategory, message: impl std::fmt::Display) -> RefusalV2 {
+    refuse(Refusal::new(code, category, message))
 }
 
-fn invalid(code: &str, message: &str) -> Box<RefusalV2> {
+fn invalid(code: &str, message: &str) -> RefusalV2 {
     fail(code, RefusalCategory::Invalid, message)
 }
 
-fn internal() -> Box<RefusalV2> {
+fn internal() -> RefusalV2 {
     fail("host.error", RefusalCategory::Internal, "")
 }
