@@ -1586,6 +1586,10 @@ mod tests {
         Ok(())
     }
 
+    fn pass_issuer() -> LocalActor {
+        LocalActor::new("clerk", vec!["member".to_owned(), "clerk".to_owned()])
+    }
+
     #[test]
     fn native_cell_runtime_executes_due_action_timers_and_reports_next_wake() -> Checked {
         let dir = tempfile::tempdir()?;
@@ -1605,19 +1609,26 @@ mod tests {
             None,
         )
         .map_err(refused)?;
-        let caller = LocalActor::new("clerk", vec!["member".to_owned()]);
-        let _issued = with_actor(Some(&caller), || {
-            invoke_input(
-                runtime.host(),
-                "clerk",
-                "passes.issue",
-                "k-rt",
-                &json!({"pass": "p_rt"}),
-                &json!({"valid_through": "2026-06-15"}),
-                issued_at,
-            )
-        })
-        .map_err(refused)?;
+        let issue = |caller: &LocalActor| {
+            with_actor(Some(caller), || {
+                invoke_input(
+                    runtime.host(),
+                    &caller.user_id,
+                    "passes.issue",
+                    "k-rt",
+                    &json!({"pass": "p_rt"}),
+                    &json!({"valid_through": "2026-06-15"}),
+                    issued_at,
+                )
+            })
+        };
+        let member = LocalActor::new("clerk", vec!["member".to_owned()]);
+        assert!(
+            matches!(issue(&member), Err(error) if error.code == crate::refusal::codes::AUTHZ_DENIED)
+        );
+        assert_eq!(runtime.next_due_timer().map_err(refused)?, None);
+        let issued = issue(&pass_issuer()).map_err(refused)?;
+        assert!(matches!(issued, ActionOutcome::Committed { .. }));
         assert_eq!(
             runtime.next_due_timer().map_err(refused)?,
             Some(expected_due)
@@ -1700,7 +1711,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let due = 1_781_568_000_000_u64;
         let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
-        let caller = LocalActor::new("clerk", vec!["member".to_owned()]);
+        let caller = pass_issuer();
 
         // Permitted by AccessIR policy (`norn.timer` granted on `passes.expire` and `norn.read`).
         let allowed_docs = day_pass_documents("UTC");
