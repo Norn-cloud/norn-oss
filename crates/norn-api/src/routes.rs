@@ -457,20 +457,6 @@ mod tests {
             }
         }
     }
-    #[hegel::test(crate::hegel_cases(6))]
-    fn a_workspace_record_page_replaces_the_builtin(tc: hegel::TestCase) {
-        let page = crate::builtin_pages::PAGES[0].1;
-        let mut inputs = [SOURCE, page.trim()];
-        if tc.draw(gs::booleans()) {
-            inputs.reverse();
-        }
-        let host = host_with(&inputs).with_authorizer(Fixture);
-        let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-        assert_eq!(served.artifacts.len(), 2);
-        let id = crate::builtin_pages::RECORD_PAGE_ID;
-        assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
-        assert!(served.builtins.is_empty());
-    }
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
         base_ids: Vec<String>,

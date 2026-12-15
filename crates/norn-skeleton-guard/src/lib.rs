@@ -35,29 +35,30 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use cargo_metadata::{Dependency, DependencyKind, Metadata, Package};
-use serde::Deserialize;
-use syn::visit::Visit;
-
-use crate::workspace_policy::{check_provenance_fields, is_plain_relative_path};
 pub use ast_guards::{RAW_JSON_BYTE_FNS, RAW_JSON_BYTES_OWNER, raw_json_byte_calls};
+use cargo_metadata::{DependencyKind, Metadata, Package};
+use syn::visit::Visit;
 
 pub const TOOLCHAIN: &str = "1.100.0";
 pub const GUARD_CRATE: &str = "norn-skeleton-guard";
 pub const NON_CARGO_SURFACES: &[&str] = &["tools/norn-ts", "packages/norn-sdk", "sdks"];
 pub const NORN_IR_VALIDATE_ALLOWLIST: &[&str] = &[];
-pub const ZEN_PIN_JSON: &str = include_str!("../zen-pin.json");
-pub const RETIRED_ZEN_CRATES: &[&str] = &["zen-engine"];
+pub const RETIRED_ZEN_CRATES: &[&str] = &[
+    "zen-engine",
+    "zen-expression",
+    "zen-macros",
+    "zen-tmpl",
+    "zen-types",
+];
 
 const NORN_CELL_NATIVE_DEPS: &[&str] = &["rusqlite", "object_store", "tokio", "tempfile"];
 const RING0_HOST_PREFIXES: &str = "tokio async-std smol mio rquickjs reqwest hyper axum tower ureq rusqlite libsqlite3-sys sqlx duckdb wasmtime helix-db getrandom";
 const RING0_IO_LIST: &str = "tokio mio socket2 axum axum-core hyper hyper-util tower tower-http reqwest rusqlite libsqlite3-sys";
-const RING0_EVALUATORS: &str = "zen-engine rhai cel-interpreter cel-parser boa_engine deno_core v8 mlua rlua starlark jsonlogic evalexpr";
+const RING0_EVALUATORS: &str = "zen-engine zen-expression zen-tmpl zen-types zen-macros rhai cel-interpreter cel-parser boa_engine deno_core v8 mlua rlua starlark jsonlogic evalexpr";
 const SINGLE_OWNER: &[(&str, &str)] = &[
     ("worker", "norn-cell-do"),
     ("rusqlite", "norn-cell"),
     ("cedar-policy", "norn-authz"),
-    ("zen-expression", "norn-expr"),
     ("helix-db", "norn-retrieval"),
 ];
 
@@ -97,20 +98,9 @@ pub struct CrateRule {
 }
 
 pub fn crate_table(workspace_root: &Path) -> Result<Vec<CrateRule>, String> {
-    let pin = ZenPin::checked_in().map_err(|e| e.0)?;
     let (members, _) = workspace_policy::manifest_members(workspace_root)?;
     let mut out = Vec::with_capacity(members.len());
     for (name, dir) in members {
-        if pin.vendor.crates.contains_key(&name) {
-            out.push(CrateRule {
-                name,
-                ring: Ring::Vendored,
-                allowed_norn: &[],
-                dev_only_norn: &[],
-                third_party: &[],
-            });
-            continue;
-        }
         let src = boundaries::SOURCE;
         let b = boundaries::get(&name)
             .ok_or_else(|| format!("{src}: add `{name}` ({})", dir.display()))?;
@@ -265,116 +255,18 @@ impl fmt::Display for PinError {
 }
 impl std::error::Error for PinError {}
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenVendor {
-    pub path: String,
-    pub import_tree: String,
-    pub license: ZenLicense,
-    pub crates: BTreeMap<String, String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenLicense {
-    pub spdx: String,
-    pub file: String,
-    pub copyright: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenFork {
-    pub tag: String,
-    pub commit: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenUpstream {
-    pub base_tag: String,
-    pub base_commit: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenTreeGate {
-    pub consumers: Vec<String>,
-    pub forbidden: Vec<String>,
-    pub forbidden_wasm32: Vec<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ZenPin {
-    pub tag: String,
-    pub vendor: ZenVendor,
-    pub fork: ZenFork,
-    pub upstream: ZenUpstream,
-    pub profile: BTreeMap<String, BTreeSet<String>>,
-    pub tree_gate: ZenTreeGate,
-}
-
-impl ZenPin {
-    pub fn parse(text: &str) -> Result<Self, PinError> {
-        let p: Self = serde_json::from_str(text).map_err(|e| PinError(format!("zen-pin: {e}")))?;
-        if p.tag != p.fork.tag {
-            return Err(PinError(format!(
-                "zen-pin: tag `{}` != `{}`",
-                p.tag, p.fork.tag
-            )));
-        }
-        let ids = [
-            ("fork commit", p.fork.commit.as_str()),
-            ("upstream base commit", p.upstream.base_commit.as_str()),
-            ("vendor import tree", p.vendor.import_tree.as_str()),
-        ];
-        let paths = [p.vendor.path.as_str(), p.vendor.license.file.as_str()];
-        let lic = [
-            p.vendor.license.spdx.as_str(),
-            p.vendor.license.copyright.as_str(),
-        ];
-        check_provenance_fields(&p.fork.tag, &p.upstream.base_tag, &ids, &paths, &lic)?;
-        for (k, dir) in &p.vendor.crates {
-            if !is_plain_relative_path(dir) {
-                return Err(PinError(format!("zen-pin: `{k}` needs relative dir")));
-            }
-            if is_retired_zen_crate(k) {
-                return Err(PinError(format!("zen-pin: `{k}` is retired")));
-            }
-        }
-        if p.vendor.crates.is_empty() || !p.vendor.crates.keys().eq(p.profile.keys()) {
-            return Err(PinError("zen-pin: crates must match profile".to_owned()));
-        }
-        let g = &p.tree_gate;
-        if g.consumers.is_empty() || g.forbidden.is_empty() || g.forbidden_wasm32.is_empty() {
-            return Err(PinError(
-                "zen-pin: tree_gate lists must be non-empty".to_owned(),
-            ));
-        }
-        Ok(p)
-    }
-
-    pub fn checked_in() -> Result<Self, PinError> {
-        Self::parse(ZEN_PIN_JSON)
-    }
-
-    #[must_use]
-    pub fn crate_dir(&self, root: &Path, krate: &str) -> Option<PathBuf> {
-        self.vendor
-            .crates
-            .get(krate)
-            .map(|d| root.join(&self.vendor.path).join(d))
-    }
-
-    #[must_use]
-    pub fn is_vendored_dependency(&self, root: &Path, dep: &Dependency) -> bool {
-        dep.source.is_none()
-            && self
-                .crate_dir(root, &dep.name)
-                .zip(dep.path.as_ref())
-                .is_some_and(|(e, a)| a == &e)
-    }
-}
-
-fn is_zen_crate(name: &str) -> bool {
+pub(crate) fn is_zen_crate(name: &str) -> bool {
     name.starts_with("zen-") || name.starts_with("zen_")
 }
 
-fn is_retired_zen_crate(name: &str) -> bool {
-    RETIRED_ZEN_CRATES.contains(&name.replace('_', "-").as_str())
+fn retired_zen(origin: &str, name: &str) -> Violation {
+    violation(
+        "zen-retired",
+        format!("{origin} contains `{name}`, a retired zen crate"),
+    )
 }
 
-pub fn check_zen_lock(lock: &str, pin: &ZenPin) -> Result<Vec<Violation>, PinError> {
+pub fn check_zen_lock(lock: &str) -> Result<Vec<Violation>, PinError> {
     let root: toml::Table = lock
         .parse()
         .map_err(|e| PinError(format!("Cargo.lock: {e}")))?;
@@ -382,39 +274,14 @@ pub fn check_zen_lock(lock: &str, pin: &ZenPin) -> Result<Vec<Violation>, PinErr
         .get("package")
         .and_then(toml::Value::as_array)
         .ok_or_else(|| PinError("Cargo.lock: no [[package]]".to_owned()))?;
-    let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
+    let mut out = Vec::new();
     for pkg in pkgs {
         let name = pkg
             .get("name")
             .and_then(toml::Value::as_str)
             .ok_or_else(|| PinError("Cargo.lock: package without name".to_owned()))?;
-        if !is_zen_crate(name) {
-            continue;
-        }
-        if is_retired_zen_crate(name) {
-            push(
-                &mut out,
-                "zen-retired",
-                format!("Cargo.lock contains retired `{name}`"),
-            );
-        }
-        if let Some(src) = pkg.get("source").and_then(toml::Value::as_str) {
-            let m = format!("Cargo.lock `{name}` must be vendored; found {src:?}");
-            push(&mut out, "zen-lock-source", m);
-        }
-        if !pin.profile.contains_key(name) {
-            push(
-                &mut out,
-                "zen-profile",
-                format!("Cargo.lock `{name}` not in profile"),
-            );
-        }
-        if !seen.insert(name) {
-            push(
-                &mut out,
-                "zen-lock-duplicate",
-                format!("duplicate `{name}` in Cargo.lock"),
-            );
+        if is_zen_crate(name) {
+            out.push(retired_zen("Cargo.lock", name));
         }
     }
     out.sort();
@@ -422,80 +289,10 @@ pub fn check_zen_lock(lock: &str, pin: &ZenPin) -> Result<Vec<Violation>, PinErr
 }
 
 #[must_use]
-pub fn check_zen_packages(metadata: &Metadata, pin: &ZenPin) -> Vec<Violation> {
-    let (root, mut out) = (metadata.workspace_root.as_std_path(), Vec::new());
+pub fn check_zen_packages(metadata: &Metadata) -> Vec<Violation> {
+    let mut out = Vec::new();
     for pkg in metadata.packages.iter().filter(|p| is_zen_crate(&p.name)) {
-        let name = pkg.name.as_str();
-        if is_retired_zen_crate(name) {
-            push(
-                &mut out,
-                "zen-retired",
-                format!("metadata contains retired `{name}`"),
-            );
-        }
-        let exp = pin.crate_dir(root, name).map(|d| d.join("Cargo.toml"));
-        if pkg.source.is_some() || exp.as_deref() != Some(pkg.manifest_path.as_std_path()) {
-            let m = format!(
-                "resolved `{name}` not vendored at {exp:?}: {}",
-                pkg.manifest_path
-            );
-            push(&mut out, "zen-package-source", m);
-        }
-    }
-    out.sort();
-    out
-}
-
-#[must_use]
-pub fn check_zen_vendor(root: &Path, pin: &ZenPin) -> Vec<Violation> {
-    let (mut out, vendor) = (Vec::new(), root.join(&pin.vendor.path));
-    let lic = vendor.join(&pin.vendor.license.file);
-    match std::fs::read_to_string(&lic) {
-        Ok(t)
-            if t.contains(&pin.vendor.license.copyright)
-                && t.contains("Permission is hereby granted, free of charge") => {}
-        Ok(_) => push(
-            &mut out,
-            "zen-vendor-license",
-            format!("{} missing MIT grant", lic.display()),
-        ),
-        Err(e) => push(
-            &mut out,
-            "zen-vendor-license",
-            format!("{}: {e}", lic.display()),
-        ),
-    }
-    for (krate, dir) in &pin.vendor.crates {
-        let path = vendor.join(dir).join("Cargo.toml");
-        let parsed = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string()));
-        let table = match parsed {
-            Ok(t) => t,
-            Err(e) => {
-                push(
-                    &mut out,
-                    "zen-vendor-crate",
-                    format!("{}: {e}", path.display()),
-                );
-                continue;
-            }
-        };
-        let field = |k: &str| table.get("package")?.get(k)?.as_str();
-        if field("name") != Some(krate.as_str()) {
-            push(
-                &mut out,
-                "zen-vendor-crate",
-                format!("{} must name `{krate}`", path.display()),
-            );
-        }
-        if field("license") != Some(pin.vendor.license.spdx.as_str()) {
-            push(
-                &mut out,
-                "zen-vendor-license",
-                format!("{} missing SPDX license", path.display()),
-            );
-        }
+        out.push(retired_zen("cargo metadata", pkg.name.as_str()));
     }
     out.sort();
     out
@@ -524,17 +321,7 @@ fn matches_prefix(dep: &str, p: &str) -> bool {
 pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
     let members: Vec<&Package> = metadata.workspace_packages();
     let member_names: BTreeSet<&str> = members.iter().map(|p| p.name.as_str()).collect();
-    let (mut out, root) = (Vec::new(), metadata.workspace_root.as_std_path());
-    let pin = match ZenPin::checked_in() {
-        Ok(p) => {
-            out.extend(check_zen_vendor(root, &p));
-            Some(p)
-        }
-        Err(e) => {
-            push(&mut out, "zen-pin-file", e.0);
-            None
-        }
-    };
+    let mut out = check_zen_packages(metadata);
     if let Err(err) = loaded_crates() {
         push(&mut out, "crate-table", err.clone());
     }
@@ -575,7 +362,7 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
                         );
                     }
                 }
-                if (name == "norn-expr" || name == "zen-expression") && d == "jiff-tzdb" {
+                if name == "norn-expr" && d == "jiff-tzdb" {
                     let m = format!("`{name}` must not depend on runtime `jiff-tzdb`");
                     push(&mut out, "norn-expr-timezone-features", m);
                 }
@@ -583,15 +370,13 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
             if d == name {
                 continue;
             }
-            if member_names.contains(d) && !is_zen_crate(d) {
+            if member_names.contains(d) {
                 check_norn_edge(rule, d, dep.kind, &mut out);
             } else {
-                if is_zen_crate(d)
-                    && let Some(p) = pin.as_ref()
-                {
-                    check_zen_dependency(name, dep, kind_label(dep.kind), p, root, &mut out);
+                if is_zen_crate(d) {
+                    out.push(retired_zen(name, d));
                 }
-                check_third_party(rule, d, dep.kind, pin.as_ref(), &mut out);
+                check_third_party(rule, d, dep.kind, &mut out);
             }
         }
     }
@@ -679,17 +464,10 @@ fn check_norn_edge(rule: &CrateRule, dep: &str, kind: DependencyKind, out: &mut 
     }
 }
 
-fn check_third_party(
-    rule: &CrateRule,
-    dep: &str,
-    kind: DependencyKind,
-    pin: Option<&ZenPin>,
-    out: &mut Vec<Violation>,
-) {
+fn check_third_party(rule: &CrateRule, dep: &str, kind: DependencyKind, out: &mut Vec<Violation>) {
     let (name, kl) = (rule.name.as_str(), kind_label(kind));
     if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(k, _)| *k == dep)
         && *owner != name
-        && !(rule.ring == Ring::Vendored && is_zen_crate(dep))
     {
         push(
             out,
@@ -699,21 +477,12 @@ fn check_third_party(
     }
     let non_dev = kind != DependencyKind::Development;
     match rule.ring {
-        Ring::Vendored if non_dev => {
-            let banned = pin.is_some_and(|p| {
-                p.tree_gate
-                    .forbidden
-                    .iter()
-                    .chain(&p.tree_gate.forbidden_wasm32)
-                    .any(|k| k == dep)
-            });
-            if banned || has_word(RING0_EVALUATORS, dep) {
-                push(
-                    out,
-                    "vendored-forbidden",
-                    format!("vendored `{name}` uses `{dep}`"),
-                );
-            }
+        Ring::Vendored if non_dev && has_word(RING0_EVALUATORS, dep) => {
+            push(
+                out,
+                "vendored-forbidden",
+                format!("vendored `{name}` uses `{dep}`"),
+            );
         }
         Ring::TestSupport if non_dev && !rule.third_party.contains(&dep) => {
             push(
@@ -749,51 +518,6 @@ fn check_third_party(
             }
         }
         Ring::Vendored | Ring::TestSupport | Ring::One | Ring::Unscoped | Ring::Tooling => {}
-    }
-}
-
-fn check_zen_dependency(
-    name: &str,
-    dep: &Dependency,
-    kl: &str,
-    pin: &ZenPin,
-    root: &Path,
-    out: &mut Vec<Violation>,
-) {
-    let d = dep.name.as_str();
-    if !pin.is_vendored_dependency(root, dep) {
-        push(
-            out,
-            "zen-source",
-            format!("`{name}` → `{d}` must be vendored path"),
-        );
-    }
-    let Some(prof) = pin.profile.get(d) else {
-        push(
-            out,
-            "zen-profile",
-            format!("`{name}` → `{d}` ({kl}) not in zen profile"),
-        );
-        return;
-    };
-    if dep.uses_default_features {
-        push(
-            out,
-            "zen-profile",
-            format!("`{name}` → `{d}` must set default-features=false"),
-        );
-    }
-    let extra: Vec<_> = dep
-        .features
-        .iter()
-        .filter(|f| !prof.contains(f.as_str()))
-        .collect();
-    if !extra.is_empty() {
-        push(
-            out,
-            "zen-profile",
-            format!("`{name}` → `{d}` enables extra {extra:?}"),
-        );
     }
 }
 

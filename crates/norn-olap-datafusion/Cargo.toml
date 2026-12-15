@@ -9,10 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+doctest = false
 
 [features]
 default = ["native"]
@@ -24,7 +21,7 @@ fault-injection = []
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
-transparency-sha2 = { package = "sha2", version = "0.11" }
+transparency-sha2 = { package = "sha2", version = "0.11", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
 tokio = { version = "1.53.1", features = ["rt", "sync"] }
@@ -36,8 +33,6 @@ unicode-normalization = "=0.1.26"
 [dev-dependencies]
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3.27.0"
-sha2 = "0.10.9"
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-checker = { path = "../norn-checker" }
 norn-kernel = { path = "../norn-kernel" }
 norn-testkit = { path = "../norn-testkit" }

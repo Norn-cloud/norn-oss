@@ -60,7 +60,7 @@ export const SHAPES: Readonly<Record<ShapeName, Check>> = {
   ActionReceipt: object(
     {
       objectId: string, objectType: string, version: count, receipt: shape("ActionCommit"),
-      outcome: { kind: "enum", name: "ActionCallOutcome", values: ["committed", "replayed"] },
+      outcome: { kind: "enum", name: "ActionCallOutcome", values: ["committed", "replayed", "accepted"] },
     },
     { trace: shape("TraceContext") },
   ),

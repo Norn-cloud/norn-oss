@@ -234,7 +234,7 @@ impl Workspace<'_> {
                     (crate::ascent::check(m), None)
                 }),
             Guard::Ring0Io => match inputs.metadata {
-                Some(m) => (policy::ring0_io(m)?, None),
+                Some(m) => (policy::ring0_io(m), None),
                 None => (Vec::new(), Some("resolved dependency graph")),
             },
             Guard::BoundaryFiles => (

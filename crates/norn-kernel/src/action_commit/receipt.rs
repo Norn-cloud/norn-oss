@@ -155,6 +155,7 @@ pub struct ActionReferenceReads {
     pub(super) effect_count: usize,
     pub(super) laws_digest: String,
     pub(super) cleared_link_markings: BTreeSet<String>,
+    pub(super) action_call_markings: BTreeSet<String>,
 }
 
 impl ActionReferenceReads {
@@ -200,7 +201,20 @@ impl ActionReferenceReads {
         &self.cleared_link_markings
     }
 
-    /// Whether the kernel built this proof against the exact governing-law set.
+    /// Extra markings that must stamp every `norn.ActionCall` record written in
+    /// this commit (for example `confidentialOutcome` markings `L_out`).
+    #[must_use]
+    pub fn action_call_markings(&self) -> &BTreeSet<String> {
+        &self.action_call_markings
+    }
+
+    pub(super) fn with_action_call_markings(mut self, markings: BTreeSet<String>) -> Self {
+        self.action_call_markings = markings;
+        self
+    }
+
+    /// Whether the kernel built this proof against the exact governing-law set
+    /// the host enforces inside its commit transaction.
     #[must_use]
     pub fn matches_governing_laws(&self, laws: &[norn_ir::ArtifactEnvelope]) -> bool {
         self.matches_governing_laws_and_settings(laws, &[])

@@ -1,9 +1,9 @@
 //! Read-only MCP tool schemas, path confinement, and command dispatch.
 //!
 //! Each MCP tool advertises a lean, hand-curated schema (terse imperative descriptions, only the
-//! arguments an agent needs, `additionalProperties: false`), but every call is still parsed by
-//! the real clap definition and executed by the same handler as the human CLI. A unit test pins
-//! every advertised argument to its clap argument, so the two cannot drift apart.
+//! arguments an agent needs), while every call is validated strictly and parsed by the real clap
+//! definition and executed by the same handler as the human CLI. A unit test pins every advertised
+//! argument to its clap argument, so the two cannot drift apart.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -28,7 +28,7 @@ pub(crate) const PLATFORM_TOOLS: &[&str] =
     &["capabilities", "check", "compile", "explain", "fmt", "test"];
 
 /// Plain-language guidance returned by `initialize`.
-pub(crate) const MCP_INSTRUCTIONS: &str = r#"Run norn.check on source with base ["std"] if needed, norn.explain on diagnostic codes, and norn.test on scenarios. For check, compile and explain, detail defaults to "summary". Request "full" for complete results."#;
+pub(crate) const MCP_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes, norn.test for scenarios. detail defaults to "summary"; pass "full" for full output."#;
 
 /// JSON type of one advertised argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,22 +65,14 @@ const fn param(key: &'static str, kind: ParamKind, help: &'static str) -> ParamS
 
 const ORG: ParamSpec = param("org", ParamKind::Text, "");
 const ENV: ParamSpec = param("env", ParamKind::Text, "");
-const BASE: ParamSpec = param(
-    "base",
-    ParamKind::TextList,
-    "Base pack paths or \"std\"/\"foundation\".",
-);
+const BASE: ParamSpec = param("base", ParamKind::TextList, "Base paths or \"std\".");
 
 pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "capabilities",
         subcommand: None,
-        description: "List these Norn tools and their input schemas.",
-        params: &[param(
-            "cursor",
-            ParamKind::Text,
-            "nextCursor from the previous page.",
-        )],
+        description: "List Norn tools and schemas.",
+        params: &[param("cursor", ParamKind::Text, "Previous nextCursor.")],
         required: &[],
         detail: false,
         example: "{}",
@@ -88,21 +80,13 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "check",
         subcommand: None,
-        description: "Check Norn authoring source, or compiled artifacts, without installing anything.",
+        description: "Check TS source or IR artifacts without installing.",
         params: &[
-            param(
-                "source",
-                ParamKind::Text,
-                "TS file/dir (@norn/authoring or /v2), or norn.json app dir.",
-            ),
+            param("source", ParamKind::Text, "TS file/dir or norn.json dir."),
             ORG,
             ENV,
-            param(
-                "artifacts",
-                ParamKind::Text,
-                "Compiled artifact JSON file or dir (pair with org/env, norn.json, or context).",
-            ),
-            param("context", ParamKind::Text, "Checker context JSON."),
+            param("artifacts", ParamKind::Text, "IR JSON file/dir."),
+            param("context", ParamKind::Text, "Context JSON."),
             BASE,
         ],
         required: &[],
@@ -112,12 +96,8 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "compile",
         subcommand: None,
-        description: "Compile @norn/authoring or @norn/authoring/v2 TS source to canonical Norn IR.",
-        params: &[
-            param("path", ParamKind::Text, "TS file or directory."),
-            ORG,
-            ENV,
-        ],
+        description: "Compile TS file/dir to Norn IR.",
+        params: &[param("path", ParamKind::Text, ""), ORG, ENV],
         required: &["path", "org", "env"],
         detail: true,
         example: r#"{"path":"src/model.ts","org":"org_demo","env":"dev"}"#,
@@ -125,17 +105,17 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "explain",
         subcommand: None,
-        description: "Explain an action, law, concept, or diagnostic code.",
+        description: "Explain a subject or diagnostic code.",
         params: &[
             param(
                 "kind",
                 ParamKind::Text,
-                "action, law, concept, diagnostic, or a diagnostic code.",
+                "action|law|concept|diagnostic or code.",
             ),
-            param("id", ParamKind::Text, "Subject id or diagnostic code."),
-            param("defs", ParamKind::Text, "Artifact JSON or dir."),
+            param("id", ParamKind::Text, "Subject or diagnostic id."),
+            param("defs", ParamKind::Text, "Artifact JSON/dir."),
             BASE,
-            param("context", ParamKind::Text, "Checker context JSON."),
+            param("context", ParamKind::Text, "Context JSON."),
             param("format", ParamKind::Choice(&["text", "json"]), ""),
         ],
         required: &["kind"],
@@ -145,8 +125,8 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "fmt",
         subcommand: None,
-        description: "List TS files that need formatting (read-only).",
-        params: &[param("path", ParamKind::Text, "File or directory.")],
+        description: "List unformatted TS files in path.",
+        params: &[param("path", ParamKind::Text, "")],
         required: &["path"],
         detail: false,
         example: r#"{"path":"src"}"#,
@@ -154,31 +134,15 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "test",
         subcommand: None,
-        description: "Run norn test scenario files on an isolated in-memory cell.",
+        description: "Run scenario files on an in-memory cell.",
         params: &[
-            param(
-                "scenarios",
-                ParamKind::TextList,
-                "Scenario JSON files or dirs.",
-            ),
-            param(
-                "source",
-                ParamKind::Text,
-                "Default authoring source for scenarios without pack.",
-            ),
-            param(
-                "artifacts",
-                ParamKind::Text,
-                "Default artifact JSON for scenarios without pack.",
-            ),
+            param("scenarios", ParamKind::TextList, "JSON files/dirs."),
+            param("source", ParamKind::Text, "Fallback source."),
+            param("artifacts", ParamKind::Text, "Fallback artifacts."),
             BASE,
             ORG,
             ENV,
-            param(
-                "schema",
-                ParamKind::Flag,
-                "Return the scenario JSON Schema instead.",
-            ),
+            param("schema", ParamKind::Flag, "Return scenario JSON Schema."),
         ],
         required: &[],
         detail: false,
@@ -215,12 +179,11 @@ pub(crate) fn command_tool(spec: &ToolSpec) -> Result<McpTool, String> {
     if spec.detail {
         properties.insert(
             "detail".to_owned(),
-            json!({ "type": "string", "enum": ["summary", "full"], "description": "Default summary." }),
+            json!({ "type": "string", "enum": ["summary", "full"], "default": "summary" }),
         );
     }
     let mut schema = Map::new();
     schema.insert("type".to_owned(), json!("object"));
-    schema.insert("additionalProperties".to_owned(), json!(false));
     schema.insert("properties".to_owned(), Value::Object(properties));
     if !spec.required.is_empty() {
         schema.insert("required".to_owned(), json!(spec.required));
@@ -594,12 +557,15 @@ fn run_mcp_fmt(
         .map(|line| RuntimeValue::String(line.to_owned()))
         .collect();
     let clean = output.exit_code == 0;
+    let mut out = RuntimeObject::from([
+        ("ok".into(), RuntimeValue::Bool(clean)),
+        ("formatted".into(), RuntimeValue::Bool(clean)),
+    ]);
+    if !unformatted.is_empty() {
+        out.insert("unformattedFiles".into(), RuntimeValue::Array(unformatted));
+    }
     Ok(CallOutput {
-        value: RuntimeValue::Object(RuntimeObject::from([
-            ("ok".into(), RuntimeValue::Bool(clean)),
-            ("formatted".into(), RuntimeValue::Bool(clean)),
-            ("unformattedFiles".into(), RuntimeValue::Array(unformatted)),
-        ])),
+        value: RuntimeValue::Object(out),
         is_error: !clean,
     })
 }

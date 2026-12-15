@@ -1,0 +1,24 @@
+import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "ops", version: "1.0.0", scope: ["org", "environment"], access: "ops.desk" })
+export const Req = Norn.object(d, {
+  name: "Req", implements: ["finance.CashContainer"],
+  properties: { created_by: T.text({ maxBytes: 64 }), amount: T.int({ lo: 1, hi: 1000 }) },
+  lifecycle: { states: ["pending", "approved", "executed", "paused", "revoked"], initial: "pending", endings: { executed: "completed", revoked: "cancelled" } },
+})
+export const badState = Norn.refusal(d, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(d, { id: "create", produces: { r: Req }, decide: (ctx) => ({ refuse: [], write: { r: { created_by: ctx.actor.id, amount: ctx.input.amount, status: "pending" } } }) })
+export const approve = Norn.action(d, { id: "approve", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "pending", badState)], write: { r: { status: "approved" } } }) })
+export const execute = Norn.action(d, { id: "execute", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "approved", badState)], write: { r: { status: "executed" } } }) })
+export const pause = Norn.action(d, { id: "pause", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "pending", badState)], write: { r: { status: "paused" } } }) })
+export const resume = Norn.action(d, { id: "resume", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "paused", badState)], write: { r: { status: "pending" } } }) })
+export const revoke = Norn.action(d, { id: "revoke", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "pending" && ctx.r.status !== "paused", badState)], write: { r: { status: "revoked" } } }) })
+export const desk = Norn.access(d, { id: "desk", roles: ["staff"], separationOfDuties: [__SOD__] })
+===CASE===
+1||
+{ kind: "independentActor", action: approve, actorFields: ["created_by"] }, { kind: "independentActor", action: resume, actorFields: ["created_by"] }, { kind: "priorApproval", action: execute, approvalActions: [approve], immutableTerms: ["amount"] }, { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }
+===CASE===
+0|demonstrated_violation|
+{ kind: "independentActor", action: approve, actorFields: ["created_by"] }, { kind: "priorApproval", action: execute, approvalActions: [approve], immutableTerms: ["amount"] }, { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }
+===CASE===
+0|unspecified_policy|
+{ kind: "independentActor", action: approve, actorFields: ["created_by"] }, { kind: "independentActor", action: resume, actorFields: ["created_by"] }, { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }

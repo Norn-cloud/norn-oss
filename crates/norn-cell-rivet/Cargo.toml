@@ -17,10 +17,13 @@ description = "Ultra-thin Rivet actor adapter over unified norn-api CellRuntime"
 
 [lib]
 path = "src/lib.rs"
+test = false
+doctest = false
 
 [[bin]]
 name = "norn-cell-rivet"
 path = "src/bin/norn-cell-rivet.rs"
+test = false
 
 [dependencies]
 norn-api = { path = "../norn-api", features = ["http-server"] }

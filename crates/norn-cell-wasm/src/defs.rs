@@ -14,21 +14,13 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, MarkingIr, ObjectTypeName, SliceDeclaration};
 use norn_kernel::RefusalCategory;
 use serde::Deserialize;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::authz::AuthzKeys;
 
 pub const FUEL_BUDGET: u64 = 10_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DefsError(pub String);
-
-impl fmt::Display for DefsError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for DefsError {}
+crate::string_error!(DefsError);
 
 fn error(context: &str, detail: impl fmt::Display) -> DefsError {
     DefsError(format!("{context}: {detail}"))
@@ -51,10 +43,83 @@ struct Authoring {
     definitions: Vec<DefinitionWire>,
 }
 
-#[derive(Deserialize)]
-struct DefinitionWire {
-    kind: String,
-    payload: serde_json::Value,
+enum DefinitionWire {
+    Object(ObjectWire),
+    Refusal(RefusalDef),
+    Action(Box<ActionDef>),
+    Other,
+}
+
+impl DefinitionWire {
+    fn from_kind_str<E: de::Error>(kind: &str, raw: &str) -> Result<Self, E> {
+        match kind {
+            "object" => serde_json::from_str(raw).map(Self::Object),
+            "refusal" => serde_json::from_str(raw).map(Self::Refusal),
+            "action" => serde_json::from_str(raw).map(|a| Self::Action(Box::new(a))),
+            _ => return Ok(Self::Other),
+        }
+        .map_err(E::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for DefinitionWire {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DefVisitor;
+        impl<'de> Visitor<'de> for DefVisitor {
+            type Value = DefinitionWire;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a definition envelope with kind and payload")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut kind: Option<String> = None;
+                let mut decoded: Option<DefinitionWire> = None;
+                let mut deferred: Option<serde_json::Value> = None;
+                while let Some(field) = map.next_key::<String>()? {
+                    match field.as_str() {
+                        "kind" => {
+                            if kind.is_some() {
+                                return Err(de::Error::duplicate_field("kind"));
+                            }
+                            kind = Some(map.next_value()?);
+                        }
+                        "payload" => {
+                            if decoded.is_some() || deferred.is_some() {
+                                return Err(de::Error::duplicate_field("payload"));
+                            }
+                            match kind.as_deref() {
+                                Some("object") => {
+                                    decoded = Some(DefinitionWire::Object(map.next_value()?));
+                                }
+                                Some("refusal") => {
+                                    decoded = Some(DefinitionWire::Refusal(map.next_value()?));
+                                }
+                                Some("action") => {
+                                    decoded =
+                                        Some(DefinitionWire::Action(Box::new(map.next_value()?)));
+                                }
+                                Some(_) => {
+                                    let _: IgnoredAny = map.next_value()?;
+                                    decoded = Some(DefinitionWire::Other);
+                                }
+                                None => deferred = Some(map.next_value()?),
+                            }
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                if let Some(item) = decoded {
+                    return Ok(item);
+                }
+                let kind = kind.ok_or_else(|| de::Error::missing_field("kind"))?;
+                let payload = deferred.ok_or_else(|| de::Error::missing_field("payload"))?;
+                let raw = serde_json::to_string(&payload).map_err(de::Error::custom)?;
+                DefinitionWire::from_kind_str(&kind, &raw)
+            }
+        }
+        deserializer.deserialize_map(DefVisitor)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -67,7 +132,25 @@ struct DeclassifyWire {
     endorse_granted: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+fn count_map<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    struct MapLen;
+    impl<'de> Visitor<'de> for MapLen {
+        type Value = usize;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut count = 0_usize;
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                count = count.saturating_add(1);
+            }
+            Ok(count)
+        }
+    }
+    deserializer.deserialize_map(MapLen)
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionDef {
     pub contract: ActionContractV2,
@@ -86,19 +169,21 @@ pub struct ActionDef {
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
-    pub owned_rows: Vec<serde_json::Value>,
+    owned_rows: Vec<IgnoredAny>,
     #[serde(default)]
-    pub timers: Vec<serde_json::Value>,
+    timers: Vec<IgnoredAny>,
     #[serde(default)]
-    pub commands: Vec<serde_json::Value>,
+    commands: Vec<IgnoredAny>,
     #[serde(default)]
-    pub transfers: Vec<serde_json::Value>,
+    transfers: Vec<IgnoredAny>,
     #[serde(default)]
-    pub accept_receipt: Option<serde_json::Value>,
+    accept_receipt: Option<IgnoredAny>,
     #[serde(default)]
-    pub link_writes: Vec<serde_json::Value>,
+    link_writes: Vec<IgnoredAny>,
+    #[serde(default, deserialize_with = "count_map")]
+    system_params: usize,
     #[serde(default)]
-    pub system_params: BTreeMap<String, serde_json::Value>,
+    confidential_outcome: Option<Vec<IgnoredAny>>,
 }
 
 impl ActionDef {
@@ -106,23 +191,18 @@ impl ActionDef {
     /// cell does not execute, if any.
     #[must_use]
     pub(crate) fn unsupported_wasm_clause(&self) -> Option<&'static str> {
-        if !self.owned_rows.is_empty() {
-            Some("ownedRows")
-        } else if !self.timers.is_empty() {
-            Some("timers")
-        } else if !self.commands.is_empty() {
-            Some("commands")
-        } else if !self.transfers.is_empty() {
-            Some("transfers")
-        } else if self.accept_receipt.is_some() {
-            Some("acceptReceipt")
-        } else if !self.link_writes.is_empty() {
-            Some("linkWrites")
-        } else if !self.system_params.is_empty() {
-            Some("systemParams")
-        } else {
-            None
-        }
+        [
+            (!self.owned_rows.is_empty(), "ownedRows"),
+            (!self.timers.is_empty(), "timers"),
+            (!self.commands.is_empty(), "commands"),
+            (!self.transfers.is_empty(), "transfers"),
+            (self.accept_receipt.is_some(), "acceptReceipt"),
+            (!self.link_writes.is_empty(), "linkWrites"),
+            (self.system_params > 0, "systemParams"),
+            (self.confidential_outcome.is_some(), "confidentialOutcome"),
+        ]
+        .into_iter()
+        .find_map(|(used, name)| used.then_some(name))
     }
 }
 
@@ -153,18 +233,25 @@ pub struct RefusalDef {
     pub payload: BTreeMap<String, CoreType>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct ObjectWire {
     name: ObjectTypeName,
     properties: BTreeMap<String, PropertyWire>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct PropertyWire {
     #[serde(default)]
     markings: Vec<MarkingId>,
     #[serde(default, rename = "type")]
-    ty: Option<serde_json::Value>,
+    ty: Option<MaybeCoreType>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MaybeCoreType {
+    Core(CoreType),
+    Other(IgnoredAny),
 }
 
 pub struct Rule {
@@ -243,24 +330,21 @@ impl Definitions {
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
         for definition in wire.authoring.definitions {
-            match definition.kind.as_str() {
-                "object" => {
-                    let object: ObjectWire = decode(definition.payload, "object")?;
+            match definition {
+                DefinitionWire::Object(object) => {
                     for (name, property) in object.properties {
                         let key = (object.name.clone(), name);
-                        let ty = property.ty.map(serde_json::from_value::<CoreType>);
-                        if let Some(Ok(ty)) = ty {
+                        if let Some(MaybeCoreType::Core(ty)) = property.ty {
                             types.insert(key.clone(), ty);
                         }
                         properties.insert(key, property.markings);
                     }
                 }
-                "refusal" => {
-                    let refusal: RefusalDef = decode(definition.payload, "refusal")?;
+                DefinitionWire::Refusal(refusal) => {
                     refusals.insert(refusal.code.clone(), refusal);
                 }
-                "action" => decls.push(decode::<ActionDef>(definition.payload, "action")?),
-                _ => {}
+                DefinitionWire::Action(action) => decls.push(*action),
+                DefinitionWire::Other => {}
             }
         }
         let mut declassify = BTreeMap::new();
@@ -319,23 +403,28 @@ impl Definitions {
                 facts,
             })
         };
-        let mut writes = Vec::new();
-        for (index, write) in def.writes.iter().enumerate() {
-            writes.push((index, rule(&write.rule)?));
-        }
-        let mut guards = Vec::new();
-        for guard in &def.preconditions {
-            let payload = guard
-                .payload
-                .iter()
-                .map(|(name, payload)| rule(payload).map(|rule| (name.clone(), rule)))
-                .collect::<Result<_, _>>()?;
-            guards.push(Guard {
-                refusal: guard.refusal.clone(),
-                rule: rule(&guard.rule)?,
-                payload,
-            });
-        }
+        let writes = def
+            .writes
+            .iter()
+            .enumerate()
+            .map(|(index, write)| Ok((index, rule(&write.rule)?)))
+            .collect::<Result<Vec<_>, DefsError>>()?;
+        let guards = def
+            .preconditions
+            .iter()
+            .map(|guard| {
+                let payload = guard
+                    .payload
+                    .iter()
+                    .map(|(name, payload)| Ok((name.clone(), rule(payload)?)))
+                    .collect::<Result<_, DefsError>>()?;
+                Ok(Guard {
+                    refusal: guard.refusal.clone(),
+                    rule: rule(&guard.rule)?,
+                    payload,
+                })
+            })
+            .collect::<Result<Vec<_>, DefsError>>()?;
         let sinks = def
             .writes
             .iter()
@@ -418,13 +507,6 @@ impl Definitions {
         };
         rule.facts.summarize(&self.catalog, &flows).summary
     }
-}
-
-fn decode<T: for<'de> Deserialize<'de>>(
-    payload: serde_json::Value,
-    kind: &str,
-) -> Result<T, DefsError> {
-    serde_json::from_value(payload).map_err(|e| error(kind, e))
 }
 
 fn empty_summary() -> IfcSummary {

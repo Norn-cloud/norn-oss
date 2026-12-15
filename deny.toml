@@ -60,8 +60,11 @@ deny = [
   { crate = "worker", wrappers = ["norn-cell-do"], reason = "workers-rs is confined to the Cloudflare host adapter" },
   { crate = "rusqlite", wrappers = ["norn-cell"], reason = "only norn-cell (native test driver) may use rusqlite" },
   { crate = "cedar-policy", wrappers = ["norn-authz"], reason = "cedar-policy is confined to norn-authz and is never an expression evaluator" },
-  { crate = "zen-engine", reason = "retired: decision graphs run on the Norn-owned engine in norn-expr; zen-engine may never return" },
-  { crate = "zen-expression", wrappers = ["norn-expr"], reason = "norn-expr owns ZEN Expression" },
+  { crate = "zen-engine", reason = "retired: decision graphs run on the Norn-owned engine in norn-core and norn-expr; zen-engine may never return" },
+  { crate = "zen-expression", reason = "retired: expressions run on the Norn-owned engine in norn-core; zen-expression may never return" },
+  { crate = "zen-tmpl", reason = "retired: vendored zen crates have been removed; zen-tmpl may never return" },
+  { crate = "zen-types", reason = "retired: vendored zen crates have been removed; zen-types may never return" },
+  { crate = "zen-macros", reason = "retired: vendored zen crates have been removed; zen-macros may never return" },
 ]
 features = [
   { crate = "h3o", deny = ["std"], reason = "GEO-1: h3o must do its trigonometry in libm, never the host C library" },

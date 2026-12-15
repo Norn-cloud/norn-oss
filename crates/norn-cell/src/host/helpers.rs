@@ -41,6 +41,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
     pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
     pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
+    pub(crate) action_call_markings: BTreeSet<String>,
     pub(crate) claim_fences: &'a [norn_kernel::action_commit::v2_claims::ClaimFence],
 }
 
@@ -93,6 +94,10 @@ impl<'a> CommitOptions<'a> {
         }
         if !p.cleared_link_markings().is_empty() {
             self.cleared_link_markings = Some(p.cleared_link_markings());
+        }
+        if !p.action_call_markings().is_empty() {
+            p.action_call_markings()
+                .clone_into(&mut self.action_call_markings);
         }
     }
 

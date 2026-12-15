@@ -14,7 +14,7 @@ use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
 use norn_testkit::hegel::{Hegel, generators as gs};
-use norn_ui_checker::check_artifact_set_with_flow_source_map;
+use norn_ui_checker::check_artifact_set_with_receipt;
 use serde_json::Value;
 
 const OUT_ENV: &str = "NORN_CHECKER_WASM_PARITY_OUT";
@@ -122,16 +122,13 @@ fn assert_matches_the_direct_checker(case: &Value) {
         tenant_id,
         namespace: &ns,
     });
-    let fsm: Option<_> =
-        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("f");
     let ctx = EntityArtifactSetContext {
         registry: &BTreeSet::new(),
         base: srcs.base(),
         tenant,
     };
     let lim = ResourceLimitProfile::norn_limits_v1();
-    let direct =
-        check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref()).expect("r");
+    let direct = check_artifact_set_with_receipt(&srcs, &ctx, &lim).expect("r");
     let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
     let mut diag = norn_checker::diagnostics_to_json(&direct.diagnostics);
     diag.sort_all_objects();

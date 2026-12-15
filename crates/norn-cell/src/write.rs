@@ -284,6 +284,31 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 }
             }
             self.propagate_computed_markings_at(&row.object_type, &row.key, row.version)?;
+            if row.object_type == norn_kernel::ACTION_CALL_TYPE
+                && !self.batch.marking_action_call_labels.is_empty()
+            {
+                let call_labels = &self.batch.marking_action_call_labels;
+                self.apply_occurrence_lineage_to_version(
+                    &row.object_type,
+                    &row.key,
+                    row.version,
+                    call_labels,
+                )?;
+                if let Some(rec) = self
+                    .reader()
+                    .object(self.world, &row.object_type, &row.key)?
+                {
+                    for prop in rec.values.keys() {
+                        self.extend_marking_snapshot(
+                            &row.object_type,
+                            &row.key,
+                            prop,
+                            row.version,
+                            call_labels,
+                        )?;
+                    }
+                }
+            }
         }
         self.apply_marking_declassifications()?;
         Ok(written)

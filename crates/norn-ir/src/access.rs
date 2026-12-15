@@ -264,14 +264,18 @@ crate::members::ir_types! {
         /// every `principalAttribute` use `norn-authz` infers for it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub principal_catalog: Vec<PrincipalCatalogEntry>,
+        /// Typed separation-of-duties declarations: direct actor independence,
+        /// all-path prior-approval continuations, and restrictive emergency stops.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub separation_of_duties: Vec<SeparationOfDutiesDecl>,
         /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
         opt pub extensions: JsonObject,
     }
 }
 
 impl AccessIr {
-    /// A policy of `rules` alone: no generic rules, catalog entries or
-    /// extensions.
+    /// A policy of `rules` alone: no generic rules, catalog entries,
+    /// separation-of-duties declarations, or extensions.
     #[must_use]
     pub fn with_rules(policy_id: impl Into<String>, rules: Vec<AccessRule>) -> Self {
         Self {
@@ -280,9 +284,108 @@ impl AccessIr {
             rules,
             generic_rules: Vec::new(),
             principal_catalog: Vec::new(),
+            separation_of_duties: Vec::new(),
             extensions: None,
         }
     }
+}
+
+/// Typed separation-of-duties policy declarations carried by [`AccessIr`].
+///
+/// Each entry specifies the exact actor independence, all-path prior-approval
+/// continuation, or restrictive emergency-stop policy for a specific action
+/// and resource type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SeparationOfDutiesDecl {
+    /// The caller executing `action` must be independent of every named
+    /// immutable actor property on `resource_type`, optionally scoped to a
+    /// binding name and decision-cycle property.
+    IndependentActor {
+        /// `ActionIR` id governed by this independence requirement.
+        action: String,
+        /// Target object type carrying the actor stamp(s).
+        resource_type: crate::entity_v2::object::ObjectTypeName,
+        /// Optional v2 binding name when the action binds multiple objects or
+        /// a non-primary object of `resource_type`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+        /// Immutable host-stamped actor properties on `resource_type` that
+        /// must differ from the executing principal.
+        actor_fields: Vec<crate::PropertyId>,
+        /// Optional decision-cycle or version property scoping this check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cycle_field: Option<crate::PropertyId>,
+    },
+    /// Continuation `action` on `resource_type` relies on an earlier
+    /// independent approval (`approval_actions`), credited only when every
+    /// reachable path binds that approval to the exact subject, version/cycle,
+    /// and immutable business terms with no bypass or reopened cycle.
+    /// Execution itself still requires explicit [`AccessRule`] authorization.
+    PriorApproval {
+        /// Continuation `ActionIR` id (for example execute, disburse, archive).
+        action: String,
+        /// Target object type transitioned by `action`.
+        resource_type: crate::entity_v2::object::ObjectTypeName,
+        /// Optional binding name of `resource_type` on `action`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+        /// Lifecycle property on `resource_type` (defaults to `"status"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifecycle: Option<crate::PropertyId>,
+        /// Earlier action ids whose independent approval must dominate every
+        /// reachable path to `action`.
+        approval_actions: Vec<String>,
+        /// Object type carrying the approval lifecycle when separate from
+        /// `resource_type` (for example an `ApprovalRequest` linked to a
+        /// `Document`). Defaults to `resource_type`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_resource_type: Option<crate::entity_v2::object::ObjectTypeName>,
+        /// Binding name of the approval object on `action` (two-object flows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_binding: Option<String>,
+        /// Immutable property or link on the approval object binding it to the
+        /// exact subject object (required for two-object flows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject_binding_field: Option<crate::PropertyId>,
+        /// Immutable identity property on `resource_type` matched against
+        /// `subject_binding_field` (for property-based two-object binding).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject_id_field: Option<crate::PropertyId>,
+        /// Decision-cycle or version property on `resource_type` that must not
+        /// be reopened or mismatched across approval and continuation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cycle_field: Option<crate::PropertyId>,
+        /// Decision-cycle or version property on the approval object when
+        /// different from `cycle_field` (two-object flows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_cycle_field: Option<crate::PropertyId>,
+        /// Business-term properties on `resource_type` proven immutable from
+        /// approval through continuation.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        immutable_terms: Vec<crate::PropertyId>,
+    },
+    /// Restrictive emergency stop (for example revoking or pausing access).
+    /// Credited only when positive structural evidence proves the action is
+    /// strictly authority-reducing with zero external commands, timers,
+    /// value transfers, object creations, or privilege restoration.
+    EmergencyStop {
+        /// Emergency-stop `ActionIR` id.
+        action: String,
+        /// Target object type whose access/authority is restricted.
+        resource_type: crate::entity_v2::object::ObjectTypeName,
+        /// Optional binding name of `resource_type` on `action`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+        /// Lifecycle property on `resource_type` (defaults to `"status"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifecycle: Option<crate::PropertyId>,
+    },
 }
 
 /// One declared entry of the principal attribute catalog: a name, a

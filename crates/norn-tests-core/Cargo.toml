@@ -1,0 +1,41 @@
+[package]
+name = "norn-tests-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Consolidated integration test binary for pure-Rust Ring-0 and lightweight workspace crates"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
+
+[features]
+default = ["data-science"]
+data-science = []
+
+[dev-dependencies]
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
+jsonschema = { version = "=0.47.0", default-features = false }
+norn-builtins = { path = "../norn-builtins" }
+norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
+norn-datalog = { path = "../norn-datalog" }
+norn-ir = { path = "../norn-ir" }
+norn-kernel = { path = "../norn-kernel" }
+norn-match = { path = "../norn-match" }
+norn-mc = { path = "../norn-mc" }
+norn-projections = { path = "../norn-projections" }
+norn-testkit = { path = "../norn-testkit" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+sha2 = "0.10.9"
+
+[lints]
+workspace = true

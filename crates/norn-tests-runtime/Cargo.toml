@@ -1,0 +1,44 @@
+[package]
+name = "norn-tests-runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Consolidated integration test binary for runtime, IO, DataFusion, authoring, and worker workspace crates"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
+
+[features]
+default = ["native"]
+native = []
+duckdb = []
+
+[dev-dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
+norn-authoring = { path = "../norn-authoring" }
+norn-authz = { path = "../norn-authz" }
+norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
+norn-checker = { path = "../norn-checker" }
+norn-ir = { path = "../norn-ir" }
+norn-kernel = { path = "../norn-kernel" }
+norn-olap-datafusion = { path = "../norn-olap-datafusion", features = ["fault-injection"] }
+norn-testkit = { path = "../norn-testkit" }
+parquet = { version = "59.3.3", default-features = false, features = ["snap", "json"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+tsrs_vfs = "=7.1.0-beta.tsrs5"
+
+[lints]
+workspace = true

@@ -9,6 +9,7 @@ pub mod inductive;
 mod linear_solver;
 pub mod oracle;
 pub mod smt2;
+pub use super::solver::{CoreProofOutcome, prove_core_program};
 pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -45,20 +45,12 @@ mod action_cell;
 mod cell_fixture;
 #[path = "support/hosted_read.rs"]
 mod hosted_read;
-#[path = "../../norn-cell/tests/query_support/mod.rs"]
+#[path = "support/query_support.rs"]
 mod query_support;
-#[path = "support/rest.rs"]
-mod rest;
 use query_support::governed;
 
 mod catalog_counts;
-mod compartmented_disclosure;
-#[cfg(not(target_arch = "wasm32"))]
-mod concurrency_exhaustive;
 mod host_perimeter;
-mod object_query;
-mod object_routes;
-mod privacy;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;

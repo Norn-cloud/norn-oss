@@ -148,6 +148,7 @@ store_dto! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_derived_properties: Vec<(norn_kernel::FactKey, Vec<String>)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_value_reads: Vec<norn_kernel::FactExpectation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_events: Vec<u64>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub marking_action_call_labels: BTreeSet<String>,
         #[serde(default)] pub facts: Vec<FactChange>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_declassifications: Vec<MarkingDeclassification>,
         #[serde(default)] pub links: Vec<LinkChange>,

@@ -1,25 +1,23 @@
 # Contributing
 
-Discuss substantial changes in an issue. Include tests and run `moon run scripts:core`.
-Install merge checks with `cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate`
-and `bun scripts/ci/install-githooks.ts`. Preview with `norn-gate local --merge --base origin/main`.
+Discuss substantial changes in an issue. Use `RUSTUP_TOOLCHAIN=1.100.0` and install
+`norn-gate` (`cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate`)
+plus `bun scripts/ci/install-githooks.ts`. Run `norn-gate check` for full CI confidence
+(guards, locks, name-gate, Verus, Spock, cargo; `--no-proofs` / `--no-cargo` to opt out).
+PR CI runs Verus proofs, Spock specs, and fast deterministic checks; nightly and
+pre-release runs execute `insta` snapshots, Hegel PBT, and VOPR/DPOR simulation.
 
-Contributions must be your original work or carry documented compatible rights.
-Do not submit customer data, credentials, vendor schemas, or extracted vendor code.
-Generated files must be reproduced from their admitted source and generator.
+Submit only original work or material with compatible rights—never customer data,
+credentials, or extracted vendor code. Regenerate generated files from admitted source.
 
-Norn-owned contributions are published under Apache-2.0. Before a contribution
-can merge, the `cla` check confirms agreement to the terms below. Sign only for
-yourself or an organisation you are authorised to represent. Never sign for
-another contributor. GitHub records your account, agreement version and assent.
+Norn-owned code is Apache-2.0. The `cla` check confirms agreement to the terms below
+before merge; sign only for yourself or an authorised organisation.
 
 ## Changing workflows and CI gates
 
-Changes to `.github/`, `scripts/ci/`, the Moon configuration and
-`crates/norn-skeleton-guard/` need approval from a code owner
-(`.github/CODEOWNERS`). Workflows of pull requests from forks run on
-GitHub-hosted runners only, and only after a maintainer approves the run.
-`norn-gate registry repo-settings` lists the repository settings.
+Changes to `.github/`, `scripts/ci/`, Moon config, and `crates/norn-skeleton-guard/`
+require `.github/CODEOWNERS` approval. Fork PR workflows run on GitHub-hosted runners
+only after maintainer approval (`norn-gate registry repo-settings`).
 
 ## Contributor licence agreement — version 1
 

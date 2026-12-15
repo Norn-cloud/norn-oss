@@ -1,3 +1,3 @@
 # norn-datalog
 
-Portable rule AST, admission and a metered reference executor over finite facts. See the [Rust API](src/lib.rs), [contract tests](tests/contract.rs) and [crate boundary](../norn-skeleton-guard/src/boundaries/registry.rs).
+Native Ring-0 Datalog engine: rule AST, admission, semi-naive recursive evaluation, overlap/dataflow analysis, and metered reference execution over finite facts with zero external Datalog dependencies. See the [Rust API](src/lib.rs), [contract tests](tests/contract.rs) and [crate boundary](../norn-skeleton-guard/src/boundaries/registry.rs).

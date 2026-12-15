@@ -16,6 +16,7 @@ mod local;
 mod mcp;
 mod mcp_tools;
 mod pack_lock;
+mod red_team;
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,92 +24,6 @@ use std::process::ExitCode;
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_TREE_FILES: usize = 10_000;
 const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
-
-pub(crate) mod red_team {
-    use crate::authoring::{CommandOutput, ExplicitScope};
-    use crate::cache;
-
-    #[derive(Default, serde::Serialize)]
-    pub(crate) struct CheckPolicy {
-        strict_anchoring: bool,
-        structural_duplicates: bool,
-    }
-
-    impl From<&crate::CheckArgs> for CheckPolicy {
-        fn from(args: &crate::CheckArgs) -> Self {
-            let _ = args.scope.forbid_unscoped_reads;
-            Self {
-                strict_anchoring: args.strict_anchoring,
-                structural_duplicates: args.artifact_input.forbid_structural_duplicates,
-            }
-        }
-    }
-
-    impl CheckPolicy {
-        #[allow(
-            clippy::unused_self,
-            reason = "CheckPolicy compatibility shim for authoring"
-        )]
-        pub(crate) const fn prove(&self) -> bool {
-            false
-        }
-
-        #[allow(
-            clippy::unused_self,
-            reason = "CheckPolicy compatibility shim for authoring"
-        )]
-        pub(crate) const fn gates_data_paths(&self) -> bool {
-            false
-        }
-
-        pub(crate) const fn with_manifest(mut self, strict_anchoring: bool) -> Self {
-            if strict_anchoring {
-                self.strict_anchoring = true;
-            }
-            if self.strict_anchoring {
-                self.structural_duplicates = true;
-            }
-            self
-        }
-
-        pub(crate) fn check(
-            &self,
-            artifacts: &str,
-            context: &str,
-            scope: &ExplicitScope<'_>,
-        ) -> Result<CommandOutput, String> {
-            let (report, admitted) = cache::report(
-                "checker_admission",
-                || {
-                    Some((
-                        self,
-                        scope.org,
-                        scope.env,
-                        cache::json_key(artifacts)?,
-                        cache::json_key(context)?,
-                    ))
-                },
-                || {
-                    let report = {
-                        let _stage = cache::stage("checker_admit");
-                        norn_checker_wasm::check_artifact_set_json(artifacts, context)
-                            .map_err(|error| error.to_string())?
-                    };
-                    let value: serde_json::Value =
-                        serde_json::from_str(&report).map_err(|error| error.to_string())?;
-                    let admitted =
-                        value.get("admitted").and_then(serde_json::Value::as_bool) == Some(true);
-                    Ok::<_, String>((report, admitted))
-                },
-            )?;
-            Ok(if admitted {
-                CommandOutput::ok(report)
-            } else {
-                CommandOutput::refused(report)
-            })
-        }
-    }
-}
 
 #[derive(Debug, Parser)]
 #[command(

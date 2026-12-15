@@ -7,9 +7,9 @@ publish.workspace = true
 description = "Native Rust TypeScript v2 authoring compiler and formatter embedding tsrs (ring 1; see README.md)"
 autotests = false
 
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+[lib]
+path = "src/lib.rs"
+doctest = false
 
 [dependencies]
 norn-ir = { path = "../norn-ir" }

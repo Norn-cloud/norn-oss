@@ -9775,10 +9775,11 @@
     "schemas": {
       "ActionCallOutcome": {
         "type": "string",
-        "description": "Whether this call committed now or replayed an earlier identical call.",
+        "description": "Whether this call committed now, replayed an earlier identical call, or was accepted with a confidential outcome.",
         "enum": [
           "committed",
-          "replayed"
+          "replayed",
+          "accepted"
         ]
       },
       "ActionCommit": {

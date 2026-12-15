@@ -17,6 +17,10 @@ pub const OWNED_ROWS_TYPE: &str = "norn.OwnedRows";
 /// Internal `ActionCall` effect marker for an admitted owned-row transaction.
 pub const ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS: &str = "mutate_parent_with_rows";
 
+/// Attribution `effect_kind` recorded on an `ActionCallRecord` when a
+/// confidential-outcome call took a refused branch.
+pub const CONFIDENTIAL_REFUSED_EFFECT: &str = "v2_confidential_refused";
+
 /// Deterministic internal manifest key for one parent-owned collection.
 ///
 /// # Errors

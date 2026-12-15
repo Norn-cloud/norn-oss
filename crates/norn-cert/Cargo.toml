@@ -8,6 +8,7 @@ description = "Proof-certificate checker (ring 0)"
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [dependencies]
 norn-canonical = { path = "../norn-canonical" }

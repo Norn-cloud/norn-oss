@@ -1,0 +1,87 @@
+[
+  {
+    "artifactId": "hr.markings.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "markings",
+    "namespace": "hr",
+    "payload": {"entityVersion": "2.0", "markings": [{"id": "pii.salary", "label": "Salary", "severity": "high", "category": "pii", "mask": {"kind": "null"}}]},
+    "provenance": {"source": "authoring_sdk"},
+    "scope": {"environmentId": "dev", "orgId": "org_demo"},
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "hr.Employee.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Employee",
+    "namespace": "hr",
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "name": "hr.Employee",
+        "properties": [
+          {"id": "dept", "type": {"kind": "text"}},
+          {"id": "salary", "type": {"kind": "integer"}, "markings": ["pii.salary"]}
+        ]
+      },
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "name": "hr.Employee",
+            "version": "1.0.0",
+            "properties": {
+              "dept": {"type": {"kind": "text", "maxBytes": 64}},
+              "salary": {"type": {"kind": "int", "lo": 0, "hi": 1000000}, "markings": ["pii.salary"]}
+            }
+          },
+          "views": [{
+            "viewId": "hr.v",
+            "from": "hr.Employee",
+            "filter": null,
+            "groupBy": [],
+            "select": [
+              {"name": "dept", "ty": {"kind": "text", "maxBytes": 64}, "value": {"kind": "field", "path": {"property": "dept"}}},
+              {
+                "name": "high",
+                "ty": {"kind": "bool"},
+                "value": {
+                  "kind": "computed",
+                  "rule": {
+                    "ruleId": "hr.band",
+                    "ruleVersion": "3",
+                    "params": {},
+                    "output": {"kind": "bool"},
+                    "slice": [{"key": "triggerObject", "name": "emp", "objectType": "hr.Employee"}],
+                    "program": {
+                      "params": [],
+                      "body": {
+                        "lets": [
+                          {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000000}, "op": {"kind": "read", "path": {"alias": "emp", "property": "salary"}}},
+                          {"id": 1, "ty": {"kind": "int", "lo": 100000, "hi": 100000}, "op": {"kind": "const", "value": {"kind": "int", "value": 100000}}},
+                          {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}},
+                          {"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "declassify", "value": 2, "rule": "pii.salary/band"}}
+                        ],
+                        "result": 3
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "orderBy": [{"column": "dept", "direction": "asc"}],
+            "defaultLimit": 10,
+            "maxLimit": 100
+          }]
+        }
+      }
+    },
+    "provenance": {"source": "authoring_sdk"},
+    "scope": {"environmentId": "dev", "orgId": "org_demo"},
+    "version": "1.0.0"
+  }
+]

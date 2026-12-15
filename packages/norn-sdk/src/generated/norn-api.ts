@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 
 const pattern = (source: string) => Schema.isPattern(new RegExp(source))
 
-const $ActionCallOutcome = Schema.Literals(["committed", "replayed"])
+const $ActionCallOutcome = Schema.Literals(["committed", "replayed", "accepted"])
 const $ActionCommit = Schema.Struct({ commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), receiptHash: Schema.String, recordedAtMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $TraceContext = Schema.Struct({ intentRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))), sessionDigest: Schema.optionalKey(Schema.String.check(pattern("^sha256:[0-9a-f]{64}$"))), traceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)) })
 const $ActionReceipt = Schema.Struct({ objectId: Schema.String, objectType: Schema.String, outcome: $ActionCallOutcome, receipt: $ActionCommit, trace: Schema.optionalKey($TraceContext), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })

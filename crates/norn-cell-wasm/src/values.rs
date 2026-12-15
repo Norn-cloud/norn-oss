@@ -1,6 +1,6 @@
 use norn_core::{Date, Dec, Value};
-use norn_ir::RuntimeValue;
 use norn_ir::v2::ty::CoreType;
+use norn_ir::{Decimal, RuntimeValue};
 
 pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     match (ty, value) {
@@ -9,19 +9,9 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             to_core(inner, present).map(|v| Value::Some(Box::new(v)))
         }
         (CoreType::Bool, RuntimeValue::Bool(flag)) => Some(Value::Bool(*flag)),
-        (CoreType::Int(_), RuntimeValue::Number(number)) => {
-            number.to_string().parse().ok().map(Value::Int)
-        }
-        (CoreType::Decimal(decimal), RuntimeValue::Number(number)) => {
-            at_scale(&number.to_string(), decimal.scale)
-        }
-        (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
-            at_scale(&number.to_string(), quantity.amount.scale)
-        }
-        (CoreType::Decimal(decimal), RuntimeValue::String(text)) => at_scale(text, decimal.scale),
-        (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
-            at_scale(text, quantity.amount.scale)
-        }
+        (CoreType::Int(_), RuntimeValue::Number(number)) => number.to_i64().map(Value::Int),
+        (CoreType::Decimal(decimal), value) => scaled_value(value, decimal.scale),
+        (CoreType::Quantity(quantity), value) => scaled_value(value, quantity.amount.scale),
         (
             CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency,
             RuntimeValue::String(text),
@@ -30,8 +20,6 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
         (
             CoreType::Bool
             | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
             | CoreType::Currency
             | CoreType::Text { .. }
             | CoreType::Enum { .. }
@@ -43,6 +31,17 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             | CoreType::JsonExt,
             _,
         ) => None,
+    }
+}
+
+fn scaled_value(value: &RuntimeValue, scale: u8) -> Option<Value> {
+    match value {
+        RuntimeValue::Number(number) => at_scale(&number.canonical(), scale),
+        RuntimeValue::String(text) => at_scale(text, scale),
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::Object(_) => None,
     }
 }
 
@@ -78,9 +77,11 @@ enum Decimals {
 fn lower(value: &Value, decimals: Decimals) -> Option<RuntimeValue> {
     match value {
         Value::Bool(flag) => Some(RuntimeValue::Bool(*flag)),
-        Value::Int(number) => RuntimeValue::from_json_text(number.to_string()).ok(),
+        Value::Int(number) => Some(RuntimeValue::Number(Decimal::from(*number))),
         Value::Dec(number) => match decimals {
-            Decimals::Exact => RuntimeValue::from_json_text(number.to_string()).ok(),
+            Decimals::Exact => Decimal::parse(&number.to_string())
+                .ok()
+                .map(RuntimeValue::Number),
             Decimals::Text => Some(RuntimeValue::String(number.to_string())),
         },
         Value::Text(text) => Some(RuntimeValue::String(text.clone())),
@@ -105,7 +106,7 @@ fn lower(value: &Value, decimals: Decimals) -> Option<RuntimeValue> {
 fn wire_decimal(scale: u8, stored: &RuntimeValue) -> RuntimeValue {
     match stored {
         RuntimeValue::Number(number) => {
-            let text = number.to_string();
+            let text = number.canonical();
             if let Some(Value::Dec(scaled)) = at_scale(&text, scale) {
                 RuntimeValue::String(scaled.to_string())
             } else {

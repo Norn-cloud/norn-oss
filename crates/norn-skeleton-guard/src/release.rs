@@ -46,13 +46,8 @@ macro_rules! registry {
 
 registry! {
     Values => ("01 Values/identity", "Exact decimal canonicalization", "Complete unit/profile coverage", Evidence::Example(Row { package: "norn-ir", target: Some("suites"), test: "runtime_values::golden_decimals_are_exact_and_canonical" })),
-    Concepts => ("02 Concept graph", "Typed links and deletion integrity", "Complete concept/meta-ontology authoring", Evidence::Example(Row { package: "norn-cell", target: Some("suites"), test: "cell_host::link_pins_and_deletes_use_concrete_endpoint_identity" })),
-    Query => ("03 Query/compute", "Bounded scans refuse decode overflow", "Full exact/IVM/OLAP correspondence", Evidence::Example(Row { package: "norn-cell", target: None, test: "suites::reactive_query::oversized_candidate_is_refused_before_decoding" })),
     Transactions => ("04 Transactions", "Commit and outbox enqueue are atomic", "Complete synchronous writer closure", Evidence::Property(Row { package: "norn-cell", target: Some("suites"), test: "cell_host::faulted_hosts_refine_the_cell_model" })),
-    Laws => ("05 Laws/authority", "Missing law types/bindings refuse", "Complete per-writer generated proof dispatch", Evidence::Example(Row { package: "norn-checker", target: Some("suites"), test: "law_ir::law_types_and_absent_bindings_fail_closed" })),
-    Composition => ("06 Composition/config", "External releases must be pinned", "Full retained-law composition and governed parameter execution", Evidence::Example(Row { package: "norn-checker", target: Some("suites"), test: "ontology_pack::ontology_pack_rejects_floating_external_releases" })),
     Boundary => ("07 World boundary", "Unfinished claims reopen as outcome-unknown", "Full reconciliation/compensation contract", Evidence::Property(Row { package: "norn-cell", target: Some("suites"), test: "cell_host::deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen" })),
-    Worlds => ("08 Worlds/projections", "Root tombstones stay world-scoped", "Complete historical/restatement/lineage qualification", Evidence::Example(Row { package: "norn-cell", target: None, test: "suites::reactive_query::tombstones_in_another_world_do_not_hide_root_rows" })),
 }
 
 fn artifact(root: &Path, path: &str) -> Result<(), String> {

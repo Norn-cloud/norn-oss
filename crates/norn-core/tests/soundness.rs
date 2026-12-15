@@ -1,7 +1,7 @@
 //! Soundness of admission against evaluation on generated programs
 //! (`sampled`): totality, trap sites, fuel, ranges, footprints, determinism
 //! and canonical JSON round-trip.
-use crate::programs::{Gen, env, value_of};
+use super::programs::{Gen, env, value_of};
 use norn_core::{
     AdmittedCore, EvalExit, EvalReport, ReadSet, Totality, ValidatedInputs, Value, admit_core,
     eval, eval_elided, eval_with_budget,
@@ -130,7 +130,7 @@ fn generator_reaches_every_trap_kind_and_total_programs() {
         DateOverflow, DivByZero, ListTooLong, OutOfRange, Overflow, RoundingRequired, UnwrapNone,
     };
     let (mut kinds, mut totals) = (BTreeSet::new(), 0_usize);
-    crate::check_property(0_u64..3000, |seed| {
+    super::check_property(0_u64..3000, |seed| {
         let (seen, total) = assert_sound(seed);
         kinds.extend(seen);
         totals = totals.saturating_add(usize::from(total));

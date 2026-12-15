@@ -26,7 +26,7 @@ use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::integrity::integrity_flows_to;
 use norn_ir::v2::label::{
-    DeclassifySite, EndorseSite, IfcSummary, LabelExpr, LabelSet, grants_endorse,
+    DeclassifySite, EndorseSite, IfcSummary, IntegrityLevel, LabelExpr, LabelSet, grants_endorse,
 };
 
 use super::v2_exec::V2Policy;
@@ -347,14 +347,55 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     declassify_clearance: &LabelSet,
     sinks: &BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 ) -> Result<ClearedLabels, LabelRefusal<S::Error>> {
+    clear_with_outcome(
+        summary,
+        snapshot,
+        catalog,
+        clearance,
+        declassify_clearance,
+        None,
+        sinks,
+    )
+}
+
+/// As [`clear_with_declassify`], additionally allowing `commit_pc` and
+/// `write_set_pc` to flow into a declared trusted `outcome` label
+/// (`confidentialOutcome`) provided every write sink covers `outcome` and
+/// integrity remains [`IntegrityLevel::Trusted`].
+///
+/// # Errors
+///
+/// The first [`LabelRefusal`], in summary order: `commit_pc`, `write_set_pc`,
+/// declassifications, endorsements, then writes.
+pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
+    summary: &IfcSummary,
+    snapshot: &S,
+    catalog: &LabelCatalog,
+    clearance: &LabelSet,
+    declassify_clearance: &LabelSet,
+    outcome: Option<&LabelSet>,
+    sinks: &BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+) -> Result<ClearedLabels, LabelRefusal<S::Error>> {
+    let commit_bound = match outcome {
+        Some(l_out) => LabelSet {
+            integrity: IntegrityLevel::Trusted,
+            ..catalog.join(clearance, l_out)
+        },
+        None => clearance.clone(),
+    };
     let mut commit = instantiate(&summary.commit_pc, snapshot, catalog)?;
     for read in &summary.implicit_reads {
         commit = catalog.join(&commit, &instantiate(&read.label, snapshot, catalog)?);
     }
-    let commit_pc = bounded(catalog, ClearanceStage::CommitPc, commit, clearance)?;
+    let commit_pc = bounded(catalog, ClearanceStage::CommitPc, commit, &commit_bound)?;
     let write_set = instantiate(&summary.write_set_pc, snapshot, catalog)?;
     let write_set = catalog.join(&write_set, &commit_pc);
-    let write_set_pc = bounded(catalog, ClearanceStage::WriteSetPc, write_set, clearance)?;
+    let write_set_pc = bounded(
+        catalog,
+        ClearanceStage::WriteSetPc,
+        write_set,
+        &commit_bound,
+    )?;
     for site in &summary.declassify {
         let from = released(site, snapshot, catalog)?;
         bounded(
@@ -374,6 +415,9 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
             object_type: key.0.clone(),
             property: key.1.clone(),
         })?;
+        if let Some(l_out) = outcome {
+            bounded(catalog, ClearanceStage::Write, l_out.clone(), sink)?;
+        }
         let label = instantiate(&write.label, snapshot, catalog)?;
         let label = catalog.join(&label, &write_set_pc);
         writes.push(bounded(catalog, ClearanceStage::Write, label, sink)?);

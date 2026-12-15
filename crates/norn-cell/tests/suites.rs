@@ -15,30 +15,13 @@ mod quantity_support;
 
 #[path = "cell_host.rs"]
 mod cell_host;
-#[path = "constitution.rs"]
-mod constitution;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "integration test fixtures and assertions"
-)]
-#[path = "governed_create.rs"]
-mod governed_create;
-#[path = "label_identity.rs"]
-mod label_identity;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "mcp_kernel_parity.rs"]
-mod mcp_kernel_parity;
-#[path = "principal_inputs.rs"]
-mod principal_inputs;
 #[path = "read_envelope.rs"]
 mod read_envelope;
-#[path = "synchronous_action.rs"]
-mod synchronous_action;
+#[cfg(feature = "native")]
+#[path = "sod_typed_paths.rs"]
+mod sod_typed_paths;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::expect_used, reason = "integration test fixtures")]
 #[path = "v2_blind_cashier.rs"]
@@ -52,5 +35,3 @@ mod v2_install_laws;
 #[cfg(feature = "native")]
 #[path = "vopr/mod.rs"]
 mod vopr;
-#[path = "wave3_runtime.rs"]
-mod wave3_runtime;

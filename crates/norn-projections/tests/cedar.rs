@@ -149,7 +149,7 @@ fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
 }
 #[test]
 fn cedar_rejects_reserved_keywords_host_collisions_and_duplicate_action_resource_actions() {
-    crate::check_property(2..=6, |duplicates| {
+    super::check_property(2..=6, |duplicates| {
         let (mut types, properties, actions) = representative_model();
         types.extend([
         obj(json!({"name": "Norn.Custom", "properties": [{"id": "in", "type": {"kind": "text"}}]})),

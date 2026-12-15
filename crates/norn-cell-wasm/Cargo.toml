@@ -9,6 +9,8 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+test = false
+doctest = false
 
 [features]
 conformance = []

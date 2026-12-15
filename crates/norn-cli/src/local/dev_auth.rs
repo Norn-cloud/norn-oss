@@ -1,6 +1,10 @@
 //! Thin dev-auth wrapper over [`norn_api::http_server`].
 
-use norn_api::http_server::{DEV_TOKEN_ENV, PrincipalResolver, generate_random_hex_token};
+#[cfg(test)]
+pub(super) use norn_api::http_server::generate_random_hex_token;
+#[cfg(not(test))]
+use norn_api::http_server::generate_random_hex_token;
+use norn_api::http_server::{DEV_TOKEN_ENV, PrincipalResolver};
 
 /// Local dev session authentication state.
 pub(super) struct DevAuth {
@@ -48,6 +52,3 @@ impl DevAuth {
         PrincipalResolver::dev(self.token.clone())
     }
 }
-
-#[cfg(test)]
-pub(super) use norn_api::http_server::generate_random_hex_token as gen_token;

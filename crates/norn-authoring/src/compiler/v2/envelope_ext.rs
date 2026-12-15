@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
@@ -86,23 +86,143 @@ pub(super) fn transfer_effects(action: &ActionDecl, effects: &mut Vec<Value>) {
 
 /// The maker-checker conditions `access` adds to the permit rule of `action_id`.
 pub(super) fn maker_checker(access: &AccessDecl, action_id: &str) -> Vec<Value> {
-    access
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for separation in access
         .abac
         .iter()
         .flat_map(|abac| &abac.maker_checker)
         .filter(|separation| separation.action == action_id)
-        .map(|separation| {
-            json!({ "resource": {
+    {
+        if seen.insert(separation.requester_field.0.as_str()) {
+            out.push(json!({ "resource": {
                 "name": separation.requester_field,
                 "op": "ne",
                 "value": { "principalAttribute": SUBJECT_ATTRIBUTE },
-            } })
-        })
-        .collect()
+            } }));
+        }
+    }
+    out
+}
+
+/// Primary-binding `IndependentActor` conditions `access` adds to the permit
+/// rule of `action`, when `action` binds at most one row of its primary type.
+pub(super) fn sod_primary_conditions(access: &AccessDecl, action: &ActionDecl) -> Vec<Value> {
+    let Some(primary) = BindingMode::PRIMARY_ORDER.into_iter().find_map(|mode| {
+        action
+            .contract
+            .bindings
+            .iter()
+            .find(|binding| binding.mode == mode)
+    }) else {
+        return Vec::new();
+    };
+    if primary.mode == BindingMode::Produce
+        || action
+            .contract
+            .bindings
+            .iter()
+            .any(|b| b.name != primary.name && b.object_type == primary.object_type)
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for decl in &access.separation_of_duties {
+        let norn_ir::access::SeparationOfDutiesDecl::IndependentActor {
+            action: decl_action,
+            resource_type,
+            binding,
+            actor_fields,
+            ..
+        } = decl
+        else {
+            continue;
+        };
+        if decl_action != &action.contract.action_id || *resource_type != primary.object_type {
+            continue;
+        }
+        if binding.as_deref().is_some_and(|name| name != primary.name) {
+            continue;
+        }
+        for field in actor_fields {
+            if seen.insert(field.0.as_str()) {
+                out.push(json!({ "resource": {
+                    "name": field,
+                    "op": "ne",
+                    "value": { "principalAttribute": SUBJECT_ATTRIBUTE },
+                } }));
+            }
+        }
+    }
+    out
+}
+
+/// Runtime `makerChecker` clauses derived from typed `IndependentActor`
+/// declarations across every binding (primary or non-primary) of `action`.
+pub(super) fn action_sod_makers(
+    access_map: &BTreeMap<&str, &AccessDecl>,
+    action: &ActionDecl,
+) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for access in access_map.values() {
+        for decl in &access.separation_of_duties {
+            let norn_ir::access::SeparationOfDutiesDecl::IndependentActor {
+                action: decl_action,
+                resource_type,
+                binding,
+                actor_fields,
+                ..
+            } = decl
+            else {
+                continue;
+            };
+            if decl_action != &action.contract.action_id {
+                continue;
+            }
+            let Some(resolved) = resolve_sod_binding(action, resource_type, binding.as_deref())
+            else {
+                continue;
+            };
+            for field in actor_fields {
+                if seen.insert((resolved.name.as_str(), field.0.as_str())) {
+                    out.push(json!({
+                        "binding": resolved.name,
+                        "requesterField": field,
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn resolve_sod_binding<'a>(
+    action: &'a ActionDecl,
+    resource_type: &norn_ir::ObjectTypeName,
+    binding: Option<&str>,
+) -> Option<&'a ResourceBinding> {
+    match binding {
+        Some(name) => action
+            .contract
+            .bindings
+            .iter()
+            .find(|b| b.name == name && b.mode != BindingMode::Produce),
+        None => action
+            .contract
+            .bindings
+            .iter()
+            .find(|b| b.mode != BindingMode::Produce && b.object_type == *resource_type),
+    }
 }
 
 /// One permit rule per resource-attribute rule of `access`.
-pub(super) fn abac_rules(access: &AccessDecl, dimensions: &[&str]) -> Vec<Value> {
+pub(super) fn abac_rules(
+    access: &AccessDecl,
+    dimensions: &[&str],
+    declared: &BTreeMap<&str, &ActionDecl>,
+) -> Vec<Value> {
     let Some(abac) = &access.abac else {
         return Vec::new();
     };
@@ -115,11 +235,13 @@ pub(super) fn abac_rules(access: &AccessDecl, dimensions: &[&str]) -> Vec<Value>
                 |(name, value)| json!({ "resource": { "name": name, "op": "eq", "value": value } }),
             ));
             let mut seen: BTreeSet<String> = all_of.iter().map(Value::to_string).collect();
-            for condition in rule
-                .actions
-                .iter()
-                .flat_map(|action| maker_checker(access, action))
-            {
+            for condition in rule.actions.iter().flat_map(|action_id| {
+                let mut conds = maker_checker(access, action_id);
+                if let Some(action) = declared.get(action_id.as_str()) {
+                    conds.extend(sod_primary_conditions(access, action));
+                }
+                conds
+            }) {
                 if seen.insert(condition.to_string()) {
                     all_of.push(condition);
                 }

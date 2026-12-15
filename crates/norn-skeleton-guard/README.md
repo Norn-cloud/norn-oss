@@ -1,26 +1,22 @@
 # Workspace checks
 
-`norn-gate` checks crate boundaries, production source, repository policy and
-shrink-only baselines. It has its own Cargo workspace and lockfile.
+`norn-gate` checks crate boundaries, production source, repository policy, locks,
+name-gate, Verus proofs, Spock specs, and cargo checks. It has its own Cargo
+workspace and lockfile. Use `RUSTUP_TOOLCHAIN=1.100.0`.
 
-From the repository root, run
+From the repository root, run:
 
 ```sh
 cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate
-norn-gate check --no-cargo
+norn-gate check
 cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml
 bun scripts/ci/guard-suite.ts --replay
 ```
 
-The fast path checks declared edges. Run `norn-gate check` with Cargo to
-resolve the dependency graph and check vendored source paths. Use
-`norn-gate check --base REF` for comparisons with the integration base.
-`norn-gate report --tests` reports clones, complexity and test structure.
-
-[`md-doc-baseline.json`](md-doc-baseline.json) lists byte ceilings for every
-Markdown path. Update a `shrink_only` entry to the new size when its file
-shrinks. Remove the entry when deleting a file. `editable` files can change
-within their fixed ceilings. CI rejects new paths and raised ceilings.
+`norn-gate check` is the single CI-confidence command (guards, locks, name-gate,
+Verus, Spock, and cargo; pass `--no-proofs` or `--no-cargo` to opt out). Use
+`norn-gate check --base REF` to compare against the integration base and
+`norn-gate report --tests` for clones, complexity, and test structure.
 
 ## Production AST guards
 
@@ -39,9 +35,7 @@ Test and Kani configurations and files under `tests/`, `benches/`, and
   `norn-cell-do` for source references outside the enum declaration. A serde
   derive alone does not count as a reference.
 
-Append the reason to a suppression comment. Each guard measures existing
-findings against a shrink-only baseline. Remove entries or lower counts as
-the underlying findings are resolved.
+Append the reason to a suppression comment.
 
 ## Typed inputs and test evidence
 
@@ -49,16 +43,14 @@ the underlying findings are resolved.
 TOML files. `tool-toml-only` admits only TOML that a tool requires. Move other
 data into typed code and delete its entry from `src/typed_inputs/`.
 
-Run `norn-gate check --only quality --no-cargo --verbose` for unclassified
-test counts per package. The test mode is deny: every unclassified test fails.
-Tables and loops receive no credit. `hegel-only-properties` rejects proptest,
-proptest-state-machine and quickcheck dependencies.
+Run `norn-gate check --only quality --no-proofs --no-cargo --verbose` for
+unclassified test counts per package. Every unclassified test fails.
+`hegel-only-properties` rejects proptest and quickcheck dependencies.
 
-Rust tests inside `proptest!` are properties. For attributed tests the guard
-recognizes calls to Hegel, property runners, Verus,
-Spock, datafox and guard helpers. Use `assert_oracle` or `check_differential`
-for helpers comparing independent implementations. Reserve insta
-`assert_*snapshot!` for results with no other possible check. TypeScript
-`test` and `it` bodies must call `checkProperty`, `checkOracle` or
-`checkContract` from `tools/norn-ts/test/property.ts`.
-These structural checks cannot prove what a helper does.
+Attributed Rust tests recognize Hegel, property runners, Verus, Spock,
+`norn-datalog`, and guard helpers. Use `assert_oracle` or `check_differential`
+for independent-oracle comparisons. PR CI runs Verus proofs, Spock specs, and
+fast deterministic checks; nightly and pre-release runs cover `insta` snapshots,
+Hegel PBT, and VOPR/DPOR/model simulation. TypeScript `test`/`it` bodies must
+call `checkProperty`, `checkOracle` or `checkContract` from
+`tools/norn-ts/test/property.ts`.

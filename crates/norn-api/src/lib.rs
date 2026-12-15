@@ -84,8 +84,6 @@ extern crate self as norn_api;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/action_cell.rs"]
 mod action_cell;
-#[cfg(test)]
-mod test_disclosure;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn hegel_cases(cases: u64) -> hegel::Settings {
     norn_testkit::hegel_settings(cases)

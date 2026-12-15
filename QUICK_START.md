@@ -13,9 +13,9 @@ Two distinct CLIs ship in this repository:
 | Source | `crates/norn-cli` | `tools/norn-ts` (`src/cli.ts`) |
 | Run it as | `$XDG_CACHE_HOME/norn/runtime/bin/norn`, `target/release/norn`, or `cargo run -p norn-cli --` | `bun tools/norn-ts/src/cli.ts`, or `bunx norn-ts` inside a project made by `norn-ts init` |
 | Commands | Authoring: `check` (`--source`/`--artifacts`), `compile` (`--client-out`), `fmt`, `profile`, `question`, `dashboard`, `i18n`. Verify/explain: `verify`, `explain`, `completeness`, `test` (`--explore`). Cells/packs: `dev`, `serve`, `perform`, `apply`, `pack`, `add`, `cell`. Agent/compute: `mcp` (`--explore`), `mount`, `remote`, `capabilities`, `eval`, `optimize`, `source`, `analyze`, `science`, `resolve`, `intake`, `worker`, `openapi`, `source-digest`, `version` | `setup`, `init`, `codegen --ts`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain` |
-| Use it to | compile (`@norn/authoring` & `/v2` typed Core), check, test, explore, explain, verify, manage locked packs, serve MCP/nornfs, and run local or self-hosted cells natively | fetch prebuilt runtime binaries, scaffold projects, generate `@norn/sdk` types, seed/load exports, and run the `norn-dev-host` wrapper |
+| Use it to | compile (`@norn/authoring/v2` typed Core: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`), check, test, explore, explain, verify, manage locked packs, serve MCP/nornfs, and run local or self-hosted cells natively | fetch prebuilt runtime binaries, scaffold projects, generate `@norn/sdk` types, seed/load exports, and run the `norn-dev-host` wrapper |
 
-Authoring references: [authoring handbook](docs/authoring/agent-handbook.md), [`@norn/authoring/v2` typed Core API](tools/norn-ts/src/v2/index.ts), [v2 guide](crates/norn-authoring/README.md), and [`@norn/authoring` declarations](tools/norn-ts/profile/norn-authoring.d.ts).
+Authoring references: [authoring handbook](docs/authoring/agent-handbook.md), [`@norn/authoring/v2` typed Core API](tools/norn-ts/src/v2/index.ts), and [v2 guide](crates/norn-authoring/README.md).
 
 ## Fastest setup from a checkout (`norn-ts setup`)
 
@@ -33,9 +33,8 @@ When `NORN_CHECKER_WASM_PKG` and `NORN_DEV_HOST_BIN` are unset, `norn-ts` uses t
 
 ## From source
 
-Prerequisites: Rust 1.100.0 with `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.129, Bun 1.4.5,
-Node with `npx` (the checker build runs binaryen's `wasm-opt`; set `NORN_WASM_OPT=0` to skip), and
-`sha256sum` (macOS: `brew install coreutils`). Paths follow `CARGO_TARGET_DIR` when set.
+Prerequisites: `RUSTUP_TOOLCHAIN=1.100.0` with `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.129, Bun 1.4.5,
+Node with `npx` (`NORN_WASM_OPT=0` skips `wasm-opt`), and `sha256sum` (macOS: `brew install coreutils`). Paths follow `CARGO_TARGET_DIR`.
 
 ```sh
 git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
@@ -77,19 +76,17 @@ npm i https://github.com/Norn-cloud/norn-oss/releases/download/$TAG/norn-sdk-0.0
 
 # Check a typed definition
 
-Native `norn` compiles and checks both `@norn/authoring/v2` (typed Core / `norn-core/1`) and `@norn/authoring` sources in-process without running user code:
+Native `norn` compiles and checks `@norn/authoring/v2` (typed Core / `norn-core/1`: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`) in-process without running user code:
 
 ```sh
 NORN="${CARGO_TARGET_DIR:-target}/release/norn"
-"$NORN" check --source tools/norn-ts/fixtures/quickstart/task.ts --org example --env local
-# typed Core v2 module + generated typed client
 "$NORN" check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local --foundation
 "$NORN" compile fixtures/authoring_v2/commerce/commerce.ts --org example --env local --out /tmp/commerce.json --client-out /tmp/commerce.client.ts
 ```
 
-The [Task](tools/norn-ts/fixtures/quickstart/task.ts) source defines an identity and two text properties; add `--json` for the lossless checker report with its canonical receipt and SHA-256. For native-vs-WASM receipt parity, see the [runnable parity guide](docs/authoring/runnable/README.md).
+Add `--json` for the lossless checker report with its canonical receipt SHA-256. See [commerce.ts](fixtures/authoring_v2/commerce/commerce.ts), [accepted.ts](tools/norn-ts/templates/agent-v2/accepted.ts), and the [runnable parity guide](docs/authoring/runnable/README.md).
 
-For embedded execution, use `norn-cell::SqliteCell` via `norn-kernel::CellHost` ([cell host tests](crates/norn-cell/tests/cell_host.rs)). Run workspace core checks with `moon run scripts:core`.
+For embedded execution, use `norn-cell::SqliteCell` via `norn-kernel::CellHost` ([cell host tests](crates/norn-cell/tests/cell_host.rs)). Run workspace CI checks with `RUSTUP_TOOLCHAIN=1.100.0 norn-gate check` (`--no-proofs` / `--no-cargo` to opt out). PR CI runs Verus proofs, Spock specs, and fast deterministic checks; nightly/release runs `insta` snapshots, Hegel PBT, and VOPR/DPOR simulation.
 
 # Pack workflows and local cells
 

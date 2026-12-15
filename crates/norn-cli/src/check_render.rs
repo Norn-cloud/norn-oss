@@ -311,21 +311,18 @@ impl Summaries {
             review: ReviewSummaries {
                 red_team: report.get("redTeam").map(red_team_summary),
                 law_honesty: law_honesty.map(law_honesty_summary),
-                grades: grades.map(grades_summary_with_z3),
+                grades: grades.map(grades_summary_with_backend),
             },
         }
     }
 }
 
-fn grades_summary_with_z3(sidecar: &Value) -> Value {
+fn grades_summary_with_backend(sidecar: &Value) -> Value {
     let mut summary = crate::check_grades::summary(sidecar);
-    if let Some(map) = summary.as_object_mut() {
-        if let Some(z3_available) = sidecar.get("z3Available") {
-            map.insert("z3Available".to_owned(), z3_available.clone());
-        }
-        if let Some(z3_note) = sidecar.get("z3Note") {
-            map.insert("z3Note".to_owned(), z3_note.clone());
-        }
+    if let Some(map) = summary.as_object_mut()
+        && let Some(backend) = sidecar.get("smtBackend")
+    {
+        map.insert("smtBackend".to_owned(), backend.clone());
     }
     summary
 }
@@ -692,11 +689,9 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
     }
     if let Some(summary) = &summaries.review.grades {
         let mut line = crate::check_grades::summary_line(summary);
-        if summary.get("z3Available").and_then(Value::as_bool) == Some(false)
-            && let Some(note) = summary.get("z3Note").and_then(Value::as_str)
-        {
-            line.push_str("\n  note: ");
-            line.push_str(note);
+        if let Some(backend) = summary.get("smtBackend").and_then(Value::as_str) {
+            line.push_str("\n  smt: ");
+            line.push_str(backend);
         }
         lines.push(line);
     }
@@ -753,7 +748,7 @@ mod tests {
             } else {
                 json!([])
             };
-            let sidecar = json!({"grades":[{"grade":grade,"artifactId":"core.A.law","member":"core.a"}],"findings":findings,"refused":refused,"sha256":digest,"z3Available":false,"z3Note":"z3 not found on PATH"});
+            let sidecar = json!({"grades":[{"grade":grade,"artifactId":"core.A.law","member":"core.a"}],"findings":findings,"refused":refused,"sha256":digest,"smtBackend":"ring0-linear"});
             let raw = report.to_string();
             let text = super::render_with(&raw, CheckFormat::Text, None, Some(&sidecar));
             let head = text.lines().next().unwrap_or_default();

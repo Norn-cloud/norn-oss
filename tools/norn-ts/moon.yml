@@ -46,6 +46,9 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "/scripts/ci/test-tiers.ts"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
     deps:
       - "~:install"
       - "~:typecheck"

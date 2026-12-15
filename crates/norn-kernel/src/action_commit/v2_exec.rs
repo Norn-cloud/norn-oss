@@ -14,7 +14,7 @@ use norn_core::{CoreEnv, Date, Value};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::{JsonValue, PropertyId, RefusalReason, RuntimeValue, TransitionId};
+use norn_ir::{JsonValue, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
@@ -23,6 +23,7 @@ use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
 use super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
+pub use super::types::CONFIDENTIAL_REFUSED_EFFECT;
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
     ActionDenial, ActionOutcome, ActionRefusal,
@@ -30,6 +31,8 @@ use super::types::{
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
 
+#[path = "v2_confidential.rs"]
+mod confidential;
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
 #[path = "v2_rules.rs"]
@@ -47,17 +50,19 @@ mod lineage;
 #[path = "v2_owned_rows.rs"]
 mod owned;
 
+#[path = "v2_transitions.rs"]
+mod transitions;
+
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
 pub use bind::claim_key;
-use bind::{
-    Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input, state,
-};
+use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
 pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+use transitions::{authorized, transitions};
 use values::{decode, runtime};
 
 /// The extension slot a v2 declaration lives in.
@@ -101,6 +106,8 @@ struct V2AttemptContext<'a> {
     labels: &'a LabelCatalog,
     clearance: &'a LabelSet,
     declassify_clearance: &'a LabelSet,
+    outcome_label: Option<LabelSet>,
+    outcome_clearance: confidential::OutcomeClearance,
     record_key: &'a FactKey,
     today: Date,
 }
@@ -155,6 +162,16 @@ where
     let labels = LabelCatalog::new(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
+    let outcome_label =
+        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_deref())?;
+    let outcome_clearance = if outcome_label
+        .as_ref()
+        .is_none_or(|l_out| labels.flows_to(l_out, &clearance))
+    {
+        confidential::OutcomeClearance::Cleared
+    } else {
+        confidential::OutcomeClearance::Uncleared
+    };
     let record_key = FactKey::new(
         ACTION_CALL_TYPE,
         format!("{}/{}", call.action.action_id, call.idempotency_key),
@@ -173,6 +190,8 @@ where
         labels: &labels,
         clearance: &clearance,
         declassify_clearance: &declassify_clearance,
+        outcome_label,
+        outcome_clearance,
         record_key: &record_key,
         today,
     };
@@ -225,9 +244,12 @@ where
         labels,
         clearance,
         declassify_clearance,
+        ref outcome_label,
+        outcome_clearance,
         record_key,
         today,
     } = *ctx;
+    let outcome_label = outcome_label.as_ref();
     let decl = &ext.action;
     let log = LinkLog::default();
     let (bound, contradicted, allocations, preloaded_record) = match bind::bind_attempt(
@@ -308,7 +330,11 @@ where
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
             authorize(&record).map_err(denied)?;
-            return Ok(Some(outcome));
+            return Ok(Some(confidential::replay_for_caller(
+                outcome,
+                outcome_clearance,
+                &ext.refusals,
+            )?));
         }
         recorded
     };
@@ -421,11 +447,22 @@ where
     }) {
         return Err(invalid("$owned_rows"));
     }
+    if let Some(l_out) = outcome_label {
+        confidential::check_runtime_effects(
+            (decl, raw),
+            clauses,
+            policy,
+            labels,
+            l_out,
+            (has_series, &view.types, &owned.rows),
+        )?;
+        confidential::check_alias_write_conflicts(decl, &written)?;
+    }
     let contradicted = contradicted.or(deferred);
     let mut summaries = summarize(
         call,
         decl,
-        labels,
+        (labels, outcome_label),
         &view,
         &writes,
         &guards,
@@ -467,7 +504,7 @@ where
                 snapshot: &Snapshot,
                 summary: &norn_ir::v2::label::IfcSummary|
      -> Result<V2Admitted, Refused<H::Error>> {
-        super::v2_commit::check_v2_commit_with_declassify(
+        super::v2_commit::check_v2_commit_with_outcome(
             &V2CommitPlan {
                 host: &*host,
                 recorded: None,
@@ -485,16 +522,18 @@ where
                 now_ms,
             },
             declassify_clearance,
+            outcome_label,
         )
         .map_err(stopped)
     };
-    plan(&[], &snapshot, &summaries.main)?;
-    super::v2_labels::clear_with_declassify(
+    let pre_admitted = plan(&[], &snapshot, &summaries.main)?;
+    super::v2_labels::clear_with_outcome(
         &summaries.refusals,
         &at,
         labels,
         clearance,
         declassify_clearance,
+        outcome_label,
         &summaries.refusal_sinks,
     )
     .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
@@ -507,140 +546,184 @@ where
     if let Some(refusal) = contradicted {
         return Err(refusal);
     }
-    clauses.check_makers(&call.actor, &bound)?;
-    let subject = format!(
-        "{}/{}",
-        trigger_row.key.object_type.as_str(),
-        trigger_row.key.key
-    );
-    for (code, rule, payload) in &guards {
-        if view.evaluate(rule, inputs)? == Value::Bool(true) {
-            let mut values = BTreeMap::new();
-            for (name, rule) in payload {
-                let value = view.evaluate(rule, inputs)?;
-                values.insert(name.clone(), runtime(&value, &rule.output)?);
+    let staged_turn = (|| -> Result<_, Refused<H::Error>> {
+        clauses.check_makers(&call.actor, &bound)?;
+        let subject = format!(
+            "{}/{}",
+            trigger_row.key.object_type.as_str(),
+            trigger_row.key.key
+        );
+        for (code, rule, payload) in &guards {
+            if view.evaluate(rule, inputs)? == Value::Bool(true) {
+                let mut values = BTreeMap::new();
+                for (name, rule) in payload {
+                    let value = view.evaluate(rule, inputs)?;
+                    values.insert(name.clone(), runtime(&value, &rule.output)?);
+                }
+                return Err(domain(&ext.refusals, code, &rule.id, subject, values));
             }
-            return Err(domain(&ext.refusals, code, &rule.id, subject, values));
         }
-    }
-    let accepted = admitted_clauses.accept(&*host, &call.action.action_id, input, &bound)?;
-    let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
-    for (write, rule) in decl.writes.iter().zip(&writes) {
-        let value = runtime(&view.evaluate(rule, inputs)?, &rule.output)?;
-        changed
-            .entry(write.binding.clone())
-            .or_default()
-            .insert(write.property.as_str().to_owned(), value);
-    }
-    if let Some(receipt) = &accepted {
-        let row = changed.entry(receipt.binding.clone()).or_default();
-        if receipt
-            .values
-            .keys()
-            .any(|property| row.contains_key(property))
-        {
-            return Err(unwired("a receipt property is also written by the action"));
+        let accepted = admitted_clauses.accept(&*host, &call.action.action_id, input, &bound)?;
+        let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
+        for (write, rule) in decl.writes.iter().zip(&writes) {
+            let value = runtime(&view.evaluate(rule, inputs)?, &rule.output)?;
+            changed
+                .entry(write.binding.clone())
+                .or_default()
+                .insert(write.property.as_str().to_owned(), value);
         }
-        row.extend(receipt.values.clone());
-    }
-    super::series::apply_v2_series_writes(&allocations, &mut changed)?;
-    let mut fact_writes: Vec<FactWrite> = Vec::new();
-    let mut events = Vec::new();
-    let mut pending: BTreeMap<FactKey, JsonObject> = BTreeMap::new();
-    let mut written_props: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
-    let mut grouped: Vec<(FactKey, Vec<&Bound>)> = Vec::new();
-    let mut group_index: BTreeMap<FactKey, usize> = BTreeMap::new();
-    for row in written.iter().copied() {
-        let delta_props = changed.remove(&row.name).unwrap_or_default();
-        let props = written_props.entry(row.key.clone()).or_default();
-        if delta_props.keys().any(|key| !props.insert(key.clone())) {
-            return Err(invalid("$ids"));
+        if let Some(receipt) = &accepted {
+            let row = changed.entry(receipt.binding.clone()).or_default();
+            if receipt
+                .values
+                .keys()
+                .any(|property| row.contains_key(property))
+            {
+                return Err(unwired("a receipt property is also written by the action"));
+            }
+            row.extend(receipt.values.clone());
         }
-        let after = pending
-            .entry(row.key.clone())
-            .or_insert_with(|| row.state.values.clone().unwrap_or_default());
-        after.extend(delta_props);
-        if let Some(rows) = group_index
-            .get(&row.key)
-            .copied()
-            .and_then(|idx| grouped.get_mut(idx))
-        {
-            rows.1.push(row);
-        } else {
-            group_index.insert(row.key.clone(), grouped.len());
-            grouped.push((row.key.clone(), vec![row]));
+        super::series::apply_v2_series_writes(&allocations, &mut changed)?;
+        let mut fact_writes: Vec<FactWrite> = Vec::new();
+        let mut events = Vec::new();
+        let mut pending: BTreeMap<FactKey, JsonObject> = BTreeMap::new();
+        let mut written_props: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
+        let mut grouped: Vec<(FactKey, Vec<&Bound>)> = Vec::new();
+        let mut group_index: BTreeMap<FactKey, usize> = BTreeMap::new();
+        for row in written.iter().copied() {
+            let delta_props = changed.remove(&row.name).unwrap_or_default();
+            let props = written_props.entry(row.key.clone()).or_default();
+            if delta_props.keys().any(|key| !props.insert(key.clone())) {
+                return Err(invalid("$ids"));
+            }
+            let after = pending
+                .entry(row.key.clone())
+                .or_insert_with(|| row.state.values.clone().unwrap_or_default());
+            after.extend(delta_props);
+            if let Some(rows) = group_index
+                .get(&row.key)
+                .copied()
+                .and_then(|idx| grouped.get_mut(idx))
+            {
+                rows.1.push(row);
+            } else {
+                group_index.insert(row.key.clone(), grouped.len());
+                grouped.push((row.key.clone(), vec![row]));
+            }
         }
-    }
-    for (key, rows) in grouped {
-        let Some(first) = rows.first().copied() else {
-            continue;
+        for (key, rows) in grouped {
+            let Some(first) = rows.first().copied() else {
+                continue;
+            };
+            let Some(after) = pending.get_mut(&key) else {
+                continue;
+            };
+            let moved = transitions(policy, call, first, after)?;
+            for row in rows {
+                gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
+            }
+            events.extend(moved);
+            fact_writes.push(FactWrite {
+                key,
+                expected: first.state.version,
+                mutation: FactMutation::Put {
+                    values: after.clone(),
+                },
+            });
+        }
+        let access = effects::TargetGate {
+            gate,
+            clearance: (policy, labels, clearance),
         };
-        let Some(after) = pending.get_mut(&key) else {
-            continue;
-        };
-        let moved = transitions(policy, call, first, after)?;
-        for row in rows {
-            gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
+        let mut staged =
+            admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
+        let replaced: BTreeSet<(&FactKey, &str)> = staged
+            .links
+            .iter()
+            .map(|explicit| (&explicit.key.source, explicit.key.link.as_str()))
+            .collect();
+        link_writes.retain(|implicit| {
+            !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str()))
+        });
+        link_writes.extend(std::mem::take(&mut staged.links));
+        owned.stage(
+            (policy, call, gate),
+            &mut pending,
+            (&mut fact_writes, &mut events, &mut link_writes),
+        )?;
+        let deleted: BTreeSet<FactKey> = fact_writes
+            .iter()
+            .filter(|write| matches!(write.mutation, FactMutation::Delete))
+            .map(|write| write.key.clone())
+            .collect();
+        let predicate_reads = clauses.check_constraints(
+            &*host,
+            policy,
+            (&bound, &owned.rows),
+            (&pending, &deleted),
+        )?;
+        let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
+        super::append_command_events(&mut events, &staged.effects, &action_call);
+        for claim in &delta.consume {
+            let key = claim_key(claim);
+            let expected = host.load(&key).map_err(super::host_failure)?.version;
+            fact_writes.push(FactWrite {
+                key,
+                expected,
+                mutation: FactMutation::Put {
+                    values: record.to_values(),
+                },
+            });
         }
-        events.extend(moved);
-        fact_writes.push(FactWrite {
-            key,
-            expected: first.state.version,
-            mutation: FactMutation::Put {
-                values: after.clone(),
-            },
-        });
-    }
-    let access = effects::TargetGate {
-        gate,
-        clearance: (policy, labels, clearance),
-    };
-    let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
-    let replaced: BTreeSet<(&FactKey, &str)> = staged
-        .links
-        .iter()
-        .map(|explicit| (&explicit.key.source, explicit.key.link.as_str()))
-        .collect();
-    link_writes
-        .retain(|implicit| !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str())));
-    link_writes.extend(staged.links);
-    owned.stage(
-        (policy, call, gate),
-        &mut pending,
-        (&mut fact_writes, &mut events, &mut link_writes),
-    )?;
-    let deleted: BTreeSet<FactKey> = fact_writes
-        .iter()
-        .filter(|write| matches!(write.mutation, FactMutation::Delete))
-        .map(|write| write.key.clone())
-        .collect();
-    let predicate_reads =
-        clauses.check_constraints(&*host, policy, (&bound, &owned.rows), (&pending, &deleted))?;
-    let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
-    super::append_command_events(&mut events, &staged.effects, &action_call);
-    for claim in &delta.consume {
-        let key = claim_key(claim);
-        let expected = host.load(&key).map_err(super::host_failure)?.version;
-        fact_writes.push(FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Put {
-                values: record.to_values(),
-            },
-        });
-    }
-    let after = View {
-        pending,
-        links: &link_writes,
-        ..view
-    };
-    if !link_sources.is_empty() {
-        after.post_link_reads(&bound, &governing, &mut snapshot, &mut summaries.main)?;
-        plan(&[], &snapshot, &summaries.main)?;
-    }
-    let mut laws = after.laws(&bound, &framed, now_ms)?;
-    laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
-    let mut admitted = plan(&laws, &snapshot, &summaries.main)?;
+        let after = View {
+            pending,
+            links: &link_writes,
+            ..view
+        };
+        if !link_sources.is_empty() {
+            after.post_link_reads(&bound, &governing, &mut snapshot, &mut summaries.main)?;
+            plan(&[], &snapshot, &summaries.main)?;
+        }
+        let mut laws = after.laws(&bound, &framed, now_ms)?;
+        laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
+        let admitted = plan(&laws, &snapshot, &summaries.main)?;
+        Ok((
+            accepted,
+            fact_writes,
+            events,
+            staged,
+            predicate_reads,
+            admitted,
+        ))
+    })();
+    let (accepted, mut fact_writes, mut events, staged, predicate_reads, mut admitted) =
+        match staged_turn {
+            Ok(ready) => ready,
+            Err(error) => {
+                if outcome_label.is_some() {
+                    let refusal_ctx = confidential::RefusalCommit {
+                        decl,
+                        bound: &bound,
+                        written: &written,
+                        trigger_row,
+                        record_key,
+                        recorded: &recorded,
+                        record: &record,
+                        snapshot: &snapshot,
+                        log: &log,
+                        summary: &summaries.main,
+                    };
+                    return confidential::handle_staged_refusal(
+                        (host, catalog, call, authorizer),
+                        &refusal_ctx,
+                        (pre_admitted, outcome_clearance, &ext.refusals),
+                        capture,
+                        error,
+                    );
+                }
+                return Err(error);
+            }
+        };
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
     admitted.drop_written_pin_fences(&written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
@@ -728,6 +811,7 @@ where
     } else {
         lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
     };
+    let proof = confidential::attach_outcome_markings(decl, outcome_label, proof)?;
     let target = trigger_row.key.clone();
     match owned.commit(host, catalog, commit, &admitted, (proof, quantity))? {
         Ok(receipt) => {
@@ -756,7 +840,11 @@ where
             &error,
         )? {
             super::series::V2CommitRetry::Replayed(record) => {
-                Ok(Some(ActionOutcome::Replayed { record: *record }))
+                Ok(Some(confidential::replay_for_caller(
+                    ActionOutcome::Replayed { record: *record },
+                    outcome_clearance,
+                    &ext.refusals,
+                )?))
             }
             super::series::V2CommitRetry::Retry => Ok(None),
             super::series::V2CommitRetry::Refuse => {
@@ -764,112 +852,6 @@ where
             }
         },
     }
-}
-
-/// The lifecycle events of writing `after` over `row`. A produced row takes
-/// its written state, or its lifecycle's one initial state, which must be
-/// initial; an existing row may not clear its state, nor leave it but by a
-/// declared transition.
-fn transitions<X>(
-    policy: &V2Policy,
-    call: &ActionCall<'_>,
-    row: &Bound,
-    after: &mut JsonObject,
-) -> Result<Vec<FactEvent>, Refused<X>> {
-    let local = call.action.action_id.rsplit('.').next().unwrap_or_default();
-    let mut events = Vec::new();
-    for lifecycle in policy
-        .lifecycles
-        .get(&row.key.object_type)
-        .into_iter()
-        .flatten()
-    {
-        let property = lifecycle.property.as_str();
-        let refused = |to: Option<&str>| {
-            typed(
-                "lifecycle.transition",
-                RefusalCategory::Precondition,
-                &format!("{property} cannot move to {}", to.unwrap_or("null")),
-            )
-        };
-        let from = state(row.state.values.as_ref(), property);
-        let unset = after
-            .get(property)
-            .is_none_or(|value| *value == RuntimeValue::Null);
-        let to = match state(Some(after), property) {
-            Some(to) => to,
-            None if from.is_none() && unset => {
-                match (row.state.exists(), lifecycle.initial.as_slice()) {
-                    (false, [only]) => {
-                        after.insert(property.to_owned(), RuntimeValue::String(only.clone()));
-                        only.clone()
-                    }
-                    (true, _) | (false, []) => continue,
-                    (false, _) => return Err(refused(None)),
-                }
-            }
-            None => return Err(refused(None)),
-        };
-        let Some(from) = from else {
-            if lifecycle.starts_at(&to) {
-                continue;
-            }
-            return Err(refused(Some(&to)));
-        };
-        if from == to {
-            continue;
-        }
-        let chosen = declared_transition(&lifecycle.transitions, local, &from, &to)
-            .ok_or_else(|| refused(Some(&to)))?;
-        events.push(FactEvent::Transitioned {
-            key: row.key.clone(),
-            lifecycle: PropertyId(property.to_owned()),
-            transition: TransitionId(chosen.id.clone()),
-            from,
-            to,
-        });
-    }
-    Ok(events)
-}
-
-/// The values `row`'s post-state `after` is authorized on: as written for a
-/// produced row; for an existing row, which bind authorized on its
-/// pre-state, as written except each lifecycle property a declared
-/// transition in `moved` changed, which keeps its pre-state value.
-fn authorized(row: &Bound, after: &JsonObject, moved: &[FactEvent]) -> JsonObject {
-    let mut values = after.clone();
-    if !row.state.exists() {
-        return values;
-    }
-    for event in moved {
-        if let FactEvent::Transitioned {
-            key,
-            lifecycle,
-            from,
-            ..
-        } = event
-            && *key == row.key
-        {
-            values.insert(lifecycle.0.clone(), RuntimeValue::String(from.clone()));
-        }
-    }
-    values
-}
-
-fn declared_transition<'t>(
-    transitions: &'t [V2Transition],
-    local: &str,
-    from: &String,
-    to: &str,
-) -> Option<&'t V2Transition> {
-    let legal = |transition: &&V2Transition| transition.to == to && transition.from.contains(from);
-    let mut candidates = transitions.iter().filter(legal);
-    let first = candidates.next();
-    transitions
-        .iter()
-        .filter(legal)
-        .find(|transition| transition.id == local)
-        .or_else(|| first.filter(|_| candidates.next().is_none()))
 }
 
 fn domain<X>(

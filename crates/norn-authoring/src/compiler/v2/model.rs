@@ -325,6 +325,9 @@ pub struct ActionDecl {
     /// Auditable `STRUCT-FP-1` waivers declaring this action distinct from other actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_from: Vec<DistinctFromDecl>,
+    /// Markings protecting a confidential atomic commit-versus-refusal outcome; empty means public.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confidential_outcome: Vec<MarkingId>,
 }
 
 /// One link `decide` re-points: to another binding, or to the id a rule computes.
@@ -474,6 +477,9 @@ pub struct AccessDecl {
     /// Resource-attribute rules and maker-checker separations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abac: Option<AbacDecl>,
+    /// Typed separation-of-duties declarations (independence, prior approval, emergency stop).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub separation_of_duties: Vec<norn_ir::access::SeparationOfDutiesDecl>,
     /// The domain version the policy was declared at.
     pub version: String,
 }

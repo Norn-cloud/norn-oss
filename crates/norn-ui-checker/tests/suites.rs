@@ -55,6 +55,3 @@ fn context<'a>(
 
 #[path = "extension_scope.rs"]
 mod extension_scope;
-
-#[path = "widget_ux.rs"]
-mod widget_ux;

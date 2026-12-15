@@ -84,7 +84,7 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
 #[test]
 fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
     let objects: Vec<ObjectTypeDef> = load_dir("ir/entity-v2/object-types");
-    crate::check_property(0..objects.len(), |shift| {
+    super::check_property(0..objects.len(), |shift| {
         let mut objects = objects.clone();
         objects.rotate_left(shift);
         objects.push(decode_obj(json!({"name": "test.Sub", "extends": "crm.KeyAccount", "identity": [{"name": "by_manager", "properties": ["account_manager", "customer_number"]}]})));

@@ -1,0 +1,124 @@
+// CASE admit_pending||
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE no_receipt|pay.settle|pay.reject
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE after_disp|pay.cancel_after|pay.reject
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected", "aborted"], initial: "pending", endings: { settled: "completed", rejected: "cancelled", aborted: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const cancel_after = Norn.action(pay, { id: "cancel_after", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "aborted" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE mixed_cancel|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending" && ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE ambig_end|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const provider_reject = Norn.action(pay, { id: "provider_reject", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE no_endings|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending" } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE extra_write|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected", note: "provider_err" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE retry_loop|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const retry = Norn.action(pay, { id: "retry", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "pending" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE owned_rows|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const Batch = Norn.object(pay, { name: "Batch", implements: ["finance.Receivable"], properties: { label: T.text({ maxBytes: 32 }) }, ownedRows: { items: { of: Transfer, max: 3 } } })
+export const sync_batch = Norn.action(pay, { id: "sync_batch", pins: { batch: Batch }, ownedRows: { batch: { items: "items" } }, decide: (_ctx) => ({ refuse: [], write: { batch: { label: "synced" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE rcpt_status|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "dispatched", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const dispatch = Norn.action(pay, { id: "dispatch", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "dispatched" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const reopen = Norn.action(pay, { id: "reopen", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest", resultBindings: { status: "provider_status" } }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { note: "reopened" } } }) })
+export const settle = Norn.action(pay, { id: "settle", pins: { transfer: Transfer }, acceptReceipt: { referenceField: "provider_ref", manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", digestProperty: "receipt_digest" }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "dispatched", BadState)], write: { transfer: { status: "settled" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE multi_pre||
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "queued", "approved", "rejected"], initial: "pending", endings: { approved: "completed", rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer },  decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const stage = Norn.action(pay, { id: "stage", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "queued" } } }) })
+export const approve = Norn.action(pay, { id: "approve", pins: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "queued", BadState)], write: { transfer: { status: "approved" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending" && ctx.transfer.status !== "queued", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })
+// CASE create_cmd|pay.reject|
+import { Norn, T } from "@norn/authoring/v2"
+export const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org", "environment"], access: "pay.ops" })
+export const Transfer = Norn.object(pay, { name: "Transfer", implements: ["finance.CashContainer"], properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 3 }), receipt_digest: T.text({ maxBytes: 128 }), note: T.text({ maxBytes: 64 }) }, lifecycle: { states: ["pending", "rejected"], initial: "pending", endings: { rejected: "cancelled" } } })
+export const BadState = Norn.refusal(pay, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(pay, { id: "create", produces: { transfer: Transfer }, commands: [{ connector: "bank", operation: "create", doctype: "Transfer", fields: { transfer_id: "ids.transfer" } }], decide: (_ctx) => ({ write: { transfer: { status: "pending", row_id: "r1", position: 1, receipt_digest: "none", note: "init" } } }) })
+export const reject = Norn.action(pay, { id: "reject", pins: { transfer: Transfer },  decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== "pending", BadState)], write: { transfer: { status: "rejected" } } }) })
+export const ops = Norn.access(pay, { id: "ops", roles: ["operator"] })

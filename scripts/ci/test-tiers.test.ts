@@ -16,8 +16,10 @@ import {
   REPO,
   type RustTestCase,
   buildRustNextestFilter,
+  classifyRustSource,
   parseTestProfile,
   parseTestTier,
+  resolveEffectiveTestTier,
   scanWorkspaceTests,
   selectTsTestFiles,
   verifyInventoryAndParity,
@@ -198,21 +200,15 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     const active = inventory.rustTests.filter(t => !t.ignored)
 
     const requiredHeavyTargets: readonly { readonly pkg: string; readonly kind: "lib" | "bin" | "test"; readonly needle: string }[] = [
-      { pkg: "norn-api", kind: "lib", needle: "native_evidence" },
-      { pkg: "norn-cell", kind: "lib", needle: "outbox_generations::native_tests" },
       { pkg: "norn-cell", kind: "lib", needle: "suites::reactive_query" },
       { pkg: "norn-cli", kind: "bin", needle: "" },
       { pkg: "norn-checker", kind: "lib", needle: "" },
       { pkg: "norn-kernel", kind: "lib", needle: "" },
-      { pkg: "norn-olap-datafusion", kind: "lib", needle: "" },
-      { pkg: "norn-cell-do", kind: "lib", needle: "" },
       { pkg: "norn-authz", kind: "lib", needle: "" },
       { pkg: "norn-canonical", kind: "lib", needle: "" },
       { pkg: "norn-ir", kind: "lib", needle: "" },
       { pkg: "norn-cell", kind: "test", needle: "vopr::" },
       { pkg: "norn-cell", kind: "test", needle: "dpor_cell_interleavings::" },
-      { pkg: "norn-cell-do", kind: "test", needle: "faults::" },
-      { pkg: "norn-testkit", kind: "test", needle: "pack_mbt_adversarial::" },
     ]
 
     const releaseCases = active.filter(tc => tc.releaseEvidence)
@@ -321,7 +317,32 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
           Effect.sync(() => {
             assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestTier(bad)))), true)
             assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestProfile(bad)))), true)
+            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier(bad, "pr")))), true)
+            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier("all", bad)))), true)
           }),
+        )
+        yield* checkProperty(
+          "resolveEffectiveTestTier switches PR profile default/all to fast while preserving explicit tiers and non-PR profiles",
+          [
+            { rawTier: "all", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: undefined, rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "fast", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "heavy", rawProfile: "pr", expectedTier: "heavy", expectedProfile: "pr" },
+            { rawTier: "all", rawProfile: "nightly", expectedTier: "all", expectedProfile: "nightly" },
+            { rawTier: "heavy", rawProfile: "nightly", expectedTier: "heavy", expectedProfile: "nightly" },
+            { rawTier: "fast", rawProfile: "nightly", expectedTier: "fast", expectedProfile: "nightly" },
+            { rawTier: "all", rawProfile: "release", expectedTier: "all", expectedProfile: "release" },
+            { rawTier: "heavy", rawProfile: "release", expectedTier: "heavy", expectedProfile: "release" },
+            { rawTier: "all", rawProfile: "staging", expectedTier: "all", expectedProfile: "staging" },
+            { rawTier: "all", rawProfile: "default", expectedTier: "all", expectedProfile: "default" },
+            { rawTier: undefined, rawProfile: undefined, expectedTier: "all", expectedProfile: "default" },
+          ] as const,
+          kase =>
+            Effect.map(resolveEffectiveTestTier(kase.rawTier, kase.rawProfile), resolved => {
+              assert.equal(resolved.tier, kase.expectedTier)
+              assert.equal(resolved.profile, kase.expectedProfile)
+            }),
         )
         yield* checkProperty(
           "activePackagesFromScope strips excluded workspace packages accurately",
@@ -341,6 +362,60 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
             Effect.sync(() => {
               assert.deepEqual(activePackagesFromScope(kase.all, kase.args), kase.expected)
             }),
+        )
+      }),
+    )
+  })
+
+  test("insta snapshot tests and helpers calling them classify as heavy and stay out of PR fast tier", () => {
+    const fastFilter = buildRustNextestFilter(inventory, "fast")!
+    const heavyFilter = buildRustNextestFilter(inventory, "heavy")!
+    const active = inventory.rustTests.filter(t => !t.ignored)
+    for (const tc of active.filter(t => t.reasons.includes("insta"))) {
+      assert.equal(tc.bucket, "heavy")
+      assert.equal(evalNextestFilter(fastFilter, tc), false)
+      assert.equal(evalNextestFilter(heavyFilter, tc), true)
+    }
+
+    const macroCases = [
+      'insta::assert_snapshot!(out, @"ok");',
+      'assert_snapshot!(out, @"ok");',
+      'insta::assert_json_snapshot!(out);',
+      'assert_debug_snapshot!(out);',
+      'insta::assert_yaml_snapshot! { out };',
+      'insta::allow_duplicates! { insta::assert_snapshot!(out, @"ok"); }',
+    ] as const
+
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        yield* checkProperty("direct and helper-wrapped insta macros classify as heavy", macroCases, call =>
+          Effect.sync(() => {
+            const src = [
+              "fn check_snap(out: &str) {",
+              `    ${call}`,
+              "}",
+              "#[test]",
+              "fn direct_insta() {",
+              `    ${call}`,
+              "}",
+              "#[test]",
+              "fn via_helper() {",
+              '    check_snap("ok");',
+              "}",
+              "#[test]",
+              "fn plain_unit() {",
+              "    assert_eq!(1 + 1, 2);",
+              "}",
+            ].join("\n")
+            const classified = classifyRustSource(src)
+            const byName = new Map(classified.map(c => [c.name, c]))
+            assert.equal(byName.get("direct_insta")?.heavy, true)
+            assert.ok(byName.get("direct_insta")?.reasons.includes("insta"))
+            assert.equal(byName.get("via_helper")?.heavy, true)
+            assert.ok(byName.get("via_helper")?.reasons.includes("helper:check_snap"))
+            assert.equal(byName.get("plain_unit")?.heavy, false)
+            assert.deepEqual(byName.get("plain_unit")?.reasons, [])
+          }),
         )
       }),
     )

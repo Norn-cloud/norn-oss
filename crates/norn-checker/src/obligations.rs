@@ -11,11 +11,23 @@ pub mod conservation;
 pub mod evidence;
 pub mod explicit;
 pub mod finite;
+#[allow(
+    dead_code,
+    reason = "Verus-verified frame_core retained for nightly proofs"
+)]
+mod frame_core;
 pub mod layers;
 pub mod prove;
 pub mod quint;
+/// Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine.
+pub mod solver;
 pub mod transition;
 pub mod translation;
+#[allow(
+    dead_code,
+    reason = "Verus-verified translation_text_core retained for nightly proofs"
+)]
+mod translation_text_core;
 
 /// Generator semantics; changing the obligation rules invalidates all challenges.
 pub const GENERATOR_PROFILE: &str = "norn.application-obligations/9";

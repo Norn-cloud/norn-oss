@@ -1,5 +1,6 @@
 //! Governed action contracts and v2 action execution (`/v2/actions/{id}`).
 
+pub mod confidential;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod v2;
 
@@ -30,7 +31,7 @@ pub struct ActionQuery {
     pub version: Option<u64>,
 }
 
-/// Whether this call committed now or replayed an earlier identical call.
+/// Whether this call committed now, replayed an earlier identical call, or was accepted with a confidential outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionCallOutcome {
@@ -38,6 +39,9 @@ pub enum ActionCallOutcome {
     Committed,
     /// An identical earlier call committed; nothing new was written.
     Replayed,
+    /// A confidential-outcome action was accepted for an uncleared caller:
+    /// constant-shape across committed, refused, and replayed branches.
+    Accepted,
 }
 
 /// The commit that carried the call.

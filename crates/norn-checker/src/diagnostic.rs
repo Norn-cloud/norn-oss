@@ -338,6 +338,20 @@ pub enum CounterexampleWitness {
         site: String,
         subject: String,
     },
+    /// Separation-of-duties admission finding classified as an unspecified
+    /// policy, conservative unproven path, or demonstrated violation witness.
+    SeparationOfDuties {
+        classification: String,
+        role: String,
+        action_id: String,
+        object_type: String,
+        lifecycle: String,
+        transition_id: String,
+        unguarded_prefix: Option<Vec<String>>,
+        state_path: Vec<String>,
+        sensitivity: String,
+        reason: String,
+    },
 }
 
 /// One step of a [`DiagnosticWitness`].
@@ -425,6 +439,30 @@ impl CounterexampleWitness {
                 "lawId": law_id,
                 "site": site,
                 "subject": subject,
+            }),
+            Self::SeparationOfDuties {
+                classification,
+                role,
+                action_id,
+                object_type,
+                lifecycle,
+                transition_id,
+                unguarded_prefix,
+                state_path,
+                sensitivity,
+                reason,
+            } => serde_json::json!({
+                "kind": "separation_of_duties",
+                "classification": classification,
+                "role": role,
+                "actionId": action_id,
+                "objectType": object_type,
+                "lifecycle": lifecycle,
+                "transitionId": transition_id,
+                "unguardedPrefix": unguarded_prefix,
+                "statePath": state_path,
+                "sensitivity": sensitivity,
+                "reason": reason,
             }),
         }
     }
@@ -528,6 +566,15 @@ impl DiagnosticWitness {
         }
     }
 
+    /// Build a witness wrapping one structured [`CounterexampleWitness`].
+    #[must_use]
+    pub fn from_counterexample(counterexample: CounterexampleWitness) -> Self {
+        Self {
+            steps: Vec::new(),
+            counterexample: Some(Box::new(counterexample)),
+        }
+    }
+
     /// Wire JSON representation of this counterexample witness.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
@@ -584,6 +631,47 @@ impl Diagnostic {
             span,
             ..Self::from_legacy(legacy)
         }
+    }
+
+    /// Construct an error diagnostic with [`DiagnosticRemediation::FixDefinition`]
+    /// anchored at `pointer` on `artifact`.
+    #[must_use]
+    pub fn artifact_error(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        artifact: &norn_ir::ArtifactEnvelope,
+        pointer: impl Into<String>,
+    ) -> Self {
+        Self::error_at(code, message, Span::pointer(pointer)).with_artifact(artifact)
+    }
+
+    /// Construct an error diagnostic with [`DiagnosticRemediation::FixDefinition`]
+    /// at `span` without an artifact id.
+    #[must_use]
+    pub fn error_at(code: impl Into<String>, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            code: DiagnosticCode::new(code),
+            severity: DiagnosticSeverity::Error,
+            message: message.into(),
+            span: Some(span),
+            artifact_id: None,
+            remediation: RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+            witness: None,
+        }
+    }
+
+    /// Attach an artifact's id to this diagnostic.
+    #[must_use]
+    pub fn with_artifact(mut self, artifact: &norn_ir::ArtifactEnvelope) -> Self {
+        self.artifact_id = Some(artifact.artifact_id.clone());
+        self
+    }
+
+    /// Attach a structured witness to this diagnostic.
+    #[must_use]
+    pub fn with_witness(mut self, witness: Option<DiagnosticWitness>) -> Self {
+        self.witness = witness;
+        self
     }
 
     /// Whether this finding rejects the checked input.

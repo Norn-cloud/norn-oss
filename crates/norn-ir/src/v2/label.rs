@@ -163,3 +163,29 @@ pub enum RowIndependence {
     Dependent,
     Unknown,
 }
+
+/// Confidential atomic outcome markings for a typed v2 action.
+///
+/// When empty (the default), the action's commit-versus-refusal outcome is a
+/// public sink. When non-empty, the listed markings protect the commit/refusal
+/// bit: uncleared callers receive a uniform opaque acknowledgement while
+/// cleared principals observe the true outcome and affected state.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct ConfidentialOutcome(pub Vec<MarkingId>);
+
+impl ConfidentialOutcome {
+    /// Whether this action declares a confidential outcome sink.
+    #[must_use]
+    pub const fn is_confidential(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// The markings protecting the commit-versus-refusal bit.
+    #[must_use]
+    pub fn markings(&self) -> &[MarkingId] {
+        &self.0
+    }
+}

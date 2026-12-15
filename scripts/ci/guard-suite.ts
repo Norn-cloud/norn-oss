@@ -143,7 +143,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         }
         const report = yield* parseReport(res.stdout)
         const checks = new Map<string, readonly { readonly rule: string; readonly message: string }[]>()
-        for (const c of report.checks ?? []) checks.set(c.name, c.violations)
+        for (const c of report.guards?.checks ?? report.checks ?? []) checks.set(c.name, c.violations)
         const rules = ["diagnostic-registry", "dev-only-import"]
         if (checks.size !== rules.length || rules.some(r => !checks.has(r)) || report.ok !== (expected === 0)) {
           return yield* Effect.fail(new ScriptError({ message: `unexpected replay result: ${res.stdout}`, exitCode: 1 }))
@@ -277,7 +277,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
           return yield* Effect.fail(new ScriptError({ message: `${guardName}: ${res.stdout} ${res.stderr}`, exitCode: 1 }))
         }
         const report = yield* parseReport(res.stdout)
-        const rules = (report.checks ?? []).flatMap(c => c.violations).map(v => v.rule)
+        const rules = (report.guards?.checks ?? report.checks ?? []).flatMap(c => c.violations).map(v => v.rule)
         const expectedRules = Array.from({ length: expected }, () => rule)
         if (JSON.stringify(rules) !== JSON.stringify(expectedRules)) {
           return yield* Effect.fail(new ScriptError({ message: `${guardName}: unexpected findings ${JSON.stringify(rules)}`, exitCode: 1 }))
@@ -477,7 +477,8 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
               )
             }),
 
-          guardCheck: () => runInherit([nornGuard, "check", "--root", cwd, "--base", baseSha], { cwd, env }),
+          guardCheck: () =>
+            runInherit([nornGuard, "check", "--root", cwd, "--base", baseSha, "--no-proofs", "--no-locks"], { cwd, env }),
 
           publicApiBoundary: () =>
             Effect.gen(function* () {

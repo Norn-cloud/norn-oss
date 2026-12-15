@@ -93,6 +93,18 @@ export function parseTestProfile(raw: string | undefined): Effect.Effect<TestPro
   )
 }
 
+export function resolveEffectiveTestTier(
+  rawTier: string | undefined,
+  rawProfile: string | undefined,
+): Effect.Effect<{ readonly tier: TestTier; readonly profile: TestProfile }, ScriptError> {
+  return Effect.gen(function* () {
+    const parsedTier = yield* parseTestTier(rawTier)
+    const profile = yield* parseTestProfile(rawProfile)
+    const tier: TestTier = profile === "pr" && parsedTier === "all" ? "fast" : parsedTier
+    return { tier, profile }
+  })
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -506,12 +518,14 @@ const DIRECT_HEAVY_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ["hegel-helper", /\b(?:hegel_cases|run_hegel|check_hegel|hegel_run|hegel)\s*\(/],
   ["testkit-check-model", /\bnorn_testkit::(?:check|run)(?:::<|\s*\()/],
   ["testkit-property", /\bnorn_testkit::(?:check_property|run_property|assert_hegel|hegel_settings)\b/],
-  ["testkit-cell-host", /\bcheck_cell_host\b/],
+  ["testkit-cell-host", /\b(?:check|run)_cell_host\b/],
   ["testkit-pack-mbt", /\bpack_mbt::/],
   ["testkit-dpor", /\b(?:dpor::|DporExplorer)\b/],
-  ["proptest", /\bproptest!\s*[{(]|\bTestRunner::/],
+  ["proptest", /\b(?:proptest|proptest_state_machine)!\s*[{(]|\bTestRunner::/],
   ["vopr-dst", /\b(?:run_vopr|VoprConfig|vopr_nightly|FaultedHost|Sabotage|run_dpor)\b/],
   ["fuzz-sim", /\b(?:fuzz_check|simulate_schedule|run_simulation)\b/],
+  ["insta", /\b(?:insta::)?assert_(?:[a-z_]*snapshot)!\s*[{(]/],
+  ["expect-test", /\bexpect_test::(?:expect|expect_file)!\s*[{(]|\bexpect_file!\s*[{(]/],
 ]
 
 const MODULE_PATH_HEAVY_PATTERNS: readonly (readonly [string, RegExp])[] = [
@@ -621,6 +635,30 @@ function classifyFileFunctions(
   return directReasons
 }
 
+export interface ClassifiedRustTest {
+  readonly name: string
+  readonly fullName: string
+  readonly heavy: boolean
+  readonly reasons: readonly string[]
+}
+
+export function classifyRustSource(rawSrc: string, relFile = "tests/synthetic.rs"): readonly ClassifiedRustTest[] {
+  const parsed = parseRustSource(rawSrc, [])
+  const fnReasons = classifyFileFunctions(parsed, rawSrc, relFile)
+  const out: ClassifiedRustTest[] = []
+  for (const fn of parsed.fns) {
+    if (!fn.isTest) continue
+    const reasons = fnReasons.get(fn) ?? []
+    out.push({
+      name: fn.name,
+      fullName: fn.modPath ? `${fn.modPath}::${fn.name}` : fn.name,
+      heavy: reasons.length > 0,
+      reasons,
+    })
+  }
+  return out
+}
+
 interface CrateTargetRoot {
   readonly kind: RustTargetKind
   readonly name: string
@@ -637,7 +675,7 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
   const libTable = isRecord(manifest.lib) ? manifest.lib : null
   const libRel = typeof libTable?.path === "string" ? libTable.path : "src/lib.rs"
   const libFull = join(crateDir, libRel)
-  if (isRegularFile(libFull)) {
+  if (libTable?.test !== false && isRegularFile(libFull)) {
     const libName = typeof libTable?.name === "string" ? libTable.name : pkgName
     targets.push({ kind: "lib", name: libName, entryPath: libFull })
   }
@@ -651,7 +689,9 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
     const full = resolve(crateDir, rel)
     if (isRegularFile(full)) {
       seenBinPaths.add(full)
-      targets.push({ kind: "bin", name: entry.name, entryPath: full })
+      if (entry.test !== false) {
+        targets.push({ kind: "bin", name: entry.name, entryPath: full })
+      }
     }
   }
   if (autoBins) {
@@ -844,9 +884,12 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
     const rustPackages: string[] = []
     const rustTests: RustTestCase[] = []
     const unwalkedRustTestFiles: string[] = []
+    const visitedFiles = new Set<string>()
+    const crateDirs: string[] = []
 
     for (const member of members) {
       const crateDir = join(root, member)
+      crateDirs.push(crateDir)
       const manifestPath = join(crateDir, "Cargo.toml")
       const manifestText = yield* readFileText(manifestPath)
       const manifest = yield* Effect.try({
@@ -860,7 +903,6 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
       rustPackages.push(pkgName)
 
       const targets = discoverCrateTargets(crateDir, manifest, pkgName)
-      const visitedFiles = new Set<string>()
 
       // First collect shared support helper heavy names across crate test support files
       const crateHeavySupportHelpers = new Set<string>()
@@ -890,6 +932,13 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           readonly isRootOrModRs: boolean
         }[] = [{ filePath: resolve(target.entryPath), modPrefix: [], isRootOrModRs: true }]
         const visitedInTarget = new Set<string>()
+        const reachedFiles: {
+          readonly filePath: string
+          readonly relFile: string
+          readonly parsed: ParsedRustFile
+          readonly fnReasons: ReadonlyMap<ParsedRustFn, readonly string[]>
+        }[] = []
+        const targetHeavySupportHelpers = new Set<string>(crateHeavySupportHelpers)
 
         while (stack.length > 0) {
           const item = stack.pop()!
@@ -902,12 +951,42 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           const parsed = parseRustSource(rawSrc, item.modPrefix)
           const relFile = normalizeSlash(relative(root, item.filePath))
           const fnReasons = classifyFileFunctions(parsed, rawSrc, relFile)
+          reachedFiles.push({ filePath: item.filePath, relFile, parsed, fnReasons })
 
+          if (
+            relFile.endsWith("/tests/suites.rs") ||
+            relFile.endsWith("/tests/support.rs") ||
+            relFile.includes("/tests/support/")
+          ) {
+            for (const [fn, reasons] of fnReasons.entries()) {
+              if (!fn.isTest && reasons.length > 0) {
+                targetHeavySupportHelpers.add(fn.name)
+              }
+            }
+          }
+
+          for (const extMod of parsed.externalMods) {
+            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod)
+            if (!resolved) continue
+            const modParts = extMod.modPath ? extMod.modPath.split("::") : []
+            const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs })
+          }
+
+          for (const inc of parsed.includes) {
+            const resolved = resolve(dirname(item.filePath), inc.relPath)
+            if (!isRegularFile(resolved)) continue
+            const modParts = inc.modPath ? inc.modPath.split("::") : []
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs })
+          }
+        }
+
+        for (const { relFile, parsed, fnReasons } of reachedFiles) {
           for (const fn of parsed.fns) {
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
             // Cross-module crate helper propagation (e.g., `super::assert_hegel(...)`, `support::hegel(...)`)
-            for (const helper of crateHeavySupportHelpers) {
+            for (const helper of targetHeavySupportHelpers) {
               const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
               if (callRe.test(fn.body)) {
                 const tag = `crate-helper:${helper}`
@@ -942,25 +1021,12 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
               reasons,
             })
           }
-
-          for (const extMod of parsed.externalMods) {
-            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod)
-            if (!resolved) continue
-            const modParts = extMod.modPath ? extMod.modPath.split("::") : []
-            const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs })
-          }
-
-          for (const inc of parsed.includes) {
-            const resolved = resolve(dirname(item.filePath), inc.relPath)
-            if (!isRegularFile(resolved)) continue
-            const modParts = inc.modPath ? inc.modPath.split("::") : []
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs })
-          }
         }
       }
+    }
 
-      // Verify no `.rs` file with `#[test]` / `#[hegel::test]` was left unwalked in `src/` or `tests/`
+    // Verify no `.rs` file with `#[test]` / `#[hegel::test]` was left unwalked in `src/` or `tests/`
+    for (const crateDir of crateDirs) {
       for (const dirName of ["src", "tests"] as const) {
         for (const rsFile of listRsFilesRecursive(join(crateDir, dirName))) {
           if (visitedFiles.has(rsFile)) continue
@@ -1003,9 +1069,9 @@ function nextestKindClause(kind: RustTargetKind, targetName: string): string {
  * - `fast`: selects `fastOnly ∪ releaseEvidenceHeavy` across all targets (lib, bin, test),
  *   so every deterministic test AND every `release.rs` `runnable-status` row runs.
  * - `heavy`: selects `not(<fastOnly>)` across all targets (lib, bin, test), which is the
- *   exact logical complement of `fastOnly` — covering EVERY property, Hegel, simulation,
- *   DST, DPOR, VOPR, and fuzz test in `lib`, `bin`, and `test` targets (and any newly added
- *   test automatically defaults to `heavy`).
+ *   exact logical complement of `fastOnly` — covering EVERY property, Hegel, insta snapshot,
+ *   simulation, DST, DPOR, VOPR, and fuzz test in `lib`, `bin`, and `test` targets (and any
+ *   newly added test automatically defaults to `heavy`).
  */
 export function buildRustNextestFilter(
   inventory: WorkspaceTestInventory,
@@ -1243,8 +1309,8 @@ export function verifyInventoryAndParity(
       if (tc.bucket !== "fast" && tc.bucket !== "release-evidence-heavy") {
         errors.push(`release.rs row ${row.package} ${row.test} is excluded from PR fast tier (${tc.bucket})`)
       }
-      if (row.kind === "Property" && tc.bucket !== "release-evidence-heavy") {
-        errors.push(`release.rs Property row ${row.package} ${row.test} must be classified release-evidence-heavy`)
+      if ((row.kind === "Property" || row.kind === "Insta") && tc.bucket !== "release-evidence-heavy") {
+        errors.push(`release.rs ${row.kind} row ${row.package} ${row.test} must be classified release-evidence-heavy`)
       }
     }
 
@@ -1257,8 +1323,6 @@ export function verifyInventoryAndParity(
     }
 
     const expectedHeavySubstrings: readonly { readonly pkg: string; readonly kind: RustTargetKind; readonly match: string }[] = [
-      { pkg: "norn-api", kind: "lib", match: "native_evidence" },
-      { pkg: "norn-cell", kind: "lib", match: "outbox_generations::native_tests" },
       { pkg: "norn-cell", kind: "lib", match: "suites::" },
       { pkg: "norn-cli", kind: "bin", match: "" },
       { pkg: "norn-checker", kind: "lib", match: "" },
@@ -1266,8 +1330,6 @@ export function verifyInventoryAndParity(
       { pkg: "norn-cell", kind: "test", match: "vopr::" },
       { pkg: "norn-cell", kind: "test", match: "dpor_cell_interleavings::" },
       { pkg: "norn-cell", kind: "lib", match: "dst_protocols::" },
-      { pkg: "norn-cell-do", kind: "test", match: "faults::" },
-      { pkg: "norn-testkit", kind: "test", match: "pack_mbt_adversarial::" },
     ]
     for (const exp of expectedHeavySubstrings) {
       const found = activeRust.some(

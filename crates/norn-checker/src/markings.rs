@@ -6,11 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityRoot, MarkingId, MarkingIr,
-};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, MarkingId, MarkingIr};
 
-use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, Span};
+use crate::{Diagnostic, Span};
 
 /// Stable cross-artifact marking diagnostics.
 pub(crate) mod codes {
@@ -317,15 +315,7 @@ fn finding(
     artifact: &ArtifactEnvelope,
     path: &[String],
 ) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::from_segments(path)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::error_at(code, message, Span::from_segments(path)).with_artifact(artifact)
 }
 
 /// Conservative artifact-level marking closure over declared dependencies.

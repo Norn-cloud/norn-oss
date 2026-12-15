@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::Stages;
-use super::tools::{Resolved, capture};
+use super::tools::{Resolved, capture_with};
 use crate::ci::cache::{lint_summaries, resolve_mod_tree};
 use crate::production_ast::normalize;
 
@@ -221,7 +221,7 @@ pub(super) fn plan(
 }
 
 pub(super) fn preflight(tool: Tool, resolved: &Resolved, root: &Path) -> Result<(), String> {
-    let output = capture(&resolved.binary, &["--version"], root)?;
+    let output = capture_with(&resolved.binary, &["--version"], root, Some(resolved))?;
     let text = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
@@ -324,7 +324,7 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
         Check::SpockScript { script, .. } => (node, vec![format!("{KERNEL}/{script}.mjs"), spock]),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = match capture(program, &args, root) {
+    let output = match capture_with(program, &args, root, Some(resolved)) {
         Ok(output) => output,
         Err(err) => {
             return Execution {

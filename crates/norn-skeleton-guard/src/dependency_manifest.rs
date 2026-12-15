@@ -6,8 +6,8 @@ use std::path::Path;
 use cargo_metadata::DependencyKind;
 
 use crate::{
-    GUARD_CRATE, Violation, check_norn_edge, check_third_party, crate_rule, is_zen_crate,
-    kind_label, violation, workspace_policy,
+    GUARD_CRATE, Violation, check_norn_edge, check_third_party, crate_rule, kind_label, violation,
+    workspace_policy,
 };
 
 /// Checks direct manifest dependency declarations without resolving the graph.
@@ -32,7 +32,7 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
         let deps = manifest_dependencies(&manifest, ws_deps)
             .map_err(|e| format!("parse {}: {e}", path.display()))?;
         for (dep_name, kind) in deps {
-            if is_zen_crate(&dep_name) || dep_name == name {
+            if dep_name == name {
                 continue;
             }
             if dep_name == GUARD_CRATE {
@@ -45,7 +45,7 @@ pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String
             if member_names.contains(&dep_name) {
                 check_norn_edge(rule, &dep_name, kind, &mut out);
             } else {
-                check_third_party(rule, &dep_name, kind, None, &mut out);
+                check_third_party(rule, &dep_name, kind, &mut out);
             }
         }
     }
