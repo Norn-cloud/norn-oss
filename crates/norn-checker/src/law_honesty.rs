@@ -7,8 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::law_support::classify_law_support;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR};
+use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
 /// Whether `norn-kernel` enforces this law on every commit.
@@ -101,83 +100,29 @@ impl LawReceiptEntry {
     }
 }
 
-/// Classifies one decoded [`LawIR`] against the shared
-/// [`crate::law_support::classify_law_support`] rules used by
-/// `norn-kernel/src/governing_laws.rs` and `norn-cell/src/migration.rs`.
-///
-/// Leaves [`LawReceiptEntry::proof`] at [`LawProofStatus::Unknown`] because this
-/// helper inspects the decoded law shape without running full artifact-set
-/// admission; callers that have admitted the set may promote `proof`.
-#[must_use]
-pub fn classify_law(artifact_id: &str, law: &LawIR) -> LawReceiptEntry {
-    let support = classify_law_support(law);
-    let unsupported_reason = support.runtime.reason();
-    let enforcement = if support.runtime.is_executable() {
-        LawEnforcementStatus::Enforced
-    } else {
-        LawEnforcementStatus::DeclaredOnly
-    };
-    LawReceiptEntry {
-        artifact_id: artifact_id.to_owned(),
-        law_id: law.id.clone(),
-        enforcement,
-        proof: LawProofStatus::Unknown,
-        evidence_digest: None,
-        reason: unsupported_reason.map(str::to_owned),
-    }
-}
-
-/// Classifies every `Law` artifact envelope in `artifacts` in deterministic
-/// order by `(artifact_id, law_id)`. Undecodable law envelopes are surfaced
-/// explicitly as `DeclaredOnly` + `Unknown` rather than silently omitted.
+/// Classifies every `norn.v2/1.0.0` law, invariant and ledger law in
+/// `artifacts` in deterministic order by `(artifact_id, law_id)`.
 #[must_use]
 pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEntry> {
     // norn-guard: allow-stub-boundary-arg
     classify_law_honesty_with_evidence(artifacts, &BTreeMap::new())
 }
 
-/// Classifies every `Law` artifact envelope and every `norn.v2/1.0.0` law,
-/// invariant and ledger law in `artifacts` in deterministic order by
-/// `(artifact_id, law_id)`, attaching verified proof statuses and evidence
-/// digests from `proofs`. A v2 law is structural once `norn-core` admits it,
-/// and enforced when the v2 commit path evaluates it (see `v2_commit_checked`).
+/// Classifies every `norn.v2/1.0.0` law, invariant and ledger law in
+/// `artifacts` in deterministic order by `(artifact_id, law_id)`, attaching
+/// verified proof statuses and evidence digests from `proofs`. A v2 law is
+/// structural once `norn-core` admits it, and enforced when the v2 commit path
+/// evaluates it (see `v2_commit_checked`).
 #[must_use]
 pub fn classify_law_honesty_with_evidence(
     artifacts: &[ArtifactEnvelope],
     proofs: &BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
 ) -> Vec<LawReceiptEntry> {
     let mut entries = Vec::new();
-    for artifact in artifacts {
-        if artifact.kind() != ArtifactKind::Law {
-            continue;
-        }
-        let decoded = serde_json::to_value(artifact.payload.to_json_value())
-            .and_then(serde_json::from_value::<LawIR>);
-        match decoded {
-            Ok(law) => {
-                let mut entry = classify_law(&artifact.artifact_id, &law);
-                if let Some((proof, digest)) =
-                    proofs.get(&(entry.artifact_id.clone(), entry.law_id.clone()))
-                {
-                    entry.proof = *proof;
-                    entry.evidence_digest.clone_from(digest);
-                }
-                entries.push(entry);
-            }
-            Err(error) => entries.push(LawReceiptEntry {
-                artifact_id: artifact.artifact_id.clone(),
-                law_id: artifact.name.clone(),
-                enforcement: LawEnforcementStatus::DeclaredOnly,
-                proof: LawProofStatus::Unknown,
-                evidence_digest: None,
-                reason: Some(format!("law payload failed to decode: {error}")),
-            }),
-        }
-    }
     let mut checked = v2_commit_checked(artifacts);
     for law in crate::v2_ext::v2_laws(artifacts) {
         let checked = checked.remove(&(law.artifact_id.clone(), law.law_id.clone()));
-        let (enforcement, proof, reason) = match (law.refusal, checked) {
+        let (enforcement, mut proof, reason) = match (law.refusal, checked) {
             (Some(refusal), _) => (
                 LawEnforcementStatus::DeclaredOnly,
                 LawProofStatus::Unknown,
@@ -194,12 +139,19 @@ pub fn classify_law_honesty_with_evidence(
                 V2_UNREACHED.to_owned(),
             ),
         };
+        let mut evidence_digest = None;
+        if let Some((recorded_proof, digest)) =
+            proofs.get(&(law.artifact_id.clone(), law.law_id.clone()))
+        {
+            proof = *recorded_proof;
+            evidence_digest.clone_from(digest);
+        }
         entries.push(LawReceiptEntry {
             artifact_id: law.artifact_id,
             law_id: law.law_id,
             enforcement,
             proof,
-            evidence_digest: None,
+            evidence_digest,
             reason: Some(reason),
         });
     }

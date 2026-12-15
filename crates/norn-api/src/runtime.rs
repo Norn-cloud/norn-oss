@@ -414,7 +414,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let now_ms = self.clock_ms();
         let applied = with_actor(actor, || {
-            apply_definitions_internal(&self.host, scope, actor_id, &[], body, now_ms, true)
+            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, true)
         })?;
         self.refresh_policies()?;
         Ok(applied)

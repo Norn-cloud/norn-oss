@@ -1,4 +1,4 @@
-//! Minimal compatibility shim for legacy v1 fact-decision inspection used by Lane C.
+//! Minimal compatibility shim for legacy v1 fact-decision inspection.
 
 use norn_ir::{ArtifactEnvelope, FactChangeOp, JsonValue};
 

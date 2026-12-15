@@ -1,4 +1,4 @@
-//! Finite domain evaluation limits and unknown verdicts shared with Lane C passes.
+//! Finite domain evaluation limits and unknown verdicts.
 
 /// Maximum finite input combinations explored by one analysis.
 pub const MAX_CONTEXTS: usize = 256;

@@ -12,6 +12,7 @@
 
 pub mod action_commit;
 pub mod authz;
+pub mod cell_commitment;
 pub mod cell_host;
 mod cell_host_proofs;
 mod commit;
@@ -26,6 +27,7 @@ pub mod decision_commit;
 mod effect;
 #[allow(dead_code, reason = "turn envelope helpers retained for host metering")]
 mod envelope;
+pub mod escrow;
 pub mod limits;
 mod limits_core;
 pub mod naming_series;
@@ -59,6 +61,7 @@ pub use action_commit::{
     commit_action, independent_accountable_people, owned_rows_manifest_key,
     retained_person_matches, validate_accountable_person,
 };
+pub use cell_commitment::CellFrontier;
 pub use cell_host::{
     BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, CommitVersions, Consumed,
     DueTimer, FactExpectation, FactKey, FactMutation, FactState, FactVersion, FactWrite, LedgerSeq,
@@ -68,12 +71,17 @@ pub use cell_host::{
     SerializationLane, WrittenLinkVersion, WrittenVersion,
 };
 pub use cell_host_proofs::CreatorStampProof;
-pub use commit::{CommitModel, check_fact_key_identity};
+pub use commit::{
+    Authorized, Checked, CommitModel, CommitSeal, CommitView, Committed, Proposed,
+    check_commit_identifiers, check_fact_key_identity,
+};
 pub use decider::{
     Decider, Decision, DecisionOf, EnvelopeKind, Step, StepError, StepOf, StepResult, fold, replay,
     step,
 };
-pub use decision_commit::{DecisionRefusal, DecisionTurn, DefinitionWork, FactEvent, TypeCatalog};
+pub use decision_commit::{
+    DecisionRefusal, DecisionTurn, DefinitionWork, EffectiveValuesError, FactEvent, TypeCatalog,
+};
 pub use effect::{
     Command, CommandId, DependencyToken, Effect, FreshnessPolicy, Generation, IdempotencyKey,
     InputIdentity, OwnerVersion, Timer, TimerId,

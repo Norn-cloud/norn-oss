@@ -371,7 +371,6 @@ fn admission_diagnostics(
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
-    metrics: &[norn_ir::MetricDefinition],
     include_advisory: bool,
 ) -> Result<(Candidate, Option<u64>), Refusal> {
     let (request, tenant) = submission(host, body)?;
@@ -395,9 +394,8 @@ fn candidate<E: SqlEngine>(
             &tenant,
             &after_artifacts,
             &same,
-            metrics,
         )?;
-        kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics)?;
+        kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
@@ -543,22 +541,8 @@ pub fn plan_definitions<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
-    plan_definitions_with_metrics(host, scope, actor, &[], body)
-}
-
-/// Run [`plan_definitions`] with the metric catalogue serving this cell.
-///
-/// # Errors
-/// Returns the same admission and authority refusals as [`plan_definitions`].
-pub fn plan_definitions_with_metrics<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    metrics: &[norn_ir::MetricDefinition],
-    body: &str,
-) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, _expected) = candidate(host, body, metrics, true)?;
+    let (candidate, _expected) = candidate(host, body, true)?;
     Ok(candidate.plan)
 }
 
@@ -576,20 +560,19 @@ pub fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, &[], body, now_ms, true)
+    apply_definitions_internal(host, scope, actor, body, now_ms, true)
 }
 
 pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    metrics: &[norn_ir::MetricDefinition],
     body: &str,
     now_ms: u64,
     include_advisory: bool,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, expected) = candidate(host, body, metrics, include_advisory)?;
+    let (candidate, expected) = candidate(host, body, include_advisory)?;
     let input = install_input(&candidate.admitted, &candidate.active, now_ms);
     let expected = expected.ok_or_else(|| {
         Refusal::invalid("an apply names the expectedVersion its plan was made against")
@@ -621,7 +604,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         model,
         input,
         expected,
-        |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
+        |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref()),
         &[],
     )?;
     plan.checked_objects = host.cell()?.owner().live_law_checked();

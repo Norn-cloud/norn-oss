@@ -20,10 +20,10 @@ use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactMutation,
     FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LedgerSeq,
-    LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite, LogicalTime,
-    ObservationAuthorization, ObservationEvent, ObservationId, Observed, OwnedRowsCommitProof,
-    Performed, PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadMember, Proposed,
-    Provenance, Timer, TimerId, TypeCatalog, WrittenLinkVersion, WrittenVersion,
+    LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite, LogicalTime, ObservationId,
+    Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
+    PredicateQuery, PredicateReadMember, Proposed, Provenance, Timer, TimerId, TypeCatalog,
+    WrittenLinkVersion, WrittenVersion,
 };
 
 use crate::runner::{
@@ -287,21 +287,6 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
     fn object_values(&self, k: &FactKey) -> Result<Option<JsonObject>, Infallible> {
         Ok(self.core.facts.get(k).and_then(|s| s.values.clone()))
     }
-    fn can_read_observed_source_owners(&self) -> bool {
-        true
-    }
-    fn observed_source_owner(
-        &self,
-        marker: &FactKey,
-    ) -> Result<Option<norn_kernel::snapshot_observe::ObservedSourceOwner>, Infallible> {
-        Ok(self
-            .core
-            .facts
-            .get(marker)
-            .and_then(|s| s.values.as_ref())
-            .and_then(|v| v.get("owner"))
-            .and_then(norn_kernel::snapshot_observe::ObservedSourceOwner::from_value))
-    }
     fn link_version(&self, k: &LinkKey) -> Result<FactVersion, Infallible> {
         Ok(self
             .core
@@ -461,7 +446,6 @@ impl<E, C, I> MemoryCell<E, C, I> {
     fn commit_inner(
         &mut self,
         mut commit: CellCommit<E, C, I>,
-        authorization: Option<&ObservationAuthorization>,
         owned_rows: Option<OwnedRowsCommitProof>,
     ) -> Result<CommitReceipt, CommitError<Infallible>>
     where
@@ -486,23 +470,8 @@ impl<E, C, I> MemoryCell<E, C, I> {
                 core: &self.core,
                 pending_result,
             };
-            let link_vals = commit
-                .links
-                .iter()
-                .map(|w| match &w.mutation {
-                    LinkMutation::Add { values } => model
-                        .effective_link_values(&commit, &view, &w.key, values)
-                        .map(Some),
-                    LinkMutation::Remove => Ok(None),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for (w, vals) in commit.links.iter_mut().zip(link_vals) {
-                if let (LinkMutation::Add { values }, Some(v)) = (&mut w.mutation, vals) {
-                    *values = v;
-                }
-            }
             let versions = Proposed::new(&commit)
-                .authorize(authorization, owned_rows)?
+                .authorize(owned_rows, None)?
                 .check(&model, &view)?
                 .into_versions();
             let fks = commit
@@ -584,7 +553,6 @@ impl<E, C, I> MemoryCell<E, C, I> {
             seq,
             written,
             linked,
-            attribution: None,
         })
     }
 }
@@ -684,7 +652,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         &mut self,
         commit: CellCommit<E, C, I>,
     ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        self.commit_inner(commit, None, None)
+        self.commit_inner(commit, None)
     }
     fn commit_owned_rows(
         &mut self,
@@ -694,21 +662,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         if proof.quantity().is_some() {
             return Err(CommitError::ObservationAuthorization);
         }
-        self.commit_inner(commit, None, Some(proof))
-    }
-    fn commit_observed(
-        &mut self,
-        mut commit: CellCommit<E, C, I>,
-        authorization: ObservationAuthorization,
-    ) -> Result<CommitReceipt, CommitError<Infallible>>
-    where
-        E: From<ObservationEvent>,
-    {
-        if !authorization.validates(&commit) {
-            return Err(CommitError::ObservationAuthorization);
-        }
-        authorization.append_findings(&mut commit);
-        self.commit_inner(commit, Some(&authorization), None)
+        self.commit_inner(commit, Some(proof))
     }
     fn perform(&mut self) -> Result<Option<Performed<I>>, Infallible> {
         if let Some(p) = &self.performed {
@@ -1277,7 +1231,6 @@ impl CellModel {
             seq,
             written,
             linked,
-            attribution: None,
         })
     }
 
@@ -2092,7 +2045,7 @@ macro_rules! rehost {
 fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> {
     Ok(rehost!(error;
         ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
-        LifecycleInitialization { key, refusal }, Law { key, reason }, IdentityCollision { owner, key, conflicts },
+        IdentityCollision { owner, key, conflicts },
         OwnedRowsProtected { key }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
         Conflict { key, expected, current }, DuplicateLink { key }, IdentifierTooLong { field, actual_bytes, max_bytes },
         LinkConflict { key, expected, current }, LinkReadConflict { source_key, link },

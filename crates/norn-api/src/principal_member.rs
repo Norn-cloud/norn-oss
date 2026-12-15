@@ -8,7 +8,7 @@
 //! before anything is decoded or read. A deeper business field of the same
 //! name is not the reserved member and is left alone.
 
-use norn_ir::rule::DECIDE_PRINCIPAL_MEMBER;
+const DECIDE_PRINCIPAL_MEMBER: &str = "principal";
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::refusal::{Refusal, RefusalDiagnostic, codes};

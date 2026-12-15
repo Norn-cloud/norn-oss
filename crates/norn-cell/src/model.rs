@@ -8,7 +8,7 @@ use norn_checker::{
     effective_object_types,
 };
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceDef, LawIR, Lifecycle, Link, ObjectTypeDef, Property,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, ObjectTypeDef, Property,
     PropertyKind, PropertyTypeDef,
 };
 use norn_projections::sqlite_ddl::{
@@ -134,7 +134,6 @@ model_dto! {
         #[serde(skip_serializing_if = "Vec::is_empty")] binding_indexes: Vec<BindingIndexSpec>,
         #[serde(skip_serializing_if = "Vec::is_empty")] law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(skip_serializing_if = "Vec::is_empty")] setting_artifacts: Vec<ArtifactEnvelope>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")] path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -145,7 +144,6 @@ model_dto! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub binding_indexes: Vec<BindingIndexSpec>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub setting_artifacts: Vec<ArtifactEnvelope>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     }
 }
 
@@ -187,11 +185,7 @@ fn canonical_law_artifacts(
         &ArtifactKind::Law,
         false,
         "duplicate governing law artifact",
-        |a| {
-            let _: LawIR =
-                serde_json::from_value(serde_json::to_value(a.payload.to_json_value())?)?;
-            Ok(())
-        },
+        |_a| Ok(()),
     )
 }
 
@@ -374,7 +368,6 @@ struct ModelInner {
     definitions_hash: String,
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
-    path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     definition_work: Arc<norn_kernel::DefinitionWork>,
 }
 
@@ -388,7 +381,7 @@ macro_rules! model_getters {
 impl Model {
     /// Project `input` and index it.
     pub fn new(input: &SqliteDdlInput<'_>) -> Result<Self, CellError> {
-        Self::build(input, &[], &[], &[], &[], &BTreeMap::new(), true)
+        Self::build(input, &[], &[], &[], &[], true)
     }
 
     fn build(
@@ -397,7 +390,6 @@ impl Model {
         binding_indexes: &[BindingIndexSpec],
         law_artifacts: &[ArtifactEnvelope],
         setting_artifacts: &[ArtifactEnvelope],
-        path_equations: &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
@@ -432,7 +424,6 @@ impl Model {
             binding_indexes: binding_indexes.clone(),
             law_artifacts: law_artifacts.clone(),
             setting_artifacts: setting_artifacts.clone(),
-            path_equations: path_equations.clone(),
         })?;
         let registry = BTreeSet::new();
         let entity_model = EntityModel {
@@ -457,9 +448,7 @@ impl Model {
         }
         let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
             (Arc::from(law_artifacts), Arc::from(setting_artifacts));
-        let definition_work = Arc::new(norn_kernel::DefinitionWork::with_retained_laws(
-            Arc::clone(&law_artifacts),
-        ));
+        let definition_work = Arc::new(norn_kernel::DefinitionWork::default());
         Ok(Self {
             inner: Arc::new(ModelInner {
                 schema,
@@ -475,7 +464,6 @@ impl Model {
                 definitions_hash,
                 law_artifacts,
                 setting_artifacts,
-                path_equations: path_equations.clone(),
                 definition_work,
             }),
         })
@@ -514,7 +502,6 @@ impl Model {
             binding_indexes,
             &[],
             &[],
-            &BTreeMap::new(),
             true,
         )
     }
@@ -524,7 +511,6 @@ impl Model {
         norn_kernel::TypeCatalog::from_indexed_types(&self.inner.types)
             .with_interfaces(self.interfaces())
             .with_property_types(self.property_types())
-            .with_path_equations(&self.inner.path_equations)
             .with_settings(&self.inner.setting_artifacts)
             .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
@@ -587,7 +573,6 @@ impl Model {
             &self.inner.binding_indexes,
             artifacts,
             artifacts,
-            &self.inner.path_equations,
             true,
         )
     }
@@ -596,10 +581,21 @@ impl Model {
         canonical_set: &str,
     ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
         let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
-            .into_iter()
-            .filter(|a| a.kind() == ArtifactKind::Setting || matches!(&a.payload, norn_ir::ArtifactPayload::Entity(e) if e.extensions.as_ref().is_some_and(|x| x.contains_key(v2))))
-            .collect();
+        let artifacts: Vec<ArtifactEnvelope> =
+            serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
+                .into_iter()
+                .filter(|a| {
+                    a.kind() == ArtifactKind::Setting
+                        || matches!(
+                            &a.payload,
+                            norn_ir::ArtifactPayload::Entity(e)
+                                if e.0
+                                    .get("extensions")
+                                    .and_then(norn_ir::JsonValue::as_object)
+                                    .is_some_and(|x| x.contains_key(v2))
+                        )
+                })
+                .collect();
         if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
             return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());
         }
@@ -786,7 +782,6 @@ impl Model {
             binding_indexes: self.inner.binding_indexes.clone(),
             law_artifacts: self.law_artifacts().to_vec(),
             setting_artifacts: self.setting_artifacts().to_vec(),
-            path_equations: self.inner.path_equations.clone(),
         }
     }
 
@@ -803,7 +798,6 @@ impl Model {
             &s.binding_indexes,
             &s.law_artifacts,
             &s.setting_artifacts,
-            &s.path_equations,
             validate_identity,
         )
     }

@@ -325,7 +325,6 @@ fn kernel_snapshot(
     }
     let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
     let mut extensions = Vec::new();
-    let mut path_equations = BTreeMap::new();
     for artifact in artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
@@ -336,33 +335,12 @@ fn kernel_snapshot(
             EntityRoot::deserialize(&payload).map_err(|e| invalid(&artifact.artifact_id)(&e))?;
         match root {
             EntityRoot::V2(root) => {
-                if let Some(equations) = payload
-                    .get("extensions")
-                    .and_then(|extensions| extensions.get(norn_ir::entity::PATH_EQUATIONS_SLOT))
-                {
-                    let equations =
-                        Vec::deserialize(equations).map_err(|e| invalid("path equations")(&e))?;
-                    if path_equations
-                        .insert(root.object_type.name.clone(), equations)
-                        .is_some()
-                    {
-                        return Err(KernelRefusal::Invalid(
-                            "duplicate path equation owner".into(),
-                        ));
-                    }
-                }
                 objects.push(root.object_type);
             }
             EntityRoot::V2Interface(root) => interfaces.push(root.interface),
             EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
             EntityRoot::V2Markings(_) => {}
             EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
-            EntityRoot::V1(_) => {
-                return Err(KernelRefusal::Invalid(format!(
-                    "{} is outside the supported entity profile",
-                    artifact.artifact_id
-                )));
-            }
         }
     }
     Model::apply_extensions(&mut objects, extensions).map_err(|e| invalid("extensions")(&e))?;
@@ -381,7 +359,6 @@ fn kernel_snapshot(
             .filter(|artifact| artifact.kind() == ArtifactKind::Setting)
             .cloned()
             .collect(),
-        path_equations,
     })
 }
 
@@ -549,9 +526,9 @@ impl Serving {
         let call_record = model
             .object_types()
             .find(|declared| declared.name.as_str() == norn_kernel::ACTION_CALL_TYPE);
-        let has_tombstone = model.object_types().any(|declared| {
-            declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
-        });
+        let has_tombstone = model
+            .object_types()
+            .any(|declared| declared.name.as_str() == "norn.ObservedTombstone");
         let has_naming_series = model
             .object_types()
             .any(|declared| declared.name.as_str() == norn_kernel::NAMING_SERIES_COUNTER_TYPE);
@@ -1166,68 +1143,8 @@ fn derived_advice(
 }
 
 pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
-    store: &norn_cell::store::HostStore<E>,
-    catalog: Option<&norn_checker::EffectiveCatalog>,
-    metrics: &[norn_ir::MetricDefinition],
+    _store: &norn_cell::store::HostStore<E>,
+    _catalog: Option<&norn_checker::EffectiveCatalog>,
 ) -> Result<(), crate::refusal::Refusal> {
-    use crate::cell_definitions::refused;
-    use crate::refusal::Refusal;
-    let Some(catalog) = catalog else {
-        return Ok(());
-    };
-    let marked = norn_checker::metric::retained_metric_markings(metrics, catalog);
-    if !marked.is_empty() {
-        return Err(refused(RefusalDiagnostic::from_checker(&marked, "")));
-    }
-    let reader = store.read();
-    let mut bytes = 16_usize * 1024 * 1024;
-    for kind in ["question", "dashboard"] {
-        let mut after = None;
-        loop {
-            let page = reader
-                .retained_definitions(kind, false, after.as_deref(), 32)
-                .map_err(Refusal::host)?;
-            let done = page.len() < 32;
-            for record in page {
-                let def = record.definition;
-                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
-                    refused(vec![RefusalDiagnostic::error(
-                        "verification.analysis.refused",
-                        "saved-question verification exceeds 16 MiB",
-                        "/artifacts",
-                    )])
-                })?;
-                let value: serde_json::Value =
-                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
-                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
-                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
-                    let findings = norn_checker::metric::retained_question_markings(
-                        metrics, &question, catalog,
-                    );
-                    if findings.is_empty() {
-                        return Ok(());
-                    }
-                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
-                    for d in &mut placed {
-                        d.span = None;
-                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
-                    }
-                    Err(refused(placed))
-                };
-                if kind == "question" {
-                    check(&value)?;
-                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array)
-                {
-                    for q in tiles.iter().filter_map(|t| t.get("question")) {
-                        check(q)?;
-                    }
-                }
-                after = Some(def.id);
-            }
-            if done {
-                break;
-            }
-        }
-    }
     Ok(())
 }

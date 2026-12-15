@@ -43,9 +43,7 @@ impl ConsumptionIndex {
                     EntityRoot::V2Extension(ext) => {
                         extensions.push((artifact.scope.clone(), ext.object_type_extension));
                     }
-                    EntityRoot::V2PropertyTypes(_)
-                    | EntityRoot::V2Markings(_)
-                    | EntityRoot::V1(_) => {}
+                    EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {}
                 }
             }
         }

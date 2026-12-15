@@ -96,15 +96,6 @@ define_cell_error! {
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
 }
 
-impl From<norn_kernel::InvariantViolation> for CellError {
-    fn from(v: norn_kernel::InvariantViolation) -> Self {
-        Self::InvariantViolation {
-            id: v.id,
-            detail: v.detail,
-        }
-    }
-}
-
 /// One live object the candidate's governing laws refuse or could not evaluate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionLawFinding {

@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_datalog::{Atom, Facts, Predicate, RelationKind, Term, Value};
 use norn_ir::access::{AccessCondition, AccessRule};
 use norn_ir::{
-    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, InterfaceDef, LawIR,
-    Lifecycle, ObjectTypeDef, PolicyRoot, Property,
+    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, ENTITY_IR_V2_VERSION, EntityRoot,
+    InterfaceDef, Lifecycle, ObjectTypeDef, PolicyRoot, Property,
 };
 use serde_json::{Map, Value as JsonValue, json};
 
@@ -182,23 +182,26 @@ pub(crate) struct ExtractedSet {
     observed_types: Option<BTreeSet<String>>,
     pub(crate) policies: Vec<AccessIr>,
     pub(crate) policy_artifacts: BTreeMap<String, String>,
-    pub(crate) laws: Vec<(String, LawIR)>,
     pub(crate) decode_errors: Vec<String>,
 }
 
 pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
-    let mut entity_names = BTreeMap::<&str, BTreeSet<String>>::new();
     let mut object_types = BTreeMap::new();
     let mut entity_v2_extensions = BTreeMap::new();
     let mut interfaces = BTreeMap::new();
     let mut actions = Vec::new();
     let mut policies = Vec::new();
     let mut policy_artifacts = BTreeMap::new();
-    let mut laws = Vec::new();
     let mut decode_errors = Vec::new();
     for artifact in artifacts {
         match &artifact.payload {
-            ArtifactPayload::Entity(entity) if entity.is_entity_ir_v2() => {
+            ArtifactPayload::Entity(entity)
+                if entity
+                    .0
+                    .get("entityVersion")
+                    .and_then(norn_ir::JsonValue::as_str)
+                    == Some(ENTITY_IR_V2_VERSION) =>
+            {
                 match entity.to_json_value().decode::<EntityRoot>() {
                     Ok(EntityRoot::V2(root)) => {
                         let ty = root.object_type;
@@ -208,10 +211,6 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
                         {
                             entity_v2_extensions.insert(name.clone(), v2_ext.clone());
                         }
-                        entity_names
-                            .entry(artifact.artifact_id.as_str())
-                            .or_default()
-                            .insert(name.clone());
                         object_types.insert(name, ty);
                     }
                     Ok(EntityRoot::V2Interface(iface)) => {
@@ -221,8 +220,7 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
                     Ok(
                         EntityRoot::V2Extension(_)
                         | EntityRoot::V2PropertyTypes(_)
-                        | EntityRoot::V2Markings(_)
-                        | EntityRoot::V1(_),
+                        | EntityRoot::V2Markings(_),
                     ) => {}
                     Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
                 }
@@ -244,12 +242,6 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
                     Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
                 }
             }
-            ArtifactPayload::Law(law_payload) => {
-                match law_payload.to_json_value().decode::<LawIR>() {
-                    Ok(law) => laws.push((artifact.artifact_id.clone(), law)),
-                    Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
-                }
-            }
             ArtifactPayload::Entity(_)
             | ArtifactPayload::Relation(_)
             | ArtifactPayload::Rule(_)
@@ -261,6 +253,7 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
             | ArtifactPayload::Derived(_)
             | ArtifactPayload::SourceSchema(_)
             | ArtifactPayload::Mapping(_)
+            | ArtifactPayload::Law(_)
             | ArtifactPayload::DefinedConcept(_)
             | ArtifactPayload::Labels(_)
             | ArtifactPayload::Model(_) => {}
@@ -268,46 +261,15 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     }
     decode_errors.sort();
     ExtractedSet {
-        observed_types: observation_targets(artifacts, &entity_names),
+        observed_types: Some(BTreeSet::new()),
         object_types,
         entity_v2_extensions,
         interfaces,
         actions,
         policies,
         policy_artifacts,
-        laws,
         decode_errors,
     }
-}
-
-fn observation_targets(
-    artifacts: &[ArtifactEnvelope],
-    entity_names: &BTreeMap<&str, BTreeSet<String>>,
-) -> Option<BTreeSet<String>> {
-    use norn_ir::mapping::MappingDocument;
-    let mut targets = BTreeSet::new();
-    for artifact in artifacts {
-        let ArtifactPayload::Mapping(payload) = &artifact.payload else {
-            continue;
-        };
-        let MappingDocument::SourceRecord(mapping) =
-            payload.to_json_value().decode::<MappingDocument>().ok()?
-        else {
-            continue;
-        };
-        if !mapping.entitlements.is_empty() {
-            targets.insert("core.Entitlement".to_owned());
-        }
-        for map in mapping.maps {
-            targets.extend(
-                entity_names
-                    .get(map.target.entity.as_str())?
-                    .iter()
-                    .cloned(),
-            );
-        }
-    }
-    Some(targets)
 }
 
 pub(crate) fn v2_json_get<'a>(

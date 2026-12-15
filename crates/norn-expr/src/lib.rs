@@ -21,8 +21,8 @@ pub mod temporal {
     mod allen_core;
 
     pub use norn_core::temporal::{
-        NAMING_SERIES_TZDB_VERSION, NamingSeriesDate, TemporalError, naming_series_date_at,
-        timestamp_ordering_key, validate_date, validate_timezone,
+        NAMING_SERIES_TZDB_VERSION, NamingSeriesDate, TemporalError, canonical_timestamp,
+        naming_series_date_at, timestamp_ordering_key, validate_date, validate_timezone,
     };
 }
 

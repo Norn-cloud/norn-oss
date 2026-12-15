@@ -1,7 +1,7 @@
 use norn_checker::ReceiptSources;
 use norn_ir::RuntimeValue;
 use norn_ir::canonical::{JsonValue as ExactJson, parse_json_tokens};
-use norn_ui_checker::check_artifact_set_with_flow_source_map;
+use norn_ui_checker::check_artifact_set_with_receipt;
 
 use super::{
     AbiError, ArtifactEnvelope, CHECK_FORMAT, ContextInput, Diagnostic, EntityArtifactSetContext,
@@ -53,7 +53,7 @@ pub fn check_artifact_set_json(
         namespace: &tenant.namespace,
     });
     let sources = ReceiptSources::new(&request.artifacts, &request.base).map_err(receipt_error)?;
-    let checked = check_artifact_set_with_flow_source_map(
+    let checked = check_artifact_set_with_receipt(
         &sources,
         &EntityArtifactSetContext {
             registry: &request.context.registry,
@@ -64,41 +64,18 @@ pub fn check_artifact_set_json(
             tenant,
         },
         &limits,
-        request.context.flow_source_map.as_ref(),
     )
     .map_err(receipt_error)?;
     let bytes = checked.receipt.canonical_json().map_err(receipt_error)?;
     let receipt: Value = serde_json::from_slice(&bytes).map_err(receipt_error)?;
     let sha256 = checked.receipt.content_sha256().map_err(receipt_error)?;
-    let mut output = json!({
+    let output = json!({
         "format": CHECK_FORMAT,
         "admitted": checked.receipt.admitted,
         "diagnostics": diagnostics_to_json(&checked.diagnostics),
         "receipt": receipt,
         "receiptSha256": sha256,
     });
-    if !checked.receipt.admitted
-        && checked
-            .diagnostics
-            .iter()
-            .any(|finding| finding.code.as_str().starts_with("core.composition."))
-    {
-        let review = norn_checker::artifact_set::review_pack_bindings(
-            sources.artifacts(),
-            request
-                .preflight_base
-                .as_deref()
-                .unwrap_or_else(|| sources.base()),
-        );
-        if !review.obligations.is_empty()
-            && let Some(map) = output.as_object_mut()
-        {
-            map.insert(
-                "bindingObligations".into(),
-                serde_json::to_value(review.obligations).map_err(receipt_error)?,
-            );
-        }
-    }
     Ok(crate::abi_json(output))
 }
 

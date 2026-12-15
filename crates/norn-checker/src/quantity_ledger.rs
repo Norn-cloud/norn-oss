@@ -10,7 +10,6 @@ use norn_ir::quantity_ledger::*;
 use norn_ir::{Diagnostic, DiagnosticRemediation, DiagnosticSeverity};
 
 mod boundary;
-mod declaration;
 pub mod diagnostic_codes;
 
 pub(crate) use boundary::normalize_ledger_pack_for_conservation;
@@ -18,9 +17,7 @@ pub use boundary::{
     LedgerPackSeal, compile_ledger_pack, conservation_certificate_sha256, evaluate_ledger_template,
     ledger_pack_sha256, ledger_unit_bindings_sha256, seal_ledger_pack, validate_ledger_pack,
 };
-pub use declaration::bound_declaration;
 use diagnostic_codes as c;
-pub use norn_ir::quantity_ledger::lower_ledger_amount_expression;
 
 pub const MAX_LEDGER_DIAGNOSTICS: usize = 64;
 pub const MAX_LEDGER_DIAGNOSTIC_BYTES: usize = 64 * 1024;

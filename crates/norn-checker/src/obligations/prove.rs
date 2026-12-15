@@ -13,7 +13,7 @@ pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, PropertyTypeName};
 
 use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
@@ -160,13 +160,13 @@ pub fn prove_admitted_artifact_set(
         let Ok(value) = serde_json::to_value(artifact.payload.to_json_value()) else {
             continue;
         };
-        let Ok(law) = serde_json::from_value::<LawIR>(value) else {
+        let Some(law_id) = value.get("id").and_then(serde_json::Value::as_str) else {
             continue;
         };
         if let Ok(digest) = exact_artifact_digest(artifact) {
             report.record_law_proof(
                 &artifact.artifact_id,
-                &law.id,
+                law_id,
                 LawProofStatus::Structural,
                 Some(digest),
             );

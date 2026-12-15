@@ -3,15 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
-use norn_expr::{TypeEnvRef, ZenTypeEnv};
 use norn_ir::identifier_limits::HISTORICAL_IDENTIFIER_PROFILE;
 pub use norn_ir::identifier_limits::IDENTIFIER_ADMISSION_PROFILE;
 use norn_ir::{
-    ArtifactEnvelope, DiagnosticRemediation, DiagnosticSeverity, FlowSourceMap, LimitProfileRef,
-    PropertyTypeName, ResourceLimitProfile, RuntimeValue,
+    ArtifactEnvelope, DiagnosticRemediation, DiagnosticSeverity, LimitProfileRef, PropertyTypeName,
+    ResourceLimitProfile, RuntimeValue,
 };
 
-use crate::entity_artifacts::{EntityArtifactSetContext, Layer};
+use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::{Diagnostic, DiagnosticCode, diagnostics_to_json};
 
 mod stored;
@@ -29,9 +28,17 @@ pub const LAW_ENROLLMENT_RECEIPT_FORMAT: &str = "norn-checker/receipt@4";
 const LEGACY_RECEIPT_FORMAT: &str = "norn-checker/receipt@1";
 pub const CHECKER_NAME: &str = "norn-checker";
 pub const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const EXPR_PROFILE: &str = norn_expr::CHECKER_PROFILE;
+pub const EXPR_PROFILE: &str = "norn-core/v2";
 pub const RECEIPT_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 pub const CURRENT_SETTING_VERSION: &str = "0.1";
+
+/// Legacy type-environment commitment reference retained for receipt wire compatibility.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TypeEnvRef {
+    pub id: String,
+    pub version: u32,
+    pub sha256: String,
+}
 
 const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
     ("0.1.0", "norn-zen/3"),
@@ -51,7 +58,6 @@ pub struct ReceiptVersion {
     expr_profile: String,
     identifier_profile: String,
     artifact_set: ArtifactSetRef,
-    flow_source_map: Option<FlowSourceMap>,
     semantic_artifact_set: ArtifactSetRef,
 }
 
@@ -74,11 +80,6 @@ impl ReceiptVersion {
     #[must_use]
     pub fn identifier_profile(&self) -> &str {
         &self.identifier_profile
-    }
-
-    #[must_use]
-    pub const fn flow_source_map(&self) -> Option<&FlowSourceMap> {
-        self.flow_source_map.as_ref()
     }
 }
 
@@ -118,8 +119,6 @@ pub struct CheckReceipt {
     pub type_env: Option<TypeEnvRef>,
     pub diagnostics: DiagnosticsDigest,
     pub admitted: bool,
-    pub flow_source_map: Option<FlowSourceMap>,
-    pub law_enrollment: Vec<crate::law_enrollment::LawEnrollment>,
 }
 
 /// Findings and canonical receipt of one artifact-set check.
@@ -203,11 +202,7 @@ impl ReceiptSources {
         let decode = |sources: &[RuntimeValue]| {
             sources
                 .iter()
-                .map(|source| {
-                    crate::layout::prepare_artifact_source(source.clone())
-                        .map(|prepared| prepared.artifact)
-                        .or_else(|_| norn_ir::runtime::decode(source))
-                })
+                .map(norn_ir::runtime::decode)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|errors| invalid_receipt(format!("{errors:?}")))
         };
@@ -271,10 +266,23 @@ pub fn check_artifact_set_with_receipt(
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_with_flow_source_map(artifacts, context, limits, None)
+    let context = artifacts.validated_context(context)?;
+    check_artifact_set_with_profile(ReceiptCheckRequest {
+        artifacts: &artifacts.artifacts,
+        context: &context,
+        limits,
+        artifact_set: artifacts.identity.clone(),
+        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
+        source_spans: Some(&artifacts.source_spans),
+        retained: false,
+        check: crate::check_artifact_set,
+    })
 }
 
 /// Check retained sources directly and issue a [`CheckReceipt`].
+///
+/// # Errors
+/// Check candidate sources with an admission receipt.
 ///
 /// # Errors
 /// Returns [`ReceiptError`] on decode, canonicalization, or hashing failure.
@@ -284,7 +292,6 @@ pub fn check_artifact_sources_with_receipt(
     registry: &BTreeSet<PropertyTypeName>,
     tenant: Option<crate::TenantLayer<'_>>,
     limits: &ResourceLimitProfile,
-    flow_source_map: Option<&FlowSourceMap>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
     let sources = ReceiptSources::new(artifacts, base)?;
     let context = EntityArtifactSetContext {
@@ -292,31 +299,7 @@ pub fn check_artifact_sources_with_receipt(
         base: &sources.base,
         tenant,
     };
-    check_artifact_set_with_flow_source_map(&sources, &context, limits, flow_source_map)
-}
-
-/// Check `artifacts` and bind an optional non-executable [`FlowSourceMap`].
-///
-/// # Errors
-/// As [`check_artifact_set_with_receipt`].
-pub fn check_artifact_set_with_flow_source_map(
-    artifacts: &ReceiptSources,
-    context: &EntityArtifactSetContext<'_>,
-    limits: &ResourceLimitProfile,
-    flow_source_map: Option<&FlowSourceMap>,
-) -> Result<CheckedArtifactSet, ReceiptError> {
-    let context = artifacts.validated_context(context)?;
-    check_artifact_set_with_profile(ReceiptCheckRequest {
-        artifacts: &artifacts.artifacts,
-        context: &context,
-        limits,
-        artifact_set: artifacts.identity.clone(),
-        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
-        flow_source_map,
-        source_spans: Some(&artifacts.source_spans),
-        retained: false,
-        check: crate::check_artifact_set,
-    })
+    check_artifact_set_with_receipt(&sources, &context, limits)
 }
 
 /// Re-check definitions using the identifier profile attested by `version`.
@@ -348,39 +331,12 @@ pub fn check_artifact_set_for_install(
     limits: &ResourceLimitProfile,
     verified_active: Option<&ReceiptVersion>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_for_install_with_flow_source_map(
-        artifacts,
-        context,
-        limits,
-        verified_active,
-        None,
-    )
-}
-
-/// Check an install candidate with an optional [`FlowSourceMap`].
-///
-/// # Errors
-/// As [`check_artifact_set_for_install`].
-pub fn check_artifact_set_for_install_with_flow_source_map(
-    artifacts: &ReceiptSources,
-    context: &EntityArtifactSetContext<'_>,
-    limits: &ResourceLimitProfile,
-    verified_active: Option<&ReceiptVersion>,
-    flow_source_map: Option<&FlowSourceMap>,
-) -> Result<CheckedArtifactSet, ReceiptError> {
     if let Some(version) = verified_active
         && artifacts.identity == version.semantic_artifact_set
     {
-        let mut install_version = version.clone();
-        install_version.flow_source_map = flow_source_map.cloned();
-        return check_artifact_set_with_verified_receipt(
-            artifacts,
-            context,
-            limits,
-            &install_version,
-        );
+        return check_artifact_set_with_verified_receipt(artifacts, context, limits, version);
     }
-    check_artifact_set_with_flow_source_map(artifacts, context, limits, flow_source_map)
+    check_artifact_set_with_receipt(artifacts, context, limits)
 }
 
 struct ReceiptCheckRequest<'a> {
@@ -389,7 +345,6 @@ struct ReceiptCheckRequest<'a> {
     limits: &'a ResourceLimitProfile,
     artifact_set: ArtifactSetRef,
     identifier_profile: &'a str,
-    flow_source_map: Option<&'a FlowSourceMap>,
     source_spans: Option<&'a BTreeMap<String, crate::SourceSpan>>,
     retained: bool,
     check: SetCheck,
@@ -408,7 +363,7 @@ fn check_artifact_set_with_profile(
             if matches!(
                 &artifact.payload,
                 norn_ir::ArtifactPayload::Setting(s)
-                    if s.setting_version.as_value()
+                    if s.0.get("settingVersion")
                         != Some(&norn_ir::JsonValue::String(CURRENT_SETTING_VERSION.into()))
             ) {
                 diagnostics.push(Diagnostic {
@@ -427,13 +382,6 @@ fn check_artifact_set_with_profile(
             }
         }
     }
-    if let Some(flow_source_map) = req.flow_source_map {
-        diagnostics.extend(crate::validate_flow_source_map(
-            flow_source_map,
-            req.artifacts,
-            req.context.base,
-        ));
-    }
     if req.identifier_profile == HISTORICAL_IDENTIFIER_PROFILE {
         diagnostics.retain(|d| d.code.as_str() != IDENTIFIER_LIMIT_DIAGNOSTIC);
     } else if req.identifier_profile != IDENTIFIER_ADMISSION_PROFILE {
@@ -441,26 +389,6 @@ fn check_artifact_set_with_profile(
             "unsupported identifier admission profile {:?}",
             req.identifier_profile
         )));
-    }
-    let mut type_env = None;
-    if !has_errors(&diagnostics) {
-        match crate::entity_scopes::receipt_type_env(req.artifacts, req.context.base, req.limits) {
-            Ok(env_ref) => type_env = Some(env_ref),
-            Err(Ok(errors)) => diagnostics.extend(errors.iter().map(|error| Diagnostic {
-                witness: None,
-                code: DiagnosticCode::new(codes::ENVIRONMENT_UNDERIVABLE),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "the ZEN Expression type environment of the artifact set cannot be derived: {error}"
-                ),
-                span: None,
-                artifact_id: None,
-                remediation: crate::RemediationHint::Suggested(
-                    DiagnosticRemediation::FixDefinition,
-                ),
-            })),
-            Err(Err(error)) => return Err(error.into()),
-        }
     }
     let admitted = !has_errors(&diagnostics);
     let receipt = CheckReceipt {
@@ -470,15 +398,9 @@ fn check_artifact_set_with_profile(
         limit_profile,
         expr_profile: EXPR_PROFILE.to_owned(),
         identifier_profile: req.identifier_profile.to_owned(),
-        type_env,
+        type_env: None,
         diagnostics: DiagnosticsDigest::of(&diagnostics)?,
         admitted,
-        flow_source_map: req.flow_source_map.cloned(),
-        law_enrollment: if admitted {
-            crate::law_enrollment::inherited_laws(req.context.base)?
-        } else {
-            Vec::new()
-        },
     };
     Ok(CheckedArtifactSet {
         diagnostics,
@@ -577,28 +499,6 @@ fn verify_receipt(
             "receipt artifact-set identity does not match the persisted definitions",
         ));
     }
-    if parsed.format == LAW_ENROLLMENT_RECEIPT_FORMAT {
-        let expected: Vec<_> = crate::law_enrollment::inherited_laws(base)?
-            .iter()
-            .map(crate::law_enrollment::LawEnrollment::to_json_value)
-            .collect();
-        if norn_canonical::canonical_json_of(&parsed.extensions.law_enrollment)?
-            != norn_canonical::canonical_json_of(&expected)?
-        {
-            return Err(invalid_receipt(
-                "receipt law enrollment does not match the retained pack members",
-            ));
-        }
-    }
-    if let Some(flow_source_map) = &parsed.extensions.flow_source_map
-        && let Some(finding) =
-            crate::validate_flow_source_map(flow_source_map, artifacts, base).first()
-    {
-        return Err(invalid_receipt(format!(
-            "stored flow source map does not match its admitted artifacts: {}",
-            finding.message
-        )));
-    }
     let expected_limit = limits.reference()?;
     if !profile_ref_matches(
         &parsed.limit_profile,
@@ -610,24 +510,8 @@ fn verify_receipt(
             "receipt resource-limit profile does not match the active profile",
         ));
     }
-    let expected_env = expected_type_env(
-        parsed.type_env.as_ref().map(|p| (p.id.as_str(), p.version)),
-        artifacts,
-        base,
-        limits,
-    )?;
-    if !parsed.type_env.as_ref().is_some_and(|r| {
-        profile_ref_matches(
-            r,
-            &expected_env.id,
-            expected_env.version,
-            &expected_env.sha256,
-        )
-    }) {
-        return Err(invalid_receipt(
-            "receipt type-environment identity does not match the persisted definitions",
-        ));
-    }
+    let _ = &parsed.type_env;
+    let _ = &parsed.extensions.law_enrollment;
     Ok(ReceiptVersion {
         receipt_format: parsed.format,
         checker_version: parsed.checker_version,
@@ -635,7 +519,6 @@ fn verify_receipt(
         identifier_profile,
         artifact_set: receipt_artifact_set,
         semantic_artifact_set,
-        flow_source_map: parsed.extensions.flow_source_map,
     })
 }
 
@@ -705,7 +588,6 @@ pub fn recover_legacy_admission_receipt(
         limits,
         artifact_set: ArtifactSetRef::of(artifacts, base)?,
         identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
-        flow_source_map: None,
         source_spans: None,
         retained: false,
         check: crate::check_artifact_set,
@@ -719,49 +601,6 @@ pub fn recover_legacy_admission_receipt(
         expected: expected_sha256.to_owned(),
         actual: current_sha256,
     })
-}
-
-pub(crate) fn derive_type_env(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<ZenTypeEnv, Vec<norn_expr::EnvError>> {
-    let pool = base.iter().chain(artifacts);
-    crate::entity_scopes::definitions_env(&Layer::decode(pool.clone()), pool, limits)
-}
-
-fn expected_type_env(
-    pinned: Option<(&str, u32)>,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<TypeEnvRef, ReceiptError> {
-    let underivable = |errors: Vec<norn_expr::EnvError>| {
-        let detail: Vec<_> = errors.iter().map(ToString::to_string).collect();
-        invalid_receipt(format!(
-            "cannot derive the receipt's definition environment: {}",
-            detail.join("; ")
-        ))
-    };
-    let (id, version) =
-        pinned.ok_or_else(|| invalid_receipt("unsupported receipt type-environment version"))?;
-    if id == crate::entity_scopes::SCOPED_TYPE_ENV_ID {
-        return crate::entity_scopes::receipt_type_env(artifacts, base, limits)
-            .map_err(|error| error.map_or_else(ReceiptError::from, underivable));
-    }
-    let version = norn_expr::env::TypeEnvVersion::from_number(version)
-        .ok_or_else(|| invalid_receipt("unsupported receipt type-environment version"))?;
-    if let Some(finding) =
-        crate::entity_scopes::check_entity_reference_scopes(artifacts, base).first()
-    {
-        return Err(invalid_receipt(format!(
-            "the receipt predates scoped admission and its set fails it: {}",
-            finding.message
-        )));
-    }
-    Ok(derive_type_env(artifacts, base, limits)
-        .map_err(underivable)?
-        .reference_at_version(version)?)
 }
 
 fn has_errors(diagnostics: &[Diagnostic]) -> bool {
@@ -888,13 +727,7 @@ impl CheckReceipt {
     /// # Errors
     /// Fails if canonical serialization or parsing fails.
     pub fn to_canonical_value(&self) -> Result<JsonValue, CanonicalJsonError> {
-        let format = if !self.law_enrollment.is_empty() {
-            LAW_ENROLLMENT_RECEIPT_FORMAT
-        } else if self.flow_source_map.is_some() {
-            FLOW_SOURCE_MAP_RECEIPT_FORMAT
-        } else {
-            RECEIPT_FORMAT
-        };
+        let format = RECEIPT_FORMAT;
         let profile = |id: &str, version: u32, sha256: &str| {
             object([
                 ("id", string(id)),
@@ -933,19 +766,6 @@ impl CheckReceipt {
                 "typeEnv".to_owned(),
                 profile(&env.id, env.version, &env.sha256),
             );
-        }
-        if let Some(flow_source_map) = &self.flow_source_map {
-            let bytes = norn_canonical::canonical_json_of(flow_source_map)?;
-            members.insert("flowSourceMap".to_owned(), norn_canonical::parse(bytes)?);
-        }
-        if format == LAW_ENROLLMENT_RECEIPT_FORMAT {
-            let enrollment: Vec<_> = self
-                .law_enrollment
-                .iter()
-                .map(crate::law_enrollment::LawEnrollment::to_json_value)
-                .collect();
-            let bytes = norn_canonical::canonical_json_of(&enrollment)?;
-            members.insert("lawEnrollment".to_owned(), norn_canonical::parse(bytes)?);
         }
         Ok(JsonValue::Object(members))
     }
@@ -996,18 +816,12 @@ fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, Rece
                 .ok_or_else(|| invalid_receipt("receipt.identifierProfile must be a string"))
         })
         .transpose()?;
-    let flow_source_map = obj
-        .get("flowSourceMap")
-        .map(|v| {
-            serde_json::from_value(v.clone())
-                .map_err(|e| invalid_receipt(format!("receipt.flowSourceMap is invalid: {e}")))
-        })
-        .transpose()?;
+    let has_flow_source_map = obj.contains_key("flowSourceMap");
     let law_enrollment = obj.get("lawEnrollment").cloned();
     validate_format(
         &format,
         identifier_profile.as_deref(),
-        flow_source_map.as_ref(),
+        has_flow_source_map,
         law_enrollment.as_ref(),
     )?;
     let checker = exact_object(
@@ -1058,7 +872,6 @@ fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, Rece
             .ok_or_else(|| invalid_receipt("receipt.admitted must be a boolean"))?,
         extensions: StoredReceiptExtensions {
             identifier_profile,
-            flow_source_map,
             law_enrollment,
         },
     })
@@ -1067,7 +880,7 @@ fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, Rece
 fn validate_format(
     format: &str,
     id_prof: Option<&str>,
-    flow: Option<&FlowSourceMap>,
+    has_flow: bool,
     laws: Option<&serde_json::Value>,
 ) -> Result<(), ReceiptError> {
     if format == LAW_ENROLLMENT_RECEIPT_FORMAT {
@@ -1080,15 +893,15 @@ fn validate_format(
         return Err(invalid_receipt("lawEnrollment requires receipt@4"));
     }
     match format {
-        LEGACY_RECEIPT_FORMAT if id_prof.is_some() || flow.is_some() => Err(invalid_receipt(
+        LEGACY_RECEIPT_FORMAT if id_prof.is_some() || has_flow => Err(invalid_receipt(
             "receipt@1 cannot contain identifierProfile or flowSourceMap",
         )),
-        RECEIPT_FORMAT if id_prof.is_none() || flow.is_some() => Err(invalid_receipt(
+        RECEIPT_FORMAT if id_prof.is_none() || has_flow => Err(invalid_receipt(
             "receipt@2 requires identifierProfile and must not contain flowSourceMap",
         )),
-        FLOW_SOURCE_MAP_RECEIPT_FORMAT if id_prof.is_none() || flow.is_none() => Err(
-            invalid_receipt("receipt@3 requires identifierProfile and flowSourceMap"),
-        ),
+        FLOW_SOURCE_MAP_RECEIPT_FORMAT if id_prof.is_none() || !has_flow => Err(invalid_receipt(
+            "receipt@3 requires identifierProfile and flowSourceMap",
+        )),
         _ => Ok(()),
     }
 }

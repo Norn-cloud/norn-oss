@@ -147,7 +147,10 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         out: Vec::new(),
     };
     if let ArtifactPayload::Entity(p) = &artifact.payload
-        && p.is_entity_ir_v2()
+        && p.0
+            .get("entityVersion")
+            .and_then(norn_ir::JsonValue::as_str)
+            == Some(norn_ir::ENTITY_IR_V2_VERSION)
     {
         match p.to_json_value().decode::<EntityRoot>() {
             Ok(EntityRoot::V2(r)) => {

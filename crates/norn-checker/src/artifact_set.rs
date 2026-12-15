@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity,
-    PackArtifactKind, PackArtifactRef, ScopeRef,
+    ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, DiagnosticSeverity, ScopeRef,
 };
 
 use crate::entity_artifacts::{EntityArtifactSetContext, dedupe_findings};
@@ -12,8 +11,6 @@ use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
-pub use pack_instances::{BindingReview, review_pack_bindings};
-mod pack_instances;
 pub(crate) mod parallel;
 mod timing;
 
@@ -214,7 +211,20 @@ pub fn protected_closure<'a>(
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots);
+    let mut protected = roots.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for artifact in &resolved.artifacts {
+            if protected.contains(&artifact.artifact_id) {
+                for dep in &artifact.dependencies {
+                    if protected.insert(dep.artifact_id.clone()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
     Ok(resolved
         .artifacts
         .into_iter()
@@ -552,37 +562,24 @@ impl Pools<'_> {
 /// version, an undecodable member list) and a same-version self-dependency
 /// are T2 findings of the per-artifact check and are skipped.
 fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
-    let dependencies =
-        artifact
-            .dependencies
-            .iter()
-            .enumerate()
-            .filter_map(|(index, dependency)| {
-                let version = dependency.version.clone()?;
-                Some(Reference {
-                    artifact_id: dependency.artifact_id.clone(),
-                    kind: dependency.kind.clone(),
-                    version,
-                    origin: if dependency.required {
-                        ReferenceOrigin::RequiredDependency
-                    } else {
-                        ReferenceOrigin::OptionalDependency
-                    },
-                    pointer: format!("/dependencies/{index}"),
-                })
-            });
-    let members = pack_members(artifact)
-        .into_iter()
+    artifact
+        .dependencies
+        .iter()
         .enumerate()
-        .map(|(index, member)| Reference {
-            artifact_id: member.artifact_id,
-            kind: pack_kind(member.kind),
-            version: member.version,
-            origin: ReferenceOrigin::PackMember,
-            pointer: format!("/payload/artifacts/{index}"),
-        });
-    dependencies
-        .chain(members)
+        .filter_map(|(index, dependency)| {
+            let version = dependency.version.clone()?;
+            Some(Reference {
+                artifact_id: dependency.artifact_id.clone(),
+                kind: dependency.kind.clone(),
+                version,
+                origin: if dependency.required {
+                    ReferenceOrigin::RequiredDependency
+                } else {
+                    ReferenceOrigin::OptionalDependency
+                },
+                pointer: format!("/dependencies/{index}"),
+            })
+        })
         .filter(|reference| {
             let self_dependency = reference.origin != ReferenceOrigin::PackMember
                 && reference.artifact_id == artifact.artifact_id
@@ -592,44 +589,6 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
                 && !reference.version.trim().is_empty()
         })
         .collect()
-}
-
-/// The `payload.artifacts` members of a composition `business_pack`.
-fn pack_members(artifact: &ArtifactEnvelope) -> Vec<PackArtifactRef> {
-    let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
-        return Vec::new();
-    };
-    payload
-        .artifacts
-        .as_value()
-        .and_then(|members| {
-            serde_json::to_value(members)
-                .and_then(serde_json::from_value)
-                .ok()
-        })
-        .unwrap_or_default()
-}
-
-pub(crate) const fn pack_kind(kind: PackArtifactKind) -> ArtifactKind {
-    match kind {
-        PackArtifactKind::Entity => ArtifactKind::Entity,
-        PackArtifactKind::Relation => ArtifactKind::Relation,
-        PackArtifactKind::Action => ArtifactKind::Action,
-        PackArtifactKind::Rule => ArtifactKind::Rule,
-        PackArtifactKind::Connector => ArtifactKind::Connector,
-        PackArtifactKind::Widget => ArtifactKind::Widget,
-        PackArtifactKind::Customization => ArtifactKind::Customization,
-        PackArtifactKind::Setting => ArtifactKind::Setting,
-        PackArtifactKind::BusinessPack => ArtifactKind::BusinessPack,
-        PackArtifactKind::Policy => ArtifactKind::Policy,
-        PackArtifactKind::SourceSchema => ArtifactKind::SourceSchema,
-        PackArtifactKind::Mapping => ArtifactKind::Mapping,
-        PackArtifactKind::Law => ArtifactKind::Law,
-        PackArtifactKind::DefinedConcept => ArtifactKind::DefinedConcept,
-        PackArtifactKind::Labels => ArtifactKind::Labels,
-        PackArtifactKind::Derived => ArtifactKind::Derived,
-        PackArtifactKind::Model => ArtifactKind::Model,
-    }
 }
 
 /// The wire name of a kind (`business_pack`).

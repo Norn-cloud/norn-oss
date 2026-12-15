@@ -17,22 +17,6 @@ pub fn check_artifact_set(artifacts_json: &str, context_json: &str) -> Result<St
 }
 
 #[cfg(feature = "checker")]
-/// `admitQuestion(artifactsJson, metricsJson, questionJson)`: see
-/// [`crate::admit_question_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
-#[wasm_bindgen(js_name = admitQuestion)]
-pub fn admit_question(
-    artifacts_json: &str,
-    metrics_json: &str,
-    question_json: &str,
-) -> Result<String, JsError> {
-    crate::admit_question_json(artifacts_json, metrics_json, question_json).map_err(JsError::from)
-}
-
-#[cfg(feature = "checker")]
 /// `lifecycleDiagrams(artifactsJson)`: see [`crate::lifecycle_diagrams_json`].
 ///
 /// # Errors
@@ -165,17 +149,6 @@ pub fn ripple_effects(
 }
 
 #[cfg(feature = "checker")]
-/// `rendererCapabilities(uxJson)`: see [`crate::renderer_capabilities_json`].
-///
-/// # Errors
-///
-/// Throws when `uxJson` is not a decodable `WidgetUx` document.
-#[wasm_bindgen(js_name = rendererCapabilities)]
-pub fn renderer_capabilities(ux_json: &str) -> Result<String, JsError> {
-    crate::renderer_capabilities_json(ux_json).map_err(JsError::from)
-}
-
-#[cfg(feature = "checker")]
 /// `checkCoreProgram(programJson)`: admit one typed Core program and return its static facts.
 ///
 /// # Errors
@@ -193,14 +166,6 @@ pub fn check_core_program(program_json: &str) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = evaluateCoreProgram)]
 pub fn evaluate_core_program(program_json: &str, inputs_json: &str) -> Result<String, JsError> {
     crate::evaluate_core_program_json(program_json, inputs_json).map_err(JsError::from)
-}
-
-/// `evaluateLaw(lawJson, subjectJson)`: see [`crate::evaluate_law_json`].
-#[cfg(feature = "checker")]
-#[wasm_bindgen(js_name = evaluateLaw)]
-#[must_use]
-pub fn evaluate_law(law_json: &str, subject_json: &str) -> String {
-    crate::evaluate_law_json(law_json, subject_json)
 }
 
 #[cfg(feature = "checker")]
@@ -242,44 +207,4 @@ pub fn tool_edge(source_schema_json: &str, target_schema_json: &str) -> Result<S
 #[must_use]
 pub fn version() -> String {
     crate::version_json()
-}
-
-#[cfg(feature = "checker")]
-/// Read-only `explainArtifactSet` shared with the native CLI.
-/// # Errors
-/// Throws on malformed transport input.
-#[wasm_bindgen(js_name = explainArtifactSet)]
-pub fn explain_artifact_set(
-    artifacts_json: &str,
-    context_json: &str,
-    kind: &str,
-    id: &str,
-    options_json: &str,
-) -> Result<String, JsError> {
-    crate::explain_artifact_set_json(artifacts_json, context_json, kind, id, options_json)
-        .map_err(JsError::from)
-}
-
-#[cfg(feature = "checker")]
-/// `restateQuestion(questionJson, metricsJson)`: see
-/// [`crate::restate_question_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
-#[wasm_bindgen(js_name = restateQuestion)]
-pub fn restate_question(question_json: &str, metrics_json: &str) -> Result<String, JsError> {
-    crate::restate_question_json(question_json, metrics_json).map_err(JsError::from)
-}
-
-#[cfg(feature = "checker")]
-/// `restateDashboard(payloadJson, metricsJson)`: see
-/// [`crate::restate_dashboard_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
-#[wasm_bindgen(js_name = restateDashboard)]
-pub fn restate_dashboard(payload_json: &str, metrics_json: &str) -> Result<String, JsError> {
-    crate::restate_dashboard_json(payload_json, metrics_json).map_err(JsError::from)
 }

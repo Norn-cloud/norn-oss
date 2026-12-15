@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_model::{EntityContext, EntityModel};
-use norn_checker::{EffectiveObjectType, effective_object_types};
+use norn_checker::property_codec::{self, PropertyCodecError};
+use norn_checker::{EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types};
 use norn_ir::{
     DataQualityOutcome, InterfaceDef, InvariantId, InvariantOwner, JsonValue, ObjectTypeDef,
-    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyTypeDef, RuntimeValue, TransitionId,
-    lifecycle_codes,
+    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef, RuntimeValue,
+    RuntimeValueError, TransitionId, lifecycle_codes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -223,6 +224,12 @@ impl<'a> TypeCatalog<'a> {
         chain
     }
 
+    /// Whether `object_type` is declared in this catalog.
+    #[must_use]
+    pub fn contains(&self, object_type: &ObjectTypeName) -> bool {
+        self.types.get(object_type.as_str()).is_some()
+    }
+
     /// `object_type` and then its supertypes, nearest first (empty when unknown).
     #[must_use]
     pub fn lineage(&self, object_type: &ObjectTypeName) -> Vec<ObjectTypeName> {
@@ -243,6 +250,50 @@ impl<'a> TypeCatalog<'a> {
             .flat_map(|definition| &definition.owned_collections)
             .filter(|collection| seen.insert(collection.id.as_str().to_owned()))
             .collect()
+    }
+
+    /// Materialize declared defaults and canonicalize submitted values for `object_type`.
+    ///
+    /// # Errors
+    /// Returns [`EffectiveValuesError`] when a value fails codec, default, or bound checks.
+    pub fn effective_object_values(
+        &self,
+        object_type: &ObjectTypeName,
+        submitted: &JsonObject,
+    ) -> Result<JsonObject, EffectiveValuesError> {
+        let mut values = submitted.clone();
+        let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
+            return Ok(values);
+        };
+        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
+        for property in &effective.properties {
+            if property.is_computed() {
+                continue;
+            }
+            let name = property.id.as_str();
+            let value = match submitted.get(name) {
+                Some(value) => value.clone(),
+                None => property
+                    .default()
+                    .map(|default| property.runtime_default_literal(&default.0))
+                    .transpose()?
+                    .unwrap_or(RuntimeValue::Null),
+            };
+            let kind = effective_property_kind(property);
+            let encoded = property_codec::encode(kind, &value)
+                .map_err(|error| property_codec_error(name, error))?;
+            let value = property_codec::decode(kind, &encoded)
+                .map_err(|error| property_codec_error(name, error))?;
+            let value = property.canonical_runtime_value(&value);
+            property
+                .check_value_bounds(&value, &value_limits)
+                .map_err(|error| EffectiveValuesError::ValueBound {
+                    property: name.to_owned(),
+                    reason: error.to_string(),
+                })?;
+            values.insert(name.to_owned(), value);
+        }
+        Ok(values)
     }
 
     /// Whether `object_type` is the child type of any declared owned collection.
@@ -740,6 +791,65 @@ impl<X> DecisionRefusal<X> {
             },
             CommitError::Overflow => Self::Overflow,
             CommitError::Host(error) => Self::Host(error),
+        }
+    }
+}
+
+/// Failure materializing effective object values against a [`TypeCatalog`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EffectiveValuesError {
+    /// A retained property uses semantics the value checker cannot evaluate.
+    #[error("unsupported effective property `{property}`: {feature}")]
+    Unsupported {
+        /// The effective property.
+        property: String,
+        /// The unsupported retained declaration feature.
+        feature: String,
+    },
+    /// A submitted value or declared default is not an exact runtime value.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeValueError),
+    /// A submitted value or declared default does not match its effective property's scalar encoding.
+    #[error("effective property `{property}` expects {expected}")]
+    ValueType {
+        /// The effective property.
+        property: String,
+        /// The expected scalar encoding.
+        expected: &'static str,
+    },
+    /// A submitted value or declared default exceeds its effective string or collection bound.
+    #[error("effective property `{property}` exceeds bound: {reason}")]
+    ValueBound {
+        /// The effective property.
+        property: String,
+        /// Why the bound was exceeded.
+        reason: String,
+    },
+    /// The catalog has no effective view.
+    #[error(transparent)]
+    ViewRefused(#[from] norn_checker::EffectiveViewRefused),
+}
+
+fn effective_property_kind(property: &EffectiveProperty) -> PropertyKind {
+    match &property.kind {
+        EffectiveKind::Base(property_type) => property_type.kind(),
+        EffectiveKind::Registry(_) | EffectiveKind::Unresolved => PropertyKind::Ref,
+    }
+}
+
+fn property_codec_error(property: &str, error: PropertyCodecError) -> EffectiveValuesError {
+    match error {
+        PropertyCodecError::Runtime(error) => EffectiveValuesError::Runtime(error),
+        PropertyCodecError::ValueType(expected) => EffectiveValuesError::ValueType {
+            property: property.to_owned(),
+            expected,
+        },
+        PropertyCodecError::Corrupt => {
+            EffectiveValuesError::Runtime(RuntimeValueError::InvalidJson {
+                message: format!(
+                    "effective property {property:?} did not round-trip through storage"
+                ),
+            })
         }
     }
 }

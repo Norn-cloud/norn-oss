@@ -31,15 +31,12 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-cert", Zero, &["norn-canonical", "norn-ir"], &[], &["serde", "sha2"]),
     b("norn-checker-wasm", One, &["norn-checker", "norn-ui-checker", "norn-projections", "norn-core", "norn-ir"], &[], &[]),
     b("norn-checker", Zero, &["norn-ir", "norn-expr", "norn-canonical", "norn-cert", "norn-core", "norn-datalog", "norn-mc"], &[], &["serde_json", "sha2", "regex-lite", "serde_path_to_error"]),
-    b("norn-cli", One, &["norn-api", "norn-authoring", "norn-checker-wasm", "norn-ir", "norn-expr", "norn-formats", "norn-intake-gateway", "norn-workers"], &[], &[]),
+    b("norn-cli", One, &["norn-api", "norn-authoring", "norn-checker-wasm", "norn-ir"], &[], &[]),
     b("norn-core", Zero, &["norn-ir", "norn-canonical", "norn-match"], &[], &["jiff"]),
     b("norn-datalog", Zero, &["norn-canonical", "norn-ir"], &[], &["serde"]),
     b("norn-expr", Zero, &["norn-ir", "norn-core"], &[], &["zen-expression", "jiff", "thiserror"]),
-    b("norn-formats", One, &["norn-ir", "norn-expr"], &["norn-checker"], &[]),
-    b("norn-intake-gateway", One, &["norn-authz", "norn-ir"], &[], &[]),
     b("norn-ir", Zero, &["norn-canonical"], &[], &["serde", "schemars", "rust_decimal", "serde_json"]),
     b("norn-kernel", Zero, &["norn-ir", "norn-core", "norn-expr", "norn-checker", "norn-authz"], &[], &["serde", "thiserror"]),
-    b("norn-kpi-bench", One, &["norn-ir", "norn-core", "norn-match", "norn-cell", "norn-olap-datafusion", "norn-projections"], &[], &["serde", "serde_json"]),
     b("norn-match", Zero, &["norn-ir"], &[], &[]),
     b("norn-mc", Zero, &["norn-ir", "norn-core"], &[], &["serde", "serde_json"]),
     b("norn-olap-datafusion", One, &["norn-cell", "norn-checker", "norn-core", "norn-datalog", "norn-ir", "norn-kernel", "norn-projections"], &[], &[]),
@@ -47,7 +44,6 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-skeleton-guard", Tooling, &[], &[], &[]),
     b("norn-testkit", TestSupport, &["norn-kernel"], &["norn-cell", "norn-core", "norn-ir"], &["hegeltest", "insta"]),
     b("norn-ui-checker", One, &["norn-checker", "norn-core", "norn-datalog", "norn-expr", "norn-ir"], &[], &[]),
-    b("norn-workers", One, &["norn-canonical"], &[], &[]),
 ];
 
 pub(super) const SURFACES: &[Surface] = &[Surface {

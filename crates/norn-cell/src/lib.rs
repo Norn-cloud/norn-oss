@@ -3,7 +3,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod analytics;
-pub(crate) mod catalog;
 pub mod cell_identity;
 pub mod classification;
 mod codec;
@@ -76,7 +75,6 @@ mod test_door;
 pub mod transparency;
 mod write;
 
-pub use catalog::{CatalogReadError, CatalogSnapshot};
 pub use definition_scope::{
     CLAIM_DELTA_DIGEST_PROPERTY, PRINCIPAL_INPUTS_PROPERTY, function_command_record_type,
     is_reserved_kernel_name, kernel_record_types, kernel_record_types_recording_claim_deltas,

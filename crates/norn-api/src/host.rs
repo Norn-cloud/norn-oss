@@ -14,7 +14,7 @@ use norn_cell::{
     engine::SqlEngine,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
-use norn_kernel::{Command, FactEvent, ObservationEvent, Observed};
+use norn_kernel::{Command, FactEvent, Observed};
 pub use pack_seal::PackSeal;
 use std::{
     ops::{Deref, DerefMut},
@@ -601,19 +601,12 @@ impl<E: SqlEngine> DevHost<E> {
     /// for reads in flight.
     fn observing<T>(
         &self,
-        step: impl FnOnce(
-            &mut norn_cell::SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, E>,
-        ) -> Result<T, CellError>,
+        step: impl FnOnce(&mut ActionCell<E>) -> Result<T, CellError>,
     ) -> Result<T, Refusal> {
         self.observing_raw(step)?.map_err(Refusal::host)
     }
 
-    fn observing_raw<T>(
-        &self,
-        step: impl FnOnce(
-            &mut norn_cell::SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, E>,
-        ) -> T,
-    ) -> Result<T, Refusal> {
+    fn observing_raw<T>(&self, step: impl FnOnce(&mut ActionCell<E>) -> T) -> Result<T, Refusal> {
         self.let_waiting_requests_in();
         let _pinned = if READING.with(std::cell::Cell::get) > 0 {
             None
@@ -622,17 +615,9 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let mut slot = self.cell.lock().map_err(Refusal::host)?;
         let cell = slot
-            .take()
+            .as_mut()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        let mut observing: norn_cell::SqliteCell<
-            ObservationEvent,
-            RuntimeObject,
-            RuntimeObject,
-            E,
-        > = cell.into_profile();
-        let result = step(&mut observing);
-        *slot = Some(observing.into_profile());
-        Ok(result)
+        Ok(step(cell))
     }
 
     /// Pin a read to one snapshot until the guard drops (INGEST-YIELD-1): a

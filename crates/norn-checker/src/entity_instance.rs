@@ -692,19 +692,7 @@ impl EffectiveProperty {
             )));
         };
         let is_decimal = matches!(base, PropertyType::Decimal { .. });
-        let closed_json_schema = if let PropertyType::JsonExt {
-            schema: Some(schema),
-        } = base
-        {
-            norn_expr::schema::Schema::parse(&JsonValue::Object(schema.clone()), self.id.as_str())
-                .ok()
-        } else {
-            None
-        };
-        if !is_decimal
-            && closed_json_schema.is_none()
-            && let Some(reason) = self.unsupported()
-        {
+        if !is_decimal && let Some(reason) = self.unsupported() {
             return Err(InstanceError::Unsupported(reason));
         }
         match base {
@@ -735,9 +723,7 @@ impl EffectiveProperty {
             PropertyType::Timestamp { timezone } => {
                 Self::check_timestamp_value(*timezone, value.as_str())
             }
-            PropertyType::JsonExt { .. } => {
-                self.check_runtime_json(value, closed_json_schema, base)
-            }
+            PropertyType::JsonExt { .. } => self.check_runtime_json(value, base),
             other @ (PropertyType::Duration { .. }
             | PropertyType::DecimalBinding { .. }
             | PropertyType::Ref { .. }) => Err(self.unsupported_kind(other)),
@@ -880,19 +866,8 @@ impl EffectiveProperty {
     fn check_runtime_json(
         &self,
         value: &RuntimeValue,
-        schema: Option<norn_expr::schema::Schema>,
         base: &PropertyType,
     ) -> Result<(), InstanceError> {
-        if let Some(schema) = schema {
-            let value = norn_expr::Value::try_from(value)
-                .map_err(|error| InstanceError::ConstraintViolation(error.to_string()))?;
-            return schema.check(&value, self.id.as_str()).map_err(|violation| {
-                InstanceError::ConstraintViolation(format!(
-                    "{}: {}",
-                    violation.path, violation.reason
-                ))
-            });
-        }
         let matches = match json_ext_type(base) {
             Some("number") => value.as_decimal().is_some(),
             Some("object") => value.as_object().is_some(),

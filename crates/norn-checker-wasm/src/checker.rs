@@ -7,13 +7,9 @@ use std::fmt;
 use norn_checker::receipt::{CHECKER_VERSION, EXPR_PROFILE, RECEIPT_FORMAT};
 use norn_checker::{
     DIAGNOSTICS_FORMAT, Diagnostic, EntityArtifactSetContext, TenantLayer, declared_lifecycles,
-    decode_artifact_json, diagnostics_to_json, entity_scopes::ScopedView,
+    decode_artifact_json, diagnostics_to_json,
 };
-use norn_ir::{
-    ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, PropertyTypeName,
-    ResourceLimitProfile,
-};
-use norn_ui_checker::check_artifact_set;
+use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -84,9 +80,6 @@ struct ContextInput {
     /// The resource-limit profile; `norn.limits/1` when absent.
     #[serde(default)]
     limits: Option<ResourceLimitProfile>,
-    /// Optional non-executable flow projection bound into the checker receipt.
-    #[serde(default)]
-    flow_source_map: Option<FlowSourceMap>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,12 +161,6 @@ pub(crate) fn envelopes_or_invalid(
     })
 }
 
-fn has_errors(diagnostics: &[Diagnostic]) -> bool {
-    diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-}
-
 /// Render every lifecycle the `EntityIR` v2 object types in `artifacts_json`
 /// declare as a Mermaid `stateDiagram-v2`
 /// (`norn_projections::lifecycle_state_diagram`).
@@ -203,31 +190,6 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
         })
         .collect();
     Ok(crate::abi_json(Value::Array(diagrams)))
-}
-
-/// LAW-EXAMPLE-1: the checker's verdict of one law (`LawIR` JSON) on one subject value
-/// (JSON, bound as `self`). Returns `{"ok":true,"verdict":...,"applied"?:[...]}` or
-/// `{"ok":false,"code":"law.example.unsupported","error":...}`; never throws.
-#[must_use]
-pub fn evaluate_law_json(law_json: &str, subject_json: &str) -> String {
-    use norn_checker::law_examples::{codes, evaluate};
-    let refused = |error: String| json!({"ok": false, "code": codes::UNSUPPORTED, "error": error});
-    let law = serde_json::from_str::<norn_ir::LawIR>(law_json).map_err(|error| error.to_string());
-    let subject = serde_json::from_str::<Value>(subject_json).map_err(|error| error.to_string());
-    let result = match (law, subject) {
-        (Ok(law), Ok(subject)) => match evaluate(&law, &subject) {
-            Ok(verdict) => {
-                let mut value = verdict.to_json();
-                if let Value::Object(object) = &mut value {
-                    object.insert("ok".into(), Value::Bool(true));
-                }
-                value
-            }
-            Err(error) => refused(error),
-        },
-        (Err(error), _) | (_, Err(error)) => refused(error),
-    };
-    crate::abi_json(result)
 }
 
 /// The exact runtime value (`norn_ir::RuntimeValue`) of one JSON
@@ -387,222 +349,4 @@ pub fn version_json() -> String {
         "receiptFormat": RECEIPT_FORMAT,
         "exprProfile": EXPR_PROFILE,
     }))
-}
-
-/// Read-only explain projection for native CLI, MCP and editor consumers.
-/// `context` has the same installed base, registry and tenant semantics as check.
-/// Callers must authorize the entire supplied definition set before calling.
-/// # Errors
-/// Refuses malformed JSON and unknown selector kinds; declaration failures are diagnostics.
-pub fn explain_artifact_set_json(
-    artifacts_json: &str,
-    context_json: &str,
-    kind: &str,
-    id: &str,
-    options_json: &str,
-) -> Result<String, AbiError> {
-    use norn_ir::explain::ExplainKind;
-    if artifacts_json
-        .len()
-        .saturating_add(context_json.len())
-        .saturating_add(options_json.len())
-        > 8_388_608
-    {
-        return Err(invalid("artifacts", "explain input exceeds 8 MiB"));
-    }
-    let kind = match kind {
-        "action" => ExplainKind::Action,
-        "law" => ExplainKind::Law,
-        "concept" => ExplainKind::Concept,
-        _ => return Err(invalid("kind", "expected action, law or concept")),
-    };
-    let sources = norn_ir::RuntimeValue::from_json_text(artifacts_json)
-        .map_err(|error| invalid("artifacts", error.to_string()))?;
-    let sources = sources
-        .as_array()
-        .ok_or_else(|| invalid("artifacts", "expected array"))?;
-    let raw_context = norn_ir::RuntimeValue::from_json_text(context_json)
-        .map_err(|error| invalid("context", error.to_string()))?;
-    let base_sources = raw_context
-        .as_object()
-        .and_then(|object| object.get("base"))
-        .and_then(norn_ir::RuntimeValue::as_array)
-        .map_or_default(Vec::as_slice);
-    let context = parse_context(context_json)?;
-    if context
-        .limits
-        .as_ref()
-        .is_some_and(|limits| *limits != ResourceLimitProfile::norn_limits_v1())
-    {
-        return Err(invalid(
-            "context.limits",
-            "explain uses norn.limits/1 qualification limits",
-        ));
-    }
-    let base = explain_sources(base_sources).map_err(|diagnostics| {
-        invalid(
-            "context.base",
-            diagnostics
-                .iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })?;
-    let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
-        tenant_id: &tenant.tenant_id,
-        namespace: &tenant.namespace,
-    });
-    let set = EntityArtifactSetContext {
-        registry: &context.registry,
-        base: &base,
-        tenant,
-    };
-    let options: norn_ir::explain::ExplainOptions = serde_json::from_str(options_json)
-        .map_err(|error| invalid("options", error.to_string()))?;
-    let result = explain_sources(sources)
-        .and_then(|artifacts| norn_ui_checker::explain(&artifacts, &set, kind, id))
-        .and_then(|mut report| {
-            norn_checker::explain::render_wording(&mut report, &options)?;
-            Ok(report)
-        });
-    let response = match result {
-        Ok(report) => {
-            json!({"format":"norn/explain@2", "admitted":true, "report":report, "diagnostics": []})
-        }
-        Err(diagnostics) => {
-            json!({"format":"norn/explain@2", "admitted":false, "report":null, "diagnostics":diagnostics.iter().map(Diagnostic::to_json_v2).collect::<Vec<_>>()})
-        }
-    };
-    let bytes = norn_ir::canonical::canonical_json_of(&response)
-        .map_err(|error| invalid("explain", error.to_string()))?;
-    String::from_utf8(bytes).map_err(|error| invalid("explain", error.to_string()))
-}
-
-fn explain_sources(
-    sources: &[norn_ir::RuntimeValue],
-) -> Result<Vec<ArtifactEnvelope>, Vec<Diagnostic>> {
-    sources
-        .iter()
-        .map(|source| {
-            norn_checker::layout::prepare_artifact_source(source.clone())
-                .map(|prepared| prepared.artifact)
-        })
-        .collect()
-}
-
-/// Format tag of [`admit_question_json`] output.
-pub const QUESTION_FORMAT: &str = "norn-checker-abi/question@1";
-
-/// Admit a proposed question against a world: `artifacts_json` is the world's
-/// entity envelopes (the catalog), `metrics_json` its metric definitions and
-/// `question_json` one `QuestionIR`. Runs `check_metrics_and_questions` and
-/// `metric::compute::admit` (the same admission the cell uses) and returns
-/// `{"format", "admitted", "diagnostics", "plan"}`. The artifact set is
-/// checked first (`check_artifact_set`, as one installed layer); its error
-/// findings refuse the question. `plan` is the checked question with its
-/// grain, the sums it reduces to and the full metric declarations used; it is
-/// `null` when refused. Nothing is evaluated: admission is not a result.
-///
-/// # Errors
-///
-/// [`AbiError`] when an argument is not JSON of the expected shape.
-pub fn admit_question_json(
-    artifacts_json: &str,
-    metrics_json: &str,
-    question_json: &str,
-) -> Result<String, AbiError> {
-    let artifacts = parse_array("artifacts", artifacts_json)?;
-    let refused = |findings: &[Diagnostic]| {
-        crate::abi_json(
-            json!({ "format": QUESTION_FORMAT, "admitted": false, "diagnostics": diagnostics_to_json(findings), "plan": null }),
-        )
-    };
-    let envelopes = match decode_envelopes(&artifacts) {
-        Ok(envelopes) => envelopes,
-        Err(findings) => return Ok(refused(&findings)),
-    };
-    let metrics: Vec<norn_ir::MetricDefinition> = serde_json::from_str(metrics_json)
-        .map_err(|error| invalid("metrics", error.to_string()))?;
-    let question: norn_ir::QuestionIR = serde_json::from_str(question_json)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    let registry = BTreeSet::new();
-    let set_findings = check_artifact_set(
-        &envelopes,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    );
-    if has_errors(&set_findings) {
-        return Ok(refused(&set_findings));
-    }
-    let view = ScopedView::declaring(question.object_set.as_str(), &envelopes, &registry);
-    match norn_checker::metric::compute::admit(&metrics, &question, view.catalog(), 100) {
-        Err(findings) => Ok(refused(&findings)),
-        Ok(plan) => {
-            let output = json!({
-                "format": QUESTION_FORMAT,
-                "admitted": true,
-                "diagnostics": diagnostics_to_json(&[]),
-                "plan": {
-                    "grain": plan.grain(),
-                    "question": plan.question(),
-                    "sums": plan.sums().iter().map(|sum| json!({ "metric": sum.name, "property": sum.property.id })).collect::<Vec<_>>(),
-                    "metrics": plan.definitions(),
-                },
-            });
-            Ok(crate::abi_json(output))
-        }
-    }
-}
-
-fn metric_declarations(metrics_json: &str) -> Result<Vec<norn_ir::MetricDefinition>, AbiError> {
-    serde_json::from_str(metrics_json).map_err(|error| invalid("metrics", error.to_string()))
-}
-
-fn restatement_document(text: &str) -> String {
-    let sha256 = norn_checker::metric::restate::restatement_sha256(text);
-    crate::abi_json(json!({ "format": RESTATEMENT_FORMAT, "text": text, "sha256": sha256 }))
-}
-
-/// A question in plain words, for sign-off
-/// (`norn_checker::metric::restate::restate_question`).
-///
-/// `question_json` is a `QuestionIR`; `metrics_json` is the array of metric
-/// declarations it is read with. Returns `{"format", "text", "sha256"}`,
-/// `sha256` being lower-case hex SHA-256 of the text's UTF-8 bytes.
-///
-/// # Errors
-///
-/// Invalid JSON, or a question that cannot be restated (an undeclared or
-/// inline metric, a malformed timestamp).
-pub fn restate_question_json(question_json: &str, metrics_json: &str) -> Result<String, AbiError> {
-    let question: norn_ir::QuestionIR = serde_json::from_str(question_json)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    let metrics = metric_declarations(metrics_json)?;
-    let text = norn_checker::metric::restate::restate_question(&question, &metrics)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    Ok(restatement_document(&text))
-}
-
-/// A dashboard in plain words, for sign-off
-/// (`norn_checker::metric::restate::restate_dashboard`): its title, then one
-/// numbered line per tile, then one line per control.
-///
-/// `payload_json` is the dashboard definition's payload; `metrics_json` as
-/// for [`restate_question_json`]. Returns `{"format", "text", "sha256"}`.
-/// The payload text itself is restated, so a control's numbers are read as
-/// exact decimals, digit for digit as the cell reads them at admission.
-///
-/// # Errors
-///
-/// Invalid JSON, a payload of another shape, or an undeclared metric.
-pub fn restate_dashboard_json(payload_json: &str, metrics_json: &str) -> Result<String, AbiError> {
-    parse_json("payload", payload_json)?;
-    let metrics = metric_declarations(metrics_json)?;
-    let text = norn_checker::metric::restate::restate_dashboard(payload_json, &metrics)
-        .map_err(|error| invalid("payload", error.to_string()))?;
-    Ok(restatement_document(&text))
 }

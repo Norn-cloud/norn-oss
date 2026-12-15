@@ -48,7 +48,7 @@ pub struct DefsResponse {
     pub layout_revision: u64,
     /// Editor sidecar.
     #[schema(schema_with = layout_schema)]
-    pub layout: norn_ir::LayoutSidecar,
+    pub layout: serde_json::Value,
     /// Always null.
     #[schema(required = true, schema_with = layout_diagnostics_schema)]
     pub layout_diagnostics: Option<serde_json::Value>,

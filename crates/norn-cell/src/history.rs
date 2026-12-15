@@ -443,11 +443,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 property,
                 value,
             } => {
+                let expected = serde_json::to_value(&value)
+                    .ok()
+                    .and_then(|v| norn_ir::RuntimeValue::from_json(v).ok());
                 let matches = self
                     .event_emissions(world, commit_seq, &key)?
                     .into_iter()
                     .filter(|s| {
-                        s.values.as_ref().and_then(|v| v.get(property.as_str())) == Some(&value)
+                        s.values.as_ref().and_then(|v| v.get(property.as_str()))
+                            == expected.as_ref()
                     })
                     .count();
                 if matches != 1 {

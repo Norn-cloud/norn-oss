@@ -43,7 +43,7 @@ impl<'a> EntityIndex<'a> {
                             .or_insert(artifact);
                     }
                 }
-                EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+                EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) => {}
             }
         }
         index
@@ -174,7 +174,7 @@ impl<'a> EntityIndex<'a> {
                     );
                 }
             }
-            EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Markings(_) => {}
         }
     }
 }

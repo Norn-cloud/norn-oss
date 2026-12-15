@@ -11,7 +11,6 @@ pub(super) fn disclosure_catalog<E: SqlEngine>(
     tenant: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
     same: &[String],
-    metrics: &[norn_ir::MetricDefinition],
 ) -> Result<Option<norn_checker::EffectiveCatalog>, Refusal> {
     let changes_disclosure = tenant.iter().any(|artifact| {
         matches!(
@@ -23,7 +22,7 @@ pub(super) fn disclosure_catalog<E: SqlEngine>(
         ) && !same.contains(&artifact.artifact_id)
     });
     Ok(
-        (changes_disclosure && has_retained_disclosure(store, metrics)?).then(|| {
+        (changes_disclosure && has_retained_disclosure(store)?).then(|| {
             norn_checker::entity_scopes::ScopedView::bound(
                 scope,
                 after_artifacts,
@@ -35,13 +34,7 @@ pub(super) fn disclosure_catalog<E: SqlEngine>(
     )
 }
 
-fn has_retained_disclosure<E: SqlEngine>(
-    store: &HostStore<E>,
-    metrics: &[norn_ir::MetricDefinition],
-) -> Result<bool, Refusal> {
-    if !metrics.is_empty() {
-        return Ok(true);
-    }
+fn has_retained_disclosure<E: SqlEngine>(store: &HostStore<E>) -> Result<bool, Refusal> {
     let reader = store.read();
     for kind in ["question", "dashboard"] {
         if !reader

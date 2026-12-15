@@ -135,6 +135,38 @@ pub fn validate_date(value: &str) -> Result<(), TemporalError> {
         .ok_or(TemporalError::InvalidDate)
 }
 
+/// Parses an RFC 3339 timestamp and returns its canonical UTC instant.
+///
+/// # Errors
+///
+/// Returns [`TemporalError::InvalidTimestamp`] when the spelling, calendar
+/// value, offset, precision, or normalized UTC year is unsupported.
+pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
+    let utc = parse_rfc3339_utc(value)?;
+    if !(0..=9_999).contains(&utc.year()) {
+        return Err(TemporalError::InvalidTimestamp);
+    }
+    let nanos = utc.subsec_nanosecond();
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos.rem_euclid(1_000_000) == 0 {
+        format!(".{:03}", nanos.div_euclid(1_000_000))
+    } else if nanos.rem_euclid(1_000) == 0 {
+        format!(".{:06}", nanos.div_euclid(1_000))
+    } else {
+        format!(".{nanos:09}")
+    };
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
+        utc.year(),
+        utc.month(),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second()
+    ))
+}
+
 /// The exact UTC ordering key `(seconds, nanos)` of an admitted RFC 3339 timestamp.
 ///
 /// # Errors

@@ -17,9 +17,9 @@ use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Checked, Command, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactKey, FactMutation, FactState,
     FactVersion, LedgerSeq, LinkKey, LinkMutation, LinkReadTarget, LinkState, LogicalTime,
-    ObservationAuthorization, ObservationEvent, Observed, OwnedRowsCommitProof, Performed,
-    PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadMember, Proposed,
-    WrittenLinkVersion, WrittenVersion, check_commit_identifiers,
+    Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
+    PredicateQuery, PredicateReadMember, Proposed, WrittenLinkVersion, WrittenVersion,
+    check_commit_identifiers,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -481,20 +481,6 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
             .root_row(MAIN_WORLD, key.object_type.as_str(), &key.key)?
             .map(|(c, _, _)| ObjectTypeName(c)))
     }
-    fn can_read_observed_source_owners(&self) -> bool {
-        true
-    }
-    fn observed_source_owner(
-        &self,
-        marker: &FactKey,
-    ) -> Result<Option<norn_kernel::snapshot_observe::ObservedSourceOwner>, CellError> {
-        self.0
-            .object(MAIN_WORLD, marker.object_type.as_str(), &marker.key)?
-            .and_then(|r| r.values.get("owner").cloned())
-            .filter(|o| !o.is_null())
-            .map(|o| from_runtime(&o))
-            .transpose()
-    }
     fn link_version(&self, key: &LinkKey) -> Result<FactVersion, CellError> {
         self.0
             .link_version(
@@ -908,21 +894,7 @@ where
                     })?;
             }
         }
-        let link_vals = commit
-            .links
-            .iter()
-            .map(|w| match &w.mutation {
-                LinkMutation::Add { values } => model
-                    .effective_link_values(commit, &view, &w.key, values)
-                    .map(Some),
-                LinkMutation::Remove => Ok(None),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (w, vals) in commit.links.iter_mut().zip(link_vals) {
-            if let (LinkMutation::Add { values: stored }, Some(vals)) = (&mut w.mutation, vals) {
-                *stored = vals;
-            }
-        }
+        let _ = (&model, &view);
         Ok(())
     }
 
@@ -936,12 +908,7 @@ where
         options: CommitOptions<'_>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         let CommitOptions {
-            proofs:
-                CommitProofs {
-                    authorization,
-                    owned_rows,
-                    stamp,
-                },
+            proofs: CommitProofs { owned_rows, stamp },
             attachments:
                 CommitAttachments {
                     quantity,
@@ -982,20 +949,6 @@ where
             self.normalize_commit_values(&mut commit)?;
         }
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
-        if let Some(proof) = &stamp {
-            let attached = if bookkeeping.is_some() {
-                1
-            } else {
-                self.attached.len()
-            };
-            proof.check_events::<CellError>(
-                commit
-                    .events
-                    .len()
-                    .saturating_add(commit.links.len())
-                    .saturating_add(attached),
-            )?;
-        }
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
             expected_head
@@ -1036,7 +989,7 @@ where
                 .type_catalog()
                 .with_governing_laws(model.law_artifacts());
             let (seal, versions) = Proposed::new(&commit)
-                .authorize_with(authorization, owned_rows, stamp)?
+                .authorize(owned_rows, stamp)?
                 .check(&CommitModel::new(&catalog), &GuardView(reader))
                 .map(Checked::seal)?;
             crate::function_receipt::check_consumption(
@@ -1067,7 +1020,6 @@ where
                     seq: LedgerSeq(body.commit_seq),
                     written,
                     linked,
-                    attribution: None,
                 })
             }
             Err(GuardedError::Guard(refusal)) => Err(refusal),
@@ -1385,25 +1337,6 @@ where
         self.commit_admitted(
             commit,
             CommitOptions::for_owned_rows(proof, quantity.as_ref()),
-        )
-    }
-    fn commit_observed(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        authorization: ObservationAuthorization,
-    ) -> Result<CommitReceipt, CommitError<CellError>>
-    where
-        E: From<ObservationEvent>,
-    {
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                proofs: CommitProofs {
-                    authorization: Some(&authorization),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
         )
     }
 

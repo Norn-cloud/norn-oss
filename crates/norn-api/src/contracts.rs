@@ -26,38 +26,8 @@ impl Modify for ContractSchemas {
             .components
             .get_or_insert_with(utoipa::openapi::Components::new);
         let artifact_schemas = artifact_envelope_schemas();
-        let unshadowed = |schemas: Vec<(String, Schema)>| {
-            schemas
-                .into_iter()
-                .filter(|(name, _)| {
-                    !artifact_schemas
-                        .iter()
-                        .any(|(existing, _)| existing == name)
-                })
-                .collect::<Vec<_>>()
-        };
-        let effective_law_schemas = unshadowed(project_schemars_components(
-            norn_ir::verification::effective_law_instance_schema(),
-            "NornIrEffectiveLawInstance",
-            "NornIr",
-        ));
-        let explain_schemas = unshadowed(
-            project_schemars_components(
-                norn_ir::explain::explain_options_schema(),
-                "NornIrExplainOptions",
-                "NornIr",
-            )
-            .into_iter()
-            .chain(project_schemars_components(
-                norn_ir::explain::explain_schema(),
-                "NornIrExplainReport",
-                "NornIr",
-            ))
-            .collect(),
-        );
         for (name, schema) in artifact_schemas
             .into_iter()
-            .chain(effective_law_schemas)
             .chain(project_schemars_components(
                 action_input_component(),
                 "NornActionInput",
@@ -69,59 +39,23 @@ impl Modify for ContractSchemas {
                 "NornAction",
             ))
             .chain(project_schemars_components(
-                norn_ir::requirement_display::requirement_view_schema(),
-                "NornIrRequirementView",
-                "NornIrRequirement",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::verification::guarantees::guarantees_document_schema(),
-                "NornGuaranteesDocument",
-                "NornGuarantees",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::layout_sidecar_schema(),
-                "LayoutSidecar",
-                "NornIrLayout",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::limit_profile_ref_schema(),
+                schemars::schema_for!(norn_ir::LimitProfileRef),
                 "NornIrLimitProfileRef",
                 "NornIr",
             ))
-            .chain(explain_schemas)
             .chain(project_schemars_components(
                 norn_ir::refusal_reason_schema(),
                 "NornIrRefusalReason",
                 "NornIr",
             ))
             .chain(project_schemars_components(
-                norn_ir::diagnostic_severity_schema(),
+                schemars::schema_for!(norn_ir::DiagnosticSeverity),
                 "NornIrDiagnosticSeverity",
                 "NornIr",
             ))
             .chain(project_schemars_components(
-                norn_ir::diagnostic_remediation_schema(),
+                schemars::schema_for!(norn_ir::DiagnosticRemediation),
                 "NornIrDiagnosticRemediation",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::flow_source_map_schema(),
-                "NornIrFlowSourceMap",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::question_ir_schema(),
-                "NornIrQuestion",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::metric_definition_schema(),
-                "NornIrMetricDefinition",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::data_quality_finding_schema(),
-                "NornIrDataQualityFinding",
                 "NornIr",
             ))
             .chain(project_schemars_components(
@@ -380,7 +314,7 @@ pub struct NornCheckReceipt {
     /// Non-executable authoring projection bound to the admitted artifacts.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = flow_source_map_schema)]
-    pub flow_source_map: Option<norn_ir::FlowSourceMap>,
+    pub flow_source_map: Option<Value>,
     /// Origins of laws inherited from installed versioned composition packs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub law_enrollment: Option<Vec<NornLawEnrollment>>,
@@ -515,7 +449,7 @@ fn null_receipt_schema() -> Schema {
     reason = "canonical IR schemas are projected during OpenAPI document generation"
 )]
 fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
-    let mut root = serde_json::to_value(norn_ir::artifact_envelope_schema())
+    let mut root = serde_json::to_value(schemars::schema_for!(norn_ir::ArtifactEnvelope))
         .expect("the canonical artifact envelope schema is serializable");
     let mut definitions = root
         .as_object_mut()

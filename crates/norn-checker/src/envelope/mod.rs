@@ -122,37 +122,19 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
     let artifact_id = Some(artifact.artifact_id.as_str());
     let before = diagnostics.len();
     let code = artifact_payload_validation_code(&artifact.kind());
-    for field in artifact.payload.unknown_fields() {
-        diagnostics.push(invalid_diagnostic(
-            code,
-            format!("unknown field '{field}' is not allowed"),
-            format!("payload.{field}"),
-            artifact_id,
-        ));
-    }
-    if artifact.payload.has_invalid_extensions() {
+    if artifact
+        .payload
+        .to_json_value()
+        .as_object()
+        .and_then(|o| o.get("extensions"))
+        .is_some_and(|v| !matches!(v, JsonValue::Object(_)))
+    {
         diagnostics.push(invalid_diagnostic(
             code,
             "extensions must be an object map",
             "payload.extensions",
             artifact_id,
         ));
-    }
-    if matches!(artifact.payload, ArtifactPayload::Law(_)) {
-        diagnostics.extend(
-            crate::verification::check_law_local(artifact)
-                .into_iter()
-                .map(|d| norn_ir::Diagnostic {
-                    code: d.code.as_str().to_owned(),
-                    severity: d.severity,
-                    message: d.message,
-                    artifact_id: d.artifact_id,
-                    path: d
-                        .span
-                        .map(|span| span.pointer.trim_start_matches('/').replace('/', ".")),
-                    remediation: d.remediation.into_option(),
-                }),
-        );
     }
     if diagnostics
         .iter()
@@ -178,9 +160,6 @@ pub fn validation_json_value(payload: &ArtifactPayload) -> JsonValue {
     let mut value = payload.to_json_value();
     if let JsonValue::Object(object) = &mut value {
         object.remove("extensions");
-        for field in payload.unknown_fields() {
-            object.remove(field);
-        }
     }
     value
 }
@@ -200,7 +179,7 @@ const fn artifact_payload_validation_code(kind: &ArtifactKind) -> &'static str {
         ArtifactKind::Derived => "derived.validation.invalid_payload",
         ArtifactKind::SourceSchema => "source_schema.validation.invalid_document",
         ArtifactKind::Mapping => "mapping.validation.invalid_document",
-        ArtifactKind::Law => crate::verification::codes::INVALID_DOCUMENT,
+        ArtifactKind::Law => "law.validation.invalid_document",
         ArtifactKind::DefinedConcept => "defined_concept.validation.invalid_payload",
         ArtifactKind::Labels => "labels.validation.invalid_payload",
         ArtifactKind::Model => "model.validation.invalid_payload",

@@ -21,8 +21,11 @@ reactive_types! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct BindingQuery { pub widget_id: String, pub binding_id: String, #[serde(default)] pub params: BTreeMap<String, String> }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DependencyFilterOperator { Eq, Ne, Gt, Gte, Lt, Lte, In, Contains }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct DependencyFilter { pub property_id: String, pub operator: norn_ir::WidgetFilterOperator, pub value: Value }
+    pub struct DependencyFilter { pub property_id: String, pub operator: DependencyFilterOperator, pub value: Value }
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct DependencySet { pub entries: Vec<Dependency>, bytes: usize, exhausted: bool }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +388,7 @@ pub fn evaluate_with_budget<E: SqlEngine>(
             .iter()
             .map(|(p, v)| DependencyFilter {
                 property_id: p.clone(),
-                operator: norn_ir::WidgetFilterOperator::Eq,
+                operator: DependencyFilterOperator::Eq,
                 value: v.clone(),
             })
             .collect(),

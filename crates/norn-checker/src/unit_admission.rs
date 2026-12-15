@@ -49,7 +49,7 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
                 }
                 continue;
             }
-            EntityRoot::V1(_) | EntityRoot::V2Markings(_) => continue,
+            EntityRoot::V2Markings(_) => continue,
         };
         for (i, p) in properties.iter().enumerate() {
             inspect(&format!("{prefix}/properties"), i, &p.property_type);
@@ -226,11 +226,6 @@ fn visit_schema(
     while let Some((value, path)) = pending.pop() {
         match value {
             norn_ir::JsonValue::Object(fields) => {
-                if fields.contains_key("nornType")
-                    && let Ok(Some(ty)) = norn_expr::schema::decimal_refinement(value, &path)
-                {
-                    visit(&ty, &format!("{path}/nornType"), owner, codes, out);
-                }
                 pending.extend(
                     fields
                         .iter()

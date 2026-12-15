@@ -2,12 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use norn_ir::mapping::MappingDocument;
-use norn_ir::source_schema::SourceSchemaIr;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, ArtifactPayload, BusinessPackRoot, ConnectorRoot,
-    DefinedConceptRoot, Diagnostic, DiagnosticRemediation, DiagnosticSeverity, EntityRoot,
-    LabelCatalogRoot, PolicyRoot, SettingRoot, WidgetRoot,
+    ArtifactEnvelope, ArtifactKind, ArtifactPayload, Diagnostic, DiagnosticRemediation,
+    DiagnosticSeverity, EntityRoot, LabelCatalogRoot, OpaquePayload, PolicyRoot, SettingRoot,
 };
 
 use crate::envelope::invalid_diagnostic;
@@ -111,11 +108,16 @@ fn check_marking_catalog(
 
 fn check_entity_typed_root(
     payload: &ArtifactPayload,
-    entity: &norn_ir::EntityPayload,
+    entity: &OpaquePayload,
     diagnostics: &mut Vec<Diagnostic>,
     artifact_id: Option<&str>,
 ) {
-    if !entity.is_entity_ir_v2() {
+    let is_v2 = entity
+        .0
+        .get("entityVersion")
+        .and_then(norn_ir::JsonValue::as_str)
+        == Some(norn_ir::ENTITY_IR_V2_VERSION);
+    if !is_v2 {
         diagnostics.push(invalid_diagnostic(
             "entity.validation.invalid_payload",
             "EntityIR v1 payload is retired; author entityVersion \"2.0\"",
@@ -155,12 +157,6 @@ fn check_entity_typed_root(
             EntityRoot::V2Markings(cat) => {
                 check_marking_catalog(&cat.markings, diagnostics, artifact_id);
             }
-            EntityRoot::V1(_) => diagnostics.push(invalid_diagnostic(
-                "entity.validation.invalid_payload",
-                "EntityIR v1 payload is retired",
-                "payload",
-                artifact_id,
-            )),
         }
     }
 }
@@ -182,36 +178,14 @@ pub(crate) fn check_typed_root(
         ArtifactPayload::Policy(_) => {
             check_decode!(PolicyRoot, "policy.validation.invalid_payload");
         }
-        ArtifactPayload::Connector(_) => {
-            check_decode!(ConnectorRoot, "connector.validation.invalid_payload");
-        }
         ArtifactPayload::Setting(_) => {
             check_decode!(SettingRoot, "setting.validation.invalid_payload");
-        }
-        ArtifactPayload::BusinessPack(_) => {
-            check_decode!(BusinessPackRoot, "business_pack.validation.invalid_payload");
-        }
-        ArtifactPayload::Widget(_) => {
-            check_decode!(WidgetRoot, "widget.validation.invalid_payload");
-        }
-        ArtifactPayload::SourceSchema(_) => {
-            check_decode!(SourceSchemaIr, "source_schema.validation.invalid_document");
-        }
-        ArtifactPayload::Mapping(_) => {
-            check_decode!(MappingDocument, "mapping.validation.invalid_document");
-        }
-        ArtifactPayload::DefinedConcept(_) => {
-            check_decode!(
-                DefinedConceptRoot,
-                "defined_concept.validation.invalid_payload"
-            );
         }
         ArtifactPayload::Labels(_) => {
             check_decode!(LabelCatalogRoot, "labels.validation.invalid_payload");
         }
-        ArtifactPayload::Model(_) => {}
         ArtifactPayload::Relation(rel) => {
-            if rel.unknown_fields().contains("entityVersion") {
+            if rel.0.contains_key("entityVersion") {
                 diagnostics.push(invalid_diagnostic(
                     codes::RELATION_V2_IS_LINK,
                     "RelationIR has no v2 form: declare a link in payload.objectType.links",
@@ -223,6 +197,13 @@ pub(crate) fn check_typed_root(
         ArtifactPayload::Action(_)
         | ArtifactPayload::Rule(_)
         | ArtifactPayload::Law(_)
+        | ArtifactPayload::Connector(_)
+        | ArtifactPayload::Widget(_)
+        | ArtifactPayload::BusinessPack(_)
+        | ArtifactPayload::SourceSchema(_)
+        | ArtifactPayload::Mapping(_)
+        | ArtifactPayload::DefinedConcept(_)
+        | ArtifactPayload::Model(_)
         | ArtifactPayload::Customization(_)
         | ArtifactPayload::Derived(_) => {}
     }

@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 
-use norn_core::lower_core::{CoreCall, CoreExpr, lower_core_expr};
 use norn_core::{ContractError, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_ir::v2::core::{
     Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
-use norn_ir::v2::row::RowExpr;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{DecimalLiteral, Rounding};
 use serde::Deserialize;
@@ -205,7 +203,10 @@ fn typed_rule() -> Option<Json> {
 
 impl Builtin {
     fn observe(&self) -> Option<Json> {
-        let (call, ty, left, right) = match self {
+        let lhs = ValueId::from_raw(0);
+        let rhs = ValueId::from_raw(1);
+        let res = ValueId::from_raw(2);
+        let (op, res_ty, ty, left, right) = match self {
             Self::TypedRule => return typed_rule(),
             Self::FirstMatch { score } => return first_match(*score),
             Self::DateAddMonths {
@@ -213,7 +214,12 @@ impl Builtin {
                 months,
                 mode,
             } => (
-                CoreCall::DateAddMonths { mode: *mode },
+                Op::DateAddMonths {
+                    date: lhs,
+                    months: rhs,
+                    mode: *mode,
+                },
+                CoreType::Date,
                 CoreType::Date,
                 Value::Date(norn_core::Date::parse(start)?),
                 *months,
@@ -231,30 +237,57 @@ impl Builtin {
                     hi: DecimalLiteral(amount.clone()),
                     rounding: None,
                 }));
+                let res_ty = CoreType::Decimal(Box::new(DecimalTy {
+                    scale: *scale,
+                    lo: DecimalLiteral("-999999999999".into()),
+                    hi: DecimalLiteral("999999999999".into()),
+                    rounding: Some(*rounding),
+                }));
                 (
-                    CoreCall::DivRound {
-                        scale: *scale,
+                    Op::Div {
+                        num: lhs,
+                        den: rhs,
                         rounding: *rounding,
+                        scale: *scale,
                     },
+                    res_ty,
                     ty,
                     Value::Dec(value),
                     *divisor,
                 )
             }
         };
-        let columns = BTreeMap::from([
-            ("left".to_owned(), ty),
-            (
-                "right".to_owned(),
-                CoreType::Int(IntRange {
-                    lo: right,
-                    hi: right,
-                }),
-            ),
-        ]);
-        let args = ["left", "right"].map(|key| CoreExpr::Row(RowExpr::Column(key.to_owned())));
-        let expr = CoreExpr::Call(call, Vec::from(args));
-        let program = lower_core_expr(&expr, "root", &columns).ok()?.program;
+        let program = CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    Let {
+                        id: lhs,
+                        ty,
+                        op: Op::Read {
+                            path: path("left")?,
+                        },
+                    },
+                    Let {
+                        id: rhs,
+                        ty: CoreType::Int(IntRange {
+                            lo: right,
+                            hi: right,
+                        }),
+                        op: Op::Read {
+                            path: path("right")?,
+                        },
+                    },
+                    Let {
+                        id: res,
+                        ty: res_ty,
+                        op,
+                    },
+                ],
+                result: res,
+            },
+        };
         let reads = BTreeMap::from([(path("left")?, left), (path("right")?, Value::Int(right))]);
         observe(program, reads)
     }

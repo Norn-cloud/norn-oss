@@ -550,13 +550,30 @@ fn source_digest(root: &Path) -> Result<String, String> {
     let mut budget = MAX_TREE_BYTES;
     let mut files = Vec::new();
     walk_source_tree(&root_fd, root, "", 0, &mut budget, &mut files)?;
-    let digest = norn_ir::source_tree::source_tree_digest(
-        files
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(serde_json::json!({ "digest": digest.0, "files": files.len() }).to_string())
+    let digest = compute_source_tree_digest(&files)?;
+    Ok(serde_json::json!({ "digest": digest, "files": files.len() }).to_string())
+}
+
+fn compute_source_tree_digest(files: &[(String, Vec<u8>)]) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut entries = Vec::with_capacity(files.len());
+    for (path, bytes) in files {
+        let mut hex = String::with_capacity(bytes.len().saturating_mul(2));
+        for byte in bytes {
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        let file_hash = norn_ir::canonical::domain_hash_hex(
+            b"norn/source-file/v1",
+            &norn_ir::JsonValue::String(hex),
+        )
+        .map_err(|error| error.to_string())?;
+        entries.push(norn_ir::JsonValue::Array(vec![
+            norn_ir::JsonValue::String(path.clone()),
+            norn_ir::JsonValue::String(file_hash),
+        ]));
+    }
+    norn_ir::canonical::domain_hash_hex(b"norn/source-tree/v1", &norn_ir::JsonValue::Array(entries))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(unix))]
@@ -643,13 +660,8 @@ fn source_digest(root: &Path) -> Result<String, String> {
     let mut budget = MAX_TREE_BYTES;
     let mut files = Vec::new();
     walk_source_tree(root, root, 0, &mut budget, &mut files)?;
-    let digest = norn_ir::source_tree::source_tree_digest(
-        files
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(serde_json::json!({ "digest": digest.0, "files": files.len() }).to_string())
+    let digest = compute_source_tree_digest(&files)?;
+    Ok(serde_json::json!({ "digest": digest, "files": files.len() }).to_string())
 }
 
 fn main() -> ExitCode {

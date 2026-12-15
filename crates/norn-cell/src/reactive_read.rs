@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE;
+use crate::definition_scope::OBSERVED_TOMBSTONE_TYPE;
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };

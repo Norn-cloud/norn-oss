@@ -6,15 +6,11 @@ pub mod admission_analysis;
 pub mod agent;
 pub mod artifact_set;
 pub mod cardinality;
-pub mod classification;
 pub mod codes;
 mod concept_roles;
 pub mod connector_path;
 pub mod consumption;
 pub(crate) mod core_expr;
-pub mod core_preservation;
-pub mod definition_catalog;
-pub mod deontic;
 mod diagnostic;
 pub(crate) mod engine_release;
 pub mod entity_artifacts;
@@ -25,12 +21,8 @@ pub mod entity_scopes;
 pub mod envelope;
 pub mod exact_rational;
 pub mod execution_profile;
-pub mod explain;
 mod expression_diagnostics;
-mod finite;
-pub mod flow_source_map;
 pub mod formal;
-pub mod function;
 pub mod grades;
 pub mod graph;
 pub mod ifc;
@@ -39,21 +31,12 @@ mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod labels;
-pub(crate) mod law_core;
-pub mod law_enrollment;
-pub mod law_examples;
-pub mod law_exceptions;
 pub mod law_honesty;
-pub mod law_support;
-pub mod layout;
 pub mod lifecycle_guard;
 pub mod lifecycle_soundness;
 pub mod lifecycle_writes;
 pub mod lifecycles;
-pub mod lint;
-pub mod mapping;
 mod markings;
-pub mod metric;
 pub mod naming_series;
 pub mod object_types;
 pub mod obligations;
@@ -69,17 +52,13 @@ pub mod red_team;
 mod residual_slicer;
 pub mod ripple;
 pub mod soundness;
-pub mod source_agreement;
-pub mod source_schema;
 pub mod table_analysis;
 pub(crate) mod tool_effect;
 pub mod tool_ports;
-pub mod transform;
 pub mod typed_roots;
 mod unit_admission;
 pub mod v2_ext;
 mod v2_mc;
-pub mod verification;
 mod webhook_binding;
 
 pub use agent::{AgentContext, check_agent};
@@ -89,7 +68,6 @@ pub use artifact_set::{
     check_artifact_set_ring0_phases_observed, may_reference, resolve_artifact_set, scope_conflict,
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
-pub use core_preservation::check_core_preservation_set;
 pub use diagnostic::{
     CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
     DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
@@ -112,31 +90,26 @@ pub use entity_model::{
     check_object_type_extension_local, check_object_type_local, effective_object_types,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
-pub use flow_source_map::validate_flow_source_map;
 pub use formal::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, LawLockReport,
     LawLockVerdict, LawSetEntryStatus, LawSetLockEntry, LawSetLockReport, LockEvidence,
     OctagonConstraint, OctagonDomain, OctagonError, VarId, add_allen_relation,
-    check_guard_entailment, check_guard_satisfiable, check_guards_overlap, check_law_set_lock,
-    check_law_weakening, lower_guard_conjunction,
+    check_guard_entailment, check_guard_satisfiable, check_guards_overlap, check_law_weakening,
+    lower_guard_conjunction,
 };
 pub use incremental::{Admission, AdmissionCache, EvidenceOrigin, JobEvidence};
 pub use jdm_profile::{RuleClosure, RuleClosureError, rule_closure};
-pub use layout::{PreparedArtifact, extract_inline_layout, prepare_artifact_source};
 pub use lifecycles::{DeclaredLifecycle, declared_lifecycles};
 pub use markings::{marking_catalog_from_artifacts, path_markings};
-pub use metric::check_metrics_and_questions;
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,
     IDENTIFIER_ADMISSION_PROFILE, ReceiptError, ReceiptSources, ReceiptVersion, SetCheck,
-    admission_receipt_sha256, check_artifact_set_for_install,
-    check_artifact_set_for_install_with_flow_source_map, check_artifact_set_with_flow_source_map,
-    check_artifact_set_with_receipt, check_artifact_set_with_verified_receipt,
-    check_artifact_set_with_verified_receipt_by, recover_legacy_admission_receipt,
-    verify_admission_receipt,
+    admission_receipt_sha256, check_artifact_set_for_install, check_artifact_set_with_receipt,
+    check_artifact_set_with_verified_receipt, check_artifact_set_with_verified_receipt_by,
+    recover_legacy_admission_receipt, verify_admission_receipt,
 };
 pub use residual_slicer::{
     LawCertificate, LawSite, ResidualCheck, ResidualPlan, ResidualReason, SliceRefusal,
@@ -156,9 +129,6 @@ pub use typed_roots::decode_artifact_json;
 /// Check one artifact envelope and return every finding in the checker [`Diagnostic`] model.
 #[must_use]
 pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
-    if let Some(finding) = definition_catalog::catalog_write(artifact) {
-        return vec![finding];
-    }
     let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(artifact);
     let document = if legacy.is_empty() {
         None
@@ -171,9 +141,6 @@ pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
 /// Decode an artifact envelope from its wire JSON and check it.
 #[must_use]
 pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
-    if let Some(finding) = definition_catalog::catalog_write_json(value) {
-        return vec![finding];
-    }
     match decode_artifact_json(value) {
         Ok(artifact) => {
             let mut diagnostics = check_artifact(&artifact);

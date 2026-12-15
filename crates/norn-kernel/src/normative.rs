@@ -19,6 +19,38 @@ const NORMATIVE_FAMILY: &str = "norn.normative/";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct NormEntry {
+    law: NormLaw,
+    source: NormSource,
+    #[serde(default)]
+    exceptions: Vec<JsonValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NormLaw {
+    id: String,
+    subject: String,
+    scope: NormScope,
+    #[serde(default)]
+    exceptions: Vec<JsonValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NormScope {
+    object_types: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NormSource {
+    artifact_id: String,
+    pointer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Carrier {
     #[serde(default)]
     object_type: Option<Named>,
@@ -67,18 +99,19 @@ pub fn bind_norms(artifacts: &[ArtifactEnvelope]) -> Result<(), String> {
         if carrier.object_type.is_none() {
             return Err(format!("{id}: a normative slot needs an object type"));
         }
-        let norms =
-            norn_checker::deontic::decode_normative_slot(slot).map_err(|e| format!("{id}: {e}"))?;
+        let norms: Vec<NormEntry> = Vec::<NormEntry>::deserialize(slot.clone().into_deserializer())
+            .map_err(|e: serde::de::value::Error| format!("{id}: {e}"))?;
         let base = format!(
             "/payload/extensions/{}",
             NORMATIVE_SLOT.replace('~', "~0").replace('/', "~1")
         );
         for (index, norm) in norms.iter().enumerate() {
             let law = &norm.law;
+            let two_exception_homes = !norm.exceptions.is_empty() && !law.exceptions.is_empty();
             if norm.source.artifact_id != id
                 || norm.source.pointer != format!("{base}/{index}")
                 || law.scope.object_types != [law.subject.clone()]
-                || norn_checker::deontic::exception_home(norm).is_none()
+                || two_exception_homes
             {
                 return Err(format!(
                     "{id}: norm {} is not grounded in its carrier",

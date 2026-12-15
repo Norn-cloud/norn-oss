@@ -114,7 +114,7 @@ pub(crate) fn marking_catalog<'a>(
 }
 
 fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
-    if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if !payload.markings.is_absent())
+    if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.0.contains_key("markings"))
     {
         return Vec::new();
     }
@@ -153,24 +153,11 @@ fn collect_references(artifact: &ArtifactEnvelope) -> Vec<MarkingReference> {
                 collect_entity_references(&root, &mut references);
             }
         }
-        ArtifactPayload::SourceSchema(payload) => {
-            if let Some(fields) = payload.fields.as_value()
-                && let Ok(fields) = serde_json::to_value(fields)
-                    .and_then(serde_json::from_value::<Vec<norn_ir::source_schema::SourceField>>)
-            {
-                for (index, field) in fields.iter().enumerate() {
-                    let mut path = vec![
-                        "payload".to_owned(),
-                        "fields".to_owned(),
-                        index.to_string(),
-                        "markings".to_owned(),
-                    ];
-                    collect_markings(&field.markings, &mut path, &mut references);
-                }
-            }
-        }
         ArtifactPayload::Policy(payload) if !payload.access_version.is_absent() => {
-            if let Some(rules) = payload.rules.as_value()
+            if let Some(rules) = payload
+                .to_json_value()
+                .as_object()
+                .and_then(|o| o.get("rules"))
                 && let Ok(rules) = serde_json::to_value(rules)
                     .and_then(serde_json::from_value::<Vec<norn_ir::access::AccessRule>>)
             {
@@ -203,6 +190,7 @@ fn collect_references(artifact: &ArtifactEnvelope) -> Vec<MarkingReference> {
         | ArtifactPayload::BusinessPack(_)
         | ArtifactPayload::Policy(_)
         | ArtifactPayload::Derived(_)
+        | ArtifactPayload::SourceSchema(_)
         | ArtifactPayload::Mapping(_)
         | ArtifactPayload::Law(_)
         | ArtifactPayload::DefinedConcept(_)
@@ -214,25 +202,6 @@ fn collect_references(artifact: &ArtifactEnvelope) -> Vec<MarkingReference> {
 
 fn collect_entity_references(root: &EntityRoot, references: &mut Vec<MarkingReference>) {
     match root {
-        EntityRoot::V1(root) => {
-            collect_markings(
-                &root.markings,
-                &mut vec!["payload".to_owned(), "markings".to_owned()],
-                references,
-            );
-            for (name, field) in &root.fields {
-                collect_markings(
-                    field.markings(),
-                    &mut vec![
-                        "payload".to_owned(),
-                        "fields".to_owned(),
-                        name.clone(),
-                        "markings".to_owned(),
-                    ],
-                    references,
-                );
-            }
-        }
         EntityRoot::V2(root) => {
             let mut path = vec![
                 "payload".to_owned(),

@@ -642,7 +642,7 @@ impl Layer {
                         .map(|(position, def)| ((artifact, position), def)),
                 );
             }
-            EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Markings(_) => {}
         }
     }
 
@@ -664,26 +664,36 @@ pub(crate) enum Decoded {
 }
 
 fn is_v2(artifact: &ArtifactEnvelope) -> bool {
-    matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.is_entity_ir_v2())
+    matches!(
+        &artifact.payload,
+        ArtifactPayload::Entity(payload)
+            if payload.0.get("entityVersion").and_then(norn_ir::JsonValue::as_str)
+                == Some(norn_ir::ENTITY_IR_V2_VERSION)
+    )
 }
 
 pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     let ArtifactPayload::Entity(payload) = &artifact.payload else {
         return Decoded::NotV2;
     };
-    if !payload.is_entity_ir_v2() {
+    if payload
+        .0
+        .get("entityVersion")
+        .and_then(norn_ir::JsonValue::as_str)
+        != Some(norn_ir::ENTITY_IR_V2_VERSION)
+    {
         return Decoded::NotV2;
     }
     let Ok(value) = serde_json::to_value(payload.to_json_value()) else {
         return Decoded::Invalid;
     };
-    let root = if !payload.object_type.is_absent() {
+    let root = if payload.0.contains_key("objectType") {
         serde_json::from_value(value).map(EntityRoot::V2)
-    } else if !payload.interface.is_absent() {
+    } else if payload.0.contains_key("interface") {
         serde_json::from_value(value).map(EntityRoot::V2Interface)
-    } else if !payload.object_type_extension.is_absent() {
+    } else if payload.0.contains_key("objectTypeExtension") {
         serde_json::from_value(value).map(EntityRoot::V2Extension)
-    } else if !payload.property_types.is_absent() {
+    } else if payload.0.contains_key("propertyTypes") {
         serde_json::from_value(value).map(EntityRoot::V2PropertyTypes)
     } else {
         serde_json::from_value(value).map(EntityRoot::V2Markings)

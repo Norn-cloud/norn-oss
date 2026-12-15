@@ -61,12 +61,6 @@ where
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.inner.action_read_type(request)
     }
-    fn principal_inputs(
-        &self,
-        request: &norn_kernel::PrincipalInputsRequest<'_>,
-    ) -> Result<norn_kernel::ActionPrincipalInputs, norn_kernel::UnresolvedPrincipalInput> {
-        self.inner.principal_inputs(request)
-    }
     fn model_changed(&self, object_types: &[norn_ir::ObjectTypeDef]) {
         self.inner.model_changed(object_types);
     }

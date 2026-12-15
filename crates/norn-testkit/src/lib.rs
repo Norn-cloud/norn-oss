@@ -1,7 +1,6 @@
 //! `norn-testkit`: shared property-test harness and reference cell host (dev-only).
 
 pub mod cell_host;
-pub mod core_program;
 pub mod dpor;
 pub mod finite {
     pub fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {

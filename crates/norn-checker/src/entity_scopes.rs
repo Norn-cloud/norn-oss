@@ -15,9 +15,7 @@ mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_canonical::CanonicalJsonError;
-use norn_expr::{EnvError, TypeEnvRef};
-use norn_ir::{ArtifactEnvelope, EntityRoot, PropertyTypeName, ResourceLimitProfile, ScopeRef};
+use norn_ir::{ArtifactEnvelope, EntityRoot, PropertyTypeName, ScopeRef};
 
 use crate::artifact_set::scope_conflict;
 use crate::entity_artifacts::{Decoded, Layer, decode_v2};
@@ -26,10 +24,8 @@ use crate::{Diagnostic, Span};
 
 pub use refs::check_entity_reference_scopes_all;
 pub(crate) use refs::{check_decoded_entity_reference_scopes, check_entity_reference_scopes};
-pub(crate) use view::{AdmissionViews, definitions_env};
+pub(crate) use view::AdmissionViews;
 pub use view::{Model, ScopedView, ScopedViews};
-
-pub use norn_expr::env::{SCOPED_TYPE_ENV_ID, SCOPED_TYPE_ENV_VERSION};
 
 pub(crate) type ScopeKey = [Option<String>; 5];
 
@@ -116,8 +112,7 @@ fn catalog_by_declaring_scope(
             }
             EntityRoot::V2Extension(_)
             | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_)
-            | EntityRoot::V1(_) => {}
+            | EntityRoot::V2Markings(_) => {}
         }
         roots.push((artifact, root));
     }
@@ -204,69 +199,6 @@ pub(crate) fn has_narrower_extension(pool: &[&ArtifactEnvelope], layer: &Layer) 
         })
 }
 
-/// The type-environment reference an admission receipt of `artifacts` over
-/// `base` pins: the whole-set environment when no extension is narrower than
-/// its target type (every consumer sees the same one), otherwise a
-/// [`SCOPED_TYPE_ENV_ID`] commitment to each consumer scope's environment.
-///
-/// # Errors
-/// Derivation errors (`Err(Ok(errors))`) or canonical hashing errors
-/// (`Err(Err(error))`).
-pub fn receipt_type_env(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<TypeEnvRef, Result<Vec<EnvError>, CanonicalJsonError>> {
-    ScopedViews::new(artifacts, base, &BTreeSet::new()).receipt_type_env(limits)
-}
-
-fn receipt_type_env_in(
-    pool: &[&ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-    views: &ScopedViews<'_>,
-) -> Result<TypeEnvRef, Result<Vec<EnvError>, CanonicalJsonError>> {
-    let owned_layer;
-    let layer = if let Some(view) = views.whole_set_view() {
-        view.layer()
-    } else {
-        owned_layer = Layer::decode(pool.iter().copied());
-        &owned_layer
-    };
-    if !has_narrower_extension(pool, layer) {
-        let env = definitions_env(layer, pool.iter().copied(), limits).map_err(Ok)?;
-        return env.reference().map_err(Err);
-    }
-    let scopes: BTreeMap<ScopeKey, &ArtifactEnvelope> = pool
-        .iter()
-        .copied()
-        .map(|artifact| (scope_key(&artifact.scope), artifact))
-        .collect();
-    let mut entries = Vec::new();
-    for artifact in scopes.into_values() {
-        let scope = &artifact.scope;
-        let view = views.known(artifact);
-        let reference = view
-            .receipt_env(limits)
-            .map_err(Ok)?
-            .reference()
-            .map_err(Err)?;
-        entries.push(serde_json::json!({
-            "scope": scope,
-            "typeEnv": {
-                "id": reference.id,
-                "version": reference.version,
-                "sha256": reference.sha256,
-            }
-        }));
-    }
-    let commitment = serde_json::json!({ "scopes": entries });
-    Ok(TypeEnvRef {
-        id: SCOPED_TYPE_ENV_ID.to_owned(),
-        version: SCOPED_TYPE_ENV_VERSION,
-        sha256: crate::receipt::hash_serde_json(&commitment).map_err(Err)?,
-    })
-}
-
 /// The current scoped checks of every executable definition of a retained
 /// set, whichever receipt partition holds it: actions, the facts and links
 /// their decide-graph writers emit, and rule bindings, each read under its
@@ -311,7 +243,7 @@ pub(crate) fn check_cross_scope_duplicates<'a>(
                     base_props.entry(def.name.0.clone()).or_insert(artifact);
                 }
             }
-            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) => {}
         }
     }
     let mut types = DupTypeState {
@@ -363,7 +295,7 @@ pub(crate) fn check_cross_scope_duplicates<'a>(
                     }
                 }
             }
-            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) => {}
         }
     }
     types.out
@@ -445,9 +377,6 @@ pub(crate) fn entity_object_type_owners<'a>(
             match root {
                 EntityRoot::V2(def) => {
                     owners.entry(def.object_type.name.0).or_insert(artifact);
-                }
-                EntityRoot::V1(def) => {
-                    owners.entry(def.object_kind).or_insert(artifact);
                 }
                 EntityRoot::V2Interface(_)
                 | EntityRoot::V2Extension(_)

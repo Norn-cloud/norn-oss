@@ -6,7 +6,6 @@ use crate::Diagnostic;
 use crate::entity_artifacts::{EntityArtifactSetContext, check_entity_layer_with_markings};
 use crate::entity_scopes::AdmissionViews;
 
-use super::pack_instances::check_pack_instances;
 use super::parallel::{join, workers};
 use super::timing::{CheckPhase, Observe};
 use super::{Ring0ArtifactSetPhases, normalize_artifacts, resolve_artifact_set, scope_findings};
@@ -134,24 +133,14 @@ impl<'a> SetPasses<'a> {
                 formal,
                 units,
             },
-            (later, mapping),
+            later,
         ) = join(
             lanes > 2,
             || self.independent(views.registered()),
-            || {
-                join(
-                    lanes > 3 && self.has_mappings(),
-                    || self.later(raw_pins, views),
-                    || self.mapping(),
-                )
-            },
+            || self.later(raw_pins, views),
         );
         (
-            early
-                .into_iter()
-                .chain(consumption)
-                .chain(mapping)
-                .collect(),
+            early.into_iter().chain(consumption).collect(),
             markings
                 .into_iter()
                 .chain(deontic)
@@ -160,11 +149,6 @@ impl<'a> SetPasses<'a> {
                 .collect(),
             units,
         )
-    }
-
-    fn has_mappings(&self) -> bool {
-        self.kinds.contains(&ArtifactKind::Mapping)
-            || self.kinds.contains(&ArtifactKind::SourceSchema)
     }
 
     fn markings(&self) -> Vec<Diagnostic> {
@@ -202,22 +186,6 @@ impl<'a> SetPasses<'a> {
                 findings
             },
         ));
-        early.extend(observe.when(
-            self.kinds.contains(&ArtifactKind::BusinessPack)
-                || base.iter().any(|a| a.kind() == ArtifactKind::BusinessPack),
-            CheckPhase::PackInstances,
-            || check_pack_instances(artifacts, base),
-        ));
-        early.extend(observe.run(CheckPhase::QuantityLedger, || {
-            artifacts
-                .iter()
-                .filter_map(|artifact| {
-                    crate::quantity_ledger::bound_declaration(artifact, artifacts, base)
-                        .err()
-                        .map(|error| *error)
-                })
-                .collect::<Vec<_>>()
-        }));
         let consumption = Vec::new();
         let deontic = Vec::new();
         let formal = observe.run(CheckPhase::Formal, || {
@@ -242,52 +210,14 @@ impl<'a> SetPasses<'a> {
         views: &AdmissionViews<'a>,
     ) -> Vec<Diagnostic> {
         let artifacts = self.artifacts;
-        let ctx = self.context;
-        let base = ctx.base;
+        let base = self.context.base;
         let observe = self.observe;
         let _ = raw_pins;
-        let mut later = observe.when(
-            self.kinds.contains(&ArtifactKind::Law)
-                || base.iter().any(|a| a.kind() == ArtifactKind::Law),
-            CheckPhase::Laws,
-            || {
-                crate::verification::check_law_set_in(
-                    artifacts,
-                    base,
-                    ctx.registry,
-                    views.registered(),
-                )
-            },
-        );
-        later.extend(observe.when(
+        observe.when(
             self.kinds.contains(&ArtifactKind::Labels)
                 || base.iter().any(|a| a.kind() == ArtifactKind::Labels),
             CheckPhase::Labels,
             || crate::labels::check_label_set(artifacts, base, views.plain()),
-        ));
-        later.extend(observe.when(
-            self.kinds.contains(&ArtifactKind::Derived),
-            CheckPhase::Transforms,
-            || {
-                crate::transform::check_transform_set_in(
-                    artifacts,
-                    base,
-                    ctx.registry,
-                    views.registered(),
-                )
-            },
-        ));
-        later
-    }
-
-    fn mapping(&self) -> Vec<Diagnostic> {
-        self.observe
-            .when(self.has_mappings(), CheckPhase::Mappings, || {
-                crate::mapping::check_mapping_artifacts(
-                    self.artifacts,
-                    self.context.base,
-                    self.context.registry,
-                )
-            })
+        )
     }
 }

@@ -1,13 +1,10 @@
 //! Parsed representation of a stored checker receipt.
 
-use norn_ir::FlowSourceMap;
-
 use super::ArtifactSetRef;
 
 #[derive(Debug)]
 pub(super) struct StoredReceiptExtensions {
     pub(super) identifier_profile: Option<String>,
-    pub(super) flow_source_map: Option<FlowSourceMap>,
     pub(super) law_enrollment: Option<serde_json::Value>,
 }
 

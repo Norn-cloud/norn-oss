@@ -1,4 +1,4 @@
-//! Compatibility surface for exact-rational conservation checks (`norn-cell`, `norn-kernel`, Lane C).
+//! Compatibility surface for exact-rational conservation checks (`norn-cell`, `norn-kernel`).
 
 use std::collections::BTreeMap;
 
@@ -125,7 +125,7 @@ pub fn check(
     ))
 }
 
-/// Certify a compiled ledger pack (compatibility shim for Lane C `quantity_ledger/boundary.rs`).
+/// Certify a compiled ledger pack (compatibility shim for `quantity_ledger/boundary.rs`).
 ///
 /// # Errors
 /// Fails closed with [`Failure::Unknown`].

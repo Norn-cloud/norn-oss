@@ -406,10 +406,12 @@ pub fn function_command_record_type() -> ObjectTypeDef {
         &["state"],
     )
 }
+pub const OBSERVED_TOMBSTONE_TYPE: &str = "norn.ObservedTombstone";
+
 #[must_use]
 pub fn observed_tombstone_record_type() -> ObjectTypeDef {
     kernel_record_type(
-        norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
+        OBSERVED_TOMBSTONE_TYPE,
         &["objectType", "key", "at", "source", "mappingVersion"],
         &["provenance"],
     )
@@ -493,7 +495,6 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
         let declared = match &root {
             EntityRoot::V2(r) => Some(r.object_type.name.as_str()),
             EntityRoot::V2Interface(r) => Some(r.interface.name.as_str()),
-            EntityRoot::V1(r) => Some(r.object_kind.as_str()),
             EntityRoot::V2PropertyTypes(_)
             | EntityRoot::V2Extension(_)
             | EntityRoot::V2Markings(_) => None,
@@ -515,7 +516,7 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
                 properties.extend(r.property_types.into_iter().map(|d| (d.name.0.clone(), d)));
             }
             EntityRoot::V2Extension(r) => extensions.push(r.object_type_extension),
-            EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Markings(_) => {}
         }
     }
     Model::apply_extensions(objects.values_mut(), extensions)?;

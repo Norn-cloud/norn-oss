@@ -34,9 +34,11 @@ pub mod entity_v2;
 pub mod exact_sum;
 pub mod fact_change;
 pub mod function;
+pub mod i18n;
 pub mod identifier_limits;
 mod integer_text;
 pub mod jdm;
+pub mod labels;
 pub mod limit_profile;
 pub mod lineage;
 pub mod mapping;
@@ -107,12 +109,21 @@ pub use entity_v2::property::{
 };
 pub use entity_v2::status::{CALENDAR_DATE_PATTERN, CalendarDate, ResourceStatus};
 pub use entity_v2::{
+    ENTITY_IR_V2_DEFINITION_MEMBERS, ENTITY_IR_V2_VERSION, EntityAuthorityDomain,
+    EntityExtensionRootV2, EntityInterfaceRootV2, EntityIrVersion, EntityMutationAuthority,
+    EntityRoot, EntityRootV2, MarkingCatalogRootV2, PropertyTypeCatalogRootV2,
     interface_def_schema, object_type_def_schema, object_type_extension_schema,
     property_type_def_schema,
 };
 pub use exact_sum::{Amount, ExactSum};
 pub use fact_change::{
     FACT_CHANGE_MEMBERS, FACT_CHANGE_REQUIRED_MEMBERS, FactChange, FactChangeOp, fact_change_schema,
+};
+pub use i18n::{
+    LocaleText, WidgetMessage, WidgetMessageText, WidgetText, message_id as widget_message_id,
+};
+pub use labels::{
+    GlossaryLock, GlossaryMode, LabelCatalogRoot, LabelEntry, LabelReview, LabelTarget, PluralForms,
 };
 pub use limit_profile::{
     DecideBudget, EnvelopeLimits, HelperLimits, LIMIT_PROFILE_HASH_PROFILE, LimitProfileRef,
@@ -125,7 +136,7 @@ pub use lineage::{
     LineageTrigger, commit_stable_id, object_stable_id,
 };
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
-pub use members::WholeNumber;
+pub use members::{IrVersion01, WholeNumber};
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
     UTC_TIMESTAMP_PATTERN, UtcTimestamp, instance_provenance_schema,

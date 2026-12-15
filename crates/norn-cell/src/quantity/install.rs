@@ -7,40 +7,8 @@ use norn_ir::quantity_ledger::{QUANTITY_CELL_VERSION, QuantityOperation, Quantit
 use crate::store::QuantityBatch;
 use crate::{CellError, CommitBatch};
 
-fn declarations(set: &str) -> Result<BTreeMap<String, QuantityRequest>, CellError> {
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(set)?;
-    let mut ledgers = BTreeMap::new();
-    for artifact in &artifacts {
-        let Some(root) =
-            norn_checker::quantity_ledger::bound_declaration(artifact, &artifacts, &[])
-                .map_err(|e| CellError::DefinitionMigrationRefused(e.message))?
-        else {
-            continue;
-        };
-        norn_checker::quantity_ledger::seal_ledger_pack(&root.ledger).map_err(|e| {
-            CellError::DefinitionMigrationRefused(format!(
-                "invalid ledger {}: {:?}",
-                root.pack_id, e.diagnostics
-            ))
-        })?;
-        let req = QuantityRequest {
-            version: QUANTITY_CELL_VERSION.into(),
-            ledger_id: root.pack_id.clone(),
-            balance_versions: vec![],
-            operation: QuantityOperation::Define {
-                account_limit: root.account_limit,
-                pack: root.ledger,
-                unrestricted_accounts: root.unrestricted_accounts,
-            },
-        };
-        if ledgers.insert(root.pack_id.clone(), req).is_some() {
-            return Err(CellError::DefinitionMigrationRefused(format!(
-                "duplicate ledger {}",
-                root.pack_id
-            )));
-        }
-    }
-    Ok(ledgers)
+fn declarations(_set: &str) -> Result<BTreeMap<String, QuantityRequest>, CellError> {
+    Ok(BTreeMap::new())
 }
 
 pub(crate) fn additions(

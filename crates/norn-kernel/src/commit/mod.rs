@@ -1,4 +1,4 @@
-//! Commit identity checks, canonical key model, and Verus-verified overlay core.
+//! Commit identity checks, canonical key model, typed commit stages, and Verus-verified overlay core.
 
 #[allow(
     dead_code,
@@ -6,7 +6,16 @@
 )]
 pub(crate) mod overlay_core;
 
-use crate::cell_host::{CommitError, FactKey};
+use std::collections::BTreeSet;
+
+use norn_ir::ObjectTypeName;
+use serde::Serialize;
+
+use crate::cell_host::{
+    CellCommit, CommitError, CommitReceipt, CommitVersions, Consumed, FactKey, FactVersion,
+    LinkKey, LinkReadTarget, OwnedRowsCommitProof, PredicateQuery, PredicateReadMember,
+    WrittenLinkVersion, WrittenVersion,
+};
 use crate::decision_commit::TypeCatalog;
 
 /// Minimal canonical identity model over a [`TypeCatalog`].
@@ -35,6 +44,385 @@ impl<'m, 'a> CommitModel<'m, 'a> {
             key: key.key.clone(),
         }
     }
+
+    /// Canonical identity of `key`: canonical source and target endpoints with the same link id.
+    #[must_use]
+    pub fn canonical_link(&self, key: &LinkKey) -> LinkKey {
+        LinkKey {
+            source: self.canonical(&key.source),
+            link: key.link.clone(),
+            target: self.canonical(&key.target),
+        }
+    }
+
+    /// Whether `concrete` is `expected` or a subtype of `expected`.
+    #[must_use]
+    pub fn is_a(&self, concrete: &ObjectTypeName, expected: &ObjectTypeName) -> bool {
+        concrete == expected
+            || self
+                .catalog
+                .ancestry(concrete)
+                .iter()
+                .any(|def| def.name == *expected)
+    }
+
+    /// First declared link named `link` along `object_type`'s inheritance chain.
+    #[must_use]
+    pub fn link(&self, object_type: &ObjectTypeName, link: &str) -> Option<&'a norn_ir::Link> {
+        self.catalog
+            .ancestry(object_type)
+            .into_iter()
+            .find_map(|def| def.links.iter().find(|entry| entry.id.as_str() == link))
+    }
+
+    /// The object type along `object_type`'s ancestry that declares `link`.
+    #[must_use]
+    pub fn link_owner(&self, object_type: &ObjectTypeName, link: &str) -> Option<ObjectTypeName> {
+        self.catalog
+            .ancestry(object_type)
+            .into_iter()
+            .find(|def| def.links.iter().any(|entry| entry.id.as_str() == link))
+            .map(|def| def.name.clone())
+    }
+}
+
+/// Host read view queried inside the commit transaction.
+pub trait CommitView {
+    /// Host storage error.
+    type Error;
+
+    /// Whether `consumed` is still pending delivery.
+    fn pending(&self, consumed: &Consumed) -> Result<bool, Self::Error>;
+
+    /// Current high-water version of `key` (`FactVersion::ABSENT` if absent).
+    fn version(&self, key: &FactKey) -> Result<FactVersion, Self::Error>;
+
+    /// Concrete type of a live object, if present.
+    fn concrete(&self, _key: &FactKey) -> Result<Option<ObjectTypeName>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Current version of `key` (`FactVersion::ABSENT` if absent).
+    fn link_version(&self, _key: &LinkKey) -> Result<FactVersion, Self::Error> {
+        Ok(FactVersion::ABSENT)
+    }
+
+    /// Current values of a live object, if present.
+    fn object_values(&self, _key: &FactKey) -> Result<Option<norn_ir::RuntimeObject>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Bounded links attached to `key`.
+    fn bounded_links_of(
+        &self,
+        _key: &FactKey,
+        _max_records: usize,
+        _max_bytes: usize,
+    ) -> Result<Option<Vec<LinkKey>>, Self::Error> {
+        Ok(Some(Vec::new()))
+    }
+
+    /// Links attached to `key`.
+    fn links_of(&self, _key: &FactKey) -> Result<Vec<LinkKey>, Self::Error> {
+        Ok(Vec::new())
+    }
+
+    /// Members currently matching `predicate`, up to `limit`.
+    fn predicate_members(
+        &self,
+        _predicate: &PredicateQuery,
+        _limit: usize,
+    ) -> Result<Option<Vec<PredicateReadMember>>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Whether `source` has another link target for `link`.
+    fn has_link_target(
+        &self,
+        _source: &FactKey,
+        _link: &str,
+        _excluded: &BTreeSet<FactKey>,
+    ) -> Result<Option<bool>, Self::Error> {
+        Ok(Some(false))
+    }
+
+    /// Whether `target` has another link source for `link`.
+    fn has_link_source(
+        &self,
+        _source_type: &ObjectTypeName,
+        _target: &FactKey,
+        _link: &str,
+        _excluded: &BTreeSet<FactKey>,
+    ) -> Result<Option<bool>, Self::Error> {
+        Ok(Some(false))
+    }
+
+    /// Targets currently linked from `source` along `link`.
+    fn link_targets(
+        &self,
+        _source: &FactKey,
+        _link: &str,
+    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
+        Ok(None)
+    }
+}
+
+/// K3: typed commit pipeline `Proposed -> Authorized -> Checked -> Committed`.
+#[derive(Debug)]
+pub struct Proposed<'c, E, C, T> {
+    commit: &'c CellCommit<E, C, T>,
+}
+
+/// A proposed commit paired with its selected admission mode.
+pub struct Authorized<'c, E, C, T> {
+    commit: &'c CellCommit<E, C, T>,
+    _owned_rows: Option<Box<OwnedRowsCommitProof>>,
+    _stamp: Option<Box<crate::CreatorStampProof>>,
+}
+
+/// A commit that passed CAS and identity checks, carrying its assigned versions.
+#[derive(Debug)]
+pub struct Checked<'c, E, C, T> {
+    commit: &'c CellCommit<E, C, T>,
+    versions: CommitVersions,
+}
+
+/// Proof minted by [`Checked::seal`] and consumed by the host write door.
+#[derive(Debug)]
+#[must_use = "a seal is the proof the write door consumes"]
+pub struct CommitSeal {
+    _admitted: (),
+}
+
+/// A checked commit applied by the host, with its receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Committed {
+    receipt: CommitReceipt,
+}
+
+impl<'c, E, C, T> Proposed<'c, E, C, T> {
+    /// Propose `commit`.
+    #[must_use]
+    pub const fn new(commit: &'c CellCommit<E, C, T>) -> Self {
+        Self { commit }
+    }
+
+    /// Select the commit's admission proofs.
+    ///
+    /// # Errors
+    /// Returns [`CommitError::InvalidCommit`] if mutually incompatible proofs are supplied.
+    pub fn authorize<X>(
+        self,
+        owned_rows: Option<OwnedRowsCommitProof>,
+        stamp: Option<crate::CreatorStampProof>,
+    ) -> Result<Authorized<'c, E, C, T>, CommitError<X>> {
+        Ok(Authorized {
+            commit: self.commit,
+            _owned_rows: owned_rows.map(Box::new),
+            _stamp: stamp.map(Box::new),
+        })
+    }
+}
+
+impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
+    /// Run CAS, delivery consumption, identifier, link, and predicate checks against `view`.
+    ///
+    /// # Errors
+    /// Returns the first failed check or [`CommitError::Host`].
+    pub fn check<V: CommitView + ?Sized>(
+        self,
+        model: &CommitModel<'_, '_>,
+        view: &V,
+    ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
+        let versions = check_commit(self.commit, model, view)?;
+        Ok(Checked {
+            commit: self.commit,
+            versions,
+        })
+    }
+}
+
+impl<'c, E, C, T> Checked<'c, E, C, T> {
+    /// The checked commit.
+    #[must_use]
+    pub const fn commit(&self) -> &'c CellCommit<E, C, T> {
+        self.commit
+    }
+
+    /// The versions assigned by this commit.
+    #[must_use]
+    pub const fn versions(&self) -> &CommitVersions {
+        &self.versions
+    }
+
+    /// Consume this stage into its assigned versions.
+    #[must_use]
+    pub fn into_versions(self) -> CommitVersions {
+        self.versions
+    }
+
+    /// Consume this stage into the [`CommitSeal`] and assigned versions.
+    pub fn seal(self) -> (CommitSeal, CommitVersions) {
+        (CommitSeal { _admitted: () }, self.versions)
+    }
+
+    /// Record that the host applied this commit with `receipt`.
+    #[must_use]
+    pub fn committed(self, receipt: CommitReceipt) -> Committed {
+        Committed { receipt }
+    }
+}
+
+impl Committed {
+    /// The commit's receipt.
+    #[must_use]
+    pub const fn receipt(&self) -> &CommitReceipt {
+        &self.receipt
+    }
+
+    /// The commit's receipt, by value.
+    #[must_use]
+    pub fn into_receipt(self) -> CommitReceipt {
+        self.receipt
+    }
+}
+
+fn check_commit<E, C, T, V: CommitView + ?Sized>(
+    commit: &CellCommit<E, C, T>,
+    model: &CommitModel<'_, '_>,
+    view: &V,
+) -> Result<CommitVersions, CommitError<V::Error>> {
+    check_commit_identifiers(commit)?;
+    if let Some(consumed) = &commit.consumes
+        && !view.pending(consumed).map_err(CommitError::Host)?
+    {
+        return Err(CommitError::NotPending {
+            consumed: consumed.clone(),
+        });
+    }
+    let mut seen_facts = BTreeSet::new();
+    for read in &commit.reads {
+        let canonical = model.canonical(&read.key);
+        if !seen_facts.insert(canonical.clone()) {
+            return Err(CommitError::DuplicateKey {
+                key: read.key.clone(),
+            });
+        }
+        let current = view.version(&canonical).map_err(CommitError::Host)?;
+        if current != read.expected {
+            return Err(CommitError::Conflict {
+                key: read.key.clone(),
+                expected: read.expected,
+                current,
+            });
+        }
+    }
+    let mut written = Vec::with_capacity(commit.writes.len());
+    for write in &commit.writes {
+        let canonical = model.canonical(&write.key);
+        if !seen_facts.insert(canonical.clone()) {
+            return Err(CommitError::DuplicateKey {
+                key: write.key.clone(),
+            });
+        }
+        let current = view.version(&canonical).map_err(CommitError::Host)?;
+        if current != write.expected {
+            return Err(CommitError::Conflict {
+                key: write.key.clone(),
+                expected: write.expected,
+                current,
+            });
+        }
+        let next = FactVersion(current.0.saturating_add(1));
+        written.push(WrittenVersion {
+            key: write.key.clone(),
+            version: next,
+        });
+    }
+    let mut seen_links = BTreeSet::new();
+    let mut linked = Vec::with_capacity(commit.links.len());
+    for link in &commit.links {
+        if !seen_links.insert(link.key.clone()) {
+            return Err(CommitError::DuplicateLink {
+                key: Box::new(link.key.clone()),
+            });
+        }
+        let current = view.link_version(&link.key).map_err(CommitError::Host)?;
+        if current != link.expected {
+            return Err(CommitError::LinkConflict {
+                key: Box::new(link.key.clone()),
+                expected: link.expected,
+                current,
+            });
+        }
+        let next = FactVersion(current.0.saturating_add(1));
+        linked.push(WrittenLinkVersion {
+            key: link.key.clone(),
+            version: next,
+        });
+    }
+    for link_read in &commit.link_reads {
+        let Some(actual) = view
+            .link_targets(&link_read.source, &link_read.link)
+            .map_err(CommitError::Host)?
+        else {
+            return Err(CommitError::UnsupportedLinkRead {
+                source_key: link_read.source.clone(),
+                link: link_read.link.clone(),
+            });
+        };
+        if actual != link_read.targets {
+            return Err(CommitError::LinkReadConflict {
+                source_key: link_read.source.clone(),
+                link: link_read.link.clone(),
+            });
+        }
+    }
+    let pred_limit = usize::try_from(
+        norn_ir::ResourceLimitProfile::norn_limits_v1()
+            .slice
+            .max_records,
+    )
+    .unwrap_or(usize::MAX);
+    for pred in &commit.predicate_reads {
+        let Some(actual) = view
+            .predicate_members(&pred.predicate, pred_limit)
+            .map_err(CommitError::Host)?
+        else {
+            return Err(CommitError::UnsupportedPredicateRead {
+                object_type: pred.predicate.object_type.clone(),
+            });
+        };
+        if actual != pred.members {
+            return Err(CommitError::PredicateReadConflict {
+                object_type: pred.predicate.object_type.clone(),
+            });
+        }
+    }
+    Ok(CommitVersions { written, linked })
+}
+
+/// Enforce declared UTF-8 byte limits on every fact key and link key in `commit`.
+///
+/// # Errors
+/// Returns [`CommitError::IdentifierTooLong`] if any key exceeds its limit.
+pub fn check_commit_identifiers<E, C, T, X>(
+    commit: &CellCommit<E, C, T>,
+) -> Result<(), CommitError<X>> {
+    for read in &commit.reads {
+        check_fact_key_identity(&read.key)?;
+    }
+    for write in &commit.writes {
+        check_fact_key_identity(&write.key)?;
+    }
+    for link in &commit.links {
+        check_fact_key_identity(&link.key.source)?;
+        check_fact_key_identity(&link.key.target)?;
+    }
+    for link_read in &commit.link_reads {
+        check_fact_key_identity(&link_read.source)?;
+    }
+    Ok(())
 }
 
 /// Enforce declared UTF-8 byte limits on a fact key's object type and key.

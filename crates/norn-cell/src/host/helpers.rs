@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use norn_kernel::{
     Command, CommandId, Consumed, DueTimer, FactKey, FactVersion, Generation, LedgerSeq, LinkKey,
-    ObservationAuthorization, ObservationId, OwnedRowsCommitProof, TimerId,
+    ObservationId, OwnedRowsCommitProof, TimerId,
 };
 use serde::de::DeserializeOwned;
 
@@ -19,8 +19,7 @@ use crate::read::HostReader;
 use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD};
 
 #[derive(Default)]
-pub(crate) struct CommitProofs<'a> {
-    pub(crate) authorization: Option<&'a ObservationAuthorization>,
+pub(crate) struct CommitProofs {
     pub(crate) owned_rows: Option<OwnedRowsCommitProof>,
     pub(crate) stamp: Option<norn_kernel::CreatorStampProof>,
 }
@@ -35,7 +34,7 @@ pub(crate) struct CommitAttachments<'a> {
 
 #[derive(Default)]
 pub(crate) struct CommitOptions<'a> {
-    pub(crate) proofs: CommitProofs<'a>,
+    pub(crate) proofs: CommitProofs,
     pub(crate) attachments: CommitAttachments<'a>,
     pub(crate) derived: &'a [(FactKey, Vec<String>)],
     pub(crate) references: &'a [norn_kernel::FactExpectation],

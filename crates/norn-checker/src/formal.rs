@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, LawIR};
+use norn_ir::ArtifactEnvelope;
 
 pub(crate) mod admission;
 pub mod octagon;
@@ -16,7 +16,7 @@ pub use octagon::{
 /// Bounded relational verification primitives shared with document admission.
 pub use norn_datalog as datalog;
 
-/// Evidence level for a compatibility law-lock comparison (used by Lane C `data_path_lock`).
+/// Evidence level for a compatibility law-lock comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockEvidence {
     CheckedProof,
@@ -74,7 +74,7 @@ pub struct LawSetLockReport {
     pub blocking_law_ids: Vec<String>,
 }
 
-/// Fail-closed law-weakening check retained for Lane C `data_path_lock`.
+/// Fail-closed law-weakening check retained for compatibility.
 #[must_use]
 pub fn check_law_weakening(
     old_expr: &str,
@@ -98,48 +98,7 @@ pub fn check_law_weakening(
     }
 }
 
-/// Fail-closed law-set lock check retained for Lane C `data_path_lock`.
-#[must_use]
-pub fn check_law_set_lock(old_laws: &[LawIR], new_laws: &[LawIR]) -> LawSetLockReport {
-    let old_by_id: BTreeMap<&str, &LawIR> = old_laws.iter().map(|l| (l.id.as_str(), l)).collect();
-    let new_by_id: BTreeMap<&str, &LawIR> = new_laws.iter().map(|l| (l.id.as_str(), l)).collect();
-    let mut entries = Vec::new();
-    let mut blocking_law_ids = Vec::new();
-    for (&id, old) in &old_by_id {
-        let status = match new_by_id.get(id) {
-            None => LawSetEntryStatus::Removed,
-            Some(new) if old == new => LawSetEntryStatus::Kept {
-                evidence: LockEvidence::StructuralIdentity,
-            },
-            Some(_) => LawSetEntryStatus::Unknown {
-                reason: "law modified; manual review required".to_owned(),
-            },
-        };
-        if !matches!(status, LawSetEntryStatus::Kept { .. }) {
-            blocking_law_ids.push(id.to_owned());
-        }
-        entries.push(LawSetLockEntry {
-            law_id: id.to_owned(),
-            status,
-            approved: false,
-        });
-    }
-    for &id in new_by_id.keys() {
-        if !old_by_id.contains_key(id) {
-            entries.push(LawSetLockEntry {
-                law_id: id.to_owned(),
-                status: LawSetEntryStatus::Added,
-                approved: false,
-            });
-        }
-    }
-    LawSetLockReport {
-        entries,
-        blocking_law_ids,
-    }
-}
-
-/// Retired v1 stuttering/law-lock upgrade check shim retained for `norn-api`.
+/// Retired v1 upgrade check shim retained for `norn-api`.
 #[must_use]
 pub const fn check_upgrade(
     _before: &[ArtifactEnvelope],
