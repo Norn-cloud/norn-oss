@@ -9,6 +9,7 @@
 //! SQLite transaction. Any refusal rolls back DDL, definitions, and every
 //! backfill commit together.
 
+mod prepare;
 mod tx_host;
 
 use std::cell::RefCell;
@@ -30,14 +31,15 @@ use crate::model::Model;
 use crate::read::{HostReader, active_definition_version, to_i64};
 use crate::store::{
     CandidateValidator, CommitBatch, DefinitionInstallContext, DefinitionInstallRecord,
-    InstalledDefinitionInput, InstalledDefinitionSet, MAIN_WORLD, Receipt, ReceiptBody,
-    apply_marking_definition_changes, definition_event, preflight_definition_install,
+    InstalledDefinitionInput, InstalledDefinitionSet, Receipt, ReceiptBody,
+    apply_marking_definition_changes, preflight_definition_install,
 };
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_LAYOUT, DEFINITION_REGISTRY,
     DEFINITION_VERSION, META,
 };
 use crate::write::Writer;
+use prepare::{check_fork_precondition, prepare_install_batch};
 use tx_host::BackfillTxHost;
 
 /// One governed action invocation executed atomically during a definition
@@ -429,42 +431,6 @@ fn execute_backfill_calls<S: SqlEngine>(
     Ok(())
 }
 
-fn check_fork_precondition<S: SqlEngine>(
-    cell: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
-    actual_version: Option<u64>,
-) -> Result<(), CellError> {
-    if let Some(pre) = cell.store.commit_precondition.borrow().as_ref() {
-        if actual_version != pre.expected_definitions_version {
-            return Err(CellError::ForkMergeRefused {
-                reason: Box::new(crate::fork_merge::ForkMergeRefusalReason::ReplayRejected {
-                    action_id: String::new(),
-                    idempotency_key: String::new(),
-                    code: "core.world.definition_mismatch".to_owned(),
-                    detail: format!(
-                        "active definitions version moved from {:?} to {:?} before commit",
-                        pre.expected_definitions_version, actual_version
-                    ),
-                }),
-            });
-        }
-        let tx_head = crate::fork::copied_head(&cell.store.conn, &cell.store.model)?;
-        if tx_head != (pre.expected_head.commits, pre.expected_head.hash.clone()) {
-            return Err(CellError::ForkMergeRefused {
-                reason: Box::new(crate::fork_merge::ForkMergeRefusalReason::ReplayRejected {
-                    action_id: String::new(),
-                    idempotency_key: String::new(),
-                    code: "core.world.main_moved".to_owned(),
-                    detail: format!(
-                        "main head moved from commit {} to {} before commit",
-                        pre.expected_head.commits, tx_head.0
-                    ),
-                }),
-            });
-        }
-    }
-    Ok(())
-}
-
 fn write_definition_install_commit<S: SqlEngine>(
     cell: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
     candidate_model: &Model,
@@ -483,40 +449,23 @@ fn write_definition_install_commit<S: SqlEngine>(
         ));
     }
     let commit_seq = reader.next_commit_seq()?;
-    let atomic_through = if backfill_count > 0 {
-        Some(
+    let atomic_through = (backfill_count > 0)
+        .then(|| {
             commit_seq
                 .checked_add(backfill_count)
-                .ok_or(CellError::OutOfRange("commit sequence"))?,
-        )
-    } else {
-        None
-    };
+                .ok_or(CellError::OutOfRange("commit sequence"))
+        })
+        .transpose()?;
     installed.commit_seq = commit_seq;
     let version = installed.version;
-    let def_event = definition_event(
-        version,
+    let (batch, quantity_input, new_boundary) = prepare_install_batch(
+        cell,
+        candidate_model,
+        input,
         actual_version,
-        &input.receipt_sha256,
-        &input.registry,
-        &input.diff,
-        input.readmission.as_ref(),
+        version,
+        quantity,
     )?;
-    let mut batch = CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: cell.scope.clone(),
-        logical_time: input.installed_at,
-        events: vec![def_event],
-        ..CommitBatch::default()
-    };
-    crate::quantity::install::attach(&mut batch, quantity, version);
-    let quantity_input = crate::quantity::install::pin_retry_input(&mut batch, version)?;
-    let boundary = crate::quantity::admission_boundary(
-        &cell.store.conn,
-        cell.store.quantity_boundary_cached(),
-    )?;
-    let (batch, new_boundary) =
-        crate::quantity::admit_events(&cell.store.conn, candidate_model, &batch, boundary, None)?;
     let request_hash = hash_json(&batch)?;
     persist_definition_rows(&cell.store.conn, candidate_model, &installed)?;
     let mut writer = Writer::new(&cell.store.conn, candidate_model, &batch, commit_seq);
@@ -542,7 +491,8 @@ fn write_definition_install_commit<S: SqlEngine>(
         true,
     )?;
     let quantity_result = writer.apply_quantity()?;
-    let (first_event_seq, ledger_head, entries) = writer.append_events(cell.store.fork.as_ref())?;
+    let (first_event_seq, ledger_head, entries) =
+        writer.append_events(cell.store.fork.as_ref(), None, None)?;
     if let Some(boundary) = new_boundary {
         crate::quantity::establish_boundary(&cell.store.conn, boundary)?;
     }
@@ -556,7 +506,7 @@ fn write_definition_install_commit<S: SqlEngine>(
     body.quantity_result = crate::store::ReceiptQuantityResults::from_option(quantity_result);
     body.event_count =
         u64::try_from(entries.len()).map_err(|_range| CellError::OutOfRange("install events"))?;
-    let receipt = writer.write_receipt(body)?;
+    let (receipt, _) = writer.write_receipt(body)?;
     let install_record = DefinitionInstallRecord {
         installed: installed.clone(),
         model: candidate_model.definitions_snapshot(),
@@ -719,7 +669,9 @@ pub(super) fn update_clock_and_journal<S: SqlEngine>(
         Some(crate::engine_release::STORAGE_VERSION),
         automation,
         entries,
-    )
+        None,
+    )?;
+    Ok(())
 }
 
 fn load_backfill_rules(

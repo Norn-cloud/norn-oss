@@ -53,7 +53,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(Some(page));
         }
         let lengths = self.conn.query(
-            &format!("SELECT \"seq\", \"commit_seq\", json_extract(\"event\", '$.op') IN ('data_quality_finding', 'observed_out_of_band'), json_extract(\"event\", '$.type') = 'observation.recorded', {EVENT_BYTES} + octet_length(\"world\") + octet_length(\"prev_hash\") + octet_length(\"hash\") + 64 FROM \"{LEDGER}\" WHERE \"seq\" > ?1 ORDER BY \"seq\" LIMIT ?2"),
+            &format!("SELECT \"seq\", \"commit_seq\", json_extract(\"event\", '$.op') IN ('data_quality_finding', 'observed_out_of_band'), json_extract(\"event\", '$.type') = 'observation.recorded', {EVENT_BYTES} + octet_length(\"world\") + 192 FROM \"{LEDGER}\" WHERE \"seq\" > ?1 ORDER BY \"seq\" LIMIT ?2"),
             params![to_i64(after, "seq")?, i64::try_from(limit.min(budget.remaining_rows().saturating_add(1))).unwrap_or(MAX_SAFE_INTEGER)],
         )?;
         if lengths.len() > budget.remaining_rows() {
@@ -77,7 +77,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 } else {
                     let remaining = budget.remaining_rows().saturating_sub(work_rows);
                     let lookup = self.conn.query(
-                        &format!("SELECT CASE WHEN json_extract(\"event\", '$.op') IN ('data_quality_finding', 'observed_out_of_band') THEN {EVENT_BYTES} + octet_length(\"world\") + octet_length(\"prev_hash\") + octet_length(\"hash\") + 64 ELSE NULL END FROM \"{LEDGER}\" WHERE \"commit_seq\" = ?1 ORDER BY \"seq\" LIMIT ?2"),
+                        &format!(
+                            "SELECT CASE WHEN json_extract(l.\"event\", '$.op') IN ('data_quality_finding', 'observed_out_of_band') THEN (COALESCE(octet_length(l.\"event\"),0) + COALESCE((SELECT octet_length(b.\"body\") FROM \"_norn_ledger_payload\" AS p JOIN \"_norn_payload\" AS b ON b.\"hash\"=p.\"hash\" WHERE p.\"seq\"=l.\"seq\"),0)) + octet_length(l.\"world\") + 192 ELSE NULL END FROM \"{LEDGER}\" AS l JOIN \"{RECEIPT}\" AS r ON r.\"commit_seq\" = ?1 WHERE l.\"seq\" >= json_extract(r.\"receipt\", '$.firstEventSeq') AND l.\"seq\" < json_extract(r.\"receipt\", '$.firstEventSeq') + json_extract(r.\"receipt\", '$.eventCount') AND l.\"commit_seq\" = ?1 ORDER BY l.\"seq\" LIMIT ?2",
+                            RECEIPT = crate::system::RECEIPT,
+                        ),
                         params![to_i64(commit, "commit_seq")?, i64::try_from(remaining.saturating_add(1)).unwrap_or(MAX_SAFE_INTEGER)],
                     )?;
                     if lookup.len() > remaining {

@@ -17,8 +17,8 @@ const RECEIPT_PAGE_I64: i64 = 64;
 
 const QUANTITY_RECEIPT_RANGE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_receipt"
     WHERE "commit_seq" > ?1 AND "commit_seq" <= ?2 AND (
-        json_extract("receipt", '$.quantity.version') = 'norn.quantity.commit/2'
-        OR json_type("receipt", '$.quantity') = 'array'
+        ("receipt_kind" & 1) != 0
+        OR ("receipt_kind" & 2) != 0
     )
     ORDER BY "commit_seq" LIMIT ?3"#;
 

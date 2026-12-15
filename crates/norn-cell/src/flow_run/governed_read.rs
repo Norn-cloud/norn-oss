@@ -425,7 +425,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         };
         let sql = format!(
             r#"SELECT DISTINCT {key} FROM {LEDGER} INDEXED BY "_norn_ledger/finding_subject" WHERE world = ?1
-            AND json_extract(event, '$.op') = 'data_quality_finding'
+            AND ("event_kind" & 1) != 0
             AND json_extract(event, '$.fact.subjects[0].objectType') = ?2
             AND seq > 0 AND {key} IS NOT NULL{seek} ORDER BY {key} LIMIT ?3"#
         );

@@ -196,7 +196,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
         .map_err(CommitError::Host)?;
         crate::identity::validate(&writer.reader()).map_err(CellError::into_commit_error)?;
         let (first_event_seq, ledger_head, entries) = writer
-            .append_events(self.fork)
+            .append_events(self.fork, None, None)
             .map_err(CellError::into_commit_error)?;
         let body = self.backfill_receipt_body(BackfillReceiptSpec {
             commit_seq,
@@ -208,7 +208,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             first_event_seq,
             ledger_head,
         })?;
-        let receipt = writer
+        let (receipt, _) = writer
             .write_receipt(body)
             .map_err(CellError::into_commit_error)?;
         update_clock_and_journal(

@@ -1,8 +1,9 @@
 //! The writes of one commit, inside its transaction.
 
 mod lineage;
-mod replay_compat;
+use lineage::WriteMaterialization;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, ObjectTypeName, RuntimeValue as Value};
@@ -14,7 +15,7 @@ use norn_projections::sqlite_ddl::{
 };
 use serde::Deserialize;
 
-use crate::codec::{ValueOwner, canonical_json, decode, encode, hash_json};
+use crate::codec::{ValueOwner, canonical_json, decode, encode};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::model::{ColumnRef, Model};
@@ -26,10 +27,10 @@ use crate::store::{
     Receipt, ReceiptBody, TimerEntry, WrittenRow,
 };
 use crate::system::{
-    INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
-    MARKING_SNAPSHOT, MarkingSlot, MarkingTarget, OUTBOX, PENDING_LINK_INDEX, RECEIPT, RUN, TIMER,
-    VERSIONS, apply_sparse_declassification, ensure_marking_subject, has_marking_snapshot,
-    marking_subject, persist_sparse_marking_rows, query_marking_slot, write_nonempty_marking_slot,
+    INBOX, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
+    MarkingSlot, MarkingTarget, OUTBOX, PENDING_LINK_INDEX, RUN, TIMER, VERSIONS,
+    apply_sparse_declassification, ensure_marking_subject, has_marking_snapshot, marking_subject,
+    persist_sparse_marking_rows, query_marking_slot, write_nonempty_marking_slot,
 };
 
 struct NamingCounterAttribution {
@@ -217,8 +218,10 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     pub(crate) link_read_markings: BTreeSet<String>,
     pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
-    /// Legacy export-record replay compatibility flags (pre-v11 outbox / pre-v13 disputes).
-    replay_compat: replay_compat::ReplayCompat,
+    /// Pre-v13 retained export replay flag for legacy dispute resolution.
+    legacy_dispute_resolution: bool,
+    /// Caller already materialized `batch.writes` via `effective_object_values`.
+    writes_materialized: WriteMaterialization,
     pub(crate) mapping_plans:
         Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
@@ -241,18 +244,23 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
             link_context: crate::link_lineage::WriterLinkContext::default(),
-            replay_compat: replay_compat::ReplayCompat::default(),
+            legacy_dispute_resolution: false,
+            writes_materialized: WriteMaterialization::Pending,
             mapping_plans: None,
         }
     }
 
-    pub(crate) const fn with_legacy_outbox(mut self, legacy_outbox: bool) -> Self {
-        self.replay_compat.set_legacy_outbox(legacy_outbox);
+    pub(crate) const fn with_legacy_dispute_resolution(mut self, legacy: bool) -> Self {
+        self.legacy_dispute_resolution = legacy;
         self
     }
 
-    pub(crate) const fn with_legacy_dispute_resolution(mut self, legacy: bool) -> Self {
-        self.replay_compat.set_legacy_dispute_resolution(legacy);
+    pub(crate) const fn with_writes_materialized(mut self, materialized: bool) -> Self {
+        self.writes_materialized = if materialized {
+            WriteMaterialization::Materialized
+        } else {
+            WriteMaterialization::Pending
+        };
         self
     }
 
@@ -788,7 +796,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     )?;
                 }
                 if observation_id.starts_with("mapping-conflict:")
-                    && !self.replay_compat.is_legacy_dispute_resolution()
+                    && !self.legacy_dispute_resolution
                 {
                     crate::link_claim_frontier::consume_superseded_conflict_bundle(
                         self.conn,
@@ -1006,14 +1014,19 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
-    fn effective_values(
+    fn effective_values<'v>(
         &self,
         object_type: &str,
-        values: &BTreeMap<String, Value>,
-    ) -> Result<BTreeMap<String, Value>, CellError> {
+        values: &'v BTreeMap<String, Value>,
+        already_materialized: bool,
+    ) -> Result<Cow<'v, BTreeMap<String, Value>>, CellError> {
+        if already_materialized {
+            return Ok(Cow::Borrowed(values));
+        }
         let catalog = self.catalog.get_or_init(|| self.model.type_catalog());
         catalog
             .effective_object_values(&ObjectTypeName(object_type.to_owned()), values)
+            .map(Cow::Owned)
             .map_err(|error| match error {
                 error @ (EffectiveValuesError::Unsupported { .. }
                 | EffectiveValuesError::ValueBound { .. }) => CellError::EffectiveValues(error),
@@ -1038,7 +1051,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         values: &BTreeMap<String, Value>,
     ) -> Result<(), CellError> {
         self.check_properties(object_type, values)?;
-        let values = self.effective_values(object_type, values)?;
+        let values = self.effective_values(
+            object_type,
+            values,
+            self.writes_materialized.is_materialized(),
+        )?;
         let version = next(
             self.reader().high_water(self.world, object_type, key)?,
             "version",
@@ -1096,7 +1113,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         version: u64,
     ) -> Result<(), CellError> {
         self.check_properties(object_type, values)?;
-        let values = self.effective_values(object_type, values)?;
+        let values = self.effective_values(
+            object_type,
+            values,
+            self.writes_materialized.is_materialized(),
+        )?;
         self.record_version(object_type, key, version)?;
         let tables = self.model.tables(object_type)?;
         for &table in &tables {
@@ -1957,11 +1978,15 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             return Ok(BTreeSet::new());
         };
         let incoming = self
-            .effective_values(object_type, values)?
-            .into_iter()
+            .effective_values(
+                object_type,
+                values,
+                self.writes_materialized.is_materialized(),
+            )?
+            .iter()
             .map(|(property, value)| {
-                self.materialized_property_value(object_type, &property, &value)
-                    .map(|value| (property, value))
+                self.materialized_property_value(object_type, property, value)
+                    .map(|value| (property.clone(), value))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let existing = self.reader().object(self.world, object_type, key)?;
@@ -2002,10 +2027,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 values,
                 ..
             } => Ok(self
-                .effective_values(object_type.as_str(), values)?
-                .into_iter()
+                .effective_values(object_type.as_str(), values, false)?
+                .iter()
                 .filter(|(_, value)| !value.is_null())
-                .map(|(property, _)| property)
+                .map(|(property, _)| property.clone())
                 .collect()),
             FactChange::Set {
                 object_type,
@@ -3144,6 +3169,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     pub(crate) fn append_events(
         &mut self,
         fork_pin: Option<&crate::fork::ForkPin>,
+        canonical_events: Option<&[String]>,
+        tail_override: Option<(u64, String)>,
     ) -> Result<(u64, String, Vec<LedgerEntry>), CellError> {
         for event in &self.batch.events {
             self.reader()
@@ -3154,44 +3181,64 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.commit_seq,
             &self.batch.events,
         )?;
-        let (mut seq, mut prev) = self.reader().ledger_tail()?;
+        let (mut seq, mut prev) = match tail_override {
+            Some(tail) => tail,
+            None => self.reader().ledger_tail()?,
+        };
         let first = next(seq, "seq")?;
+        if self.batch.events.is_empty() {
+            return Ok((first, prev, Vec::new()));
+        }
         let commit_seq = self.commit_seq_sql()?;
         let mut entries = Vec::with_capacity(self.batch.events.len());
-        for event in &self.batch.events {
+        let mut rows = Vec::with_capacity(self.batch.events.len());
+        for (index, event) in self.batch.events.iter().enumerate() {
             seq = next(seq, "seq")?;
-            let (encoded, stored) = crate::payload_storage::encode_event(
+            let pre = canonical_events
+                .and_then(|list| list.get(index))
+                .map(String::as_str);
+            let (encoded, stored) = crate::payload_storage::encode_event_with_canonical(
                 self.conn,
                 seq,
                 &self.batch.scope,
                 self.world,
                 event,
+                pre,
             )?;
-            let entry = crate::fork_evidence::make_ledger_entry(
+            let owned_canonical;
+            let canonical_for_hash = if let Some(text) = pre {
+                text
+            } else if event.get("type").and_then(Value::as_str) != Some("command.result") {
+                encoded.as_str()
+            } else {
+                owned_canonical = canonical_json(event)?;
+                owned_canonical.as_str()
+            };
+            let entry = crate::fork_evidence::make_ledger_entry_with_canonical(
                 seq,
                 self.commit_seq,
                 self.world,
-                event,
+                canonical_for_hash,
                 stored,
                 &mut prev,
                 fork_pin,
             )?;
-            self.conn.execute(
-                &format!(
-                    "INSERT INTO \"{LEDGER}\" (\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\") VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-                ),
-                params![
-                    to_i64(seq, "seq")?,
-                    commit_seq,
-                    self.world,
-                    encoded,
-                    entry.prev_hash,
-                    entry.hash
-                ],
-            )?;
-            crate::dataset_manifest::record_loaded_event(self.conn, self.world, event)?;
+            let event_kind = crate::system::classify_event_kind(event);
+            rows.push((
+                to_i64(seq, "seq")?,
+                encoded,
+                crate::codec::encode_ledger_hash(&entry.prev_hash),
+                crate::codec::encode_ledger_hash(&entry.hash),
+                event_kind,
+            ));
+            if event_kind
+                .is_some_and(|mask| (mask & crate::system::EVENT_KIND_DATASET_MANIFEST) != 0)
+            {
+                crate::dataset_manifest::record_loaded_event(self.conn, self.world, event)?;
+            }
             entries.push(entry);
         }
+        crate::codec::insert_ledger_rows(self.conn, commit_seq, self.world, &rows)?;
         Ok((first, prev, entries))
     }
 
@@ -3250,13 +3297,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .transpose()?;
         let serialized = canonical_json(&command.command)?;
         let queue = crate::read::classify(&command.command);
-        let action = crate::outbox_ledger::record_enqueue(
-            self.conn,
-            command,
-            queue,
-            self.commit_seq,
-            self.replay_compat.is_legacy_outbox(),
-        )?;
+        let action =
+            crate::outbox_ledger::record_enqueue(self.conn, command, queue, self.commit_seq)?;
         let position = match action {
             crate::outbox_ledger::EnqueueAction::Noop => return Ok(()),
             crate::outbox_ledger::EnqueueAction::ReplaceInPlace => None,
@@ -3321,40 +3363,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     fn schedule(&self, timer: &TimerEntry) -> Result<(), CellError> {
-        self.conn.execute(
-            &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\" = ?1"),
-            params![timer.timer_id],
-        )?;
-        self.conn.execute(
-            &format!(
-                "INSERT INTO \"{TIMER}\" (\"timer_id\", \"due\", \"timer\", \"commit_seq\") VALUES (?1, ?2, ?3, ?4)"
-            ),
-            params![
-                timer.timer_id,
-                to_i64(timer.due, "due")?,
-                canonical_json(&timer.timer)?,
-                self.commit_seq_sql()?
-            ],
-        )?;
-        Ok(())
+        crate::codec::schedule_timer(self.conn, self.commit_seq_sql()?, timer)
     }
 
-    pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
-        let body_json = serde_json::to_value(&body)?;
-        let hash = hash_json(&body_json)?;
-        self.conn.execute(
-            &format!(
-                "INSERT INTO \"{RECEIPT}\" (\"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\") VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-            ),
-            params![
-                to_i64(body.commit_seq, "commit_seq")?,
-                body.world,
-                body.idempotency_key,
-                body.request_hash,
-                canonical_json(&body_json)?,
-                hash
-            ],
-        )?;
-        Ok(Receipt { body, hash })
+    pub(crate) fn write_receipt(
+        &mut self,
+        body: ReceiptBody,
+    ) -> Result<(Receipt, String), CellError> {
+        crate::codec::insert_receipt(self.conn, body)
     }
 }

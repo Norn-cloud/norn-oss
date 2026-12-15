@@ -267,7 +267,7 @@ fn verify_pack_seal_ledger<E: SqlEngine>(
                     receipt.body.first_event_seq.saturating_sub(1),
                     "seq"
                 )?],
-                |row| row.get::<String>(0),
+                |row| crate::codec::decode_ledger_hash(row, 0),
             )?
             .ok_or_else(corrupt)?
     };

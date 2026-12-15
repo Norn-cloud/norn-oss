@@ -552,17 +552,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let Some(row) = self.flow_run(world, run_id)? else {
             return Ok(None);
         };
-        let first = self.conn.query_optional(
-            &format!(
-                r#"SELECT MIN("seq") FROM "{LEDGER}" WHERE "commit_seq"=?1"#,
-                LEDGER = crate::system::LEDGER
-            ),
-            params![to_i64(row.created_commit_seq, "commit sequence")?],
-            |found| found.get::<Option<i64>>(0),
-        )?;
-        let Some(Some(first)) = first else {
+        let Some(receipt) = self.receipt_at(row.created_commit_seq)? else {
             return Ok(None);
         };
+        if receipt.body.event_count == 0 {
+            return Ok(None);
+        }
+        let first = i64::try_from(receipt.body.first_event_seq)
+            .map_err(|_overflow| CellError::OutOfRange("ledger sequence"))?;
         let after = u64::try_from(first.saturating_sub(1))
             .map_err(|_negative| CellError::OutOfRange("ledger sequence"))?;
         for entry in self.ledger_page(after, MAX_START_EVENTS)? {

@@ -160,16 +160,28 @@ pub(crate) fn receipt_entry_hash_ok(
     )? == expected_hash)
 }
 
-pub(crate) fn make_ledger_entry(
+pub(crate) fn make_ledger_entry_with_canonical(
     seq: u64,
     commit_seq: u64,
     world: &str,
-    event: &RuntimeValue,
+    canonical_event: &str,
     stored: RuntimeValue,
     prev: &mut String,
     fork_pin: Option<&ForkPin>,
 ) -> Result<LedgerEntry, CellError> {
-    let hash = entry_hash_with_pin(seq, commit_seq, world, event, prev, fork_pin)?;
+    let hash = crate::codec::entry_hash_with_pin_canonical(
+        seq,
+        commit_seq,
+        world,
+        canonical_event,
+        prev,
+        fork_pin,
+    )?;
+    debug_assert_eq!(
+        hash,
+        entry_hash_with_pin(seq, commit_seq, world, &stored, prev, fork_pin)?,
+        "pre-canonical entry hash differs from entry_hash_with_pin"
+    );
     Ok(LedgerEntry {
         seq,
         commit_seq,

@@ -1,6 +1,6 @@
 //! Ledger, receipt, definition-version, and verification reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ use crate::payload_storage::EVENT_BYTES;
 use crate::reactive::DecodeBudget;
 use crate::store::Receipt;
 use crate::system::{GENESIS_HASH, LEDGER, RECEIPT};
+
+const LEDGER_VERIFY_PAGE_SIZE: usize = 256;
 
 /// Where a ledger verification from a checkpoint takes the quantity
 /// boundary in force at that checkpoint (OPEN-CHECKPOINT-1).
@@ -114,7 +116,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let head: Option<(i64, String)> = self.conn.query_optional(
             &format!("SELECT \"seq\", \"hash\" FROM \"{LEDGER}\" ORDER BY \"seq\" DESC LIMIT 1"),
             params![],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, crate::codec::decode_ledger_hash(row, 1)?)),
         )?;
         match head {
             Some((seq, hash)) => Ok((to_u64(seq, "seq")?, hash)),
@@ -384,7 +386,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let page_limit_sql = i64::try_from(limit).unwrap_or(MAX_SAFE_INTEGER);
         let length_rows = self.conn.query(
             &format!(
-                "SELECT \"seq\", COALESCE(octet_length(\"world\"), 0), COALESCE({EVENT_BYTES}, 0), COALESCE(octet_length(\"prev_hash\"), 0), COALESCE(octet_length(\"hash\"), 0), \"commit_seq\" FROM \"{LEDGER}\" WHERE \"seq\" > ?1 ORDER BY \"seq\" LIMIT ?2"
+                "SELECT \"seq\", COALESCE(octet_length(\"world\"), 0), COALESCE({EVENT_BYTES}, 0), 64, 64, \"commit_seq\" FROM \"{LEDGER}\" WHERE \"seq\" > ?1 ORDER BY \"seq\" LIMIT ?2"
             ),
             params![to_i64(after, "seq")?, page_limit_sql],
         )?;
@@ -452,8 +454,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let commit_seq = to_u64(row.get(1)?, "commit_seq")?;
             let world: String = row.get(2)?;
             let event: String = row.get(3)?;
-            let prev_hash: String = row.get(4)?;
-            let hash: String = row.get(5)?;
+            let prev_hash = crate::codec::decode_ledger_hash(&row, 4)?;
+            let hash = crate::codec::decode_ledger_hash(&row, 5)?;
             let decoded = crate::payload_storage::decode_event_budgeted(
                 self.conn, seq, &world, &event, budget,
             )?;
@@ -516,54 +518,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(pin)
     }
 
-    fn ledger_entry_with_pin(
+    fn decode_verified_raw_entry(
         &self,
-        from: u64,
+        raw: crate::payload_storage::RawLedgerRow,
+        payload_ref: Option<&crate::payload_storage::Reference>,
         expected_fork_pin: Option<&crate::fork::ForkPin>,
-    ) -> Result<Option<LedgerEntry>, CellError> {
-        let rows = self.conn.query(
-            &format!(
-                "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT 1"
-            ),
-            params![to_i64(from, "seq")?],
-        )?;
-        let Some(values) = rows.into_iter().next() else {
-            return Ok(None);
-        };
-        let row = SqlRow(values);
-        let seq = to_u64(row.get(0)?, "seq")?;
-        let commit_seq = to_u64(row.get(1)?, "commit_seq")?;
-        let world: String = row.get(2)?;
-        let event_raw: String = row.get(3)?;
-        let prev_hash: String = row.get(4)?;
-        let hash: String = row.get(5)?;
-        let event = crate::payload_storage::decode_event(self.conn, seq, &world, &event_raw)?;
-        if crate::read::entry_hash_with_pin(
-            seq,
-            commit_seq,
-            &world,
-            &event,
-            &prev_hash,
+    ) -> Result<LedgerEntry, CellError> {
+        let entry = crate::payload_storage::decode_verified_ledger_row(
+            self.conn,
+            raw,
+            payload_ref,
             expected_fork_pin,
-        )? != hash
-        {
-            return Err(CellError::LedgerCorrupt {
-                seq,
-                reason: "entry hash does not verify".to_owned(),
-            });
-        }
-        let entry = LedgerEntry {
-            seq,
-            commit_seq,
-            world,
-            event,
-            prev_hash,
-            hash,
-            fork_pin: expected_fork_pin.cloned(),
-        };
+        )?;
         self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
             .map_err(|error| unproven_at(&entry, error))?;
-        Ok(Some(entry))
+        Ok(entry)
     }
 
     fn ledger_range(&self, from: u64, limit: Option<usize>) -> Result<Vec<LedgerEntry>, CellError> {
@@ -576,40 +545,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
         limit: Option<usize>,
         verify: bool,
     ) -> Result<Vec<LedgerEntry>, CellError> {
-        let limit = match limit {
-            Some(limit) => i64::try_from(limit)
-                .unwrap_or(MAX_SAFE_INTEGER)
-                .min(MAX_SAFE_INTEGER),
-            None => -1,
-        };
-        let rows = self.conn.query(
-            &format!(
-                "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2"
-            ),
-            params![to_i64(from, "seq")?, limit],
-        )?;
-        let store_pin = if rows.is_empty() {
+        let crate::payload_storage::LedgerVerifyPage {
+            rows: parsed,
+            refs: payload_refs,
+            ..
+        } = crate::payload_storage::fetch_ledger_verify_page(self.conn, from, limit)?;
+        let store_pin = if parsed.is_empty() {
             None
         } else {
             crate::fork::read_pin_unvalidated_state(self.conn)?
         };
         let mut pin_cache: Option<(u64, Option<crate::fork::ForkPin>)> = None;
-        let mut out = Vec::new();
-        for values in rows {
-            let row = SqlRow(values);
-            let event: String = row.get(3)?;
+        let mut out = Vec::with_capacity(parsed.len());
+        for (seq, commit_seq, world, event_raw, prev_hash, hash) in parsed {
+            let event = crate::payload_storage::decode_event_with_ref(
+                self.conn,
+                &world,
+                &event_raw,
+                payload_refs.get(&seq),
+            )?;
             let mut entry = LedgerEntry {
-                seq: to_u64(row.get(0)?, "seq")?,
-                commit_seq: to_u64(row.get(1)?, "commit_seq")?,
-                world: row.get(2)?,
-                event: crate::payload_storage::decode_event(
-                    self.conn,
-                    to_u64(row.get(0)?, "seq")?,
-                    &row.get::<String>(2)?,
-                    &event,
-                )?,
-                prev_hash: row.get(4)?,
-                hash: row.get(5)?,
+                seq,
+                commit_seq,
+                world,
+                event,
+                prev_hash,
+                hash,
                 fork_pin: None,
             };
             let expected_pin =
@@ -1018,6 +979,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut expected_seq = base;
         let mut expected_commit = checkpoint.commits;
         let mut prev = checkpoint.hash.clone();
+        let mut page_buf = VecDeque::new();
+        let mut page_refs = BTreeMap::new();
+        let mut next_fetch = if base == 0 { 0 } else { next(base, "seq")? };
+        let mut ledger_eof = false;
         let receipts = self.receipt_stream_from(checkpoint.commits);
         for receipt in receipts {
             let receipt = receipt?;
@@ -1057,16 +1022,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .checked_add(receipt.body.event_count)
                 .ok_or_else(|| corrupt("event span out of range"))?;
             for seq in receipt.body.first_event_seq..end {
-                let entry = self
-                    .ledger_entry_with_pin(
-                        if expected_seq == 0 {
-                            0
-                        } else {
-                            next(expected_seq, "seq")?
-                        },
-                        receipt.body.fork_pin.as_ref(),
-                    )?
+                if page_buf.is_empty() && !ledger_eof {
+                    let page = crate::payload_storage::fetch_ledger_verify_page(
+                        self.conn,
+                        next_fetch,
+                        Some(LEDGER_VERIFY_PAGE_SIZE),
+                    )?;
+                    if let Some(last) = page.rows.back() {
+                        next_fetch = next(last.0, "seq")?;
+                    }
+                    page_buf = page.rows;
+                    page_refs = page.refs;
+                    ledger_eof = page.eof;
+                }
+                let raw = page_buf
+                    .pop_front()
                     .ok_or_else(|| corrupt("receipt names events past the ledger head"))?;
+                let raw_seq = raw.0;
+                let entry = self.decode_verified_raw_entry(
+                    raw,
+                    page_refs.get(&raw_seq),
+                    receipt.body.fork_pin.as_ref(),
+                )?;
                 let event_corrupt = |reason: &str| CellError::LedgerCorrupt {
                     seq: entry.seq,
                     reason: reason.to_owned(),
@@ -1150,22 +1127,30 @@ impl<E: SqlEngine> HostReader<'_, E> {
             hash: prev,
             commits: expected_commit,
         };
-        let trailing_from = if expected_seq == 0 {
-            0
-        } else {
-            next(expected_seq, "seq")?
-        };
-        if let Some(trailing_seq) = self.conn.query_optional(
-            &format!(
-                "SELECT \"seq\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT 1"
-            ),
-            params![to_i64(trailing_from, "seq")?],
-            |row| row.get::<i64>(0),
-        )? {
+        if let Some(trailing) = page_buf.front() {
             return Err(CellError::LedgerCorrupt {
-                seq: to_u64(trailing_seq, "seq")?,
+                seq: trailing.0,
                 reason: "ledger events without a receipt".to_owned(),
             });
+        }
+        if !ledger_eof {
+            let trailing_from = if expected_seq == 0 {
+                0
+            } else {
+                next(expected_seq, "seq")?
+            };
+            if let Some(trailing_seq) = self.conn.query_optional(
+                &format!(
+                    "SELECT \"seq\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT 1"
+                ),
+                params![to_i64(trailing_from, "seq")?],
+                |row| row.get::<i64>(0),
+            )? {
+                return Err(CellError::LedgerCorrupt {
+                    seq: to_u64(trailing_seq, "seq")?,
+                    reason: "ledger events without a receipt".to_owned(),
+                });
+            }
         }
         crate::quantity::validate_boundary(self.conn, boundary)?;
         if base == 0 {

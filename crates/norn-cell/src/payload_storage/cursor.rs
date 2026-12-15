@@ -1,7 +1,7 @@
 //! Resumable, row-budget-bounded packed payload & export-journal readers,
 //! residue rows included (EXPORT-RESIDUE-1).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
@@ -10,11 +10,155 @@ use super::{
     PREFIX, Packed, Reference, check_scope, corrupt, load, normalized, placeholder, target,
 };
 use crate::CellError;
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
 use crate::export::{EXPORT_FORMAT, ExportRecord};
 use crate::export_journal_residue::ResidueCursor;
 use crate::read::{to_i64, to_u64};
 use crate::scrub::{RowBudget, ScrubPages};
+
+/// Raw ledger row tuple fetched during batched verification or range scans.
+pub(crate) type RawLedgerRow = (u64, u64, String, String, String, String);
+
+/// Prefetch `_norn_ledger_payload` references for a contiguous sequence range
+/// in one SQL query instead of one lookup per event.
+pub(crate) fn load_ledger_payload_refs(
+    engine: &impl SqlEngine,
+    first_seq: u64,
+    last_seq: u64,
+) -> Result<BTreeMap<u64, Reference>, CellError> {
+    let rows = engine.query(
+        r#"SELECT "seq","scope","world","hash" FROM "_norn_ledger_payload" WHERE "seq">=?1 AND "seq"<=?2"#,
+        params![
+            to_i64(first_seq, "payload event seq")?,
+            to_i64(last_seq, "payload event seq")?
+        ],
+    )?;
+    let mut map = BTreeMap::new();
+    for values in rows {
+        let row = SqlRow(values);
+        let seq = to_u64(row.get(0)?, "payload event seq")?;
+        map.insert(
+            seq,
+            Reference {
+                scope: row.get(1)?,
+                world: row.get(2)?,
+                hash: row.get(3)?,
+            },
+        );
+    }
+    Ok(map)
+}
+
+/// One fetched page of `_norn_ledger` rows together with their batched
+/// `_norn_ledger_payload` references.
+pub(crate) struct LedgerVerifyPage {
+    pub rows: VecDeque<RawLedgerRow>,
+    pub refs: BTreeMap<u64, Reference>,
+    pub eof: bool,
+}
+
+/// Fetch one page of raw `_norn_ledger` rows together with their batched
+/// `_norn_ledger_payload` references.
+pub(crate) fn fetch_ledger_verify_page(
+    engine: &impl SqlEngine,
+    from: u64,
+    limit: Option<usize>,
+) -> Result<LedgerVerifyPage, CellError> {
+    let limit_sql = match limit {
+        Some(limit) => i64::try_from(limit)
+            .unwrap_or(MAX_SAFE_INTEGER)
+            .min(MAX_SAFE_INTEGER),
+        None => -1,
+    };
+    let rows = engine.query(
+        &format!(
+            "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2",
+            crate::system::LEDGER,
+        ),
+        params![to_i64(from, "seq")?, limit_sql],
+    )?;
+    let eof = limit.is_none_or(|limit| rows.len() < limit);
+    let mut batch = VecDeque::with_capacity(rows.len());
+    for values in rows {
+        let row = SqlRow(values);
+        batch.push_back((
+            to_u64(row.get(0)?, "seq")?,
+            to_u64(row.get(1)?, "commit_seq")?,
+            row.get::<String>(2)?,
+            row.get::<String>(3)?,
+            crate::codec::decode_ledger_hash(&row, 4)?,
+            crate::codec::decode_ledger_hash(&row, 5)?,
+        ));
+    }
+    let refs = if let (Some(first), Some(last)) = (batch.front(), batch.back()) {
+        load_ledger_payload_refs(engine, first.0, last.0)?
+    } else {
+        BTreeMap::new()
+    };
+    Ok(LedgerVerifyPage {
+        rows: batch,
+        refs,
+        eof,
+    })
+}
+
+/// Decode a raw ledger row using its pre-fetched payload reference and verify
+/// its entry hash against `expected_fork_pin`.
+pub(crate) fn decode_verified_ledger_row(
+    engine: &impl SqlEngine,
+    raw: RawLedgerRow,
+    reference: Option<&Reference>,
+    expected_fork_pin: Option<&crate::fork::ForkPin>,
+) -> Result<crate::read::LedgerEntry, CellError> {
+    let (seq, commit_seq, world, event_raw, prev_hash, hash) = raw;
+    let event = decode_event_with_ref(engine, &world, &event_raw, reference)?;
+    if crate::read::entry_hash_with_pin(
+        seq,
+        commit_seq,
+        &world,
+        &event,
+        &prev_hash,
+        expected_fork_pin,
+    )? != hash
+    {
+        return Err(CellError::LedgerCorrupt {
+            seq,
+            reason: "entry hash does not verify".to_owned(),
+        });
+    }
+    Ok(crate::read::LedgerEntry {
+        seq,
+        commit_seq,
+        world,
+        event,
+        prev_hash,
+        hash,
+        fork_pin: expected_fork_pin.cloned(),
+    })
+}
+
+/// Decode a ledger event using an already-fetched optional payload reference.
+pub(crate) fn decode_event_with_ref(
+    engine: &impl SqlEngine,
+    world: &str,
+    encoded: &str,
+    reference: Option<&Reference>,
+) -> Result<Value, CellError> {
+    let mut event: Value = serde_json::from_str(encoded)?;
+    if let Some(reference) = reference {
+        if reference.world != normalized(world)?
+            || event.get("type").and_then(Value::as_str) != Some("command.result")
+            || event.get("result") != Some(&placeholder(reference))
+        {
+            return Err(corrupt());
+        }
+        event
+            .as_object_mut()
+            .ok_or_else(corrupt)?
+            .insert("result".to_owned(), load(engine, reference)?);
+    }
+    Ok(event)
+}
 
 /// Decode one ledger event, charging exact SQL rows read (`0` inline, `3` packed)
 /// to `budget`.

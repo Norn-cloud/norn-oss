@@ -301,15 +301,12 @@ frontier_cases! {
         let mut cell = Harness::new(|_| {});
         let mut order = cell.order_snapshot(); capture_provider(&mut cell, &mut order, "custodian", "0001");
         let claims = cell.read().observed_link_claims().expect("pre-upgrade claims"); let (records, head) = cell.export();
-        let mut cell = cell.reopen(|db| {
-            db.execute_batch("DROP TABLE _norn_link_claim_frontier; DROP TABLE _norn_dispute_resolution;").expect("remove derived tables");
+        let reopened = cell.reopen(|db| {
             let stamp = serde_json::to_string(&EngineStamp { format: STAMP_FORMAT.into(), storage: 12, writer: "v12-sim".into() }).expect("engine stamp");
             execute(db, "UPDATE _norn_meta SET value=?1 WHERE key=?2", params![stamp, STAMP_KEY]);
-        }).expect("upgrade to v13");
+        });
+        assert!(matches!(reopened, Err(norn_cell::CellError::EngineUpgradeUnsupported { cell: 12, engine: 13, .. })));
         assert_eq!(STORAGE_VERSION, 13);
-        cell.equiv(); assert_eq!(cell.read().observed_link_claims().expect("upgraded claims"), claims);
-        cell.provider("custodian"); capture_provider(&mut cell, &mut order, "customer", "0002");
-        cell.provider("customer"); cell.equiv();
         let replayed = rebuild_mem(&records, &head); replayed.read().verify_frontier_equivalence().expect("replayed frontier");
         assert_eq!(replayed.read().observed_link_claims().expect("replayed claims"), claims);
     }

@@ -17,11 +17,11 @@
 //! event whose body the packed encoding shares) keeps the packed encoding.
 
 use std::collections::BTreeMap;
-
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
-use norn_ir::canonical::HashProfile;
+use norn_ir::canonical::{HashProfile, write_canonical_string};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::canonical_json;
@@ -73,6 +73,8 @@ struct Residue {
     context: String,
     previous: String,
     batch: CommitBatch,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    events_from_ledger: bool,
     #[serde(
         default,
         skip_serializing_if = "crate::export::is_legacy_storage_version"
@@ -80,16 +82,41 @@ struct Residue {
     storage_version: crate::export::ExportStorageVersion,
 }
 
-/// Borrowing view of [`Residue`] with identical serde layout.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ResidueRef<'a> {
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String is infallible; its trait signature still returns Result"
+)]
+fn compose_residue_json(
     commit_seq: u64,
-    context: &'a str,
-    previous: &'a str,
-    batch: &'a CommitBatch,
-    #[serde(skip_serializing_if = "crate::export::is_legacy_storage_version")]
+    context_hash: &str,
+    previous: &str,
+    batch_json: &str,
+    events_from_ledger: bool,
     storage_version: crate::export::ExportStorageVersion,
+) -> String {
+    let mut out = String::with_capacity(
+        PREFIX
+            .len()
+            .saturating_add(batch_json.len())
+            .saturating_add(context_hash.len())
+            .saturating_add(previous.len())
+            .saturating_add(128),
+    );
+    out.push_str(PREFIX);
+    out.push_str(r#"{"batch":"#);
+    out.push_str(batch_json);
+    let _ = write!(out, r#","commitSeq":{commit_seq},"context":"#);
+    write_canonical_string(context_hash, &mut out);
+    if events_from_ledger {
+        out.push_str(r#","eventsFromLedger":true"#);
+    }
+    out.push_str(r#","previous":"#);
+    write_canonical_string(previous, &mut out);
+    if let Some(version) = storage_version.as_option() {
+        let _ = write!(out, r#","storageVersion":{version}"#);
+    }
+    out.push('}');
+    out
 }
 
 /// The record fields a context row holds, in their content-address preimage.
@@ -220,15 +247,23 @@ pub(crate) fn eligible(record: &ExportRecordRef<'_>) -> bool {
 /// its residue text. `canonical` is the record's Norn1 text: debug builds
 /// rebuild the record from what was written and refuse the commit unless its
 /// bytes are equal.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "reuses pre-canonicalized commit text and context during commit-time residue encoding"
+)]
 pub(crate) fn encode(
     engine: &impl SqlEngine,
     record: &ExportRecordRef<'_>,
     prepared: &PreparedContext,
     canonical: &str,
     quoted_ddl: &str,
+    pre: Option<&crate::export_journal::canonical_ddl::PreCanonicalExport<'_>>,
+    scope_already_checked: bool,
 ) -> Result<String, CellError> {
     let commit_seq = record.receipt.body.commit_seq;
-    crate::payload_storage::check_batch_scope(engine, &record.batch.scope)?;
+    if !scope_already_checked {
+        crate::payload_storage::check_batch_scope(engine, &record.batch.scope)?;
+    }
     if let Some(stored) = prepared.load(engine, commit_seq)? {
         if !Arc::ptr_eq(&stored, &prepared.context)
             && canonical_json(&*stored)? != prepared.canonical
@@ -244,23 +279,46 @@ pub(crate) fn encode(
             prepared.columns().as_ref(),
         )?;
     }
-    let residue = ResidueRef {
-        commit_seq,
-        context: &prepared.hash,
-        previous: record.previous,
-        batch: record.batch,
-        storage_version: record.storage_version,
+    let omit_events = !record.batch.events.is_empty()
+        && record.batch.events.len() == record.entries.len()
+        && record
+            .batch
+            .events
+            .iter()
+            .zip(record.entries.iter())
+            .all(|(batch_event, entry)| batch_event == &entry.event);
+    let owned_batch;
+    let batch_json = match (omit_events, pre) {
+        (true, Some(pre)) => pre.batch_without_events,
+        (false, Some(pre)) => pre.batch,
+        (true, None) => {
+            let mut stripped = record.batch.clone();
+            stripped.events.clear();
+            owned_batch = canonical_json(&stripped)?;
+            owned_batch.as_str()
+        }
+        (false, None) => {
+            owned_batch = canonical_json(record.batch)?;
+            owned_batch.as_str()
+        }
     };
-    let text = format!("{PREFIX}{}", canonical_json(&residue)?);
+    let text = compose_residue_json(
+        commit_seq,
+        &prepared.hash,
+        record.previous,
+        batch_json,
+        omit_events,
+        record.storage_version,
+    );
     #[cfg(debug_assertions)]
     {
         let mut cursor =
             ResidueCursor::open(text.get(PREFIX.len()..).unwrap_or_default(), commit_seq)?;
-        let mut rebuilt = cursor
+        let rebuilt = cursor
             .step_with_context(engine, &mut RowBudget::new(usize::MAX), Some(prepared))?
             .ok_or_else(|| corrupt(commit_seq, "an unbounded read yielded"))?;
         if crate::export_journal::canonical_ddl::for_rebuilt(
-            &mut rebuilt,
+            &rebuilt,
             &prepared.context.ddl_sql,
             quoted_ddl,
         )? != canonical
@@ -428,7 +486,7 @@ impl ResidueCursor {
                     if budget.remaining() < ENTRY_ROWS {
                         return Ok(None);
                     }
-                    let done = read_ledger_page(engine, commit_seq, entries, budget)?;
+                    let done = read_ledger_page(engine, commit_seq, receipt, entries, budget)?;
                     if done {
                         let context = Arc::clone(context);
                         let receipt = Arc::clone(receipt);
@@ -462,19 +520,33 @@ impl ResidueCursor {
 fn read_ledger_page(
     engine: &impl SqlEngine,
     commit_seq: u64,
+    receipt: &Receipt,
     entries: &mut ScrubPages<LedgerEntry>,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
+    if receipt.body.event_count == 0 {
+        return Ok(true);
+    }
+    let first_seq = receipt.body.first_event_seq;
+    let end_seq = first_seq
+        .checked_add(receipt.body.event_count)
+        .ok_or_else(|| corrupt(commit_seq, "receipt event span overflow"))?;
+    let start_seq = entries
+        .last()
+        .map_or(first_seq, |entry| entry.seq.saturating_add(1));
+    if start_seq >= end_seq {
+        return Ok(true);
+    }
     let page = budget.remaining() / ENTRY_ROWS;
     let limit = i64::try_from(page)
         .unwrap_or(MAX_SAFE_INTEGER)
         .min(MAX_SAFE_INTEGER);
-    let after = entries.last().map_or(0, |entry| entry.seq);
     let rows = engine.query(
-        r#"SELECT "seq","commit_seq","world","event","prev_hash","hash" FROM "_norn_ledger" WHERE "commit_seq"=?1 AND "seq">?2 ORDER BY "seq" LIMIT ?3"#,
+        r#"SELECT "seq","commit_seq","world","event","prev_hash","hash" FROM "_norn_ledger" WHERE "seq">=?1 AND "seq"<?2 AND "commit_seq"=?3 ORDER BY "seq" LIMIT ?4"#,
         params![
+            to_i64(start_seq, "seq")?,
+            to_i64(end_seq, "seq")?,
             to_i64(commit_seq, "commit_seq")?,
-            to_i64(after, "seq")?,
             limit
         ],
     )?;
@@ -497,8 +569,8 @@ fn read_ledger_page(
             commit_seq: to_u64(row.get(1)?, "commit_seq")?,
             world,
             event,
-            prev_hash: row.get(4)?,
-            hash: row.get(5)?,
+            prev_hash: crate::codec::decode_ledger_hash(&row, 4)?,
+            hash: crate::codec::decode_ledger_hash(&row, 5)?,
             fork_pin: None,
         });
     }
@@ -514,6 +586,10 @@ fn assemble_record(
     receipt: &Receipt,
     entries: &ScrubPages<LedgerEntry>,
 ) -> ExportRecord {
+    let mut batch = residue.batch.clone();
+    if residue.events_from_ledger {
+        batch.events = entries.iter().map(|entry| entry.event.clone()).collect();
+    }
     ExportRecord {
         format: EXPORT_FORMAT.to_owned(),
         store_format: context.store_format.clone(),
@@ -522,7 +598,7 @@ fn assemble_record(
         ddl_sql: context.ddl_sql.clone(),
         bindings: context.bindings.clone(),
         previous: residue.previous.clone(),
-        batch: residue.batch.clone(),
+        batch,
         quantity_input: None,
         receipt: receipt.clone(),
         entries: entries.iter().cloned().collect(),
@@ -585,8 +661,7 @@ pub(crate) fn verify_zero_write_delete_inbox<E: SqlEngine>(
         &format!(
             "SELECT \"commit_seq\" FROM \"{}\" \
              WHERE \"world\" = ?1 \
-               AND json_extract(\"receipt\", '$.consumed.kind') = 'observation' \
-               AND json_array_length(json_extract(\"receipt\", '$.written')) = 0",
+               AND (\"receipt_kind\" & 8) != 0",
             crate::system::RECEIPT,
         ),
         params![MAIN_WORLD],

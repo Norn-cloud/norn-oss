@@ -168,7 +168,7 @@ fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
         Err(CellError::LedgerCorrupt { seq: 0, .. })
     ));
     for number in [1, u64::from(forged), 9_007_199_254_740_993] {
-        assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash FROM _norn_receipt WHERE commit_seq = 1")).is_err());
+        assert!(tamper(&format!("INSERT INTO _norn_receipt SELECT -{number},world,NULL,request_hash,receipt,receipt_hash,receipt_kind FROM _norn_receipt WHERE commit_seq = 1")).is_err());
     }
 }
 
