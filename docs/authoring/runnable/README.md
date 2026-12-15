@@ -17,7 +17,8 @@ export NORN_CHECKER_WASM_PKG="$target_dir/norn-checker-wasm/pkg"
 ```
 
 Set `NORN_DOC_TMP` to an empty temporary directory you own. From the repository root, run
-the four commands in [`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts).
+the four commands in [`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts)
+(which checks the `@norn/authoring` v1 quickstart fixture `tools/norn-ts/fixtures/quickstart/task.ts` for native/WASM receipt parity).
 
 Compilation reads module syntax without running application code. Both native and WASM
 reports must admit the same artifact and return the same canonical receipt SHA-256.

@@ -40,7 +40,7 @@ The admitted profile is `norn-core/1` (`src/check.rs` and `norn-core`): typed A-
 
 ## Types
 
-- Typed entity/invariant sites check `AdmittedCore` read paths against the closed expression type environment (`norn.expr.env/1`) via `check_core_reads`.
+- Typed entity/invariant sites check `AdmittedCore` read paths against the closed expression type environment (`norn.expr.env` version 3) via `check_core_reads`.
 - Results are representable as a Norn `Value`. Record keys and strings are NFC-normalized at the Core boundary; colliding keys after NFC fail closed with `ExprError::KeyCollision`.
 - `date` is `YYYY-MM-DD`, `timestamp` is strict RFC 3339 normalized to UTC (explicit known offset; `-00:00`, leap seconds, and >9 fractional digits refused), and `resolve_local_timestamp` requires both local wall time and resolved UTC instant within years `0001..=9999`.
 
