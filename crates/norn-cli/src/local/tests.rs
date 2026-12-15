@@ -66,11 +66,19 @@ fn bind_auth_config_systemd_units_and_bare_dev_discovers_an_app_root() {
         let open = allow || addr.ip().is_loopback();
         assert_eq!(parse_bind(&addr.to_string(), allow).is_ok(), open);
         assert!(parse_bind(&format!("invalid-{port}"), allow).is_err());
-        for bits in 0..8 {
-            let (token, key, issuer) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
-            let (jwks, iss) = (key.then_some("https://i/j"), issuer.then_some("i"));
-            let allowed = key == issuer && (token || key);
-            assert_eq!(check_auth_config(token, jwks, iss).is_ok(), allowed);
+        for bits in 0..16 {
+            let (token, key, issuer, oidc) =
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let (jwks, iss, oidc_iss) = (
+                key.then_some("https://i/j"),
+                issuer.then_some("https://i"),
+                oidc.then_some("https://oidc.example"),
+            );
+            let allowed = (!oidc || (!key && !issuer)) && (key == issuer) && (token || key || oidc);
+            assert_eq!(
+                check_auth_config(token, jwks, iss, oidc_iss).is_ok(),
+                allowed
+            );
         }
         let units = super::serve_units::Units {
             org: "o",

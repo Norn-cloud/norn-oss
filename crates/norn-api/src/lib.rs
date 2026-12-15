@@ -76,7 +76,7 @@ pub mod uploads;
 pub mod view_routes;
 
 pub use clock::{Clock, ManualClock};
-pub use policy::{LocalActor, PolicyEngine, PolicyObjectAccess};
+pub use policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor, PolicyEngine, PolicyObjectAccess};
 pub use runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, HttpResponse, LocalCellPacks};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

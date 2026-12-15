@@ -28,6 +28,10 @@ use crate::principal::{
 use crate::refusal::{Refusal, codes};
 use crate::scope::CellScope;
 
+/// Authentication method tag for legacy static operator bearer keys (`--token-file`).
+/// Legacy static keys are strictly non-approving (refused on [`Operation::Decide`]).
+pub const LEGACY_STATIC_KEY_AUTH_METHOD: &str = "legacy_static_key";
+
 /// Verified caller identity and explicit roles for one cell operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalActor {
@@ -39,6 +43,8 @@ pub struct LocalActor {
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
     /// Verified custom caller attributes.
     pub attributes: BTreeMap<String, AttrValue>,
+    /// Optional authentication method (e.g. `"oauth"`, `"password"`, `"legacy_static_key"`).
+    pub auth_method: Option<String>,
 }
 
 impl LocalActor {
@@ -50,6 +56,7 @@ impl LocalActor {
             roles,
             represents: None,
             attributes: BTreeMap::new(),
+            auth_method: None,
         }
     }
 
@@ -61,6 +68,7 @@ impl LocalActor {
             roles: vec!["owner".to_owned()],
             represents: None,
             attributes: BTreeMap::new(),
+            auth_method: None,
         }
     }
 
@@ -78,6 +86,19 @@ impl LocalActor {
         self
     }
 
+    /// Tag the authentication method that established this caller.
+    #[must_use]
+    pub fn with_auth_method(mut self, auth_method: impl Into<String>) -> Self {
+        self.auth_method = Some(auth_method.into());
+        self
+    }
+
+    /// Whether this caller was authenticated via a deprecated static bearer key.
+    #[must_use]
+    pub fn is_legacy_static_key(&self) -> bool {
+        self.auth_method.as_deref() == Some(LEGACY_STATIC_KEY_AUTH_METHOD)
+    }
+
     /// Convert a verified JWT host [`Principal`] into a [`LocalActor`].
     #[must_use]
     pub fn from_principal(principal: &Principal) -> Self {
@@ -86,6 +107,7 @@ impl LocalActor {
             roles: principal.roles.clone(),
             represents: None,
             attributes: principal.attributes.clone(),
+            auth_method: Some(principal.auth_method.clone()),
         }
     }
 
@@ -313,7 +335,9 @@ impl Authorizer for PolicyEngine {
             Operation::CallAction(_) | Operation::StartRun(_) => {
                 actor.has_any(&["member", "admin", "owner"])
             }
-            Operation::Decide { roles, .. } => actor.roles.iter().any(|held| roles.contains(held)),
+            Operation::Decide { roles, .. } => {
+                !actor.is_legacy_static_key() && actor.roles.iter().any(|held| roles.contains(held))
+            }
         };
         if allowed { Ok(()) } else { Err(read_denied()) }
     }

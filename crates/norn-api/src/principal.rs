@@ -20,6 +20,11 @@ use http::StatusCode;
 use jwt_compact::{Algorithm, AlgorithmExt as _, AlgorithmSignature, UntrustedToken};
 use norn_kernel::authz::ActorKind;
 pub use norn_kernel::authz::AttrValue;
+use p256::ecdsa::{Signature as P256Signature, signature::Verifier as _};
+use rsa::pkcs1v15::{
+    Signature as RsaSignature, SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey,
+};
+use rsa::signature::SignatureEncoding as _;
 use serde::Deserialize;
 
 use crate::{
@@ -149,12 +154,39 @@ pub fn is_valid_principal_attribute_value(value: &AttrValue) -> bool {
     }
 }
 
+/// Minimum and maximum admitted RSA modulus sizes (bits) for OIDC `RS256` JWKs.
+const RSA_MIN_MODULUS_BITS: usize = 2048;
+const RSA_MAX_MODULUS_BITS: usize = 8192;
+
+/// Algorithm-pinned verifying key extracted from a JWKS document.
+#[derive(Clone)]
+pub enum VerifyingKeyKind {
+    /// Strict RFC 8032 Ed25519 (`kty = "OKP"`, `crv = "Ed25519"`, `alg = "EdDSA"`).
+    Ed25519(VerifyingKey),
+    /// NIST P-256 ECDSA (`kty = "EC"`, `crv = "P-256"`, `alg = "ES256"`).
+    Es256(p256::ecdsa::VerifyingKey),
+    /// RSASSA-PKCS1-v1_5 SHA-256 (`kty = "RSA"`, `alg = "RS256"`, 2048..=8192-bit modulus).
+    Rs256(Box<RsaVerifyingKey<rsa::sha2::Sha256>>),
+}
+
+impl VerifyingKeyKind {
+    /// The single JWT `alg` header value permitted for this verifying key.
+    #[must_use]
+    pub const fn expected_alg(&self) -> &'static str {
+        match self {
+            Self::Ed25519(_) => "EdDSA",
+            Self::Es256(_) => "ES256",
+            Self::Rs256(_) => "RS256",
+        }
+    }
+}
+
 /// Where tokens come from and which keys may sign them.
 #[derive(Clone)]
 pub struct TokenVerifier {
     issuer: String,
     audience: String,
-    keys: BTreeMap<String, VerifyingKey>,
+    keys: BTreeMap<String, VerifyingKeyKind>,
     roles: &'static RoleTable,
 }
 
@@ -198,6 +230,88 @@ impl Algorithm for EdDsaStrict {
         message: &[u8],
     ) -> bool {
         verifying_key.verify_strict(message, &signature.0).is_ok()
+    }
+}
+
+/// P-256 ECDSA `jwt-compact` algorithm pinned to `"ES256"` (fixed 64-byte IEEE P1363 `r || s`).
+struct Es256Alg;
+
+struct Es256Signature(P256Signature);
+
+impl AlgorithmSignature for Es256Signature {
+    const LENGTH: Option<NonZeroUsize> = NonZeroUsize::new(64);
+
+    fn try_from_slice(slice: &[u8]) -> anyhow::Result<Self> {
+        P256Signature::from_slice(slice)
+            .map(Self)
+            .map_err(|error| anyhow::anyhow!("invalid ES256 signature: {error}"))
+    }
+
+    fn as_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(self.0.to_bytes().to_vec())
+    }
+}
+
+impl Algorithm for Es256Alg {
+    type SigningKey = p256::ecdsa::SigningKey;
+    type VerifyingKey = p256::ecdsa::VerifyingKey;
+    type Signature = Es256Signature;
+
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("ES256")
+    }
+
+    fn sign(&self, signing_key: &Self::SigningKey, message: &[u8]) -> Self::Signature {
+        Es256Signature(signing_key.sign(message))
+    }
+
+    fn verify_signature(
+        &self,
+        signature: &Self::Signature,
+        verifying_key: &Self::VerifyingKey,
+        message: &[u8],
+    ) -> bool {
+        verifying_key.verify(message, &signature.0).is_ok()
+    }
+}
+
+/// RSASSA-PKCS1-v1_5 SHA-256 `jwt-compact` algorithm pinned to `"RS256"`.
+struct Rs256Alg;
+
+struct Rs256Signature(RsaSignature);
+
+impl AlgorithmSignature for Rs256Signature {
+    fn try_from_slice(slice: &[u8]) -> anyhow::Result<Self> {
+        RsaSignature::try_from(slice)
+            .map(Self)
+            .map_err(|error| anyhow::anyhow!("invalid RS256 signature: {error}"))
+    }
+
+    fn as_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(self.0.to_vec())
+    }
+}
+
+impl Algorithm for Rs256Alg {
+    type SigningKey = RsaSigningKey<rsa::sha2::Sha256>;
+    type VerifyingKey = RsaVerifyingKey<rsa::sha2::Sha256>;
+    type Signature = Rs256Signature;
+
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("RS256")
+    }
+
+    fn sign(&self, signing_key: &Self::SigningKey, message: &[u8]) -> Self::Signature {
+        Rs256Signature(signing_key.sign(message))
+    }
+
+    fn verify_signature(
+        &self,
+        signature: &Self::Signature,
+        verifying_key: &Self::VerifyingKey,
+        message: &[u8],
+    ) -> bool {
+        verifying_key.verify(message, &signature.0).is_ok()
     }
 }
 
@@ -256,7 +370,66 @@ struct Jwk {
     kty: String,
     crv: Option<String>,
     x: Option<String>,
+    y: Option<String>,
+    n: Option<String>,
+    e: Option<String>,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    key_use: Option<String>,
     kid: Option<String>,
+}
+
+fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
+    if key.key_use.as_deref().is_some_and(|u| u != "sig") {
+        return None;
+    }
+    let kid = key.kid.filter(|id| !id.trim().is_empty())?;
+    let parsed = match key.kty.as_str() {
+        "OKP" => {
+            if key.crv.as_deref() != Some("Ed25519") {
+                return None;
+            }
+            let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(key.x?).ok()?.try_into().ok()?;
+            VerifyingKeyKind::Ed25519(VerifyingKey::from_bytes(&bytes).ok()?)
+        }
+        "EC" => {
+            if key.crv.as_deref() != Some("P-256") {
+                return None;
+            }
+            let x: [u8; 32] = URL_SAFE_NO_PAD.decode(key.x?).ok()?.try_into().ok()?;
+            let y: [u8; 32] = URL_SAFE_NO_PAD.decode(key.y?).ok()?.try_into().ok()?;
+            let mut sec1 = [0_u8; 65];
+            *sec1.first_mut()? = 0x04;
+            sec1.get_mut(1..33)?.copy_from_slice(&x);
+            sec1.get_mut(33..65)?.copy_from_slice(&y);
+            VerifyingKeyKind::Es256(p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).ok()?)
+        }
+        "RSA" => {
+            let n_bytes = URL_SAFE_NO_PAD.decode(key.n?).ok()?;
+            let e_bytes = URL_SAFE_NO_PAD.decode(key.e?).ok()?;
+            if n_bytes.is_empty() || e_bytes.is_empty() {
+                return None;
+            }
+            let n = rsa::BoxedUint::from_be_slice_vartime(&n_bytes);
+            let e = rsa::BoxedUint::from_be_slice_vartime(&e_bytes);
+            let public_key = rsa::PublicKey::new_with_size_limits(
+                n,
+                e,
+                RSA_MIN_MODULUS_BITS..=RSA_MAX_MODULUS_BITS,
+            )
+            .ok()?;
+            VerifyingKeyKind::Rs256(Box::new(RsaVerifyingKey::<rsa::sha2::Sha256>::new(
+                public_key,
+            )))
+        }
+        _ => return None,
+    };
+    if let Some(alg) = key.alg.as_deref()
+        && alg != parsed.expected_alg()
+    {
+        return None;
+    }
+    Some((kid, parsed))
 }
 
 fn denied() -> Refusal {
@@ -301,10 +474,11 @@ fn claim_attributes(
 }
 
 impl TokenVerifier {
-    /// Admit the issuer's JWKS document; only Ed25519 keys with a `kid` are kept.
+    /// Admit the issuer's JWKS document; usable `EdDSA` (Ed25519), `ES256` (P-256),
+    /// and `RS256` (RSA >= 2048-bit) signing keys with a `kid` are kept.
     ///
     /// # Errors
-    /// A document that is not a JWKS, or one with no usable key, refuses.
+    /// A document that is not a JWKS, or one with no usable signing key, refuses.
     pub fn from_jwks(
         issuer: &str,
         audience: &str,
@@ -312,17 +486,11 @@ impl TokenVerifier {
         roles: &'static RoleTable,
     ) -> Result<Self, Refusal> {
         let jwks: Jwks = serde_json::from_str(jwks_json).map_err(Refusal::host)?;
-        let keys: BTreeMap<_, _> = jwks
-            .keys
-            .into_iter()
-            .filter(|key| key.kty == "OKP" && key.crv.as_deref() == Some("Ed25519"))
-            .filter_map(|key| {
-                let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(key.x?).ok()?.try_into().ok()?;
-                Some((key.kid?, VerifyingKey::from_bytes(&bytes).ok()?))
-            })
-            .collect();
+        let keys: BTreeMap<_, _> = jwks.keys.into_iter().filter_map(parse_jwk).collect();
         if keys.is_empty() {
-            return Err(Refusal::host("the issuer publishes no Ed25519 signing key"));
+            return Err(Refusal::host(
+                "the issuer publishes no supported signing key (EdDSA, ES256, or RS256)",
+            ));
         }
         Ok(Self {
             issuer: issuer.into(),
@@ -343,12 +511,30 @@ impl TokenVerifier {
 
     fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<Principal> {
         let untrusted = UntrustedToken::new(token).ok()?;
+        let header_alg = untrusted.algorithm();
+        if header_alg.eq_ignore_ascii_case("none") {
+            return None;
+        }
         let kid = untrusted.header().key_id.as_deref()?;
         let key = self.keys.get(kid)?;
-        let verified = EdDsaStrict
-            .validator::<CustomClaims>(key)
-            .validate(&untrusted)
-            .ok()?;
+        if header_alg != key.expected_alg() {
+            return None;
+        }
+        let verified = match (key, header_alg) {
+            (VerifyingKeyKind::Ed25519(vk), "EdDSA") => EdDsaStrict
+                .validator::<CustomClaims>(vk)
+                .validate(&untrusted)
+                .ok()?,
+            (VerifyingKeyKind::Es256(vk), "ES256") => Es256Alg
+                .validator::<CustomClaims>(vk)
+                .validate(&untrusted)
+                .ok()?,
+            (VerifyingKeyKind::Rs256(vk), "RS256") => Rs256Alg
+                .validator::<CustomClaims>(vk)
+                .validate(&untrusted)
+                .ok()?,
+            _ => return None,
+        };
         let claims = verified.claims();
         let exp = u64::try_from(claims.expiration?.timestamp()).ok()?;
         let iat = u64::try_from(claims.issued_at?.timestamp()).ok()?;

@@ -293,10 +293,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     ))
 }
 
-fn valid_date(y: i64, m: u32, d: u32) -> bool {
-    (1..=12).contains(&m) && d >= 1 && civil_from_days(days_from_civil(y, m, d)) == (y, m, d)
-}
-
 pub(super) fn period_start(t: i64, grain: Grain) -> i64 {
     let day = t.div_euclid(DAY);
     let (year, month, _) = civil_from_days(day);
@@ -317,99 +313,81 @@ pub(super) fn period_start(t: i64, grain: Grain) -> i64 {
     }
 }
 
-fn two(text: &str, at: usize) -> Option<u32> {
-    let part = text.get(at..at.checked_add(2)?)?;
-    part.bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| part.parse().ok())?
-}
-
 fn parse_date(text: &str) -> Option<i64> {
     let b = text.as_bytes();
     if b.len() != 10
-        || b.get(4) != Some(&b'-')
-        || b.get(7) != Some(&b'-')
-        || !b
-            .iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        || !b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
     {
         return None;
     }
-    let (y, m, d) = (
-        text.get(..4)?.parse::<i64>().ok()?,
-        two(text, 5)?,
-        two(text, 8)?,
-    );
-    valid_date(y, m, d).then(|| days_from_civil(y, m, d).saturating_mul(DAY))
+    let date: jiff::civil::Date = text.parse().ok()?;
+    let ts = jiff::tz::Offset::UTC
+        .to_timestamp(date.at(0, 0, 0, 0))
+        .ok()?;
+    Some(ts.as_second())
 }
 
 fn parse_timestamp(text: &str) -> Option<(i64, i32)> {
-    let len = text.len();
-    if !(20..=35).contains(&len) || !text.is_ascii() {
+    let b = text.as_bytes();
+    let len = b.len();
+    if !(20..=35).contains(&len)
+        || !text.is_ascii()
+        || !b.get(..19)?.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        })
+        || b.get(17..19) == Some(&b"60"[..])
+    {
         return None;
     }
-    let (zone, offset) = if text.ends_with('Z') {
-        ("Z", 0_i64)
+    let zone_start = if text.ends_with('Z') {
+        len.checked_sub(1)?
     } else {
-        let z = text.get(len.checked_sub(6)?..)?;
-        let zb = z.as_bytes();
-        let (zh, zm) = (two(z, 1)?, two(z, 4)?);
-        if !(matches!(zb.first(), Some(b'+' | b'-'))
-            && zb.get(3) == Some(&b':')
-            && zh <= 23
-            && zm <= 59
-            && z != "-00:00")
+        let z_start = len.checked_sub(6)?;
+        let z = b.get(z_start..)?;
+        if !matches!(z.first(), Some(b'+' | b'-'))
+            || z.get(3) != Some(&b':')
+            || z == &b"-00:00"[..]
+            || !z.get(1..3)?.iter().all(u8::is_ascii_digit)
+            || !z.get(4..6)?.iter().all(u8::is_ascii_digit)
         {
             return None;
         }
-        let span = i64::from(zh)
-            .saturating_mul(3600)
-            .saturating_add(i64::from(zm).saturating_mul(60));
-        (
-            z,
-            if z.starts_with('-') {
-                span.saturating_neg()
-            } else {
-                span
-            },
-        )
-    };
-    let head = text.get(..19)?;
-    let shaped = head.bytes().enumerate().all(|(i, b)| match i {
-        4 | 7 => b == b'-',
-        10 => b == b'T',
-        13 | 16 => b == b':',
-        _ => b.is_ascii_digit(),
-    });
-    let (hour, min, sec) = (two(head, 11)?, two(head, 14)?, two(head, 17)?);
-    let (year, month, day) = (
-        head.get(..4)?.parse::<i64>().ok()?,
-        two(head, 5)?,
-        two(head, 8)?,
-    );
-    if !shaped || hour > 23 || min > 59 || sec > 59 || !valid_date(year, month, day) {
-        return None;
-    }
-    let frac = text.get(19..len.checked_sub(zone.len())?)?;
-    let nanos = if frac.is_empty() {
-        0
-    } else {
-        let d = frac.strip_prefix('.')?;
-        if d.is_empty() || d.len() > 9 || !d.bytes().all(|b| b.is_ascii_digit()) {
+        let zh = text
+            .get(z_start.checked_add(1)?..z_start.checked_add(3)?)?
+            .parse::<u8>()
+            .ok()?;
+        let zm = text
+            .get(z_start.checked_add(4)?..z_start.checked_add(6)?)?
+            .parse::<u8>()
+            .ok()?;
+        if zh > 23 || zm > 59 {
             return None;
         }
-        format!("{d:0<9}").parse::<i32>().ok()?
+        z_start
     };
-    let utc = days_from_civil(year, month, day)
-        .saturating_mul(DAY)
-        .saturating_add(i64::from(hour).saturating_mul(3600))
-        .saturating_add(i64::from(min).saturating_mul(60))
-        .saturating_add(i64::from(sec))
-        .saturating_sub(offset);
+    if zone_start > 19 {
+        let frac = b.get(19..zone_start)?;
+        if frac.first() != Some(&b'.')
+            || !(2..=10).contains(&frac.len())
+            || !frac.get(1..)?.iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+    }
+    let ts: jiff::Timestamp = text.parse().ok()?;
+    let utc = ts.as_second();
     (-62_167_219_200..=253_402_300_799)
         .contains(&utc)
-        .then_some((utc, nanos))
+        .then_some((utc, ts.subsec_nanosecond()))
 }
 
 pub(super) fn format_second(secs: i64) -> String {

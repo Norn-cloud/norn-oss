@@ -247,3 +247,85 @@ fn claim_limits_and_reserved_names_are_enforced(tc: hegel::TestCase) {
         );
     }
 }
+
+#[test]
+fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
+    use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Sk, signature::Signer as _};
+
+    let p256_secret = P256Sk::from_bytes(&[0x2a_u8; 32].into()).unwrap();
+    let sec1 = p256_secret.verifying_key().to_sec1_point(false);
+    let sec1_bytes = sec1.as_bytes();
+    let x = URL_SAFE_NO_PAD.encode(&sec1_bytes[1..33]);
+    let y = URL_SAFE_NO_PAD.encode(&sec1_bytes[33..65]);
+    let ed_x = URL_SAFE_NO_PAD.encode(key(1).verifying_key().as_bytes());
+    let multi_jwks = json!({
+        "keys": [
+            { "kty": "OKP", "crv": "Ed25519", "x": ed_x, "kid": "ed1", "alg": "EdDSA", "use": "sig" },
+            { "kty": "EC", "crv": "P-256", "x": x, "y": y, "kid": "ec1", "alg": "ES256", "use": "sig" },
+            { "kty": "EC", "crv": "P-256", "x": x, "y": y, "kid": "bad_alg", "alg": "EdDSA" },
+            { "kty": "EC", "crv": "P-256", "x": x, "y": y, "kid": "enc_only", "alg": "ES256", "use": "enc" }
+        ]
+    })
+    .to_string();
+    let v = TokenVerifier::from_jwks(ISSUER, "norn-host", &multi_jwks, &STUDIO_ROLES).unwrap();
+    let body = claims("user", "member", "oauth");
+
+    // Valid ES256 JWT verifies cleanly.
+    let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "kid": "ec1" }).to_string());
+    let payload = URL_SAFE_NO_PAD.encode(body.to_string());
+    let signing_input = format!("{head}.{payload}");
+    let sig: P256Sig = p256_secret.sign(signing_input.as_bytes());
+    let es256_jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()));
+    let principal = v.principal(&es256_jwt, &cell(), NOW).unwrap();
+    assert_eq!(principal.subject_id, "user:u1");
+    assert_eq!(principal.auth_method, "oauth");
+
+    // `alg=none` and `alg=None` are strictly refused.
+    for alg in ["none", "None", "NONE"] {
+        let none_head = URL_SAFE_NO_PAD.encode(json!({ "alg": alg, "kid": "ec1" }).to_string());
+        let none_tok = format!("{none_head}.{payload}.");
+        assert_eq!(
+            v.principal(&none_tok, &cell(), NOW).unwrap_err().code,
+            codes::AUTHZ_DENIED
+        );
+    }
+
+    // Mismatched header alg vs JWK key type (EdDSA header pointing at ES256 key, and vice versa).
+    let eddsa_header_against_ec_key =
+        sign(&key(1), &json!({ "alg": "EdDSA", "kid": "ec1" }), &body);
+    assert_eq!(
+        v.principal(&eddsa_header_against_ec_key, &cell(), NOW)
+            .unwrap_err()
+            .code,
+        codes::AUTHZ_DENIED
+    );
+    let es256_head = URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "kid": "ed1" }).to_string());
+    let es256_input = format!("{es256_head}.{payload}");
+    let es256_sig: P256Sig = p256_secret.sign(es256_input.as_bytes());
+    let es256_header_against_ed_key = format!(
+        "{es256_input}.{}",
+        URL_SAFE_NO_PAD.encode(es256_sig.to_bytes())
+    );
+    assert_eq!(
+        v.principal(&es256_header_against_ed_key, &cell(), NOW)
+            .unwrap_err()
+            .code,
+        codes::AUTHZ_DENIED
+    );
+
+    // Keys with mismatched JWK `alg` or `use != "sig"` are not admitted.
+    for ignored_kid in ["bad_alg", "enc_only"] {
+        let ignored_head =
+            URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "kid": ignored_kid }).to_string());
+        let ignored_input = format!("{ignored_head}.{payload}");
+        let ignored_sig: P256Sig = p256_secret.sign(ignored_input.as_bytes());
+        let ignored_tok = format!(
+            "{ignored_input}.{}",
+            URL_SAFE_NO_PAD.encode(ignored_sig.to_bytes())
+        );
+        assert_eq!(
+            v.principal(&ignored_tok, &cell(), NOW).unwrap_err().code,
+            codes::AUTHZ_DENIED
+        );
+    }
+}

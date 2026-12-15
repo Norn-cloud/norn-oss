@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken};
+use norn_api::http_server::{
+    HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken, install_post_quantum_tls_provider,
+};
 use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
@@ -45,6 +47,7 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    install_post_quantum_tls_provider();
     let endpoint = std::env::var("RIVET_ENDPOINT").context("RIVET_ENDPOINT names the engine")?;
     let listen = std::env::var("NORN_LISTEN").unwrap_or_else(|_unset| {
         std::env::var("PORT").map_or_else(
@@ -60,20 +63,26 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    let jwks = match (
-        std::env::var("NORN_JWKS_URL").ok(),
-        std::env::var("NORN_JWT_ISSUER").ok(),
-    ) {
-        (Some(url), Some(issuer)) => {
-            let audience =
-                std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
-            JwksVerifier::new(url, issuer, audience).ok()
+    let audience = std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
+    let jwks = if let Ok(oidc_issuer) = std::env::var("NORN_OIDC_ISSUER") {
+        JwksVerifier::from_oidc_issuer(oidc_issuer, audience).ok()
+    } else {
+        match (
+            std::env::var("NORN_JWKS_URL").ok(),
+            std::env::var("NORN_JWT_ISSUER").ok(),
+        ) {
+            (Some(url), Some(issuer)) => JwksVerifier::new(url, issuer, audience).ok(),
+            _ => None,
         }
-        _ => None,
     };
     let static_token = std::env::var("NORN_TOKEN_FILE")
         .ok()
         .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
+    if static_token.is_some() && jwks.is_none() {
+        tracing::warn!(
+            "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
+        );
+    }
     let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
     install_resolver(Arc::new(PrincipalResolver {
         dev_token,

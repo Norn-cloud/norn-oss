@@ -19,7 +19,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
-use crate::policy::LocalActor;
+use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
 use crate::principal::{Principal, STUDIO_ROLES, TokenVerifier};
 use crate::refusal::Refusal;
 use crate::route_table;
@@ -37,7 +37,25 @@ pub const MAX_BODY_BYTES: usize = route_table::LARGE_COMPUTE_MAX_BODY_BYTES;
 
 const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const JWKS_MAX_BYTES: u64 = 256 * 1024;
+const OIDC_DISCOVERY_MAX_BYTES: u64 = 64 * 1024;
 const MIN_TOKEN_BYTES: usize = 16;
+
+/// Install `rustls`'s `aws-lc-rs` crypto provider (with `prefer-post-quantum` /
+/// `X25519MLKEM768`, FIPS 203 preferred ahead of classical TLS 1.3 key exchange
+/// groups) as the process-wide default provider if none is installed yet.
+pub fn install_post_quantum_tls_provider() {
+    let _installed = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// Build a `ureq` TLS configuration backed by `rustls` + `aws-lc-rs` preferring
+/// hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`, FIPS 203).
+#[must_use]
+pub fn post_quantum_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
+}
 
 /// Constant-time byte comparison for static bearer and dev session secrets.
 #[must_use]
@@ -146,9 +164,63 @@ impl StaticToken {
     }
 }
 
-/// Cached `EdDSA` JWKS verifier for hosted JWTs.
+enum JwksSource {
+    ExplicitUrl(String),
+    OidcDiscovery { discovery_url: String },
+}
+
+#[derive(serde::Deserialize)]
+struct OidcDiscoveryDocument {
+    issuer: String,
+    jwks_uri: String,
+}
+
+fn validate_endpoint_url(raw: &str, label: &str, forbid_query: bool) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw).map_err(|err| format!("invalid {label} URL: {err}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{label} URL must not include credentials"));
+    }
+    if parsed.fragment().is_some() || (forbid_query && parsed.query().is_some()) {
+        return Err(format!("{label} URL must not include a query or fragment"));
+    }
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" => {
+            let loopback = match parsed.host() {
+                Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            if loopback {
+                Ok(parsed)
+            } else {
+                Err(format!(
+                    "{label} URL must use https:// (plain http:// is allowed only for loopback)"
+                ))
+            }
+        }
+        other => Err(format!("{label} URL scheme `{other}` is not supported")),
+    }
+}
+
+fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, String> {
+    let doc: OidcDiscoveryDocument = serde_json::from_str(body)
+        .map_err(|err| format!("invalid OIDC discovery document: {err}"))?;
+    if doc.issuer != expected_issuer {
+        return Err("OIDC discovery `issuer` does not match configured issuer".to_owned());
+    }
+    let jwks_uri = doc.jwks_uri.trim();
+    if jwks_uri.is_empty() {
+        return Err("OIDC discovery document missing `jwks_uri`".to_owned());
+    }
+    let _validated = validate_endpoint_url(jwks_uri, "OIDC jwks_uri", false)?;
+    Ok(jwks_uri.to_owned())
+}
+
+/// Cached OIDC / JWKS verifier for hosted JWTs (`EdDSA`, `ES256`, `RS256`).
 pub struct JwksVerifier {
-    jwks_url: String,
+    source: JwksSource,
     issuer: String,
     audience: String,
     cached: RwLock<Option<(Instant, TokenVerifier)>>,
@@ -163,8 +235,32 @@ impl JwksVerifier {
         if jwks_url.trim().is_empty() || issuer.trim().is_empty() || audience.trim().is_empty() {
             return Err("jwks_url, issuer, and audience must be non-empty".to_owned());
         }
+        let _validated = validate_endpoint_url(&jwks_url, "jwks_url", false)?;
         Ok(Self {
-            jwks_url,
+            source: JwksSource::ExplicitUrl(jwks_url),
+            issuer,
+            audience,
+            cached: RwLock::new(None),
+        })
+    }
+
+    /// Construct an OIDC-native verifier from an `issuer` URL using standard
+    /// `OpenID` Connect Discovery (`<issuer>/.well-known/openid-configuration`).
+    ///
+    /// # Errors
+    /// Refuses blank inputs, non-HTTPS issuer URLs (except loopback for local tests),
+    /// or issuer URLs containing credentials, query strings, or fragments.
+    pub fn from_oidc_issuer(issuer: String, audience: String) -> Result<Self, String> {
+        if issuer.trim().is_empty() || audience.trim().is_empty() {
+            return Err("issuer and audience must be non-empty".to_owned());
+        }
+        let _validated = validate_endpoint_url(&issuer, "OIDC issuer", true)?;
+        let discovery_url = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        Ok(Self {
+            source: JwksSource::OidcDiscovery { discovery_url },
             issuer,
             audience,
             cached: RwLock::new(None),
@@ -192,7 +288,16 @@ impl JwksVerifier {
         {
             return Ok(verifier.clone());
         }
-        let body = fetch_jwks(&self.jwks_url).map_err(|_err| unauthenticated())?;
+        let jwks_url = match &self.source {
+            JwksSource::ExplicitUrl(url) => url.clone(),
+            JwksSource::OidcDiscovery { discovery_url } => {
+                let discovery_body = fetch_http_text(discovery_url, OIDC_DISCOVERY_MAX_BYTES)
+                    .map_err(|_err| unauthenticated())?;
+                parse_oidc_discovery(&self.issuer, &discovery_body)
+                    .map_err(|_err| unauthenticated())?
+            }
+        };
+        let body = fetch_http_text(&jwks_url, JWKS_MAX_BYTES).map_err(|_err| unauthenticated())?;
         let verifier = TokenVerifier::from_jwks(&self.issuer, &self.audience, &body, &STUDIO_ROLES)
             .map_err(|_err| unauthenticated())?;
         if let Ok(mut guard) = self.cached.write() {
@@ -202,24 +307,29 @@ impl JwksVerifier {
     }
 }
 
-fn fetch_jwks(url: &str) -> Result<String, String> {
+fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
     use std::io::Read as _;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(post_quantum_tls_config())
         .timeout_global(Some(Duration::from_secs(10)))
+        .max_redirects(0)
         .build()
         .into();
     let mut response = agent
         .get(url)
         .call()
-        .map_err(|err| format!("JWKS fetch failed: {err}"))?;
+        .map_err(|err| format!("HTTP fetch failed: {err}"))?;
     let mut buf = Vec::new();
     response
         .body_mut()
         .as_reader()
-        .take(JWKS_MAX_BYTES)
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
-        .map_err(|err| format!("JWKS read failed: {err}"))?;
-    String::from_utf8(buf).map_err(|err| format!("JWKS is not UTF-8: {err}"))
+        .map_err(|err| format!("HTTP read failed: {err}"))?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(format!("response exceeded {max_bytes}-byte limit"));
+    }
+    String::from_utf8(buf).map_err(|err| format!("response is not UTF-8: {err}"))
 }
 
 /// Single unified principal resolver supporting JWT/JWKS, static operator tokens,
@@ -262,7 +372,7 @@ impl PrincipalResolver {
     ) -> Result<Self, String> {
         if static_token.is_none() && jwks.is_none() {
             return Err(
-                "configure --token-file and/or --jwks-url with --issuer (fail-closed auth)"
+                "configure --oidc-issuer, --jwks-url with --issuer, or legacy --token-file (fail-closed auth)"
                     .to_owned(),
             );
         }
@@ -303,7 +413,9 @@ impl PrincipalResolver {
             && let Some(tok) = presented
             && static_tok.verify(tok)
         {
-            return extract_header_actor(req);
+            return extract_header_actor(req).map(|maybe_actor| {
+                maybe_actor.map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD))
+            });
         }
         if let Some(jwks) = &self.jwks
             && let Some(tok) = bearer
@@ -583,10 +695,11 @@ pub fn wall_clock_ms() -> Option<u64> {
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authz::{AccessRequest, Authorizer as _, Operation};
+    use crate::policy::{PolicyEngine, with_actor};
 
     #[test]
     fn constant_time_eq_handles_equal_differing_and_length_mismatch() {
@@ -654,5 +767,99 @@ mod tests {
             body: String::new(),
         };
         assert!(resolver.resolve(&bad_req, &scope, 0).is_err());
+    }
+
+    #[test]
+    fn post_quantum_tls_prefers_x25519_mlkem768() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let first_group = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first_group, Some(rustls::NamedGroup::X25519MLKEM768));
+        let _config = post_quantum_tls_config();
+    }
+
+    #[test]
+    fn oidc_discovery_enforces_https_and_exact_issuer_match() {
+        assert!(
+            JwksVerifier::from_oidc_issuer(
+                "https://idp.example.com/tenant".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )
+            .is_ok()
+        );
+        assert!(
+            JwksVerifier::from_oidc_issuer(
+                "http://127.0.0.1:8080/issuer".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )
+            .is_ok()
+        );
+        assert!(
+            JwksVerifier::from_oidc_issuer(
+                "http://idp.example.com".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )
+            .is_err()
+        );
+        assert!(
+            JwksVerifier::from_oidc_issuer(
+                "https://idp.example.com?foo=bar".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )
+            .is_err()
+        );
+        assert!(
+            JwksVerifier::from_oidc_issuer(
+                "https://user:pass@idp.example.com".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )
+            .is_err()
+        );
+
+        let valid = r#"{"issuer":"https://idp.example.com","jwks_uri":"https://idp.example.com/.well-known/jwks.json"}"#;
+        assert_eq!(
+            parse_oidc_discovery("https://idp.example.com", valid).as_deref(),
+            Ok("https://idp.example.com/.well-known/jwks.json")
+        );
+        // Trailing slash mismatch must fail exact issuer equality.
+        assert!(parse_oidc_discovery("https://idp.example.com/", valid).is_err());
+        // Non-loopback HTTP jwks_uri must be rejected.
+        let insecure_jwks =
+            r#"{"issuer":"https://idp.example.com","jwks_uri":"http://idp.example.com/jwks.json"}"#;
+        assert!(parse_oidc_discovery("https://idp.example.com", insecure_jwks).is_err());
+    }
+
+    #[test]
+    fn legacy_static_key_actors_cannot_approve_decisions() {
+        let engine = PolicyEngine::new();
+        let scope = CellScope {
+            org_id: "org_a".to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        let roles = vec!["owner".to_owned(), "admin".to_owned()];
+        let legacy = LocalActor::new("service:legacy", roles.clone())
+            .with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD);
+        let oidc_user = LocalActor::new("user:alice", roles).with_auth_method("oauth");
+        let legacy_decision = with_actor(Some(&legacy), || {
+            engine.authorize(&AccessRequest {
+                scope: &scope,
+                actor: Some(&legacy.user_id),
+                operation: Operation::Decide {
+                    roles: vec!["owner".to_owned()],
+                    law: None,
+                },
+            })
+        });
+        assert!(legacy_decision.is_err());
+        let oidc_decision = with_actor(Some(&oidc_user), || {
+            engine.authorize(&AccessRequest {
+                scope: &scope,
+                actor: Some(&oidc_user.user_id),
+                operation: Operation::Decide {
+                    roles: vec!["owner".to_owned()],
+                    law: None,
+                },
+            })
+        });
+        assert!(oidc_decision.is_ok());
     }
 }

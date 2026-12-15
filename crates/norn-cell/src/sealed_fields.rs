@@ -1,7 +1,7 @@
 //! Per-subject sealed fields for crypto-shredding on immutable commit logs.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chacha20poly1305::aead::AeadInOut as _;
@@ -503,31 +503,10 @@ fn shred_commitment(
     ))
 }
 fn encode_hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(
-        String::with_capacity(bytes.len().saturating_mul(2)),
-        |mut s, b| {
-            let _written = write!(s, "{b:02x}");
-            s
-        },
-    )
+    hex::encode(bytes)
 }
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    let (chunks, rem) = text.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    chunks
-        .iter()
-        .map(|&[h, l]| {
-            u8::try_from(
-                char::from(h)
-                    .to_digit(16)?
-                    .checked_mul(16)?
-                    .checked_add(char::from(l).to_digit(16)?)?,
-            )
-            .ok()
-        })
-        .collect()
+    hex::decode(text).ok()
 }
 
 #[cfg(test)]

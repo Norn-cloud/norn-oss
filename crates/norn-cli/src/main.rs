@@ -159,7 +159,7 @@ pub(crate) enum Command {
     #[command(
         about = "Run a durable self-hosted cell with stable token or host-JWT auth, health probes and graceful shutdown."
     )]
-    Serve(local::ServeArgs),
+    Serve(Box<local::ServeArgs>),
     #[command(
         about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
     )]

@@ -29,6 +29,7 @@ datafusion = { version = "=55.3.0", default-features = false, features = ["parqu
 parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "brotli"] }
 futures = { version = "0.3.34", default-features = false, features = ["std", "executor"] }
 unicode-normalization = "=0.1.26"
+jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }

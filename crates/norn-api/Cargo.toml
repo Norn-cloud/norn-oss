@@ -13,7 +13,7 @@ path = "tests/suites.rs"
 
 [features]
 default = []
-http-server = ["dep:axum", "dep:tokio", "dep:ureq"]
+http-server = ["dep:axum", "dep:tokio", "dep:ureq", "dep:rustls"]
 native = ["norn-cell/native", "http-server"]
 datafusion = ["dep:norn-olap-datafusion"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
@@ -24,6 +24,12 @@ ipnet = { version = "2.12.0", default-features = false }
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+# FIPS 204 ML-DSA-65 for hybrid post-quantum pack seals (`norn.seal/2`).
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
+# P-256 ECDSA (`ES256`) and RSASSA-PKCS1-v1_5 (`RS256`) OIDC JWT verification.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "arithmetic"] }
+rsa = { version = "0.10.0", default-features = false, features = ["pkcs1v15"] }
+percent-encoding = { version = "2.3.2", default-features = false, features = ["alloc"] }
 # Compact JWT parsing and pinned EdDSA verification envelope (clock disabled).
 jwt-compact = { version = "0.8.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.1", features = ["derive"] }
@@ -48,7 +54,8 @@ zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 tempfile = { version = "3.27.0", optional = true }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "net", "sync"], optional = true }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"], optional = true }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
 
 # Native SQLite for this crate's own tests only: a host links the cell engine
 # it brings (NativeEngine or Rivet's).
