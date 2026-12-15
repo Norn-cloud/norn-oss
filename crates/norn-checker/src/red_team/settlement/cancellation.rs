@@ -82,24 +82,34 @@ fn eval_status_bin<'a>(
     }
 }
 
-fn eval_status_expr<'a>(
-    lets: &BTreeMap<ValueId, &'a Let>,
-    id: ValueId,
-    binding: &str,
-    property: &str,
+struct StatusEvalCtx<'a, 'b> {
+    lets: &'b BTreeMap<ValueId, &'a Let>,
+    binding: &'b str,
+    property: &'b str,
     state: &'a str,
+}
+
+fn eval_status_expr<'a>(
+    ctx: &StatusEvalCtx<'a, '_>,
+    id: ValueId,
     depth: usize,
+    memo: &mut BTreeMap<ValueId, StatusVal<'a>>,
 ) -> Option<StatusVal<'a>> {
     if depth > MAX_EVAL_DEPTH {
         return None;
     }
+    if let Some(&cached) = memo.get(&id) {
+        return Some(cached);
+    }
     let next_depth = depth.saturating_add(1);
-    let entry = lets.get(&id).copied()?;
-    match &entry.op {
+    let entry = ctx.lets.get(&id).copied()?;
+    let val = match &entry.op {
         Op::Read { path }
-            if path.alias == binding && path.hops.is_empty() && path.property.0 == property =>
+            if path.alias == ctx.binding
+                && path.hops.is_empty()
+                && path.property.0 == ctx.property =>
         {
-            Some(StatusVal::Enum(state))
+            Some(StatusVal::Enum(ctx.state))
         }
         Op::Const {
             value: Literal::Enum(value),
@@ -110,13 +120,13 @@ fn eval_status_expr<'a>(
         Op::Un {
             fun: UnOp::Not,
             arg,
-        } => match eval_status_expr(lets, *arg, binding, property, state, next_depth)? {
+        } => match eval_status_expr(ctx, *arg, next_depth, memo)? {
             StatusVal::Bool(value) => Some(StatusVal::Bool(!value)),
             StatusVal::Enum(_) => None,
         },
         Op::Bin { fun, lhs, rhs } => {
-            let left = eval_status_expr(lets, *lhs, binding, property, state, next_depth)?;
-            let right = eval_status_expr(lets, *rhs, binding, property, state, next_depth)?;
+            let left = eval_status_expr(ctx, *lhs, next_depth, memo)?;
+            let right = eval_status_expr(ctx, *rhs, next_depth, memo)?;
             eval_status_bin(*fun, left, right)
         }
         Op::Read { .. }
@@ -158,7 +168,9 @@ fn eval_status_expr<'a>(
         | Op::Declassify { .. }
         | Op::Endorse { .. }
         | Op::ReadSetting { .. } => None,
-    }
+    }?;
+    memo.insert(id, val);
+    Some(val)
 }
 
 fn guard_admitted_states(
@@ -171,10 +183,12 @@ fn guard_admitted_states(
     if rule.output != CoreType::Bool
         || !rule.program.tables.is_empty()
         || rule.program.body.lets.len() > MAX_GUARD_LETS
-        || !rule
-            .slice
-            .iter()
-            .all(|entry| entry.name != binding || entry.object_type.as_str() == binding_type)
+        || !rule.slice.iter().all(|entry| {
+            entry.name != binding
+                || (entry.object_type.as_str() == binding_type
+                    && !entry.optional
+                    && !entry.is_list())
+        })
     {
         return None;
     }
@@ -187,14 +201,15 @@ fn guard_admitted_states(
         .collect();
     let mut admitted = BTreeSet::new();
     for state in all_states {
-        let StatusVal::Bool(refused) = eval_status_expr(
-            &lets,
-            rule.program.body.result,
+        let ctx = StatusEvalCtx {
+            lets: &lets,
             binding,
             property,
-            state.as_str(),
-            0,
-        )?
+            state: state.as_str(),
+        };
+        let mut memo = BTreeMap::new();
+        let StatusVal::Bool(refused) =
+            eval_status_expr(&ctx, rule.program.body.result, 0, &mut memo)?
         else {
             return None;
         };
@@ -276,8 +291,42 @@ fn lifecycle_states(set: &ExtractedSet, kind: &str, lc: &Lifecycle) -> Option<BT
     (!states.is_empty()).then_some(states)
 }
 
-fn touches_lineage(action: &ActionRoot, lineage: &BTreeSet<&str>) -> (bool, bool) {
-    let touches_writes = action
+fn v2_json_opt_array<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a [JsonValue]> {
+    match v2_json_get(obj, key) {
+        None | Some(JsonValue::Null) => Some(&[]),
+        Some(JsonValue::Array(items)) => Some(items.as_slice()),
+        Some(
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_),
+        ) => None,
+    }
+}
+
+fn state_transitions_touch_lineage(obj: &JsonValue, lineage: &BTreeSet<&str>) -> bool {
+    v2_json_opt_array(obj, "stateTransitions").is_none_or(|entries| {
+        entries.iter().any(|entry| {
+            v2_json_str(entry, "objectType")
+                .or_else(|| v2_json_str(entry, "objectKind"))
+                .is_none_or(|ty| BTreeSet::contains(lineage, ty))
+        })
+    })
+}
+
+fn owned_rows_touches_lineage(obj: &JsonValue, lineage: &BTreeSet<&str>) -> bool {
+    v2_json_opt_array(obj, "ownedRows").is_none_or(|entries| {
+        entries.iter().any(|entry| {
+            v2_json_str(entry, "childType").is_none_or(|ty| BTreeSet::contains(lineage, ty))
+        })
+    })
+}
+
+struct LineageTouch {
+    any: bool,
+    writes: bool,
+    opaque: bool,
+}
+
+fn touches_lineage(action: &ActionRoot, lineage: &BTreeSet<&str>) -> LineageTouch {
+    let writes = action
         .writes
         .iter()
         .any(|w| BTreeSet::contains(lineage, w.entity_kind.as_str()));
@@ -287,27 +336,24 @@ fn touches_lineage(action: &ActionRoot, lineage: &BTreeSet<&str>) -> (bool, bool
         .is_some_and(|p| BTreeSet::contains(lineage, p.target().object_kind));
     let v2_decl = action_v2_decl(action);
     let touches_v2 = v2_decl.is_some_and(|decl| {
-        bindings(decl)
-            .iter()
-            .chain(v2_json_array(decl, "writes"))
-            .any(|entry| {
-                v2_json_str(entry, "objectType").is_some_and(|ty| BTreeSet::contains(lineage, ty))
+        v2_json_opt_array(decl, "writes").is_none_or(|v2_writes| {
+            bindings(decl).iter().chain(v2_writes).any(|entry| {
+                v2_json_str(entry, "objectType").is_none_or(|ty| BTreeSet::contains(lineage, ty))
             })
+        })
     });
-    let touches_state_tr = [v2_decl, action_v2_ext(action)]
+    let opaque = [v2_decl, action_v2_ext(action)]
         .into_iter()
         .flatten()
         .any(|obj| {
-            v2_json_array(obj, "stateTransitions").iter().any(|entry| {
-                v2_json_str(entry, "objectType")
-                    .or_else(|| v2_json_str(entry, "objectKind"))
-                    .is_none_or(|ty| BTreeSet::contains(lineage, ty))
-            })
+            state_transitions_touch_lineage(obj, lineage)
+                || owned_rows_touches_lineage(obj, lineage)
         });
-    (
-        touches_writes || touches_effect || touches_v2 || touches_state_tr,
-        touches_state_tr,
-    )
+    LineageTouch {
+        any: writes || touches_effect || touches_v2 || opaque,
+        writes,
+        opaque,
+    }
 }
 
 fn parse_action_bindings(decl: &JsonValue) -> Option<BTreeMap<&str, (&str, &str)>> {
@@ -330,13 +376,10 @@ fn collect_status_writes<'a>(
     binding_map: &BTreeMap<&'a str, (&'a str, &'a str)>,
 ) -> Option<BTreeMap<&'a str, Vec<&'a str>>> {
     let mut status_writes: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-    for write in v2_json_array(decl, "writes") {
-        let Some(write_obj) = v2_json_str(write, "objectType") else {
-            continue;
-        };
-        if !BTreeSet::contains(lineage, write_obj)
-            || v2_json_str(write, "property") != Some(property)
-        {
+    for write in v2_json_opt_array(decl, "writes")? {
+        let write_obj = v2_json_str(write, "objectType")?;
+        let write_prop = v2_json_str(write, "property")?;
+        if !BTreeSet::contains(lineage, write_obj) || write_prop != property {
             continue;
         }
         let name = v2_json_str(write, "binding")?;
@@ -399,11 +442,15 @@ fn collect_action_effects(
     seeds: &mut BTreeSet<String>,
     edges: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> bool {
-    let (touches, touches_state_tr) = touches_lineage(other, &ctx.lineage);
-    if !touches {
+    let touch = touches_lineage(other, &ctx.lineage);
+    if !touch.any {
         return true;
     }
-    if !other.commands.is_empty() || other.effect_program.is_some() || touches_state_tr {
+    if !other.commands.is_empty()
+        || other.effect_program.is_some()
+        || other.synchronous_rule.is_some()
+        || touch.opaque
+    {
         return false;
     }
     let Some(decl) = action_v2_decl(other) else {
@@ -412,6 +459,13 @@ fn collect_action_effects(
     let Some(binding_map) = parse_action_bindings(decl) else {
         return false;
     };
+    if touch.writes
+        && !binding_map
+            .values()
+            .any(|&(binding_obj, _)| BTreeSet::contains(&ctx.lineage, binding_obj))
+    {
+        return false;
+    }
     let Some(status_writes) = collect_status_writes(decl, &ctx.lineage, ctx.property, &binding_map)
     else {
         return false;
@@ -445,12 +499,17 @@ fn collect_action_effects(
     true
 }
 
+struct DispatchGraph {
+    post_dispatch: BTreeSet<String>,
+    edges: BTreeMap<String, BTreeSet<String>>,
+}
+
 fn post_dispatch_states(
     set: &ExtractedSet,
     kind: &str,
     lc: &Lifecycle,
     all_states: &BTreeSet<String>,
-) -> Option<BTreeSet<String>> {
+) -> Option<DispatchGraph> {
     let ctx = DispatchCtx {
         lineage: lineage_names(set, kind),
         property: lc.property.as_str(),
@@ -479,7 +538,10 @@ fn post_dispatch_states(
             }
         }
     }
-    Some(post_dispatch)
+    Some(DispatchGraph {
+        post_dispatch,
+        edges,
+    })
 }
 
 fn lifecycle_allows_local_cancel(lc: &Lifecycle, tr: &Transition) -> bool {
@@ -590,7 +652,7 @@ pub(super) fn local_exit(
     let Some(all_states) = lifecycle_states(set, kind, lc) else {
         return false;
     };
-    let Some(post_dispatch) = post_dispatch_states(set, kind, lc, &all_states) else {
+    let Some(graph) = post_dispatch_states(set, kind, lc, &all_states) else {
         return false;
     };
     let Some(guard_states) =
@@ -598,13 +660,17 @@ pub(super) fn local_exit(
     else {
         return false;
     };
-    guard_states.iter().any(|s| s.as_str() != tr.to.as_str())
-        && !BTreeSet::contains(&post_dispatch, tr.to.as_str())
+    graph
+        .edges
+        .get(tr.to.as_str())
+        .is_none_or(BTreeSet::is_empty)
+        && guard_states.iter().any(|s| s.as_str() != tr.to.as_str())
+        && !BTreeSet::contains(&graph.post_dispatch, tr.to.as_str())
         && guard_states
             .iter()
-            .all(|s| !BTreeSet::contains(&post_dispatch, s.as_str()))
+            .all(|s| !BTreeSet::contains(&graph.post_dispatch, s.as_str()))
         && tr
             .from
             .iter()
-            .all(|s| !BTreeSet::contains(&post_dispatch, s.as_str()))
+            .all(|s| !BTreeSet::contains(&graph.post_dispatch, s.as_str()))
 }

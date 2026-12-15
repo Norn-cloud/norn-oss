@@ -424,23 +424,34 @@ fn eval_status_bin<'a>(
     }
 }
 
-fn eval_status_expr<'a>(
-    lets: &BTreeMap<ValueId, &'a Let>,
-    id: ValueId,
-    binding: &str,
+const MAX_GUARD_LETS: usize = 256;
+const MAX_EVAL_DEPTH: usize = 64;
+
+struct StatusEvalCtx<'a, 'b> {
+    lets: &'b BTreeMap<ValueId, &'a Let>,
+    binding: &'b str,
     state: &'a str,
+}
+
+fn eval_status_expr<'a>(
+    ctx: &StatusEvalCtx<'a, '_>,
+    id: ValueId,
     depth: usize,
+    memo: &mut BTreeMap<ValueId, StatusVal<'a>>,
 ) -> Option<StatusVal<'a>> {
-    if depth > 64 {
+    if depth > MAX_EVAL_DEPTH {
         return None;
     }
+    if let Some(&cached) = memo.get(&id) {
+        return Some(cached);
+    }
     let next_depth = depth.saturating_add(1);
-    let entry = lets.get(&id).copied()?;
-    match &entry.op {
+    let entry = ctx.lets.get(&id).copied()?;
+    let val = match &entry.op {
         Op::Read { path }
-            if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS =>
+            if path.alias == ctx.binding && path.hops.is_empty() && path.property.0 == STATUS =>
         {
-            Some(StatusVal::Enum(state))
+            Some(StatusVal::Enum(ctx.state))
         }
         Op::Const {
             value: Literal::Enum(value),
@@ -451,13 +462,13 @@ fn eval_status_expr<'a>(
         Op::Un {
             fun: UnOp::Not,
             arg,
-        } => match eval_status_expr(lets, *arg, binding, state, next_depth)? {
+        } => match eval_status_expr(ctx, *arg, next_depth, memo)? {
             StatusVal::Bool(value) => Some(StatusVal::Bool(!value)),
             StatusVal::Enum(_) => None,
         },
         Op::Bin { fun, lhs, rhs } => {
-            let left = eval_status_expr(lets, *lhs, binding, state, next_depth)?;
-            let right = eval_status_expr(lets, *rhs, binding, state, next_depth)?;
+            let left = eval_status_expr(ctx, *lhs, next_depth, memo)?;
+            let right = eval_status_expr(ctx, *rhs, next_depth, memo)?;
             eval_status_bin(*fun, left, right)
         }
         Op::Read { .. }
@@ -499,7 +510,9 @@ fn eval_status_expr<'a>(
         | Op::Declassify { .. }
         | Op::Endorse { .. }
         | Op::ReadSetting { .. } => None,
-    }
+    }?;
+    memo.insert(id, val);
+    Some(val)
 }
 
 fn guard_admitted_states(
@@ -507,7 +520,7 @@ fn guard_admitted_states(
     binding: &str,
     states: &[String],
 ) -> Option<BTreeSet<String>> {
-    if !core.tables.is_empty() {
+    if !core.tables.is_empty() || core.body.lets.len() > MAX_GUARD_LETS {
         return None;
     }
     let lets: BTreeMap<ValueId, &Let> = core
@@ -518,8 +531,13 @@ fn guard_admitted_states(
         .collect();
     let mut admitted = BTreeSet::new();
     for state in states {
-        let StatusVal::Bool(refused) =
-            eval_status_expr(&lets, core.body.result, binding, state.as_str(), 0)?
+        let ctx = StatusEvalCtx {
+            lets: &lets,
+            binding,
+            state: state.as_str(),
+        };
+        let mut memo = BTreeMap::new();
+        let StatusVal::Bool(refused) = eval_status_expr(&ctx, core.body.result, 0, &mut memo)?
         else {
             return None;
         };

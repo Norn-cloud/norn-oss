@@ -81,9 +81,9 @@ fn pay_mod(states: &str, endings: &str, create_cmd: &str, actions: &[&str]) -> S
     format!(
         "import {{ Norn, T }} from \"@norn/authoring/v2\"\n\
 export const pay = Norn.domain({{ namespace: \"pay\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"pay.ops\" }})\n\
-export const Transfer = Norn.object(pay, {{ name: \"Transfer\", implements: [\"finance.CashContainer\"], properties: {{ receipt_digest: T.text({{ maxBytes: 128 }}), note: T.text({{ maxBytes: 64 }}) }}, lifecycle: {{ states: [{states}], initial: \"pending\"{endings} }} }})\n\
+export const Transfer = Norn.object(pay, {{ name: \"Transfer\", implements: [\"finance.CashContainer\"], properties: {{ row_id: T.text({{ maxBytes: 64 }}), position: T.int({{ lo: 1, hi: 3 }}), receipt_digest: T.text({{ maxBytes: 128 }}), note: T.text({{ maxBytes: 64 }}) }}, lifecycle: {{ states: [{states}], initial: \"pending\"{endings} }} }})\n\
 export const BadState = Norn.refusal(pay, {{ code: \"bad_state\", status: \"precondition\" }})\n\
-export const create = Norn.action(pay, {{ id: \"create\", produces: {{ transfer: Transfer }}, {create_cmd} decide: (_ctx) => ({{ write: {{ transfer: {{ status: \"pending\", receipt_digest: \"none\", note: \"init\" }} }} }}) }})\n\
+export const create = Norn.action(pay, {{ id: \"create\", produces: {{ transfer: Transfer }}, {create_cmd} decide: (_ctx) => ({{ write: {{ transfer: {{ status: \"pending\", row_id: \"r1\", position: 1, receipt_digest: \"none\", note: \"init\" }} }} }}) }})\n\
 {body}\n\
 export const ops = Norn.access(pay, {{ id: \"ops\", roles: [\"operator\"] }})\n"
     )
@@ -140,6 +140,7 @@ fn typed_local_cancellation_vs_external_settlement_admission()
     let ep = ", endings: { approved: \"completed\", rejected: \"cancelled\" }";
     let gp = "ctx.transfer.status !== \"pending\"";
     let gd = "ctx.transfer.status !== \"dispatched\"";
+    let gq = "ctx.transfer.status !== \"queued\"";
     let gm = "ctx.transfer.status !== \"pending\" && ctx.transfer.status !== \"dispatched\"";
     let gpq = "ctx.transfer.status !== \"pending\" && ctx.transfer.status !== \"queued\"";
     let d = act("dispatch", cmd, gp, "status: \"dispatched\"");
@@ -149,21 +150,14 @@ fn typed_local_cancellation_vs_external_settlement_admission()
     let after = act("cancel_after", "", gd, "status: \"aborted\"");
     let mixed = act("reject", "", gm, "status: \"rejected\"");
     let prov = act("provider_reject", rcpt, gd, "status: \"rejected\"");
-    let extra = act(
-        "reject",
-        "",
-        gp,
-        "status: \"rejected\", note: \"provider_err\"",
-    );
+    let xw = "status: \"rejected\", note: \"provider_err\"";
+    let extra = act("reject", "", gp, xw);
     let retry = act("retry", "", gd, "status: \"pending\"");
     let stage = act("stage", "", gp, "status: \"queued\"");
-    let appr = act(
-        "approve",
-        cmd,
-        "ctx.transfer.status !== \"queued\"",
-        "status: \"approved\"",
-    );
+    let appr = act("approve", cmd, gq, "status: \"approved\"");
     let pre = act("reject", "", gpq, "status: \"rejected\"");
+    let rows = "export const Batch = Norn.object(pay, { name: \"Batch\", implements: [\"finance.Receivable\"], properties: { label: T.text({ maxBytes: 32 }) }, ownedRows: { items: { of: Transfer, max: 3 } } })\n\
+export const sync_batch = Norn.action(pay, { id: \"sync_batch\", pins: { batch: Batch }, ownedRows: { batch: { items: \"items\" } }, decide: (_ctx) => ({ refuse: [], write: { batch: { label: \"synced\" } } }) })";
     let m4 = |e: &str, a: &[&str]| pay_mod(s4, e, "", a);
     let rej = Some("pay.reject");
     let refuse = |n: &str, src: &str| check_pay(n, src, rej, None);
@@ -187,6 +181,7 @@ fn typed_local_cancellation_vs_external_settlement_admission()
     refuse("no_endings", &m4("", &[&d, &r, &ok]))?;
     refuse("extra_write", &m4(e4, &[&d, &extra, &ok]))?;
     refuse("retry_loop", &m4(e4, &[&d, &retry, &r, &ok]))?;
+    refuse("owned_rows", &m4(e4, &[&d, &r, &ok, rows]))?;
     check_pay(
         "multi_pre",
         &pay_mod(sp, ep, "", &[&stage, &appr, &pre]),
