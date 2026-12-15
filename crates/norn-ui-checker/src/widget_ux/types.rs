@@ -2,18 +2,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::entity_instance::{EffectiveKind, EffectiveProperty};
 use norn_expr::schema::Schema;
 use norn_expr::{EnvOptions, Type, ZenTypeEnv};
 use norn_ir::{
     ArtifactKind, JsonValue, PropertyType, WidgetComponent, WidgetCondition,
-    WidgetExpressionInputs, WidgetFieldTarget, WidgetFilterOperator, WidgetFilterValue,
-    WidgetSelectionMode,
+    WidgetExpressionInputs, WidgetFieldControl, WidgetFieldFormat, WidgetFieldTarget,
+    WidgetFilterOperator, WidgetFilterValue, WidgetSelectionMode, WidgetValueType,
 };
-
-use norn_checker::entity_instance::{EffectiveKind, EffectiveProperty};
 
 use super::child_grid::widget_node_by_id;
 use super::{UxChecker, path_index};
+
+fn vec_has_str(items: &[String], value: &str) -> bool {
+    items.iter().any(|item| item == value)
+}
+
+fn set_has_str(set: &BTreeSet<String>, value: &str) -> bool {
+    set.contains(value)
+}
 
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_optional_condition(&self, condition: Option<&WidgetCondition>, path: &str) {
@@ -50,25 +57,17 @@ impl UxChecker<'_, '_, '_, '_> {
         if let Some(grid_id) = &inputs.row_grid_id {
             valid &= self.add_row_grid_input(grid_id, path, &mut records, &mut input);
         }
-        if let Some(binding_id) = &inputs.record_binding_id {
-            valid &=
-                self.add_record_input(binding_id, action_binding, path, &mut records, &mut input);
+        if let Some(bid) = &inputs.record_binding_id {
+            valid &= self.add_record_input(bid, action_binding, path, &mut records, &mut input);
         }
-        if let Some(form_id) = &inputs.draft_form_id {
-            valid &=
-                self.add_draft_form_input(form_id, action_binding, path, &mut records, &mut input);
+        if let Some(fid) = &inputs.draft_form_id {
+            valid &= self.add_draft_form_input(fid, action_binding, path, &mut records, &mut input);
         }
-        if let Some(binding_id) = &inputs.selection_binding_id {
-            valid &= self.add_selection_input(
-                binding_id,
-                action_binding,
-                path,
-                &mut records,
-                &mut input,
-            );
+        if let Some(bid) = &inputs.selection_binding_id {
+            valid &= self.add_selection_input(bid, action_binding, path, &mut records, &mut input);
         }
-        if let Some(page_id) = &inputs.context_page_id {
-            valid &= self.add_context_page_input(page_id, path, &mut records, &mut input);
+        if let Some(pid) = &inputs.context_page_id {
+            valid &= self.add_context_page_input(pid, path, &mut records, &mut input);
         }
         match ZenTypeEnv::input_only_with_records(records, input, EnvOptions { max_link_depth: 0 })
         {
@@ -91,8 +90,8 @@ impl UxChecker<'_, '_, '_, '_> {
         records: &mut BTreeMap<String, BTreeMap<String, Type>>,
         input: &mut BTreeMap<String, Type>,
     ) -> bool {
-        let row_object = path_index(path, "/payload/ux/fields/")
-            .and_then(|index| self.ux.fields.get(index))
+        let row_obj = path_index(path, "/payload/ux/fields/")
+            .and_then(|i| self.ux.fields.get(i))
             .and_then(|field| {
                 let WidgetFieldTarget::ChildRowProperty {
                     form_id,
@@ -103,35 +102,26 @@ impl UxChecker<'_, '_, '_, '_> {
                     return None;
                 };
                 let grid = widget_node_by_id(self.ux, grid_id)?;
-                let matches_grid = matches!(
+                let ok = matches!(
                     &grid.component,
-                    WidgetComponent::ChildGrid {
-                        form_id: grid_form,
-                        collection_id: grid_collection,
-                        field_ids,
-                        ..
-                    } if grid_form == form_id
-                        && grid_collection == collection_id
-                        && field_ids.contains(&field.field_id)
+                    WidgetComponent::ChildGrid { form_id: gf, collection_id: gc, field_ids, .. }
+                        if gf == form_id && gc == collection_id && vec_has_str(field_ids, &field.field_id)
                 );
-                if !matches_grid {
+                if !ok {
                     return None;
                 }
-                let form = self.forms.get(form_id.as_str()).copied()?;
-                let action = self.action_for_form(form)?;
+                let action = self.action_for_form(self.forms.get(form_id.as_str()).copied()?)?;
                 self.child_object(action, collection_id)
             });
-        if let Some(row_object) = row_object {
+        if let Some(obj) = row_obj {
             let name = self.unique_record_name();
-            let row_fields = row_object
+            let fields = obj
                 .properties
                 .iter()
-                .filter(|property| !property.is_computed())
-                .filter_map(|property| {
-                    property_type(property).map(|type_| (property.id.as_str().to_owned(), type_))
-                })
+                .filter(|p| !p.is_computed())
+                .filter_map(|p| property_type(p).map(|t| (p.id.as_str().to_owned(), t)))
                 .collect();
-            records.insert(name.clone(), row_fields);
+            records.insert(name.clone(), fields);
             input.insert("row".to_owned(), Type::Record(name));
             true
         } else {
@@ -145,26 +135,24 @@ impl UxChecker<'_, '_, '_, '_> {
 
     fn add_record_input(
         &self,
-        binding_id: &str,
+        bid: &str,
         action_binding: bool,
         path: &str,
         records: &mut BTreeMap<String, BTreeMap<String, Type>>,
         input: &mut BTreeMap<String, Type>,
     ) -> bool {
-        if !self.record_source_available_at(binding_id, path) {
+        if !self.record_source_available_at(bid, path) {
             self.error(
                 &format!("{path}/inputs/recordBindingId"),
                 "record input requires a detail record, list row, or single-selection context",
             );
             return false;
         }
-        let Some(record) =
-            self.binding_record(binding_id, &format!("{path}/inputs/recordBindingId"))
-        else {
+        let Some(rec) = self.binding_record(bid, &format!("{path}/inputs/recordBindingId")) else {
             return false;
         };
         let name = self.unique_record_name();
-        records.insert(name.clone(), record);
+        records.insert(name.clone(), rec);
         input.insert("record".to_owned(), Type::Record(name));
         input.insert("recordKey".to_owned(), Type::text());
         if action_binding {
@@ -181,9 +169,10 @@ impl UxChecker<'_, '_, '_, '_> {
         records: &mut BTreeMap<String, BTreeMap<String, Type>>,
         input: &mut BTreeMap<String, Type>,
     ) -> bool {
+        let p = format!("{path}/inputs/draftFormId");
         if !self.draft_source_available_at(form_id, path) {
             self.error(
-                &format!("{path}/inputs/draftFormId"),
+                &p,
                 if action_binding {
                     "input.draft requires a matching form opener, submit, or form footer at every invocation"
                 } else {
@@ -193,10 +182,7 @@ impl UxChecker<'_, '_, '_, '_> {
             return false;
         }
         let Some(form) = self.forms.get(form_id).copied() else {
-            self.error(
-                &format!("{path}/inputs/draftFormId"),
-                "draft input names an unknown form",
-            );
+            self.error(&p, "draft input names an unknown form");
             return false;
         };
         let Some(binding) = self
@@ -204,43 +190,35 @@ impl UxChecker<'_, '_, '_, '_> {
             .get(form.submit_binding_id.as_str())
             .copied()
         else {
-            self.error(
-                &format!("{path}/inputs/draftFormId"),
-                "draft form submit binding does not exist",
-            );
+            self.error(&p, "draft form submit binding does not exist");
             return false;
         };
         let Some(action) = self.actions.get(binding.binding_id.as_str()) else {
-            self.error(
-                &format!("{path}/inputs/draftFormId"),
-                "draft form ActionIR schema is unavailable",
-            );
+            self.error(&p, "draft form ActionIR schema is unavailable");
             return false;
         };
         let fields = action
             .fields
             .iter()
-            .filter(|(name, _)| form.input_names.contains(name))
-            .map(|(name, (schema, required))| {
-                let mut type_ = self.schema_type(schema, records);
-                if !required {
-                    type_ = type_.optional();
-                }
-                (name.clone(), type_)
+            .filter(|(name, _)| vec_has_str(&form.input_names, name))
+            .map(|(name, (schema, req))| {
+                let ty = self.schema_type(schema, records);
+                (name.clone(), if *req { ty } else { ty.optional() })
             })
             .collect();
-        let mut valid = true;
-        if form
+        let valid = if form
             .input_names
             .iter()
-            .any(|name| !action.fields.contains_key(name))
+            .any(|n| !action.fields.contains_key(n))
         {
             self.error(
-                &format!("{path}/inputs/draftFormId"),
+                &p,
                 "draft form includes an input not declared by its ActionIR",
             );
-            valid = false;
-        }
+            false
+        } else {
+            true
+        };
         let name = self.unique_record_name();
         records.insert(name.clone(), fields);
         input.insert("draft".to_owned(), Type::Record(name));
@@ -249,15 +227,16 @@ impl UxChecker<'_, '_, '_, '_> {
 
     fn add_selection_input(
         &self,
-        binding_id: &str,
+        bid: &str,
         action_binding: bool,
         path: &str,
         records: &mut BTreeMap<String, BTreeMap<String, Type>>,
         input: &mut BTreeMap<String, Type>,
     ) -> bool {
-        if !self.selection_available_at(binding_id, path) {
+        let p = format!("{path}/inputs/selectionBindingId");
+        if !self.selection_available_at(bid, path) {
             self.error(
-                &format!("{path}/inputs/selectionBindingId"),
+                &p,
                 if action_binding {
                     "input.selection must be available at every invocation; forms do not capture selection"
                 } else {
@@ -266,31 +245,29 @@ impl UxChecker<'_, '_, '_, '_> {
             );
             return false;
         }
-        if !self.is_bounded_list_binding(binding_id) {
+        if !self.is_bounded_list_binding(bid) {
             self.error(
-                &format!("{path}/inputs/selectionBindingId"),
+                &p,
                 "selection input must be a bounded list or traversal binding",
             );
             return false;
         }
         if self
             .list_selections
-            .get(binding_id)
-            .is_none_or(|mode| *mode == WidgetSelectionMode::None)
+            .get(bid)
+            .is_none_or(|m| *m == WidgetSelectionMode::None)
         {
             self.error(
-                &format!("{path}/inputs/selectionBindingId"),
+                &p,
                 "selection input requires a list with single or multiple selection enabled",
             );
             return false;
         }
-        let Some(record) =
-            self.binding_record(binding_id, &format!("{path}/inputs/selectionBindingId"))
-        else {
+        let Some(rec) = self.binding_record(bid, &p) else {
             return false;
         };
         let name = self.unique_record_name();
-        records.insert(name.clone(), record);
+        records.insert(name.clone(), rec);
         input.insert("selection".to_owned(), Type::Record(name).list());
         true
     }
@@ -302,34 +279,26 @@ impl UxChecker<'_, '_, '_, '_> {
         records: &mut BTreeMap<String, BTreeMap<String, Type>>,
         input: &mut BTreeMap<String, Type>,
     ) -> bool {
-        let mut valid =
-            self.check_context_page_at(page_id, &format!("{path}/inputs/contextPageId"));
+        let p = format!("{path}/inputs/contextPageId");
+        let mut valid = self.check_context_page_at(page_id, &p);
         if let Some(page) = self.pages.get(page_id).copied() {
             let name = self.unique_record_name();
             let fields = page
                 .context_params
                 .iter()
-                .map(|param| {
-                    (
-                        param.param_id.clone(),
-                        value_type(param.value_type, param.required),
-                    )
-                })
+                .map(|cp| (cp.param_id.clone(), value_type(cp.value_type, cp.required)))
                 .collect();
             records.insert(name.clone(), fields);
             input.insert("context".to_owned(), Type::Record(name));
         } else {
-            self.error(
-                &format!("{path}/inputs/contextPageId"),
-                "context input names an unknown page",
-            );
+            self.error(&p, "context input names an unknown page");
             valid = false;
         }
         valid
     }
 
-    fn binding_record(&self, binding_id: &str, path: &str) -> Option<BTreeMap<String, Type>> {
-        let Some(binding) = self.bindings.get(binding_id).copied() else {
+    fn binding_record(&self, bid: &str, path: &str) -> Option<BTreeMap<String, Type>> {
+        let Some(binding) = self.bindings.get(bid).copied() else {
             self.error(path, "expression input names an unknown data binding");
             return None;
         };
@@ -347,10 +316,11 @@ impl UxChecker<'_, '_, '_, '_> {
             object
                 .properties
                 .iter()
-                .map(|property| {
-                    let name = property.id.as_str().to_owned();
-                    let ty = property_type(property).unwrap_or(Type::Json);
-                    (name, ty)
+                .map(|p| {
+                    (
+                        p.id.as_str().to_owned(),
+                        property_type(p).unwrap_or(Type::Json),
+                    )
                 })
                 .collect(),
         )
@@ -367,12 +337,16 @@ impl UxChecker<'_, '_, '_, '_> {
                 required,
             } => {
                 let mut fields = BTreeMap::new();
-                for (name, schema) in properties {
-                    let mut ty = self.schema_type(schema, records);
-                    if !required.contains(name) {
-                        ty = ty.optional();
-                    }
-                    fields.insert(name.clone(), ty);
+                for (name, sub) in properties {
+                    let ty = self.schema_type(sub, records);
+                    fields.insert(
+                        name.clone(),
+                        if set_has_str(required, name) {
+                            ty
+                        } else {
+                            ty.optional()
+                        },
+                    );
                 }
                 let name = self.unique_record_name();
                 records.insert(name.clone(), fields);
@@ -416,7 +390,7 @@ impl UxChecker<'_, '_, '_, '_> {
                 let Some(param) = page
                     .context_params
                     .iter()
-                    .find(|param| param.param_id == *parameter_id)
+                    .find(|p| p.param_id == *parameter_id)
                 else {
                     self.error(path, "context value names an unknown page parameter");
                     return None;
@@ -439,7 +413,10 @@ impl UxChecker<'_, '_, '_, '_> {
             }
             WidgetFilterValue::Record { property } => {
                 if !record_contexts.contains(&property.binding_id) {
-                    self.error(path, "record-derived navigation value is not available in this list row or detail context");
+                    self.error(
+                        path,
+                        "record-derived navigation value is not available in this list row or detail context",
+                    );
                     return None;
                 }
                 self.resolve_property(property, path)
@@ -474,7 +451,7 @@ pub(super) fn property_type(property: &EffectiveProperty) -> Option<Type> {
         EffectiveKind::Base(PropertyType::Date {}) => Type::Date,
         EffectiveKind::Base(PropertyType::Duration {}) => Type::Duration,
         EffectiveKind::Base(PropertyType::Enum { values }) => {
-            Type::enumeration(values.iter().map(|value| value.value.clone()))
+            Type::enumeration(values.iter().map(|v| v.value.clone()))
         }
         EffectiveKind::Base(
             PropertyType::Record { .. } | PropertyType::JsonExt { .. } | PropertyType::Ref { .. },
@@ -487,18 +464,18 @@ pub(super) fn property_type(property: &EffectiveProperty) -> Option<Type> {
     Some(if property.nullable { ty.optional() } else { ty })
 }
 
-pub(crate) fn value_type(value_type: norn_ir::WidgetValueType, required: bool) -> Type {
-    let ty = match value_type {
-        norn_ir::WidgetValueType::Text => Type::text(),
-        norn_ir::WidgetValueType::Integer => Type::Integer,
-        norn_ir::WidgetValueType::Number => Type::Number,
-        norn_ir::WidgetValueType::Boolean => Type::Bool,
-        norn_ir::WidgetValueType::Date => Type::Date,
-        norn_ir::WidgetValueType::Timestamp => Type::Timestamp {
+pub(crate) fn value_type(vt: WidgetValueType, required: bool) -> Type {
+    let ty = match vt {
+        WidgetValueType::Text => Type::text(),
+        WidgetValueType::Integer => Type::Integer,
+        WidgetValueType::Number => Type::Number,
+        WidgetValueType::Boolean => Type::Bool,
+        WidgetValueType::Date => Type::Date,
+        WidgetValueType::Timestamp => Type::Timestamp {
             timezone: norn_ir::TimezonePolicy::Utc,
         },
-        norn_ir::WidgetValueType::Duration => Type::Duration,
-        norn_ir::WidgetValueType::Json => Type::Json,
+        WidgetValueType::Duration => Type::Duration,
+        WidgetValueType::Json => Type::Json,
     };
     if required { ty } else { ty.optional() }
 }
@@ -508,17 +485,17 @@ pub(super) fn types_compatible(source: &Type, expected: &Type) -> bool {
         return true;
     }
     match (source, expected) {
-        (Type::Optional(source), Type::Optional(expected)) => types_compatible(source, expected),
-        (source, Type::Optional(expected)) => types_compatible(source, expected),
+        (Type::Optional(s), Type::Optional(e)) => types_compatible(s, e),
+        (s, Type::Optional(e)) => types_compatible(s, e),
         (Type::Integer | Type::Decimal { .. }, Type::Number)
         | (Type::Enum { .. }, Type::Text { .. }) => true,
         _ => false,
     }
 }
 
-pub(super) fn is_ordered_filter_operator(operator: WidgetFilterOperator) -> bool {
+pub(super) fn is_ordered_filter_operator(op: WidgetFilterOperator) -> bool {
     matches!(
-        operator,
+        op,
         WidgetFilterOperator::Lt
             | WidgetFilterOperator::Lte
             | WidgetFilterOperator::Gt
@@ -546,9 +523,9 @@ pub(super) fn is_orderable_type(ty: &Type) -> bool {
 
 pub(super) fn type_fits_schema(source: &Type, schema: &Schema) -> bool {
     match (source, schema) {
-        (Type::Optional(source), Schema::Nullable(expected)) => type_fits_schema(source, expected),
+        (Type::Optional(s), Schema::Nullable(e)) => type_fits_schema(s, e),
         (Type::Optional(_), _) | (Type::Json, Schema::Null) => false,
-        (_, Schema::Nullable(expected)) => type_fits_schema(source, expected),
+        (_, Schema::Nullable(e)) => type_fits_schema(source, e),
         (Type::Integer, Schema::Integer | Schema::Number)
         | (Type::Number | Type::Decimal { .. }, Schema::Number)
         | (Type::Bool, Schema::Boolean)
@@ -557,7 +534,7 @@ pub(super) fn type_fits_schema(source: &Type, schema: &Schema) -> bool {
             Schema::String(_),
         )
         | (Type::Json, Schema::Json) => true,
-        (Type::List(item), Schema::Array(expected)) => type_fits_schema(item, expected),
+        (Type::List(item), Schema::Array(e)) => type_fits_schema(item, e),
         _ => false,
     }
 }
@@ -583,12 +560,140 @@ pub(super) fn json_value_type(value: &JsonValue) -> Type {
         JsonValue::Number(_)
             if matches!(
                 norn_ir::RuntimeValue::from_ir(value),
-                Ok(norn_ir::RuntimeValue::Number(number)) if number.to_i64().is_some()
+                Ok(norn_ir::RuntimeValue::Number(n)) if n.to_i64().is_some()
             ) =>
         {
             Type::Integer
         }
         JsonValue::Number(_) => Type::Number,
         JsonValue::String(_) => Type::text(),
+    }
+}
+
+impl UxChecker<'_, '_, '_, '_> {
+    pub(super) fn check_control_type(
+        &mut self,
+        control: WidgetFieldControl,
+        format: Option<WidgetFieldFormat>,
+        option_binding: Option<&str>,
+        value_type: &Type,
+        path: &str,
+    ) {
+        let opt = option_binding.and_then(|id| self.option_binding_key_type(id, path));
+        self.check_control_type_with_option_type(control, format, opt.as_ref(), value_type, path);
+    }
+
+    pub(super) fn check_control_type_with_option_type(
+        &self,
+        control: WidgetFieldControl,
+        format: Option<WidgetFieldFormat>,
+        option_key: Option<&Type>,
+        value_type: &Type,
+        path: &str,
+    ) {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
+        )]
+        let vt = match value_type {
+            Type::Optional(inner) => inner.as_ref(),
+            other => other,
+        };
+        let textual = matches!(vt, Type::Text { .. } | Type::Enum { .. });
+        let numeric = matches!(vt, Type::Integer | Type::Number | Type::Decimal { .. });
+        let (date, dt, boolean) = (
+            matches!(vt, Type::Date),
+            matches!(vt, Type::Timestamp { .. }),
+            matches!(vt, Type::Bool),
+        );
+        let key_ok = |k: &Type| types_compatible(k, vt) && types_compatible(vt, k);
+        let valid = match control {
+            WidgetFieldControl::Text | WidgetFieldControl::TextArea => textual,
+            WidgetFieldControl::Number => numeric,
+            WidgetFieldControl::Date => date,
+            WidgetFieldControl::DateTime => dt,
+            WidgetFieldControl::Checkbox => boolean,
+            WidgetFieldControl::Select => {
+                option_key.map_or_else(|| matches!(vt, Type::Enum { .. }), key_ok)
+            }
+            WidgetFieldControl::Link => option_key.is_some_and(key_ok),
+            WidgetFieldControl::Display => true,
+        };
+        if !valid {
+            self.error(
+                &format!("{path}/control"),
+                "field control is incompatible with the resolved property type or missing its option query",
+            );
+        }
+        if let Some(fmt) = format {
+            let ok = match fmt {
+                WidgetFieldFormat::Text => textual,
+                WidgetFieldFormat::Integer => matches!(vt, Type::Integer),
+                WidgetFieldFormat::Decimal
+                | WidgetFieldFormat::Currency
+                | WidgetFieldFormat::Percent => numeric,
+                WidgetFieldFormat::Date => date,
+                WidgetFieldFormat::DateTime => dt,
+                WidgetFieldFormat::Boolean => boolean,
+                WidgetFieldFormat::MetricBuckets => {
+                    control == WidgetFieldControl::Display && matches!(vt, Type::Json)
+                }
+            };
+            if !ok {
+                self.error(
+                    &format!("{path}/format"),
+                    "field format hint is incompatible with the property type",
+                );
+            }
+        }
+    }
+
+    pub(super) fn schema_control_type(&self, schema: &Schema) -> Type {
+        let mut records = BTreeMap::new();
+        self.schema_type(schema, &mut records)
+    }
+
+    pub(super) fn option_binding_key_type(&self, bid: &str, path: &str) -> Option<Type> {
+        let p = format!("{path}/optionQueryBindingId");
+        if !self.is_bounded_list_binding(bid) {
+            self.error(
+                &p,
+                "option query must be a bounded list or traversal binding",
+            );
+            return None;
+        }
+        let binding = self.bindings.get(bid).copied()?;
+        let art = self.resolve_ref(
+            &binding.object.id,
+            &binding.object.version,
+            &ArtifactKind::Entity,
+            &format!("{p}/object"),
+        )?;
+        let Some(Ok(obj)) = self.catalog.object_type(&art.artifact_id) else {
+            self.error(&p, "option binding entity type is unavailable");
+            return None;
+        };
+        let [key] = obj.keys.as_slice() else {
+            self.error(
+                &p,
+                "option binding requires exactly one single-property identity key",
+            );
+            return None;
+        };
+        let [pid] = key.components.as_slice() else {
+            self.error(
+                &p,
+                "option binding requires exactly one single-property identity key",
+            );
+            return None;
+        };
+        let Some(prop) = obj.property(pid.as_str()) else {
+            self.error(
+                &p,
+                "option identity property does not resolve on its entity",
+            );
+            return None;
+        };
+        property_type(prop)
     }
 }

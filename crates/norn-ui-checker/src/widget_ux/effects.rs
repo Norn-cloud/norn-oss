@@ -1,25 +1,19 @@
 //! UI effect laws, lexical handler subtraction, and lifecycle transition conditions.
 
-mod support;
-
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::entity_instance::{EffectiveKind, EffectiveObjectType};
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, ArtifactKind,
-    ArtifactPayload, PropertyId, PropertyType, WidgetComponent, WidgetCondition, WidgetDataBinding,
-    WidgetEffectHandler, WidgetExpressionInputs, WidgetNode, WidgetOverrideValue, WidgetUx,
+    ArtifactPayload, PropertyId, PropertyType, WidgetActionConfirmation, WidgetComponent,
+    WidgetCondition, WidgetConfirmationStrength, WidgetDataBinding, WidgetEffectHandler,
+    WidgetExpressionInputs, WidgetNode, WidgetOutcomeState, WidgetOverrideValue, WidgetUx,
 };
 
-use norn_checker::entity_instance::{EffectiveKind, EffectiveObjectType};
-
-use self::support::{
-    EffectInvocation, EffectRenderSite, ExternalCoverage, effect_label, subtract_confirmation,
-    subtract_handlers, valid_effect_ref,
-};
-
+use super::handling::valid_effect_ref;
 use super::{
     MAX_COMPOSITION_EXPANSIONS, UxChecker, action_cache_key, dependency_matches,
     exceeds_widget_node_depth,
@@ -43,8 +37,8 @@ pub enum GeneratedTransitionEnabledWhenError {
 }
 
 impl std::fmt::Display for GeneratedTransitionEnabledWhenError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
             Self::BlankRecordBinding => "record binding id is blank",
             Self::ObjectTypeMismatch => "transition action targets an unrelated object type",
             Self::MissingLifecycle => "transition action names no effective lifecycle",
@@ -60,12 +54,6 @@ impl std::fmt::Display for GeneratedTransitionEnabledWhenError {
 impl std::error::Error for GeneratedTransitionEnabledWhenError {}
 
 /// Generate the canonical `enabledWhen` condition for a lifecycle transition.
-///
-/// The condition reads only `input.record.<lifecycle property>` from the named
-/// record binding and compares it with each effective source state. A
-/// non-transition action has no generated condition. The effective object
-/// type must be the transition's type or a subtype, so narrowed lifecycle
-/// states are honored.
 ///
 /// # Errors
 ///
@@ -91,50 +79,45 @@ pub fn generated_transition_enabled_when(
     if !object_type
         .lineage
         .iter()
-        .any(|ancestor| ancestor.as_str() == object_kind)
+        .any(|a| a.as_str() == object_kind)
     {
         return Err(GeneratedTransitionEnabledWhenError::ObjectTypeMismatch);
     }
     let effective = object_type
         .lifecycle(lifecycle.as_str())
         .ok_or(GeneratedTransitionEnabledWhenError::MissingLifecycle)?;
-    let transition = effective
+    let tr = effective
         .lifecycle
         .transitions
         .iter()
-        .find(|candidate| candidate.id == *transition)
+        .find(|c| c.id == *transition)
         .ok_or(GeneratedTransitionEnabledWhenError::UnknownTransition)?;
-    if transition.from.is_empty() {
+    if tr.from.is_empty() {
         return Err(GeneratedTransitionEnabledWhenError::NoSourceStates);
     }
-    let property = lifecycle.as_str();
-    let enum_values: Option<BTreeSet<String>> = object_type.property(property).and_then(|prop| {
-        if let EffectiveKind::Base(PropertyType::Enum { values }) = &prop.kind {
-            Some(values.iter().map(|value| value.value.clone()).collect())
+    let prop = lifecycle.as_str();
+    let enum_vals: Option<BTreeSet<String>> = object_type.property(prop).and_then(|p| {
+        if let EffectiveKind::Base(PropertyType::Enum { values }) = &p.kind {
+            Some(values.iter().map(|v| v.value.clone()).collect())
         } else {
             None
         }
     });
-    let state_ty = if let Some(values) = &enum_values {
-        CoreType::Enum {
+    let state_ty = match &enum_vals {
+        Some(values) => CoreType::Enum {
             values: values.clone(),
-        }
-    } else {
-        let max_bytes = transition
-            .from
-            .iter()
-            .map(|state| u32::try_from(state.len()).unwrap_or(u32::MAX))
-            .max()
-            .unwrap_or(0)
-            .max(256);
-        CoreType::Text { max_bytes }
+        },
+        None => CoreType::Text {
+            max_bytes: tr
+                .from
+                .iter()
+                .map(|s| u32::try_from(s.len()).unwrap_or(u32::MAX))
+                .max()
+                .unwrap_or(0)
+                .max(256),
+        },
     };
-    let expression = build_transition_enabled_program(
-        property,
-        enum_values.is_some(),
-        &state_ty,
-        &transition.from,
-    )?;
+    let expression = build_transition_program(prop, enum_vals.is_some(), &state_ty, &tr.from)?;
     Ok(Some(WidgetCondition {
         expression,
         inputs: WidgetExpressionInputs {
@@ -147,84 +130,82 @@ pub fn generated_transition_enabled_when(
     }))
 }
 
-fn build_transition_enabled_program(
+fn build_transition_program(
     property: &str,
     is_enum: bool,
     state_ty: &CoreType,
     from_states: &[String],
 ) -> Result<CoreProgram, GeneratedTransitionEnabledWhenError> {
-    let mut lets = Vec::new();
-    let record_id = ValueId::from_raw(0);
-    lets.push(Let {
-        id: record_id,
-        ty: CoreType::Record {
-            members: BTreeMap::from([(property.to_owned(), state_ty.clone())]),
-        },
-        op: Op::Read {
-            path: ReadPath {
-                alias: "input".to_owned(),
-                hops: Vec::new(),
-                property: PropertyId("record".to_owned()),
+    let mut lets = vec![
+        Let {
+            id: ValueId::from_raw(0),
+            ty: CoreType::Record {
+                members: BTreeMap::from([(property.to_owned(), state_ty.clone())]),
+            },
+            op: Op::Read {
+                path: ReadPath {
+                    alias: "input".to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId("record".to_owned()),
+                },
             },
         },
-    });
-    let field_id = ValueId::from_raw(1);
-    lets.push(Let {
-        id: field_id,
-        ty: state_ty.clone(),
-        op: Op::Field {
-            record: record_id,
-            field: property.to_owned(),
+        Let {
+            id: ValueId::from_raw(1),
+            ty: state_ty.clone(),
+            op: Op::Field {
+                record: ValueId::from_raw(0),
+                field: property.to_owned(),
+            },
         },
-    });
+    ];
     let mut next_raw = 2_u32;
-    let mut combined: Option<ValueId> = None;
-    for state in from_states {
-        let lit_id = ValueId::from_raw(next_raw);
+    let mut alloc = || -> Result<ValueId, GeneratedTransitionEnabledWhenError> {
+        let id = ValueId::from_raw(next_raw);
         next_raw = next_raw
             .checked_add(1)
             .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
-        let value = if is_enum {
-            Literal::Enum(state.clone())
-        } else {
-            Literal::Text(state.clone())
-        };
+        Ok(id)
+    };
+    let mut combined = None;
+    for state in from_states {
+        let lit_id = alloc()?;
         lets.push(Let {
             id: lit_id,
             ty: state_ty.clone(),
-            op: Op::Const { value },
+            op: Op::Const {
+                value: if is_enum {
+                    Literal::Enum(state.clone())
+                } else {
+                    Literal::Text(state.clone())
+                },
+            },
         });
-        let eq_id = ValueId::from_raw(next_raw);
-        next_raw = next_raw
-            .checked_add(1)
-            .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
+        let eq_id = alloc()?;
         lets.push(Let {
             id: eq_id,
             ty: CoreType::Bool,
             op: Op::Bin {
                 fun: BinOp::Eq,
-                lhs: field_id,
+                lhs: ValueId::from_raw(1),
                 rhs: lit_id,
             },
         });
-        combined = if let Some(prev_id) = combined {
-            let or_id = ValueId::from_raw(next_raw);
-            next_raw = next_raw
-                .checked_add(1)
-                .ok_or(GeneratedTransitionEnabledWhenError::StateEncoding)?;
+        combined = Some(if let Some(prev) = combined {
+            let or_id = alloc()?;
             lets.push(Let {
                 id: or_id,
                 ty: CoreType::Bool,
                 op: Op::Bin {
                     fun: BinOp::Or,
-                    lhs: prev_id,
+                    lhs: prev,
                     rhs: eq_id,
                 },
             });
-            Some(or_id)
+            or_id
         } else {
-            Some(eq_id)
-        };
+            eq_id
+        });
     }
     let result = combined.ok_or(GeneratedTransitionEnabledWhenError::NoSourceStates)?;
     Ok(CoreProgram {
@@ -232,6 +213,55 @@ fn build_transition_enabled_program(
         tables: IdxVec::new(),
         body: Block { lets, result },
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExternalCoverage {
+    Internal,
+    Uncovered,
+    Covered,
+}
+
+struct EffectInvocation {
+    action_id: String,
+    action_version: String,
+    binding_id: String,
+    path: String,
+    pointer: String,
+    owner_id: String,
+    owner_version: String,
+    effects: BTreeSet<ActionUiEffect>,
+    external_coverage: ExternalCoverage,
+    currencies: BTreeSet<String>,
+}
+
+struct EffectRenderSite {
+    path: String,
+    pointer: String,
+}
+
+impl EffectRenderSite {
+    fn child(&self, index: usize) -> Self {
+        Self {
+            path: format!("{}/children/{index}", self.path),
+            pointer: self.member(&format!("children/{index}")),
+        }
+    }
+
+    fn composed(&self, page: &str) -> Self {
+        Self {
+            path: format!("{}/composed/{page}/root", self.path),
+            pointer: self.pointer.clone(),
+        }
+    }
+
+    fn member(&self, member: &str) -> String {
+        if self.path == self.pointer {
+            format!("{}/{member}", self.pointer)
+        } else {
+            self.pointer.clone()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -248,6 +278,105 @@ struct EffectWalk {
     expansions: usize,
 }
 
+fn has_state(states: &[WidgetOutcomeState], target: WidgetOutcomeState) -> bool {
+    states.contains(&target)
+}
+
+fn complete_outcome_states(states: &[WidgetOutcomeState]) -> bool {
+    has_state(states, WidgetOutcomeState::Success)
+        && has_state(states, WidgetOutcomeState::Failure)
+        && has_state(states, WidgetOutcomeState::UnknownOutcome)
+}
+
+fn covers_currencies(needed: &BTreeSet<String>, refs: &[String]) -> bool {
+    needed.iter().all(|c| refs.iter().any(|r| r == c))
+}
+
+fn subtract_confirmation(effects: &mut BTreeSet<ActionUiEffect>, conf: &WidgetActionConfirmation) {
+    if conf.strength == WidgetConfirmationStrength::Typed
+        && conf.phrase.as_ref().is_some_and(|p| !p.is_blank())
+    {
+        effects.remove(&ActionUiEffect::Irreversible);
+        effects.remove(&ActionUiEffect::Destructive);
+    } else if conf.strength == WidgetConfirmationStrength::Click {
+        effects.remove(&ActionUiEffect::Destructive);
+    }
+}
+
+fn subtract_handlers(inv: &mut EffectInvocation, handlers: &[WidgetEffectHandler], shell: bool) {
+    if !shell
+        && inv.external_coverage == ExternalCoverage::Uncovered
+        && handlers.iter().any(|h| {
+            matches!(
+                h,
+                WidgetEffectHandler::OutcomeSurface { states, currency_refs }
+                    if complete_outcome_states(states) && covers_currencies(&inv.currencies, currency_refs)
+            )
+        })
+    {
+        inv.external_coverage = ExternalCoverage::Covered;
+    }
+    for handler in handlers {
+        match handler {
+            WidgetEffectHandler::ConfirmGuard { confirmation } if !shell => {
+                subtract_confirmation(&mut inv.effects, confirmation);
+            }
+            WidgetEffectHandler::OutcomeSurface {
+                states,
+                currency_refs,
+            } if !shell => {
+                let complete = complete_outcome_states(states);
+                let covers = covers_currencies(&inv.currencies, currency_refs);
+                if complete && covers {
+                    inv.effects.remove(&ActionUiEffect::External);
+                }
+                if has_state(states, WidgetOutcomeState::Pending) {
+                    inv.effects.remove(&ActionUiEffect::Async);
+                }
+                if has_state(states, WidgetOutcomeState::UnknownOutcome) {
+                    inv.effects.remove(&ActionUiEffect::Error {
+                        code: "OutcomeUnknown".to_owned(),
+                    });
+                }
+                if covers && (inv.external_coverage == ExternalCoverage::Internal || complete) {
+                    for c in &inv.currencies {
+                        inv.effects.remove(&ActionUiEffect::Money {
+                            currency_ref: c.clone(),
+                        });
+                    }
+                }
+            }
+            WidgetEffectHandler::ErrorBanner { codes } => {
+                for c in codes.iter().filter(|c| valid_effect_ref(c)) {
+                    inv.effects
+                        .remove(&ActionUiEffect::Error { code: c.clone() });
+                }
+            }
+            WidgetEffectHandler::ResultSurface { codes } => {
+                for c in codes.iter().filter(|c| valid_effect_ref(c)) {
+                    inv.effects
+                        .remove(&ActionUiEffect::Result { code: c.clone() });
+                }
+            }
+            WidgetEffectHandler::ConfirmGuard { .. }
+            | WidgetEffectHandler::OutcomeSurface { .. } => {}
+        }
+    }
+}
+
+fn effect_label(e: &ActionUiEffect) -> String {
+    match e {
+        ActionUiEffect::External => "external".to_owned(),
+        ActionUiEffect::Irreversible => "irreversible".to_owned(),
+        ActionUiEffect::Destructive => "destructive".to_owned(),
+        ActionUiEffect::Money { currency_ref } => format!("money({currency_ref:?})"),
+        ActionUiEffect::Async => "async".to_owned(),
+        ActionUiEffect::Idempotent => "idempotent".to_owned(),
+        ActionUiEffect::Error { code } => format!("error({code:?})"),
+        ActionUiEffect::Result { code } => format!("result({code:?})"),
+    }
+}
+
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_effect_laws(&self) {
         if !self.enforce_effect_root {
@@ -261,8 +390,8 @@ impl UxChecker<'_, '_, '_, '_> {
                 None,
             );
         }
-        for (index, page) in self.ux.pages.iter().enumerate() {
-            let path = format!("/payload/ux/pages/{index}/root");
+        for (i, page) in self.ux.pages.iter().enumerate() {
+            let path = format!("/payload/ux/pages/{i}/root");
             let site = EffectRenderSite {
                 pointer: path.clone(),
                 path,
@@ -275,7 +404,7 @@ impl UxChecker<'_, '_, '_, '_> {
                 )]),
                 expansions: 0,
             };
-            let mut invocations = self.effect_tree(
+            let mut invs = self.effect_tree(
                 &EffectScope {
                     owner: self.owner,
                     ux: self.ux,
@@ -287,35 +416,35 @@ impl UxChecker<'_, '_, '_, '_> {
                 &mut walk,
             );
             if let Some(shell) = &self.ux.shell_handlers {
-                for invocation in &mut invocations {
-                    subtract_handlers(invocation, &shell.handlers, true);
+                for inv in &mut invs {
+                    subtract_handlers(inv, &shell.handlers, true);
                 }
             }
-            for invocation in invocations {
-                for effect in &invocation.effects {
+            for inv in invs {
+                for eff in &inv.effects {
                     if matches!(
-                        effect,
+                        eff,
                         ActionUiEffect::Irreversible | ActionUiEffect::Destructive
                     ) {
                         self.law(
                             "unconfirmed_effect",
                             [
-                                invocation.pointer.as_str(),
-                                invocation.action_id.as_str(),
-                                effect_label(effect).as_str(),
+                                inv.pointer.as_str(),
+                                inv.action_id.as_str(),
+                                effect_label(eff).as_str(),
                             ],
                         );
-                        continue;
+                    } else {
+                        self.error(
+                            &inv.pointer,
+                            format!(
+                                "UI law: action {:?} has unhandled {} at render path {}",
+                                inv.action_id,
+                                effect_label(eff),
+                                inv.path
+                            ),
+                        );
                     }
-                    self.error(
-                        &invocation.pointer,
-                        format!(
-                            "UI law: action {:?} has unhandled {} at render path {}",
-                            invocation.action_id,
-                            effect_label(effect),
-                            invocation.path
-                        ),
-                    );
                 }
             }
         }
@@ -327,55 +456,47 @@ impl UxChecker<'_, '_, '_, '_> {
         node: &WidgetNode,
         walk: &mut EffectWalk,
     ) -> Vec<EffectInvocation> {
-        let &EffectScope {
-            owner,
-            ux,
-            site,
-            overrides,
-            record,
-        } = scope;
-        let path = &site.path;
-        let record = Self::effect_tree_record(ux, node, record);
-        let scoped = EffectScope {
-            owner,
-            ux,
-            site,
-            overrides,
-            record,
-        };
-        let mut invocations = Vec::new();
-        match &node.component {
-            WidgetComponent::Action { placement_id } => {
-                if let Some(invocation) = self.effect_tree_action_node(&scoped, node, placement_id)
-                {
-                    invocations.push(invocation);
-                }
-            }
-            WidgetComponent::Form { form_id } => {
-                if let Some(invocation) =
-                    self.effect_tree_form_node(owner, ux, form_id, site, record)
-                {
-                    invocations.push(invocation);
-                }
-            }
-            WidgetComponent::Composition { widget, page_id } => {
-                invocations.extend(self.effect_tree_composition(&scoped, widget, page_id, walk));
-            }
-            WidgetComponent::Section { .. }
-            | WidgetComponent::List { .. }
-            | WidgetComponent::Detail { .. }
-            | WidgetComponent::Dialog { .. }
-            | WidgetComponent::ChildGrid { .. }
-            | WidgetComponent::Field { .. }
-            | WidgetComponent::Navigation { .. }
-            | WidgetComponent::Control { .. }
-            | WidgetComponent::Catalog { .. } => {}
+        let record = if let WidgetComponent::List {
+            data_binding_id, ..
         }
-        for (index, child) in node.children.iter().enumerate() {
-            let child_site = site.child(index);
-            invocations.extend(self.effect_tree(
+        | WidgetComponent::Detail { data_binding_id } = &node.component
+        {
+            scope
+                .ux
+                .data_bindings
+                .iter()
+                .find(|b| b.binding_id == *data_binding_id)
+        } else if let WidgetComponent::Form { form_id } = &node.component {
+            scope
+                .ux
+                .forms
+                .iter()
+                .find(|f| f.form_id == *form_id)
+                .and_then(|f| f.data_binding_id.as_ref())
+                .and_then(|id| scope.ux.data_bindings.iter().find(|b| b.binding_id == *id))
+        } else {
+            scope.record
+        };
+        let scoped = EffectScope { record, ..*scope };
+        let mut invs = Vec::new();
+        if let WidgetComponent::Action { placement_id } = &node.component {
+            if let Some(inv) = self.effect_action_node(&scoped, node, placement_id) {
+                invs.push(inv);
+            }
+        } else if let WidgetComponent::Form { form_id } = &node.component {
+            if let Some(inv) =
+                self.effect_form_node(scope.owner, scope.ux, form_id, scope.site, record)
+            {
+                invs.push(inv);
+            }
+        } else if let WidgetComponent::Composition { widget, page_id } = &node.component {
+            invs.extend(self.effect_composition(&scoped, widget, page_id, walk));
+        }
+        for (i, child) in node.children.iter().enumerate() {
+            let cs = scope.site.child(i);
+            invs.extend(self.effect_tree(
                 &EffectScope {
-                    site: &child_site,
+                    site: &cs,
                     ..scoped
                 },
                 child,
@@ -384,13 +505,12 @@ impl UxChecker<'_, '_, '_, '_> {
         }
         self.check_effect_handlers_at(
             &node.handlers,
-            &format!("{path}/handlers"),
+            &format!("{}/handlers", scope.site.path),
             false,
-            (site.pointer != site.path).then_some(site.pointer.as_str()),
+            (scope.site.pointer != scope.site.path).then_some(scope.site.pointer.as_str()),
         );
-        for invocation in &mut invocations {
-            invocation.mark_unknown_covered(&node.handlers);
-            subtract_handlers(invocation, &node.handlers, false);
+        for inv in &mut invs {
+            subtract_handlers(inv, &node.handlers, false);
         }
         if let WidgetComponent::Dialog {
             binding_id,
@@ -398,218 +518,168 @@ impl UxChecker<'_, '_, '_, '_> {
             dismissal_methods,
         } = &node.component
         {
-            self.check_dialog_effect_surface(
-                owner,
+            self.check_dialog_effects(
+                scope.owner,
                 binding_id.as_deref(),
                 *blocking,
                 dismissal_methods,
-                &invocations,
-                site,
+                &invs,
+                scope.site,
             );
         }
-        invocations
+        invs
     }
 
-    fn effect_tree_record<'a>(
-        ux: &'a WidgetUx,
-        node: &WidgetNode,
-        record: Option<&'a WidgetDataBinding>,
-    ) -> Option<&'a WidgetDataBinding> {
-        match &node.component {
-            WidgetComponent::List {
-                data_binding_id, ..
-            }
-            | WidgetComponent::Detail { data_binding_id } => ux
-                .data_bindings
-                .iter()
-                .find(|binding| binding.binding_id == *data_binding_id),
-            WidgetComponent::Form { form_id } => ux
-                .forms
-                .iter()
-                .find(|form| form.form_id == *form_id)
-                .and_then(|form| form.data_binding_id.as_ref())
-                .and_then(|id| {
-                    ux.data_bindings
-                        .iter()
-                        .find(|binding| binding.binding_id == *id)
-                }),
-            WidgetComponent::Section { .. }
-            | WidgetComponent::Dialog { .. }
-            | WidgetComponent::ChildGrid { .. }
-            | WidgetComponent::Field { .. }
-            | WidgetComponent::Action { .. }
-            | WidgetComponent::Navigation { .. }
-            | WidgetComponent::Control { .. }
-            | WidgetComponent::Catalog { .. }
-            | WidgetComponent::Composition { .. } => record,
-        }
-    }
-
-    fn effect_tree_composition(
+    fn effect_composition(
         &self,
         scope: &EffectScope<'_>,
         widget: &norn_ir::WidgetArtifactRef,
         page_id: &str,
         walk: &mut EffectWalk,
     ) -> Vec<EffectInvocation> {
-        let &EffectScope {
-            owner,
-            ux,
-            site,
-            overrides,
-            record,
-        } = scope;
         if walk.expansions >= MAX_COMPOSITION_EXPANSIONS {
             self.error(
-                &site.pointer,
-                format!("widget composition exceeds maximum expansion limit of {MAX_COMPOSITION_EXPANSIONS}"),
+                &scope.site.pointer,
+                format!(
+                    "widget composition exceeds maximum expansion limit of {MAX_COMPOSITION_EXPANSIONS}"
+                ),
             );
             return Vec::new();
         }
-        let Some(artifact) = owner
+        let Some(art) = scope
+            .owner
             .dependencies
             .iter()
-            .any(|dep| dependency_matches(dep, &widget.id, &widget.version, &ArtifactKind::Widget))
+            .any(|d| dependency_matches(d, &widget.id, &widget.version, &ArtifactKind::Widget))
             .then(|| {
-                self.find_visible_exact(owner, &widget.id, &widget.version, &ArtifactKind::Widget)
+                self.find_visible_exact(
+                    scope.owner,
+                    &widget.id,
+                    &widget.version,
+                    &ArtifactKind::Widget,
+                )
             })
             .flatten()
         else {
             return Vec::new();
         };
-        let ArtifactPayload::Widget(payload) = &artifact.payload else {
+        let ArtifactPayload::Widget(payload) = &art.payload else {
             return Vec::new();
         };
         let Some(composed) = payload
             .ux
             .as_value()
-            .and_then(|raw| {
-                serde_json::to_value(raw)
+            .and_then(|r| {
+                serde_json::to_value(r)
                     .and_then(serde_json::from_value::<WidgetUx>)
                     .ok()
             })
-            .filter(|ux| exceeds_widget_node_depth(ux).is_none())
+            .filter(|u| exceeds_widget_node_depth(u).is_none())
         else {
             return Vec::new();
         };
-        let Some(page) = composed.pages.iter().find(|page| page.page_id == page_id) else {
+        let Some(page) = composed.pages.iter().find(|p| p.page_id == page_id) else {
             return Vec::new();
         };
-        let identity = (
-            artifact.artifact_id.clone(),
-            artifact.version.clone(),
+        let id = (
+            art.artifact_id.clone(),
+            art.version.clone(),
             page_id.to_owned(),
         );
-        if !walk.stack.insert(identity.clone()) {
+        if !walk.stack.insert(id.clone()) {
             return Vec::new();
         }
         walk.expansions = walk.expansions.saturating_add(1);
-        let mut scopes = overrides.to_vec();
-        scopes.push((owner, ux));
-        let composed_site = site.composed(page_id);
-        let invocations = self.effect_tree(
+        let mut scopes = scope.overrides.to_vec();
+        scopes.push((scope.owner, scope.ux));
+        let cs = scope.site.composed(page_id);
+        let invs = self.effect_tree(
             &EffectScope {
-                owner: artifact,
+                owner: art,
                 ux: &composed,
-                site: &composed_site,
+                site: &cs,
                 overrides: &scopes,
-                record,
+                record: scope.record,
             },
             &page.root,
             walk,
         );
-        walk.stack.remove(&identity);
-        invocations
+        walk.stack.remove(&id);
+        invs
     }
 
-    fn effect_tree_action_node(
+    fn effect_action_node(
         &self,
         scope: &EffectScope<'_>,
         node: &WidgetNode,
         placement_id: &str,
     ) -> Option<EffectInvocation> {
-        let &EffectScope {
-            owner,
-            ux,
-            site,
-            overrides,
-            record,
-        } = scope;
         let replacement = node.semantic_id.as_ref().and_then(|id| {
-            overrides.iter().find_map(|(scope_owner, scope_ux)| {
-                scope_ux.overrides.iter().find_map(|override_| {
-                    if override_.target_semantic_id != *id {
-                        return None;
+            scope.overrides.iter().find_map(|(so, su)| {
+                su.overrides.iter().find_map(|ov| {
+                    if ov.target_semantic_id == *id
+                        && let WidgetOverrideValue::ActionPlacement { placement_id } = &ov.value
+                    {
+                        Some((*so, *su, placement_id.as_str()))
+                    } else {
+                        None
                     }
-                    let WidgetOverrideValue::ActionPlacement { placement_id } = &override_.value
-                    else {
-                        return None;
-                    };
-                    Some((*scope_owner, *scope_ux, placement_id.as_str()))
                 })
             })
         });
-        let (placement_owner, placement_ux, id) = replacement.unwrap_or((owner, ux, placement_id));
-        let (index, placement) = placement_ux
+        let (p_owner, p_ux, id) = replacement.unwrap_or((scope.owner, scope.ux, placement_id));
+        let (idx, pl) = p_ux
             .action_placements
             .iter()
             .enumerate()
-            .find(|(_, candidate)| candidate.placement_id == id)?;
-        let handler_path = format!("/payload/ux/actionPlacements/{index}/handlers");
-        let anchor = (placement_owner.artifact_id != self.owner.artifact_id
-            || placement_owner.version != self.owner.version)
-            .then_some(site.pointer.as_str());
-        self.check_effect_handlers_at(&placement.handlers, &handler_path, false, anchor);
-        let root = self.effect_action(
-            placement_owner,
-            placement_ux,
-            &placement.binding_id,
-            &site.pointer,
+            .find(|(_, c)| c.placement_id == id)?;
+        let anchor = (p_owner.artifact_id != self.owner.artifact_id
+            || p_owner.version != self.owner.version)
+            .then_some(scope.site.pointer.as_str());
+        self.check_effect_handlers_at(
+            &pl.handlers,
+            &format!("/payload/ux/actionPlacements/{idx}/handlers"),
+            false,
+            anchor,
         );
+        let root = self.effect_action(p_owner, p_ux, &pl.binding_id, &scope.site.pointer);
         if let Some(root) = root.as_ref() {
             self.check_transition_condition(
                 root,
-                placement_ux,
-                &placement.binding_id,
-                placement.enabled_when.as_ref(),
-                record,
-                site,
+                p_ux,
+                &pl.binding_id,
+                pl.enabled_when.as_ref(),
+                scope.record,
+                scope.site,
             );
         }
-        if placement.form_id.is_some() {
-            if placement.retry {
+        if pl.form_id.is_some() {
+            if pl.retry {
                 self.error(
-                    &site.pointer,
+                    &scope.site.pointer,
                     "UI law: a form opener cannot expose retry because it invokes no action",
                 );
             }
             return None;
         }
-        let root = root.as_ref()?;
-        let mut invocation = Self::effect_invocation(
-            placement_owner,
-            placement_ux,
-            &placement.binding_id,
-            root,
-            site,
-        )?;
-        if placement.retry && !invocation.effects.contains(&ActionUiEffect::Idempotent) {
+        let mut inv =
+            Self::effect_invocation(p_owner, p_ux, &pl.binding_id, root.as_ref()?, scope.site)?;
+        if pl.retry && !inv.effects.contains(&ActionUiEffect::Idempotent) {
             self.error(
-                &site.pointer,
+                &scope.site.pointer,
                 format!(
                     "UI law: retry requires idempotent capability for action {:?}",
-                    invocation.action_id
+                    inv.action_id
                 ),
             );
         }
-        invocation.effects.remove(&ActionUiEffect::Idempotent);
-        subtract_confirmation(&mut invocation.effects, &placement.confirmation);
-        invocation.mark_unknown_covered(&placement.handlers);
-        subtract_handlers(&mut invocation, &placement.handlers, false);
-        Some(invocation)
+        inv.effects.remove(&ActionUiEffect::Idempotent);
+        subtract_confirmation(&mut inv.effects, &pl.confirmation);
+        subtract_handlers(&mut inv, &pl.handlers, false);
+        Some(inv)
     }
 
-    fn effect_tree_form_node(
+    fn effect_form_node(
         &self,
         owner: &ArtifactEnvelope,
         ux: &WidgetUx,
@@ -617,39 +687,41 @@ impl UxChecker<'_, '_, '_, '_> {
         site: &EffectRenderSite,
         record: Option<&WidgetDataBinding>,
     ) -> Option<EffectInvocation> {
-        let (index, form) = ux
+        let (idx, form) = ux
             .forms
             .iter()
             .enumerate()
-            .find(|(_, candidate)| candidate.form_id == form_id)?;
-        let handler_path = format!("/payload/ux/forms/{index}/submit/handlers");
+            .find(|(_, c)| c.form_id == form_id)?;
         let anchor = (owner.artifact_id != self.owner.artifact_id
             || owner.version != self.owner.version)
             .then_some(site.pointer.as_str());
-        self.check_effect_handlers_at(&form.submit.handlers, &handler_path, false, anchor);
+        self.check_effect_handlers_at(
+            &form.submit.handlers,
+            &format!("/payload/ux/forms/{idx}/submit/handlers"),
+            false,
+            anchor,
+        );
         let root = self.effect_action(owner, ux, &form.submit_binding_id, &site.pointer)?;
         self.check_transition_condition(&root, ux, &form.submit_binding_id, None, record, site);
-        let mut invocation =
-            Self::effect_invocation(owner, ux, &form.submit_binding_id, &root, site)?;
-        invocation.effects.remove(&ActionUiEffect::Idempotent);
-        subtract_confirmation(&mut invocation.effects, &form.submit.confirmation);
-        invocation.mark_unknown_covered(&form.submit.handlers);
-        subtract_handlers(&mut invocation, &form.submit.handlers, false);
-        Some(invocation)
+        let mut inv = Self::effect_invocation(owner, ux, &form.submit_binding_id, &root, site)?;
+        inv.effects.remove(&ActionUiEffect::Idempotent);
+        subtract_confirmation(&mut inv.effects, &form.submit.confirmation);
+        subtract_handlers(&mut inv, &form.submit.handlers, false);
+        Some(inv)
     }
 
-    fn check_dialog_effect_surface(
+    fn check_dialog_effects(
         &self,
         owner: &ArtifactEnvelope,
         binding_id: Option<&str>,
         blocking: bool,
         dismissal_methods: &[norn_ir::WidgetDismissalMethod],
-        invocations: &[EffectInvocation],
+        invs: &[EffectInvocation],
         site: &EffectRenderSite,
     ) {
-        let external: Vec<_> = invocations
+        let ext: Vec<_> = invs
             .iter()
-            .filter(|invocation| invocation.external_coverage != ExternalCoverage::Internal)
+            .filter(|i| i.external_coverage != ExternalCoverage::Internal)
             .collect();
         if dismissal_methods.is_empty() {
             self.error(
@@ -663,33 +735,38 @@ impl UxChecker<'_, '_, '_, '_> {
                 "UI law: dialog dismissal methods must be unique",
             );
         }
-        if !external.is_empty() && !blocking {
+        if !ext.is_empty() && !blocking {
             self.error(
                 &site.member("component/blocking"),
                 "UI law: a dialog containing an external invocation must be blocking",
             );
         }
         if blocking {
-            if external.is_empty()
-                || external.iter().any(|invocation| {
-                    binding_id != Some(invocation.binding_id.as_str())
-                        || invocation.owner_id != owner.artifact_id
-                        || invocation.owner_version != owner.version
+            let mismatch = ext.is_empty()
+                || ext.iter().any(|i| {
+                    binding_id != Some(i.binding_id.as_str())
+                        || i.owner_id != owner.artifact_id
+                        || i.owner_version != owner.version
                 })
-                || external.first().is_some_and(|first| {
-                    external.iter().any(|invocation| {
-                        invocation.action_id != first.action_id
-                            || invocation.action_version != first.action_version
+                || ext.first().is_some_and(|first| {
+                    ext.iter().any(|i| {
+                        i.action_id != first.action_id || i.action_version != first.action_version
                     })
-                })
-            {
-                self.error(&site.member("component/bindingId"), "UI law: blocking dialog must bind its actual external descendant invocation; all external descendants must use that binding");
+                });
+            if mismatch {
+                self.error(
+                    &site.member("component/bindingId"),
+                    "UI law: blocking dialog must bind its actual external descendant invocation; all external descendants must use that binding",
+                );
             }
-            if external
+            if ext
                 .iter()
-                .any(|invocation| invocation.external_coverage == ExternalCoverage::Uncovered)
+                .any(|i| i.external_coverage == ExternalCoverage::Uncovered)
             {
-                self.error(&site.member("handlers"), "UI law: blocking dialog requires its own or descendant complete outcome surface including unknown outcome");
+                self.error(
+                    &site.member("handlers"),
+                    "UI law: blocking dialog requires its own or descendant complete outcome surface including unknown outcome",
+                );
             }
         } else if binding_id.is_some() {
             self.error(
@@ -706,43 +783,39 @@ impl UxChecker<'_, '_, '_, '_> {
         binding_id: &str,
         path: &str,
     ) -> Option<ActionRoot> {
-        let binding = ux
+        let b = ux
             .action_bindings
             .iter()
-            .find(|binding| binding.binding_id == binding_id)?;
-        if !owner.dependencies.iter().any(|dependency| {
-            dependency_matches(
-                dependency,
-                &binding.action.id,
-                &binding.action.version,
-                &ArtifactKind::Action,
-            )
-        }) {
+            .find(|b| b.binding_id == binding_id)?;
+        if !owner
+            .dependencies
+            .iter()
+            .any(|d| dependency_matches(d, &b.action.id, &b.action.version, &ArtifactKind::Action))
+        {
             self.error(
                 path,
                 "UI law: invocation requires an exact required ActionIR dependency",
             );
             return None;
         }
-        let artifact = self.find_visible_exact(
+        let art = self.find_visible_exact(
             owner,
-            &binding.action.id,
-            &binding.action.version,
+            &b.action.id,
+            &b.action.version,
             &ArtifactKind::Action,
         )?;
-        let ArtifactPayload::Action(payload) = &artifact.payload else {
+        let ArtifactPayload::Action(payload) = &art.payload else {
             return None;
         };
-        let key = action_cache_key(artifact);
         let cached = self
             .validated_actions
             .borrow_mut()
-            .entry(key)
+            .entry(action_cache_key(art))
             .or_insert_with(|| {
                 serde_json::to_value(payload.to_json_value())
                     .and_then(serde_json::from_value::<ActionRoot>)
                     .ok()
-                    .filter(|_| crate::validate_artifact(artifact).is_ok())
+                    .filter(|_| crate::validate_artifact(art).is_ok())
             })
             .clone();
         if cached.is_none() {
@@ -750,7 +823,7 @@ impl UxChecker<'_, '_, '_, '_> {
                 path,
                 format!(
                     "UI law: referenced ActionIR {:?} is malformed; effect admission fails closed",
-                    binding.action.id
+                    b.action.id
                 ),
             );
         }
@@ -764,14 +837,14 @@ impl UxChecker<'_, '_, '_, '_> {
         root: &ActionRoot,
         site: &EffectRenderSite,
     ) -> Option<EffectInvocation> {
-        let binding = ux
+        let b = ux
             .action_bindings
             .iter()
-            .find(|binding| binding.binding_id == binding_id)?;
+            .find(|b| b.binding_id == binding_id)?;
         let effects = root.effective_ui_effects();
         Some(EffectInvocation {
-            action_id: binding.action.id.clone(),
-            action_version: binding.action.version.clone(),
+            action_id: b.action.id.clone(),
+            action_version: b.action.version.clone(),
             binding_id: binding_id.to_owned(),
             path: site.path.clone(),
             pointer: site.pointer.clone(),
@@ -784,8 +857,8 @@ impl UxChecker<'_, '_, '_, '_> {
             },
             currencies: effects
                 .iter()
-                .filter_map(|effect| {
-                    if let ActionUiEffect::Money { currency_ref } = effect {
+                .filter_map(|e| {
+                    if let ActionUiEffect::Money { currency_ref } = e {
                         Some(currency_ref.clone())
                     } else {
                         None
@@ -811,15 +884,18 @@ impl UxChecker<'_, '_, '_, '_> {
         else {
             return;
         };
-        let action_binding = ux
+        let ab = ux
             .action_bindings
             .iter()
-            .find(|binding| binding.binding_id == binding_id);
-        let Some(binding) = action_binding
-            .and_then(|binding| binding.inputs.record_binding_id.as_deref())
+            .find(|b| b.binding_id == binding_id);
+        let Some(binding) = ab
+            .and_then(|b| b.inputs.record_binding_id.as_deref())
             .and_then(|id| ux.data_bindings.iter().find(|b| b.binding_id == id))
         else {
-            self.error(&site.pointer, "UI law: lifecycle transition requires an explicit record binding at its invocation");
+            self.error(
+                &site.pointer,
+                "UI law: lifecycle transition requires an explicit record binding at its invocation",
+            );
             return;
         };
         if record != Some(binding) {
@@ -837,30 +913,29 @@ impl UxChecker<'_, '_, '_, '_> {
             return;
         };
         match generated_transition_enabled_when(root, object, &binding.binding_id) {
-            Ok(Some(generated)) => {
-                if authored.is_some_and(|condition| {
-                    condition.expression != generated.expression
-                        || condition.inputs != generated.inputs
-                }) {
-                    self.error(
-                        &site.pointer,
-                        "UI law: phase 1 lifecycle enabledWhen must exactly match generated source condition and inputs; extra predicates are unsupported",
-                    );
-                }
+            Ok(Some(generated))
+                if authored.is_some_and(|c| {
+                    c.expression != generated.expression || c.inputs != generated.inputs
+                }) =>
+            {
+                self.error(
+                    &site.pointer,
+                    "UI law: phase 1 lifecycle enabledWhen must exactly match generated source condition and inputs; extra predicates are unsupported",
+                );
             }
-            Err(error) => self.error(
+            Err(e) => self.error(
                 &site.pointer,
-                format!("UI law: cannot generate lifecycle enabledWhen: {error}"),
+                format!("UI law: cannot generate lifecycle enabledWhen: {e}"),
             ),
-            Ok(None) => {}
+            Ok(Some(_) | None) => {}
         }
-        let mapping = action_binding.and_then(|binding| binding.input_mapping.get(object_id_field));
-        if mapping.is_some_and(|expr| norn_ir::direct_input_column(expr) == Some("recordKey")) {
+        let mapping = ab.and_then(|b| b.input_mapping.get(object_id_field));
+        if mapping.is_some_and(|e| norn_ir::direct_input_column(e) == Some("recordKey")) {
             return;
         }
-        if mapping.is_some_and(|expr| {
+        if mapping.is_some_and(|e| {
             matches!(
-                crate::ui_core::direct_input_path(expr).as_deref(),
+                crate::ui_core::direct_input_path(e).as_deref(),
                 Some(["context", ..])
             )
         }) {
@@ -880,96 +955,30 @@ impl UxChecker<'_, '_, '_, '_> {
         let Some(root) = self.effect_action(self.owner, self.ux, binding_id, path) else {
             return;
         };
-        if !matches!(
-            root.effect_program,
-            Some(ActionEffectProgram::FireTransition { .. })
-        ) {
+        let Some(ActionEffectProgram::FireTransition { .. }) = root.effect_program else {
             return;
-        }
-        let Some(record_id) = self
+        };
+        let Some(rid) = self
             .action_bindings
             .get(binding_id)
-            .and_then(|binding| binding.inputs.record_binding_id.as_deref())
+            .and_then(|b| b.inputs.record_binding_id.as_deref())
         else {
             return;
         };
-        let Some(data) = self.bindings.get(record_id).copied() else {
+        let Some(Ok(object)) = self
+            .bindings
+            .get(rid)
+            .and_then(|d| self.catalog.object_type(&d.object.id))
+        else {
             return;
         };
-        let Some(Ok(object)) = self.catalog.object_type(&data.object.id) else {
-            return;
-        };
-        match generated_transition_enabled_when(&root, object, record_id) {
-            Ok(Some(condition)) => self.check_condition(&condition, path),
-            Err(error) => self.error(
+        match generated_transition_enabled_when(&root, object, rid) {
+            Ok(Some(cond)) => self.check_condition(&cond, path),
+            Err(e) => self.error(
                 path,
-                format!("UI law: cannot generate lifecycle enabledWhen: {error}"),
+                format!("UI law: cannot generate lifecycle enabledWhen: {e}"),
             ),
             Ok(None) => {}
-        }
-    }
-
-    fn check_effect_handlers_at(
-        &self,
-        handlers: &[WidgetEffectHandler],
-        path: &str,
-        shell: bool,
-        anchor: Option<&str>,
-    ) {
-        for (index, handler) in handlers.iter().enumerate() {
-            let path = format!("{path}/{index}");
-            let pointer = anchor.unwrap_or(&path);
-            if shell
-                && !matches!(
-                    handler,
-                    WidgetEffectHandler::ErrorBanner { .. }
-                        | WidgetEffectHandler::ResultSurface { .. }
-                )
-            {
-                self.error(
-                    pointer,
-                    "UI law: shell handlers may handle only exact error and result codes",
-                );
-            }
-            match handler {
-                WidgetEffectHandler::ConfirmGuard { confirmation } => self.check_confirmation(
-                    confirmation,
-                    anchor.unwrap_or(&format!("{path}/confirmation")),
-                ),
-                WidgetEffectHandler::OutcomeSurface {
-                    states,
-                    currency_refs,
-                } => {
-                    if states.is_empty()
-                        || states.iter().collect::<BTreeSet<_>>().len() != states.len()
-                    {
-                        self.error(
-                            anchor.unwrap_or(&format!("{path}/states")),
-                            "UI law: outcome states must be nonempty and unique",
-                        );
-                    }
-                    self.check_handler_refs(currency_refs, &format!("{path}/currencyRefs"), anchor);
-                }
-                WidgetEffectHandler::ErrorBanner { codes }
-                | WidgetEffectHandler::ResultSurface { codes } => {
-                    if codes.is_empty() {
-                        self.error(
-                            anchor.unwrap_or(&format!("{path}/codes")),
-                            "UI law: code handlers must declare at least one exact code",
-                        );
-                    }
-                    self.check_handler_refs(codes, &format!("{path}/codes"), anchor);
-                }
-            }
-        }
-    }
-
-    fn check_handler_refs(&self, refs: &[String], path: &str, anchor: Option<&str>) {
-        let mut seen = BTreeSet::new();
-        for (index, reference) in refs.iter().enumerate() {
-            if !valid_effect_ref(reference) || !seen.insert(reference) {
-                self.error(anchor.unwrap_or(&format!("{path}/{index}")), "UI law: references must be exact, nonblank, unique, and contain no wildcard, whitespace, or control characters");
-            }
         }
     }
 }

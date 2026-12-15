@@ -1,14 +1,4 @@
-//! Context reads (UI-CONTEXT-READ-1), source messages (UI-TEXT-1) and the states a catalog island
-//! is drawn in.
-//!
-//! - A context read names the object its page's context supplies: two required text parameters of
-//!   that page, the object type and its key, with no entity bound to either. Only that page's
-//!   machine reads it, and no property, field, form, filter or list names it: the bindings those
-//!   resolve against are the data bindings, which never hold a context read's id.
-//! - A source message's id is the hash of its source text and context (`norn_ir::message_id`), so
-//!   a translation keyed by the id is the translation of exactly that text in that context.
-//! - A catalog island held in machine states (`heldIn`) is drawn only in them, so each one is a
-//!   state its page's machine declares.
+//! Context reads (UI-CONTEXT-READ-1), source messages (UI-TEXT-1), and island `heldIn` checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,16 +10,24 @@ use norn_ir::{
 
 use super::UxChecker;
 
+fn has_nul(text: &str) -> bool {
+    text.contains('\0')
+}
+
+fn set_has(set: &BTreeSet<&str>, value: &str) -> bool {
+    set.contains(value)
+}
+
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_context_reads(&self) {
         let mut ids: BTreeSet<&str> = self
             .ux
             .data_bindings
             .iter()
-            .map(|binding| binding.binding_id.as_str())
+            .map(|b| b.binding_id.as_str())
             .collect();
-        for (index, read) in self.ux.context_reads.iter().enumerate() {
-            let path = format!("/payload/ux/contextReads/{index}");
+        for (i, read) in self.ux.context_reads.iter().enumerate() {
+            let path = format!("/payload/ux/contextReads/{i}");
             if read.binding_id.trim().is_empty() || !ids.insert(read.binding_id.as_str()) {
                 self.error(
                     &format!("{path}/bindingId"),
@@ -49,19 +47,19 @@ impl UxChecker<'_, '_, '_, '_> {
                     "a context read's type and key are two parameters",
                 );
             }
-            for (member, parameter_id) in [
+            for (member, pid) in [
                 ("typeParameterId", &read.type_parameter_id),
                 ("keyParameterId", &read.key_parameter_id),
             ] {
-                let parameter = page
+                let fits = page
                     .context_params
                     .iter()
-                    .find(|param| &param.param_id == parameter_id);
-                let fits = parameter.is_some_and(|param| {
-                    param.required
-                        && param.value_type == WidgetValueType::Text
-                        && param.runtime_key_of.is_none()
-                });
+                    .find(|p| &p.param_id == pid)
+                    .is_some_and(|p| {
+                        p.required
+                            && p.value_type == WidgetValueType::Text
+                            && p.runtime_key_of.is_none()
+                    });
                 if !fits {
                     self.error(
                         &format!("{path}/{member}"),
@@ -70,35 +68,36 @@ impl UxChecker<'_, '_, '_, '_> {
                 }
             }
         }
-        let mut machines: Vec<(String, Option<&str>, &WidgetMachine)> = Vec::new();
-        for (index, page) in self.ux.pages.iter().enumerate() {
-            if let Some(machine) = &page.machine {
-                machines.push((
-                    format!("/payload/ux/pages/{index}/machine"),
-                    Some(page.page_id.as_str()),
-                    machine,
-                ));
-            }
-        }
-        for (index, entry) in self.ux.catalog.iter().enumerate() {
-            if let Some(machine) = &entry.machine {
-                machines.push((
-                    format!("/payload/ux/catalog/{index}/machine"),
-                    None,
-                    machine,
-                ));
-            }
-        }
+        let machines = self
+            .ux
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                p.machine.as_ref().map(|m| {
+                    (
+                        format!("/payload/ux/pages/{i}/machine"),
+                        Some(p.page_id.as_str()),
+                        m,
+                    )
+                })
+            })
+            .chain(self.ux.catalog.iter().enumerate().filter_map(|(i, e)| {
+                e.machine
+                    .as_ref()
+                    .map(|m| (format!("/payload/ux/catalog/{i}/machine"), None, m))
+            }));
         for (base, page_id, machine) in machines {
-            for (pointer, call) in machine_calls(machine, &base) {
-                let WidgetMachineCall::Read { binding_id } = call else {
-                    continue;
-                };
-                if self.ux.context_reads.iter().any(|read| {
-                    &read.binding_id == binding_id && Some(read.page_id.as_str()) != page_id
-                }) {
+            for (ptr, call) in machine_calls(machine, &base) {
+                if let WidgetMachineCall::Read { binding_id } = call
+                    && self
+                        .ux
+                        .context_reads
+                        .iter()
+                        .any(|r| &r.binding_id == binding_id && Some(r.page_id.as_str()) != page_id)
+                {
                     self.error(
-                        &pointer,
+                        &ptr,
                         "a context read is read only by the machine of the page whose context names its object",
                     );
                 }
@@ -108,54 +107,49 @@ impl UxChecker<'_, '_, '_, '_> {
 
     pub(super) fn check_messages(&self) {
         let mut named: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
-        for (pointer, text) in texts(self.ux) {
-            let WidgetText::Message(message) = text else {
+        for (ptr, text) in texts(self.ux) {
+            let WidgetText::Message(msg) = text else {
                 continue;
             };
-            let message = &message.msg;
-            let (id, source, context) = (
-                message.id.as_str(),
-                message.source.as_str(),
-                message.context.as_deref(),
+            let (id, src, ctx) = (
+                msg.msg.id.as_str(),
+                msg.msg.source.as_str(),
+                msg.msg.context.as_deref(),
             );
-            if let Some(&(other, other_context)) = named.get(id)
-                && (other, other_context) != (source, context)
+            if let Some(&(other, other_ctx)) = named.get(id)
+                && (other, other_ctx) != (src, ctx)
             {
                 self.error(
-                    &format!("{pointer}/msg/id"),
+                    &format!("{ptr}/msg/id"),
                     format!(
-                        "message `{id}` names two texts: `{source}` here and `{other}` elsewhere; give one of them a context"
+                        "message `{id}` names two texts: `{src}` here and `{other}` elsewhere; give one of them a context"
                     ),
                 );
             }
-            named.entry(id).or_insert((source, context));
-            if source.trim().is_empty() {
+            named.entry(id).or_insert((src, ctx));
+            if src.trim().is_empty() {
                 self.error(
-                    &format!("{pointer}/msg/source"),
+                    &format!("{ptr}/msg/source"),
                     "a message's source text must not be blank",
                 );
             }
-            if context.is_some_and(|context| context.trim().is_empty()) {
+            if ctx.is_some_and(|c| c.trim().is_empty()) {
                 self.error(
-                    &format!("{pointer}/msg/context"),
+                    &format!("{ptr}/msg/context"),
                     "a message's context, when present, must not be blank",
                 );
             }
-            let Some(expected) = widget_message_id(source, context) else {
-                let member = if source.contains('\0') {
-                    "source"
-                } else {
-                    "context"
-                };
+            let Some(expected) = widget_message_id(src, ctx) else {
+                let member = if has_nul(src) { "source" } else { "context" };
                 self.error(
-                    &format!("{pointer}/msg/{member}"),
+                    &format!("{ptr}/msg/{member}"),
                     "a message's source text and context must not hold U+0000, which separates them in its id",
                 );
                 continue;
             };
             if id != expected {
                 self.error(
-                    &format!("{pointer}/msg/id"),
+                    &format!("{ptr}/msg/id"),
                     format!(
                         "a message's id is the hash of its source text and context: `{expected}`, not `{id}`"
                     ),
@@ -166,25 +160,23 @@ impl UxChecker<'_, '_, '_, '_> {
 
     pub(super) fn check_island_states(&self) {
         for (page_index, page) in self.ux.pages.iter().enumerate() {
-            let states: BTreeSet<&str> =
-                page.machine.as_ref().map_or_else(BTreeSet::new, |machine| {
-                    machine
-                        .states
-                        .iter()
-                        .map(|state| state.state_id.as_str())
-                        .collect()
-                });
+            let states: BTreeSet<&str> = page
+                .machine
+                .as_ref()
+                .map_or_default(|m| m.states.iter().map(|s| s.state_id.as_str()).collect());
             let mut held = Vec::new();
             islands_held(
                 &page.root,
                 &format!("/payload/ux/pages/{page_index}/root"),
                 &mut held,
             );
-            for (pointer, state_id) in held {
-                if !states.contains(state_id) {
+            for (ptr, state_id) in held {
+                if !set_has(&states, state_id) {
                     self.error(
-                        &pointer,
-                        format!("a catalog node is held in `{state_id}`, which its page's machine does not declare"),
+                        &ptr,
+                        format!(
+                            "a catalog node is held in `{state_id}`, which its page's machine does not declare"
+                        ),
                     );
                 }
             }
@@ -192,143 +184,136 @@ impl UxChecker<'_, '_, '_, '_> {
     }
 }
 
-/// Every call `machine` starts or awaits, with its pointer.
 fn machine_calls<'m>(
     machine: &'m WidgetMachine,
     base: &str,
 ) -> Vec<(String, &'m WidgetMachineCall)> {
     let mut calls = Vec::new();
-    for (index, state) in machine.states.iter().enumerate() {
-        if let Some(call) = &state.awaits {
-            calls.push((format!("{base}/states/{index}/awaits"), call));
+    for (i, s) in machine.states.iter().enumerate() {
+        if let Some(call) = &s.awaits {
+            calls.push((format!("{base}/states/{i}/awaits"), call));
         }
     }
-    for (index, transition) in machine.transitions.iter().enumerate() {
-        for (at, effect) in transition.effects.iter().enumerate() {
-            if let WidgetMachineEffect::Start { call, .. } = effect {
-                calls.push((
-                    format!("{base}/transitions/{index}/effects/{at}/call"),
-                    call,
-                ));
+    for (i, tr) in machine.transitions.iter().enumerate() {
+        for (at, eff) in tr.effects.iter().enumerate() {
+            if let WidgetMachineEffect::Start { call, .. } = eff {
+                calls.push((format!("{base}/transitions/{i}/effects/{at}/call"), call));
             }
         }
     }
     calls
 }
 
+/// Every typed [`WidgetText`] in `ux` together with its JSON pointer.
 pub(crate) fn texts(ux: &WidgetUx) -> Vec<(String, &WidgetText)> {
-    let mut found = Texts::default();
-    found.ux(ux);
-    found.0
+    let mut out = Vec::new();
+    collect_texts(ux, &mut out);
+    out
 }
 
-/// Every text of a contract, with its pointer: a walk of the typed [`WidgetText`]
-/// members, so a JSON value (a machine field's `initial`, a filter literal) is never read as one.
-#[derive(Default)]
-struct Texts<'u>(Vec<(String, &'u WidgetText)>);
-
-impl<'u> Texts<'u> {
-    fn text(&mut self, pointer: String, text: &'u WidgetText) {
-        self.0.push((pointer, text));
+fn push_conf<'u>(
+    out: &mut Vec<(String, &'u WidgetText)>,
+    ptr: &str,
+    conf: &'u WidgetActionConfirmation,
+) {
+    if let Some(msg) = &conf.message {
+        out.push((format!("{ptr}/message"), msg));
     }
-
-    fn confirmation(&mut self, pointer: &str, confirmation: &'u WidgetActionConfirmation) {
-        if let Some(message) = &confirmation.message {
-            self.text(format!("{pointer}/message"), message);
-        }
-        if let Some(phrase) = &confirmation.phrase {
-            self.text(format!("{pointer}/phrase"), phrase);
-        }
+    if let Some(phrase) = &conf.phrase {
+        out.push((format!("{ptr}/phrase"), phrase));
     }
+}
 
-    fn handlers(&mut self, pointer: &str, handlers: &'u [WidgetEffectHandler]) {
-        for (index, handler) in handlers.iter().enumerate() {
-            if let WidgetEffectHandler::ConfirmGuard { confirmation } = handler {
-                self.confirmation(&format!("{pointer}/{index}/confirmation"), confirmation);
-            }
-        }
-    }
-
-    fn node(&mut self, pointer: &str, node: &'u WidgetNode) {
-        match &node.component {
-            WidgetComponent::Section { section } => {
-                self.text(format!("{pointer}/component/section/label"), &section.label);
-            }
-            WidgetComponent::ChildGrid { label, .. } | WidgetComponent::Control { label, .. } => {
-                self.text(format!("{pointer}/component/label"), label);
-            }
-            WidgetComponent::List { .. }
-            | WidgetComponent::Detail { .. }
-            | WidgetComponent::Dialog { .. }
-            | WidgetComponent::Form { .. }
-            | WidgetComponent::Field { .. }
-            | WidgetComponent::Action { .. }
-            | WidgetComponent::Navigation { .. }
-            | WidgetComponent::Catalog { .. }
-            | WidgetComponent::Composition { .. } => {}
-        }
-        self.handlers(&format!("{pointer}/handlers"), &node.handlers);
-        for (index, child) in node.children.iter().enumerate() {
-            self.node(&format!("{pointer}/children/{index}"), child);
-        }
-    }
-
-    fn ux(&mut self, ux: &'u WidgetUx) {
-        let base = "/payload/ux";
-        for (index, page) in ux.pages.iter().enumerate() {
-            self.node(&format!("{base}/pages/{index}/root"), &page.root);
-        }
-        for (index, field) in ux.fields.iter().enumerate() {
-            self.text(format!("{base}/fields/{index}/label"), &field.label);
-            if let Some(help) = &field.help {
-                self.text(format!("{base}/fields/{index}/help"), help);
-            }
-        }
-        for (index, form) in ux.forms.iter().enumerate() {
-            let at = format!("{base}/forms/{index}/submit");
-            self.text(format!("{at}/label"), &form.submit.label);
-            self.confirmation(&format!("{at}/confirmation"), &form.submit.confirmation);
-            self.handlers(&format!("{at}/handlers"), &form.submit.handlers);
-        }
-        for (index, placement) in ux.action_placements.iter().enumerate() {
-            let at = format!("{base}/actionPlacements/{index}");
-            self.text(format!("{at}/label"), &placement.label);
-            self.confirmation(&format!("{at}/confirmation"), &placement.confirmation);
-            self.handlers(&format!("{at}/handlers"), &placement.handlers);
-        }
-        if let Some(shell) = &ux.shell_handlers {
-            self.handlers(&format!("{base}/shellHandlers/handlers"), &shell.handlers);
-        }
-        for (index, item) in ux.navigation_items.iter().enumerate() {
-            self.text(format!("{base}/navigationItems/{index}/label"), &item.label);
-        }
-        for (index, change) in ux.overrides.iter().enumerate() {
-            if let WidgetOverrideValue::Label { value } = &change.value {
-                self.text(format!("{base}/overrides/{index}/value/value"), value);
-            }
-        }
-        for (index, entry) in ux.catalog.iter().enumerate() {
-            self.text(format!("{base}/catalog/{index}/label"), &entry.label);
+fn push_handlers<'u>(
+    out: &mut Vec<(String, &'u WidgetText)>,
+    ptr: &str,
+    handlers: &'u [WidgetEffectHandler],
+) {
+    for (i, h) in handlers.iter().enumerate() {
+        if let WidgetEffectHandler::ConfirmGuard { confirmation } = h {
+            push_conf(out, &format!("{ptr}/{i}/confirmation"), confirmation);
         }
     }
 }
 
-/// Each state a catalog node that is no UI SDK layer (an island, or a primitive no person dismisses)
-/// is held in, with its pointer. A layer's states answer to its own law (`ui_layer`).
-fn islands_held<'n>(node: &'n WidgetNode, pointer: &str, out: &mut Vec<(String, &'n str)>) {
-    let layer = crate::ui_sdk::primitive_of(node)
-        .is_some_and(|(_, primitive)| !primitive.dismiss_attempts.is_empty());
+fn push_node_texts<'u>(out: &mut Vec<(String, &'u WidgetText)>, ptr: &str, node: &'u WidgetNode) {
+    match &node.component {
+        WidgetComponent::Section { section } => {
+            out.push((format!("{ptr}/component/section/label"), &section.label));
+        }
+        WidgetComponent::ChildGrid { label, .. } | WidgetComponent::Control { label, .. } => {
+            out.push((format!("{ptr}/component/label"), label));
+        }
+        WidgetComponent::List { .. }
+        | WidgetComponent::Detail { .. }
+        | WidgetComponent::Dialog { .. }
+        | WidgetComponent::Form { .. }
+        | WidgetComponent::Field { .. }
+        | WidgetComponent::Action { .. }
+        | WidgetComponent::Navigation { .. }
+        | WidgetComponent::Catalog { .. }
+        | WidgetComponent::Composition { .. } => {}
+    }
+    push_handlers(out, &format!("{ptr}/handlers"), &node.handlers);
+    for (i, child) in node.children.iter().enumerate() {
+        push_node_texts(out, &format!("{ptr}/children/{i}"), child);
+    }
+}
+
+fn collect_texts<'u>(ux: &'u WidgetUx, out: &mut Vec<(String, &'u WidgetText)>) {
+    let base = "/payload/ux";
+    for (i, p) in ux.pages.iter().enumerate() {
+        push_node_texts(out, &format!("{base}/pages/{i}/root"), &p.root);
+    }
+    for (i, f) in ux.fields.iter().enumerate() {
+        out.push((format!("{base}/fields/{i}/label"), &f.label));
+        if let Some(help) = &f.help {
+            out.push((format!("{base}/fields/{i}/help"), help));
+        }
+    }
+    for (i, f) in ux.forms.iter().enumerate() {
+        let at = format!("{base}/forms/{i}/submit");
+        out.push((format!("{at}/label"), &f.submit.label));
+        push_conf(out, &format!("{at}/confirmation"), &f.submit.confirmation);
+        push_handlers(out, &format!("{at}/handlers"), &f.submit.handlers);
+    }
+    for (i, pl) in ux.action_placements.iter().enumerate() {
+        let at = format!("{base}/actionPlacements/{i}");
+        out.push((format!("{at}/label"), &pl.label));
+        push_conf(out, &format!("{at}/confirmation"), &pl.confirmation);
+        push_handlers(out, &format!("{at}/handlers"), &pl.handlers);
+    }
+    if let Some(shell) = &ux.shell_handlers {
+        push_handlers(
+            out,
+            &format!("{base}/shellHandlers/handlers"),
+            &shell.handlers,
+        );
+    }
+    for (i, item) in ux.navigation_items.iter().enumerate() {
+        out.push((format!("{base}/navigationItems/{i}/label"), &item.label));
+    }
+    for (i, ov) in ux.overrides.iter().enumerate() {
+        if let WidgetOverrideValue::Label { value } = &ov.value {
+            out.push((format!("{base}/overrides/{i}/value/value"), value));
+        }
+    }
+    for (i, e) in ux.catalog.iter().enumerate() {
+        out.push((format!("{base}/catalog/{i}/label"), &e.label));
+    }
+}
+
+fn islands_held<'n>(node: &'n WidgetNode, ptr: &str, out: &mut Vec<(String, &'n str)>) {
+    let layer =
+        crate::ui_sdk::primitive_of(node).is_some_and(|(_, p)| !p.dismiss_attempts.is_empty());
     if let WidgetComponent::Catalog { held_in, .. } = &node.component
         && !layer
     {
-        for (index, state_id) in held_in.iter().enumerate() {
-            out.push((
-                format!("{pointer}/component/heldIn/{index}"),
-                state_id.as_str(),
-            ));
+        for (i, s) in held_in.iter().enumerate() {
+            out.push((format!("{ptr}/component/heldIn/{i}"), s.as_str()));
         }
     }
-    for (index, child) in node.children.iter().enumerate() {
-        islands_held(child, &format!("{pointer}/children/{index}"), out);
+    for (i, child) in node.children.iter().enumerate() {
+        islands_held(child, &format!("{ptr}/children/{i}"), out);
     }
 }

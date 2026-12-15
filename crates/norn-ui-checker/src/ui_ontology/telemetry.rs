@@ -5,9 +5,8 @@ use norn_checker::Diagnostic;
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, WidgetUx};
 use serde_json::{Value, json};
 
-use super::CheckCtx;
+use super::evaluate_widget;
 use super::pool::OntologyPool;
-use super::tier::compute_tier_stats;
 
 /// Format tag of [`UiCompositionTelemetry::to_json_value`].
 pub const UI_COMPOSITION_FORMAT: &str = "norn-ui-checker/composition@1";
@@ -111,21 +110,15 @@ pub fn analyze_ui_composition(
         else {
             continue;
         };
-        let tier = compute_tier_stats(&ux, &ontology);
-        total_screens = total_screens.saturating_add(tier.total_screens);
-        tier1_screens = tier1_screens.saturating_add(tier.tier1_screens);
-        trait_generic_screens = trait_generic_screens.saturating_add(tier.trait_generic_screens);
-        waived_escape_hatches = waived_escape_hatches.saturating_add(tier.waived_escape_hatches);
-
-        let mut ctx = CheckCtx {
-            owner: artifact,
-            ux: &ux,
-            ontology: &ontology,
-            findings: Vec::new(),
-        };
-        let coverage = ctx.check_reverse_trait_coverage();
-        required_traits = required_traits.saturating_add(coverage.required_traits);
-        bound_traits = bound_traits.saturating_add(coverage.bound_traits);
+        let evaluated = evaluate_widget(artifact, &ux, &ontology);
+        total_screens = total_screens.saturating_add(evaluated.tier.total_screens);
+        tier1_screens = tier1_screens.saturating_add(evaluated.tier.tier1_screens);
+        trait_generic_screens =
+            trait_generic_screens.saturating_add(evaluated.tier.trait_generic_screens);
+        waived_escape_hatches =
+            waived_escape_hatches.saturating_add(evaluated.tier.waived_escape_hatches);
+        required_traits = required_traits.saturating_add(evaluated.coverage.required_traits);
+        bound_traits = bound_traits.saturating_add(evaluated.coverage.bound_traits);
     }
 
     UiCompositionTelemetry {

@@ -1,24 +1,18 @@
-//! Values a field renderer must draw faithfully: a marked property's value may arrive
-//! masked or withheld, and a decimal property's value is exact. A page that renders such a
-//! property through a catalog component (the contract's renderer for that field type) needs that
-//! component to declare it handles the value (`handles`); otherwise it might show a mask as data
-//! or round a decimal through a binary float. The Norn renderer's native fields handle both by
-//! their own contract. The server masks and withholds; this law only keeps the page honest.
+//! Marked and exact-decimal field value handling plus declared action error codes.
 
 use std::collections::BTreeSet;
 
 use norn_checker::entity_instance::{EffectiveKind, EffectiveProperty};
 use norn_ir::widget_ux::WidgetValueHandling;
 use norn_ir::{
-    ActionUiEffect, ArtifactKind, PropertyRef, PropertyType, WidgetComponent, WidgetFieldTarget,
-    WidgetNode, WidgetValueType,
+    ActionUiEffect, ArtifactKind, JsonValue, PropertyRef, PropertyType, WidgetComponent,
+    WidgetEffectHandler, WidgetFieldTarget, WidgetNode, WidgetValueType,
 };
 
 use super::{DeclaredCodes, UxChecker};
 
 const EXACT_UNHANDLED: &str = "widget.binding.exact_value_unhandled";
 
-/// The field type a property renders as, and whether its value is an exact decimal.
 fn rendered(property: &EffectiveProperty) -> Option<(WidgetValueType, bool)> {
     Some(match &property.kind {
         EffectiveKind::Base(PropertyType::Text { .. } | PropertyType::Enum { .. }) => {
@@ -40,20 +34,20 @@ fn rendered(property: &EffectiveProperty) -> Option<(WidgetValueType, bool)> {
     })
 }
 
-fn rendered_refs<'u>(
-    node: &'u WidgetNode,
-    pointer: &str,
-    out: &mut Vec<(&'u PropertyRef, String)>,
-) {
+fn handles_exact(handles: &[WidgetValueHandling]) -> bool {
+    handles.contains(&WidgetValueHandling::Exact)
+}
+
+fn rendered_refs<'u>(node: &'u WidgetNode, ptr: &str, out: &mut Vec<(&'u PropertyRef, String)>) {
     match &node.component {
         WidgetComponent::List { fields, .. } => {
-            for (index, field) in fields.iter().enumerate() {
-                out.push((field, format!("{pointer}/component/fields/{index}")));
+            for (i, f) in fields.iter().enumerate() {
+                out.push((f, format!("{ptr}/component/fields/{i}")));
             }
         }
         WidgetComponent::Section { section } => {
-            for (index, field) in section.fields.iter().enumerate() {
-                out.push((field, format!("{pointer}/component/section/fields/{index}")));
+            for (i, f) in section.fields.iter().enumerate() {
+                out.push((f, format!("{ptr}/component/section/fields/{i}")));
             }
         }
         WidgetComponent::Detail { .. }
@@ -67,13 +61,12 @@ fn rendered_refs<'u>(
         | WidgetComponent::Control { .. }
         | WidgetComponent::Composition { .. } => {}
     }
-    for (index, child) in node.children.iter().enumerate() {
-        rendered_refs(child, &format!("{pointer}/children/{index}"), out);
+    for (i, child) in node.children.iter().enumerate() {
+        rendered_refs(child, &format!("{ptr}/children/{i}"), out);
     }
 }
 
 impl UxChecker<'_, '_, '_, '_> {
-    /// The resolved property a reference names, without reporting: other passes report a bad one.
     fn property_of(&self, property: &PropertyRef) -> Option<&EffectiveProperty> {
         let binding = self.bindings.get(property.binding_id.as_str())?;
         let entity = self.find_visible_exact(
@@ -82,68 +75,62 @@ impl UxChecker<'_, '_, '_, '_> {
             &binding.object.version,
             &ArtifactKind::Entity,
         )?;
-        let object = self.catalog.object_type(&entity.artifact_id)?.ok()?;
-        object.property(&property.property_id)
+        self.catalog
+            .object_type(&entity.artifact_id)?
+            .ok()?
+            .property(&property.property_id)
     }
 
-    fn check_rendered_property(&self, found: &EffectiveProperty, property_id: &str, pointer: &str) {
-        let Some((value_type, exact)) = rendered(found) else {
+    fn check_rendered_property(&self, found: &EffectiveProperty, prop_id: &str, ptr: &str) {
+        let Some((vt, exact)) = rendered(found) else {
             return;
         };
         let Some(renderer) = self
             .ux
             .catalog
             .iter()
-            .find(|entry| entry.rendering.renders == Some(value_type))
+            .find(|e| e.rendering.renders == Some(vt))
         else {
             return;
         };
         let entry = &renderer.entry_id;
-        let marked = match norn_checker::path_markings([found]) {
-            Ok(labels) => !labels.is_empty(),
+        match norn_checker::path_markings([found]) {
+            Ok(labels) if !labels.is_empty() => {
+                self.law("marked_render", [ptr, prop_id, entry.as_str()]);
+            }
+            Ok(_) => {}
             Err(problem) => {
                 self.coded(
                     "verification.analysis.refused",
-                    pointer,
+                    ptr,
                     format!("unable to resolve property markings: {problem:?}"),
                 );
                 return;
             }
-        };
-        if marked {
-            self.law("marked_render", [pointer, property_id, entry.as_str()]);
         }
-        if exact && !renderer.handles.contains(&WidgetValueHandling::Exact) {
+        if exact && !handles_exact(&renderer.handles) {
             self.coded(
                 EXACT_UNHANDLED,
-                pointer,
+                ptr,
                 format!(
-                    "property `{property_id}` is an exact decimal, but its renderer `{entry}` does not declare `handles: [\"exact\"]`"
+                    "property `{prop_id}` is an exact decimal, but its renderer `{entry}` does not declare `handles: [\"exact\"]`"
                 ),
             );
         }
     }
 
-    /// Every rendered property reference whose value may be masked or is exact is drawn by a
-    /// renderer that declares it handles that value.
     pub(super) fn check_value_handling(&self) {
         let mut refs = Vec::new();
-        for (index, field) in self.ux.fields.iter().enumerate() {
+        for (i, field) in self.ux.fields.iter().enumerate() {
             match &field.target {
                 WidgetFieldTarget::Property { property } => {
-                    refs.push((
-                        property,
-                        format!("/payload/ux/fields/{index}/target/property"),
-                    ));
+                    refs.push((property, format!("/payload/ux/fields/{i}/target/property")));
                 }
                 WidgetFieldTarget::FormInput {
                     initial: Some(property),
                     ..
                 } => {
-                    refs.push((
-                        property,
-                        format!("/payload/ux/fields/{index}/target/initial"),
-                    ));
+                    refs.push((property, format!("/payload/ux/fields/{i}/target/initial")));
                 }
                 WidgetFieldTarget::FormInput { initial: None, .. } => {}
                 WidgetFieldTarget::ParentProperty {
@@ -151,15 +138,17 @@ impl UxChecker<'_, '_, '_, '_> {
                     property_id,
                     ..
                 } => {
-                    if let Some(form) = self.forms.get(form_id.as_str()).copied()
-                        && let Some(action) = self.action_for_form(form)
-                        && let Some(object) = self.parent_object(action)
-                        && let Some(found) = object.property(property_id)
+                    if let Some(found) = self
+                        .forms
+                        .get(form_id.as_str())
+                        .and_then(|f| self.action_for_form(f))
+                        .and_then(|a| self.parent_object(a))
+                        .and_then(|o| o.property(property_id).cloned())
                     {
                         self.check_rendered_property(
-                            found,
+                            &found,
                             property_id,
-                            &format!("/payload/ux/fields/{index}/target/propertyId"),
+                            &format!("/payload/ux/fields/{i}/target/propertyId"),
                         );
                     }
                 }
@@ -168,36 +157,36 @@ impl UxChecker<'_, '_, '_, '_> {
                     collection_id,
                     property_id,
                 } => {
-                    if let Some(form) = self.forms.get(form_id.as_str()).copied()
-                        && let Some(action) = self.action_for_form(form)
-                        && let Some(object) = self.child_object(action, collection_id)
-                        && let Some(found) = object.property(property_id)
+                    if let Some(found) = self
+                        .forms
+                        .get(form_id.as_str())
+                        .and_then(|f| self.action_for_form(f))
+                        .and_then(|a| self.child_object(a, collection_id))
+                        .and_then(|o| o.property(property_id).cloned())
                     {
                         self.check_rendered_property(
-                            found,
+                            &found,
                             property_id,
-                            &format!("/payload/ux/fields/{index}/target/propertyId"),
+                            &format!("/payload/ux/fields/{i}/target/propertyId"),
                         );
                     }
                 }
             }
         }
-        for (index, page) in self.ux.pages.iter().enumerate() {
+        for (i, page) in self.ux.pages.iter().enumerate() {
             rendered_refs(
                 &page.root,
-                &format!("/payload/ux/pages/{index}/root"),
+                &format!("/payload/ux/pages/{i}/root"),
                 &mut refs,
             );
         }
-        for (property, pointer) in refs {
-            let Some(found) = self.property_of(property) else {
-                continue;
-            };
-            self.check_rendered_property(found, &property.property_id, &pointer);
+        for (property, ptr) in refs {
+            if let Some(found) = self.property_of(property) {
+                self.check_rendered_property(found, &property.property_id, &ptr);
+            }
         }
     }
 
-    /// The error codes each parsed action binding's action declares.
     pub(super) fn declared_error_codes(&self) -> DeclaredCodes {
         self.actions
             .iter()
@@ -206,7 +195,7 @@ impl UxChecker<'_, '_, '_, '_> {
                     .root
                     .effective_ui_effects()
                     .into_iter()
-                    .filter_map(|effect| match effect {
+                    .filter_map(|e| match e {
                         ActionUiEffect::Error { code } => Some(code),
                         ActionUiEffect::External
                         | ActionUiEffect::Irreversible
@@ -222,6 +211,80 @@ impl UxChecker<'_, '_, '_, '_> {
             })
             .collect()
     }
+    pub(super) fn check_effect_handlers_at(
+        &self,
+        handlers: &[WidgetEffectHandler],
+        path: &str,
+        shell: bool,
+        anchor: Option<&str>,
+    ) {
+        for (i, handler) in handlers.iter().enumerate() {
+            let hp = format!("{path}/{i}");
+            if shell
+                && !matches!(
+                    handler,
+                    WidgetEffectHandler::ErrorBanner { .. }
+                        | WidgetEffectHandler::ResultSurface { .. }
+                )
+            {
+                self.error(
+                    anchor.unwrap_or(&hp),
+                    "UI law: shell handlers may handle only exact error and result codes",
+                );
+            }
+            match handler {
+                WidgetEffectHandler::ConfirmGuard { confirmation } => {
+                    self.check_confirmation(
+                        confirmation,
+                        anchor.unwrap_or(&format!("{hp}/confirmation")),
+                    );
+                }
+                WidgetEffectHandler::OutcomeSurface {
+                    states,
+                    currency_refs,
+                } => {
+                    if states.is_empty()
+                        || states.iter().collect::<BTreeSet<_>>().len() != states.len()
+                    {
+                        self.error(
+                            anchor.unwrap_or(&format!("{hp}/states")),
+                            "UI law: outcome states must be nonempty and unique",
+                        );
+                    }
+                    self.check_handler_refs(currency_refs, &format!("{hp}/currencyRefs"), anchor);
+                }
+                WidgetEffectHandler::ErrorBanner { codes }
+                | WidgetEffectHandler::ResultSurface { codes } => {
+                    if codes.is_empty() {
+                        self.error(
+                            anchor.unwrap_or(&format!("{hp}/codes")),
+                            "UI law: code handlers must declare at least one exact code",
+                        );
+                    }
+                    self.check_handler_refs(codes, &format!("{hp}/codes"), anchor);
+                }
+            }
+        }
+    }
+
+    fn check_handler_refs(&self, refs: &[String], path: &str, anchor: Option<&str>) {
+        let mut seen = BTreeSet::new();
+        for (i, r) in refs.iter().enumerate() {
+            if !valid_effect_ref(r) || !seen.insert(r) {
+                self.error(
+                    anchor.unwrap_or(&format!("{path}/{i}")),
+                    "UI law: references must be exact, nonblank, unique, and contain no wildcard, whitespace, or control characters",
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn valid_effect_ref(r: &str) -> bool {
+    !r.is_empty()
+        && !r
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '*' | '?'))
 }
 
 fn v2_declared_refusal_codes(root: &norn_ir::ActionRoot) -> BTreeSet<String> {
@@ -229,47 +292,35 @@ fn v2_declared_refusal_codes(root: &norn_ir::ActionRoot) -> BTreeSet<String> {
     let Some(v2) = root
         .extensions
         .as_ref()
-        .and_then(|ext| ext.get("norn.v2/1.0.0"))
-        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|e| e.get("norn.v2/1.0.0"))
+        .and_then(JsonValue::as_object)
     else {
         return codes;
     };
-    if let Some(refusals) = v2.get("refusals").and_then(norn_ir::JsonValue::as_array) {
-        for entry in refusals {
-            if let Some(code) = entry.as_string().or_else(|| {
-                entry
-                    .as_object()
-                    .and_then(|obj| obj.get("code"))
-                    .and_then(norn_ir::JsonValue::as_string)
-            }) {
-                codes.insert(code.to_owned());
+    if let Some(arr) = v2.get("refusals").and_then(JsonValue::as_array) {
+        for e in arr {
+            if let Some(c) = e
+                .as_string()
+                .or_else(|| e.as_object()?.get("code")?.as_string())
+            {
+                codes.insert(c.to_owned());
             }
         }
     }
-    if let Some(action) = v2.get("action").and_then(norn_ir::JsonValue::as_object) {
-        if let Some(refusals) = action
-            .get("refusals")
-            .and_then(norn_ir::JsonValue::as_array)
-        {
-            for entry in refusals {
-                if let Some(code) = entry.as_string() {
-                    codes.insert(code.to_owned());
-                }
-            }
+    if let Some(act) = v2.get("action").and_then(JsonValue::as_object) {
+        if let Some(arr) = act.get("refusals").and_then(JsonValue::as_array) {
+            codes.extend(
+                arr.iter()
+                    .filter_map(JsonValue::as_string)
+                    .map(str::to_owned),
+            );
         }
-        if let Some(preconditions) = action
-            .get("preconditions")
-            .and_then(norn_ir::JsonValue::as_array)
-        {
-            for guard in preconditions {
-                if let Some(code) = guard
-                    .as_object()
-                    .and_then(|obj| obj.get("refusal"))
-                    .and_then(norn_ir::JsonValue::as_string)
-                {
-                    codes.insert(code.to_owned());
-                }
-            }
+        if let Some(arr) = act.get("preconditions").and_then(JsonValue::as_array) {
+            codes.extend(
+                arr.iter()
+                    .filter_map(|g| g.as_object()?.get("refusal")?.as_string())
+                    .map(str::to_owned),
+            );
         }
     }
     codes

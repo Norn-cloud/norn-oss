@@ -1,35 +1,7 @@
 //! A page machine composed with the backend lifecycle it acts on (UI-LIFECYCLE-1).
-//!
-//! `WidgetMachine.lifecycle` names an object type's lifecycle, the page transitions that fire one
-//! of its transitions (`syncs`), and the lifecycle states each page state may be shown in
-//! (`assumes`). The page and the lifecycle are lowered to the shared soundness core and composed
-//! (`soundness::compose`): a synced page transition fires only together with its lifecycle
-//! transition, every other page transition fires while the object stays put, and every lifecycle
-//! transition the page does not fire (another actor, a timer, an event) may fire at any time. The
-//! page opens on the object in any lifecycle state it can be in that the opening state assumes.
-//!
-//! A product state ends only when both sides have (`compose::product_ending`), so these laws
-//! catch what neither machine shows alone:
-//!
-//! - a page that shows an ending while the object has not reached one, with no way on, is stuck
-//!   (`stuck`), with a shortest run through both machines;
-//! - a page state shown while the object is somewhere it assumes it is not is
-//!   `assumption_violated`, with a shortest run;
-//! - a page transition synced with a lifecycle transition is the `accepted` outcome of an action
-//!   call (`sync_not_accepted`), and that action's decision can emit the transition: its closed
-//!   fact schema names the lifecycle and the transition (`sync_unfired`). The checker asks the
-//!   schema the evaluator enforces, not the expressions that compute a value;
-//! - an ending reachable only through guards is Unknown (`completion_unknown`, information), and
-//!   a synced lifecycle transition no run takes is `uncovered_transition` (information).
-//!
-//! Like the page laws, this is structural and adds no runtime authority.
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, JsonValue, WidgetCallOutcome, WidgetMachine,
-    WidgetMachineCall, WidgetMachineEventSource, WidgetMachineLifecycle, WidgetUx,
-};
+use std::sync::OnceLock;
 
 use norn_checker::action_set::Model;
 use norn_checker::entity_instance::EffectiveLifecycle;
@@ -38,8 +10,15 @@ use norn_checker::lifecycles::Machine;
 use norn_checker::soundness::compose::{self, Product, Sync};
 use norn_checker::soundness::{self, Completion, Net};
 use norn_checker::{
-    Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, Span,
-    WitnessMove, WitnessSide, WitnessStep,
+    Diagnostic, DiagnosticSeverity, DiagnosticWitness, WitnessMove, WitnessSide, WitnessStep,
+};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactPayload, JsonValue, WidgetCallOutcome, WidgetMachine,
+    WidgetMachineCall, WidgetMachineEventSource, WidgetMachineLifecycle, WidgetUx,
+};
+
+use crate::ui_ontology::datalog::{
+    CompiledProgram, EvalResult, FactBag, eval, has_str, parse_program, pointer_diag,
 };
 
 const UNKNOWN_LIFECYCLE: &str = "widget.lifecycle.unknown_lifecycle";
@@ -51,8 +30,7 @@ const COMPLETION_UNKNOWN: &str = "widget.lifecycle.completion_unknown";
 const ASSUMPTION_VIOLATED: &str = "widget.lifecycle.assumption_violated";
 const UNCOVERED_TRANSITION: &str = "widget.lifecycle.uncovered_transition";
 
-/// Every code these laws emit besides the composition's own refusals
-/// (`compose::ComposeError::code`, `lifecycle.soundness.*`).
+/// Every code these laws emit besides the composition's own refusals.
 pub const CODES: [&str; 8] = [
     UNKNOWN_LIFECYCLE,
     UNKNOWN_REFERENCE,
@@ -64,7 +42,19 @@ pub const CODES: [&str; 8] = [
     UNCOVERED_TRANSITION,
 ];
 
-const INFO: [&str; 2] = [COMPLETION_UNKNOWN, UNCOVERED_TRANSITION];
+const RULES: &str = "
+err_sync_no_page(I) :- sync_entry(I, T, L), !page_tr(T).
+err_sync_no_lc(I) :- sync_entry(I, T, L), page_tr(T), !lc_tr(L).
+err_sync_not_accepted(I) :- sync_entry(I, T, L), page_tr(T), lc_tr(L), !accepted_action_tr(T).
+err_assume_no_state(I) :- assume_entry(I, S), !page_state(S).
+err_assume_no_lc(I, P, L) :- assume_lc(I, P, L), !lc_state(L).
+err_uncovered(I) :- sync_entry(I, T, L), lc_tr(L), !taken_lc(L).
+";
+
+fn compiled_program() -> Option<&'static CompiledProgram> {
+    static PROGRAM: OnceLock<Option<CompiledProgram>> = OnceLock::new();
+    PROGRAM.get_or_init(|| parse_program(RULES)).as_ref()
+}
 
 struct Finding {
     code: &'static str,
@@ -82,207 +72,528 @@ pub(crate) fn check(
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     for (index, page) in ux.pages.iter().enumerate() {
-        let Some(machine) = &page.machine else {
-            continue;
-        };
-        let Some(lifecycle) = &machine.lifecycle else {
-            continue;
-        };
-        let base = format!("/payload/ux/pages/{index}/machine/lifecycle");
-        let page = Page {
-            ux,
-            machine,
-            lifecycle,
-            base: &base,
-            combined,
-        };
-        page.check(model, &mut findings);
+        if let Some(machine) = &page.machine
+            && let Some(lifecycle) = &machine.lifecycle
+        {
+            let base = format!("/payload/ux/pages/{index}/machine/lifecycle");
+            check_page(
+                ux,
+                machine,
+                lifecycle,
+                &base,
+                combined,
+                model,
+                &mut findings,
+            );
+        }
     }
     findings
         .into_iter()
-        .map(|finding| Diagnostic {
-            code: DiagnosticCode::new(finding.code),
-            severity: if INFO.contains(&finding.code) {
+        .map(|f| {
+            let sev = if matches!(f.code, COMPLETION_UNKNOWN | UNCOVERED_TRANSITION) {
                 DiagnosticSeverity::Info
             } else {
                 DiagnosticSeverity::Error
-            },
-            message: finding.message,
-            span: Some(Span::pointer(finding.pointer)),
-            artifact_id: Some(owner.artifact_id.clone()),
-            remediation: norn_checker::RemediationHint::Suggested(
-                DiagnosticRemediation::FixDefinition,
-            ),
-            witness: finding.witness,
+            };
+            let mut d = pointer_diag(
+                Some(owner.artifact_id.clone()),
+                sev,
+                f.code,
+                &f.pointer,
+                f.message,
+            );
+            d.witness = f.witness;
+            d
         })
         .collect()
 }
 
-struct Page<'p> {
-    ux: &'p WidgetUx,
-    machine: &'p WidgetMachine,
-    lifecycle: &'p WidgetMachineLifecycle,
-    base: &'p str,
-    combined: &'p [&'p ArtifactEnvelope],
+fn push(findings: &mut Vec<Finding>, code: &'static str, pointer: String, message: String) {
+    findings.push(Finding {
+        code,
+        pointer,
+        message,
+        witness: None,
+    });
 }
 
-/// The backend side: the effective lifecycle as a machine and a net.
-struct Backend<'l> {
-    machine: Machine<'l>,
-    net: Net,
-}
-
-impl Backend<'_> {
-    fn state(&self, id: &str) -> Option<usize> {
-        self.machine.states.iter().position(|state| *state == id)
-    }
-
-    fn transition(&self, id: &str) -> Option<usize> {
-        self.machine
-            .transitions
-            .iter()
-            .position(|edge| edge.id.as_str() == id)
-    }
-}
-
-impl Page<'_> {
-    fn push(findings: &mut Vec<Finding>, code: &'static str, pointer: String, message: String) {
-        findings.push(Finding {
-            code,
-            pointer,
-            message,
-            witness: None,
-        });
-    }
-
-    fn effective<'m>(
-        &self,
-        model: &'m Model<'_>,
-        findings: &mut Vec<Finding>,
-    ) -> Option<&'m EffectiveLifecycle> {
-        let kind = self.lifecycle.object_type.as_str();
-        let property = self.lifecycle.property.as_str();
-        let at = |member: &str| format!("{}/{member}", self.base);
-        let Some(lifecycles) = model.object_type_lifecycles(kind) else {
-            Self::push(
+fn resolve_effective<'m>(
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    model: &'m Model<'_>,
+    findings: &mut Vec<Finding>,
+) -> Option<&'m EffectiveLifecycle> {
+    let (kind, prop) = (lifecycle.object_type.as_str(), lifecycle.property.as_str());
+    let Some(lifecycles) = model.object_type_lifecycles(kind) else {
+        push(
+            findings,
+            UNKNOWN_LIFECYCLE,
+            format!("{base}/objectType"),
+            format!("{kind:?} is not an object type of the artifact set or the installed base"),
+        );
+        return None;
+    };
+    match lifecycles {
+        Err(reason) => {
+            push(
                 findings,
                 UNKNOWN_LIFECYCLE,
-                at("objectType"),
-                format!("{kind:?} is not an object type of the artifact set or the installed base"),
+                format!("{base}/objectType"),
+                format!("the lifecycles of {kind:?} cannot be resolved ({reason})"),
             );
-            return None;
-        };
-        match lifecycles {
-            Err(reason) => {
-                Self::push(
+            None
+        }
+        Ok(list) => {
+            let found = list.iter().find(|e| e.lifecycle.property.as_str() == prop);
+            if found.is_none() {
+                push(
                     findings,
                     UNKNOWN_LIFECYCLE,
-                    at("objectType"),
-                    format!("the lifecycles of {kind:?} cannot be resolved ({reason})"),
+                    format!("{base}/property"),
+                    format!("{kind:?} declares no lifecycle on {prop:?}"),
                 );
-                None
             }
-            Ok(lifecycles) => {
-                let found = lifecycles
-                    .iter()
-                    .find(|effective| effective.lifecycle.property.as_str() == property);
-                if found.is_none() {
-                    Self::push(
-                        findings,
-                        UNKNOWN_LIFECYCLE,
-                        at("property"),
-                        format!("{kind:?} declares no lifecycle on {property:?}"),
-                    );
-                }
-                found
-            }
+            found
         }
     }
+}
 
-    fn check(&self, model: &Model<'_>, findings: &mut Vec<Finding>) {
-        let Some(effective) = self.effective(model, findings) else {
-            return;
-        };
-        let machine = Machine::declared(
-            &effective.lifecycle,
-            effective.states.iter().map(String::as_str).collect(),
+struct PageIndices<'a> {
+    page_state: BTreeMap<&'a str, usize>,
+    page_tr: BTreeMap<&'a str, usize>,
+    lc_state: BTreeMap<&'a str, usize>,
+    lc_tr: BTreeMap<&'a str, usize>,
+}
+
+fn extract_facts<'a>(
+    machine: &'a WidgetMachine,
+    backend_machine: &Machine<'a>,
+    lifecycle: &'a WidgetMachineLifecycle,
+) -> (PageIndices<'a>, FactBag) {
+    let idx = PageIndices {
+        page_state: machine
+            .states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.state_id.as_str(), i))
+            .collect(),
+        page_tr: machine
+            .transitions
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.transition_id.as_str(), i))
+            .collect(),
+        lc_state: backend_machine
+            .states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (*s, i))
+            .collect(),
+        lc_tr: backend_machine
+            .transitions
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.as_str(), i))
+            .collect(),
+    };
+    let mut facts = FactBag::default();
+    for s in idx.page_state.keys() {
+        facts.add("page_state", [*s]);
+    }
+    for (tr_id, &i) in &idx.page_tr {
+        facts.add("page_tr", [*tr_id]);
+        facts.add_if(
+            fired_action(machine, i).is_some(),
+            "accepted_action_tr",
+            [*tr_id],
         );
-        let net = norn_checker::lifecycle_soundness::net(&machine);
-        let backend = Backend { machine, net };
-        let Some(sync) = self.sync_table(&backend, findings) else {
-            return;
-        };
-        let Some(assumed) = self.assumptions(&backend, findings) else {
-            return;
-        };
-        let ui = crate::ui_machine::page_net(self.machine);
-        let opening = ui.initial.first().copied();
-        let backend_net = Self::opening(&backend, opening, &assumed);
-        if backend_net.initial.is_empty() {
-            Self::push(
+    }
+    for s in idx.lc_state.keys() {
+        facts.add("lc_state", [*s]);
+    }
+    for t in idx.lc_tr.keys() {
+        facts.add("lc_tr", [*t]);
+    }
+    for (i, e) in lifecycle.syncs.iter().enumerate() {
+        let is = i.to_string();
+        facts.add(
+            "sync_entry",
+            [
+                is.as_str(),
+                e.transition_id.as_str(),
+                e.lifecycle_transition.as_str(),
+            ],
+        );
+    }
+    for (i, e) in lifecycle.assumes.iter().enumerate() {
+        let is = i.to_string();
+        facts.add("assume_entry", [is.as_str(), e.state_id.as_str()]);
+        for (p, name) in e.lifecycle_states.iter().enumerate() {
+            let ps = p.to_string();
+            facts.add("assume_lc", [is.as_str(), ps.as_str(), name.as_str()]);
+        }
+    }
+    (idx, facts)
+}
+
+fn check_page(
+    ux: &WidgetUx,
+    machine: &WidgetMachine,
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    combined: &[&ArtifactEnvelope],
+    model: &Model<'_>,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(effective) = resolve_effective(lifecycle, base, model, findings) else {
+        return;
+    };
+    let backend_machine = Machine::declared(
+        &effective.lifecycle,
+        effective.states.iter().map(String::as_str).collect(),
+    );
+    let backend_net_base = norn_checker::lifecycle_soundness::net(&backend_machine);
+    let (idx, mut facts) = extract_facts(machine, &backend_machine, lifecycle);
+    let Some(program) = compiled_program() else {
+        return;
+    };
+    let Ok(ref_res) = eval(program, &facts) else {
+        return;
+    };
+    let Some(syncs) = check_syncs(
+        ux,
+        machine,
+        lifecycle,
+        base,
+        combined,
+        (&idx, &ref_res),
+        findings,
+    ) else {
+        return;
+    };
+    let Some(assumed) = check_assumes(lifecycle, base, &idx, &ref_res, findings) else {
+        return;
+    };
+    check_product(
+        machine,
+        lifecycle,
+        base,
+        (&backend_machine, &backend_net_base),
+        (&syncs, &assumed),
+        (&mut facts, program),
+        findings,
+    );
+}
+
+fn check_syncs(
+    ux: &WidgetUx,
+    machine: &WidgetMachine,
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    combined: &[&ArtifactEnvelope],
+    (idx, ref_res): (&PageIndices<'_>, &EvalResult),
+    findings: &mut Vec<Finding>,
+) -> Option<Vec<Sync>> {
+    let (no_page, no_lc, not_acc) = (
+        ref_res.set1("err_sync_no_page"),
+        ref_res.set1("err_sync_no_lc"),
+        ref_res.set1("err_sync_not_accepted"),
+    );
+    let (mut syncs, mut usable) = (Vec::new(), true);
+    for (i, e) in lifecycle.syncs.iter().enumerate() {
+        let (is, ptr) = (i.to_string(), format!("{base}/syncs/{i}"));
+        if has_str(&no_page, &is) || has_str(&no_lc, &is) {
+            let why = if has_str(&no_page, &is) {
+                "the page declares no such transition"
+            } else {
+                "the lifecycle declares no such transition"
+            };
+            push(
                 findings,
-                ASSUMPTION_VIOLATED,
-                opening.map_or_else(
-                    || self.base.to_owned(),
-                    |state| self.assumption_pointer(state),
+                UNKNOWN_REFERENCE,
+                ptr,
+                format!(
+                    "the sync names page transition `{}` and lifecycle transition `{}`; {why}",
+                    e.transition_id, e.lifecycle_transition
                 ),
-                "opening page state assumes no reachable lifecycle state".to_owned(),
+            );
+            usable = false;
+            continue;
+        }
+        let (Some(&page_tr), Some(&lc_tr)) = (
+            idx.page_tr.get(e.transition_id.as_str()),
+            idx.lc_tr.get(e.lifecycle_transition.as_str()),
+        ) else {
+            usable = false;
+            continue;
+        };
+        if has_str(&not_acc, &is) {
+            push(
+                findings,
+                SYNC_NOT_ACCEPTED,
+                format!("{ptr}/transitionId"),
+                format!(
+                    "`{}` is not the accepted outcome of an action call, so it fires no lifecycle transition",
+                    e.transition_id
+                ),
+            );
+            usable = false;
+        } else if let Some(binding) = fired_action(machine, page_tr)
+            && let Err(reason) = emits(ux, combined, lifecycle, binding, &e.lifecycle_transition)
+        {
+            push(
+                findings,
+                SYNC_UNFIRED,
+                format!("{ptr}/lifecycleTransition"),
+                format!(
+                    "the action behind `{}` cannot fire `{}`: {reason}",
+                    e.transition_id, e.lifecycle_transition
+                ),
+            );
+        }
+        syncs.push(Sync::Together {
+            ui: page_tr,
+            backend: lc_tr,
+        });
+    }
+    usable.then_some(syncs)
+}
+
+fn check_assumes(
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    idx: &PageIndices<'_>,
+    ref_res: &EvalResult,
+    findings: &mut Vec<Finding>,
+) -> Option<BTreeMap<usize, BTreeSet<usize>>> {
+    let no_state = ref_res.set1("err_assume_no_state");
+    let mut bad_lc: BTreeMap<String, BTreeSet<(usize, String)>> = BTreeMap::new();
+    for row in ref_res.tuples("err_assume_no_lc") {
+        if let [i, p, l] = row.as_slice()
+            && let Ok(pos) = ref_res.text(p).parse::<usize>()
+        {
+            bad_lc
+                .entry(ref_res.text(i))
+                .or_default()
+                .insert((pos, ref_res.text(l)));
+        }
+    }
+    let (mut assumed, mut usable) = (BTreeMap::new(), true);
+    for (i, e) in lifecycle.assumes.iter().enumerate() {
+        let (is, ptr) = (i.to_string(), format!("{base}/assumes/{i}"));
+        if has_str(&no_state, &is) {
+            push(
+                findings,
+                UNKNOWN_REFERENCE,
+                format!("{ptr}/stateId"),
+                format!("the page declares no state `{}`", e.state_id),
+            );
+            usable = false;
+            continue;
+        }
+        let Some(&state) = idx.page_state.get(e.state_id.as_str()) else {
+            usable = false;
+            continue;
+        };
+        if assumed.contains_key(&state) {
+            push(
+                findings,
+                UNKNOWN_REFERENCE,
+                format!("{ptr}/stateId"),
+                format!(
+                    "page state `{}` declares duplicate lifecycle assumptions",
+                    e.state_id
+                ),
+            );
+            usable = false;
+            continue;
+        }
+        if e.lifecycle_states.is_empty() {
+            push(
+                findings,
+                UNKNOWN_REFERENCE,
+                format!("{ptr}/lifecycleStates"),
+                format!(
+                    "assumption for page state `{}` must list at least one lifecycle state",
+                    e.state_id
+                ),
+            );
+            usable = false;
+            continue;
+        }
+        let states: BTreeSet<usize> = e
+            .lifecycle_states
+            .iter()
+            .filter_map(|n| idx.lc_state.get(n.as_str()).copied())
+            .collect();
+        if let Some(bad) = bad_lc.get(&is) {
+            for (pos, name) in bad {
+                push(
+                    findings,
+                    UNKNOWN_REFERENCE,
+                    format!("{ptr}/lifecycleStates/{pos}"),
+                    format!("the lifecycle declares no state `{name}`"),
+                );
+                usable = false;
+            }
+        }
+        assumed.insert(state, states);
+    }
+    usable.then_some(assumed)
+}
+
+fn check_product(
+    machine: &WidgetMachine,
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    (backend_machine, backend_net_base): (&Machine<'_>, &Net),
+    (syncs, assumed): (&[Sync], &BTreeMap<usize, BTreeSet<usize>>),
+    (facts, program): (&mut FactBag, &CompiledProgram),
+    findings: &mut Vec<Finding>,
+) {
+    let ui = crate::ui_machine::page_net(machine);
+    let opening = ui.initial.first().copied();
+    let backend_verdict = soundness::analyse(backend_net_base);
+    let allowed = opening.and_then(|s| assumed.get(&s));
+    let mut backend_net = backend_net_base.clone();
+    backend_net.initial = (0..backend_net.states)
+        .filter(|s| {
+            backend_verdict
+                .states
+                .get(*s)
+                .is_some_and(|f| f.is_reachable())
+                && allowed.is_none_or(|set| BTreeSet::contains(set, s))
+        })
+        .collect();
+    if backend_net.initial.is_empty() {
+        push(
+            findings,
+            ASSUMPTION_VIOLATED,
+            opening.map_or_else(
+                || base.to_owned(),
+                |s| assumption_pointer(machine, lifecycle, base, s),
+            ),
+            "opening page state assumes no reachable lifecycle state".to_owned(),
+        );
+        return;
+    }
+    let product = match compose::compose(&ui, &backend_net, syncs) {
+        Ok(p) => p,
+        Err(err) => {
+            push(
+                findings,
+                err.code(),
+                base.to_owned(),
+                format!(
+                    "the page and the {:?} lifecycle cannot be composed ({err:?})",
+                    lifecycle.property
+                ),
             );
             return;
         }
-        let product = match compose::compose(&ui, &backend_net, &sync) {
-            Ok(product) => product,
-            Err(error) => {
-                Self::push(
-                    findings,
-                    error.code(),
-                    self.base.to_owned(),
-                    format!(
-                        "the page and the {:?} lifecycle cannot be composed ({error:?})",
-                        self.lifecycle.property
-                    ),
-                );
-                return;
-            }
+    };
+    emit_product_findings(
+        machine,
+        lifecycle,
+        base,
+        (&ui, backend_machine, backend_net_base, &backend_net),
+        (&product, assumed),
+        (facts, program),
+        findings,
+    );
+}
+
+fn emit_product_findings(
+    machine: &WidgetMachine,
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    (ui, backend_machine, backend_net_base, backend_net): (&Net, &Machine<'_>, &Net, &Net),
+    (product, assumed): (&Product, &BTreeMap<usize, BTreeSet<usize>>),
+    (facts, program): (&mut FactBag, &CompiledProgram),
+    findings: &mut Vec<Finding>,
+) {
+    let verdict = soundness::analyse(product.net());
+    for (state, found) in verdict.states.iter().enumerate() {
+        let Some((ui_s, be_s)) = product.pairs.get(state).copied() else {
+            continue;
         };
-        self.completion(&ui, &backend, &product, findings);
-        let allows = |ui_state: usize, backend_state: usize| {
-            assumed
-                .get(&ui_state)
-                .is_none_or(|states| states.contains(&backend_state))
+        let (code, what) = if found.stuck() {
+            (STUCK, "no ending of both is reachable")
+        } else if found.is_reachable() && found.completion == Completion::Unknown {
+            (
+                COMPLETION_UNKNOWN,
+                "an ending of both is reachable only through guarded transitions",
+            )
+        } else {
+            continue;
         };
-        for (state, run) in product.assumption_violations(allows) {
-            let Some((ui_state, backend_state)) = product.pairs.get(state).copied() else {
-                continue;
-            };
-            let pointer = self.assumption_pointer(ui_state);
-            let message = format!(
-                "page state `{}` is shown while the object is `{}`, which it does not assume{}",
-                self.ui_state(ui_state),
-                backend
-                    .machine
-                    .states
-                    .get(backend_state)
-                    .copied()
-                    .unwrap_or_default(),
-                self.run(&ui, &backend, &product, &run)
+        let obj = backend_machine
+            .states
+            .get(be_s)
+            .copied()
+            .unwrap_or_default();
+        let run = soundness::witness(product.net(), state).unwrap_or_default();
+        let (run_text, witness) = format_witness(
+            machine,
+            ui,
+            backend_machine,
+            backend_net_base,
+            product,
+            &run,
+        );
+        findings.push(Finding {
+            code,
+            pointer: format!("{}/states/{ui_s}", base.trim_end_matches("/lifecycle")),
+            message: format!(
+                "page state `{}` with the object `{obj}`: {what}{run_text}",
+                ui_state_name(machine, ui_s)
+            ),
+            witness: Some(witness),
+        });
+    }
+    let allows = |ui_s: usize, be_s: usize| {
+        assumed
+            .get(&ui_s)
+            .is_none_or(|st| BTreeSet::contains(st, &be_s))
+    };
+    for (state, run) in product.assumption_violations(allows) {
+        if let Some((ui_s, be_s)) = product.pairs.get(state).copied() {
+            let obj = backend_machine
+                .states
+                .get(be_s)
+                .copied()
+                .unwrap_or_default();
+            let (run_text, witness) = format_witness(
+                machine,
+                ui,
+                backend_machine,
+                backend_net_base,
+                product,
+                &run,
             );
             findings.push(Finding {
                 code: ASSUMPTION_VIOLATED,
-                pointer,
-                message,
-                witness: Some(self.witness(&ui, &backend, &product, &run)),
+                pointer: assumption_pointer(machine, lifecycle, base, ui_s),
+                message: format!("page state `{}` is shown while the object is `{obj}`, which it does not assume{run_text}", ui_state_name(machine, ui_s)),
+                witness: Some(witness),
             });
         }
-        let taken = product.backend_labels(&backend_net);
-        for (index, entry) in self.lifecycle.syncs.iter().enumerate() {
-            if let Some(label) = backend.transition(&entry.lifecycle_transition)
-                && !taken.contains(&label)
+    }
+    for label in product.backend_labels(backend_net) {
+        if let Some(tr) = backend_machine.transitions.get(label) {
+            facts.add("taken_lc", [tr.id.as_str()]);
+        }
+    }
+    if let Ok(cov_res) = eval(program, facts) {
+        for row in cov_res.tuples("err_uncovered") {
+            if let [i] = row.as_slice()
+                && let Ok(idx) = cov_res.text(i).parse::<usize>()
+                && let Some(entry) = lifecycle.syncs.get(idx)
             {
-                Self::push(
+                push(
                     findings,
                     UNCOVERED_TRANSITION,
-                    format!("{}/syncs/{index}", self.base),
+                    format!("{base}/syncs/{idx}"),
                     format!(
                         "no run of the page takes `{}`: the page never fires it",
                         entry.lifecycle_transition
@@ -291,402 +602,163 @@ impl Page<'_> {
             }
         }
     }
+}
 
-    /// The backend net the page opens on: every lifecycle state the object can be in (reachable
-    /// from its initial states) that the page's opening state assumes.
-    fn opening(
-        backend: &Backend<'_>,
-        opening: Option<usize>,
-        assumed: &BTreeMap<usize, BTreeSet<usize>>,
-    ) -> Net {
-        let verdict = soundness::analyse(&backend.net);
-        let allowed = opening.and_then(|state| assumed.get(&state));
-        let mut net = backend.net.clone();
-        net.initial = (0..net.states)
-            .filter(|state| {
-                verdict
-                    .states
-                    .get(*state)
-                    .is_some_and(|found| found.is_reachable())
-                    && allowed.is_none_or(|states| states.contains(state))
-            })
-            .collect();
-        net
-    }
+fn ui_state_name(machine: &WidgetMachine, index: usize) -> &str {
+    machine
+        .states
+        .get(index)
+        .map_or("", |s| s.state_id.as_str())
+}
 
-    fn ui_state(&self, index: usize) -> &str {
-        self.machine
-            .states
-            .get(index)
-            .map_or("", |state| state.state_id.as_str())
-    }
+fn assumption_pointer(
+    machine: &WidgetMachine,
+    lifecycle: &WidgetMachineLifecycle,
+    base: &str,
+    ui_state: usize,
+) -> String {
+    let id = ui_state_name(machine, ui_state);
+    lifecycle
+        .assumes
+        .iter()
+        .position(|e| e.state_id == id)
+        .map_or_else(
+            || format!("{}/states/{ui_state}", base.trim_end_matches("/lifecycle")),
+            |i| format!("{base}/assumes/{i}"),
+        )
+}
 
-    fn state_pointer(&self, ui_state: usize) -> String {
-        let base = self.base.trim_end_matches("/lifecycle");
-        format!("{base}/states/{ui_state}")
-    }
-
-    fn assumption_pointer(&self, ui_state: usize) -> String {
-        let id = self.ui_state(ui_state);
-        self.lifecycle
-            .assumes
-            .iter()
-            .position(|entry| entry.state_id == id)
-            .map_or_else(
-                || self.state_pointer(ui_state),
-                |index| format!("{}/assumes/{index}", self.base),
-            )
-    }
-
-    /// The sync table, checked: every entry names an `accepted` page transition of an action call
-    /// whose decision can emit the lifecycle transition. `None` when an entry is unusable.
-    fn sync_table(&self, backend: &Backend<'_>, findings: &mut Vec<Finding>) -> Option<Vec<Sync>> {
-        let mut table = Vec::new();
-        let mut usable = true;
-        for (index, entry) in self.lifecycle.syncs.iter().enumerate() {
-            let pointer = format!("{}/syncs/{index}", self.base);
-            let page = self
-                .machine
-                .transitions
-                .iter()
-                .position(|transition| transition.transition_id == entry.transition_id);
-            let lifecycle = backend.transition(&entry.lifecycle_transition);
-            let (Some(page), Some(lifecycle)) = (page, lifecycle) else {
-                Self::push(
-                    findings,
-                    UNKNOWN_REFERENCE,
-                    pointer,
-                    format!(
-                        "the sync names page transition `{}` and lifecycle transition `{}`; {}",
-                        entry.transition_id,
-                        entry.lifecycle_transition,
-                        if page.is_none() {
-                            "the page declares no such transition"
-                        } else {
-                            "the lifecycle declares no such transition"
-                        }
-                    ),
-                );
-                usable = false;
-                continue;
-            };
-            match self.fired_action(page) {
-                None => {
-                    Self::push(
-                        findings,
-                        SYNC_NOT_ACCEPTED,
-                        format!("{pointer}/transitionId"),
-                        format!(
-                            "`{}` is not the accepted outcome of an action call, so it fires no lifecycle transition",
-                            entry.transition_id
-                        ),
-                    );
-                    usable = false;
-                }
-                Some(binding) => {
-                    if let Err(reason) = self.emits(binding, &entry.lifecycle_transition) {
-                        Self::push(
-                            findings,
-                            SYNC_UNFIRED,
-                            format!("{pointer}/lifecycleTransition"),
-                            format!(
-                                "the action behind `{}` cannot fire `{}`: {reason}",
-                                entry.transition_id, entry.lifecycle_transition
-                            ),
-                        );
-                    }
-                }
-            }
-            table.push(Sync::Together {
-                ui: page,
-                backend: lifecycle,
-            });
+fn fired_action(machine: &WidgetMachine, index: usize) -> Option<&str> {
+    let tr = machine.transitions.get(index)?;
+    let event = machine.events.iter().find(|e| e.event_id == tr.on)?;
+    if !matches!(
+        &event.source,
+        WidgetMachineEventSource::Outcome {
+            outcome: WidgetCallOutcome::Accepted,
+            ..
         }
-        usable.then_some(table)
-    }
-
-    /// The action binding awaited by the source state of page transition `index`,
-    /// whose `accepted` outcome triggers that transition.
-    fn fired_action(&self, index: usize) -> Option<&str> {
-        let transition = self.machine.transitions.get(index)?;
-        let event = self
-            .machine
-            .events
-            .iter()
-            .find(|event| event.event_id == transition.on)?;
-        let WidgetMachineEventSource::Outcome { outcome, .. } = &event.source else {
-            return None;
-        };
-        if *outcome != WidgetCallOutcome::Accepted {
-            return None;
-        }
-        let from = self
-            .machine
-            .states
-            .iter()
-            .find(|state| state.state_id == transition.from)?;
-        match from.awaits.as_ref()? {
-            WidgetMachineCall::Action { binding_id } => Some(binding_id.as_str()),
-            WidgetMachineCall::Read { .. } | WidgetMachineCall::Operation { .. } => None,
-        }
-    }
-
-    /// Whether the action of `binding` can emit lifecycle transition `id`: its synchronous
-    /// decision's closed fact schema (the one the evaluator validates every emitted record
-    /// against) names this lifecycle and this transition.
-    fn emits(&self, binding: &str, id: &str) -> Result<(), String> {
-        let bound = self
-            .ux
-            .action_bindings
-            .iter()
-            .find(|candidate| candidate.binding_id == binding)
-            .ok_or_else(|| format!("the contract declares no action binding `{binding}`"))?;
-        let action = self
-            .combined
-            .iter()
-            .find(|artifact| {
-                artifact.artifact_id == bound.action.id
-                    && artifact.version == bound.action.version
-                    && matches!(artifact.payload, ArtifactPayload::Action(_))
-            })
-            .ok_or_else(|| format!("action `{}` is not in the artifact set", bound.action.id))?;
-        let payload = action.payload.to_json_value();
-        let rule = payload
-            .as_object()
-            .and_then(|object| object.get("synchronousRule"))
-            .and_then(JsonValue::as_object)
-            .ok_or_else(|| "the action runs no synchronous decision".to_owned())?;
-        let (Some(rule_id), Some(rule_version)) = (
-            rule.get("artifactId").and_then(JsonValue::as_string),
-            rule.get("version").and_then(JsonValue::as_string),
-        ) else {
-            return Err("the action's synchronous rule reference is malformed".to_owned());
-        };
-        let decision = self
-            .combined
-            .iter()
-            .find(|artifact| artifact.artifact_id == rule_id && artifact.version == rule_version)
-            .ok_or_else(|| format!("decision `{rule_id}` is not in the artifact set"))?;
-        let decisions = fact_decisions([*decision]);
-        let Some((_, output)) = decisions.first() else {
-            return Err(format!("decision `{rule_id}` emits no fact changes"));
-        };
-        let Some(schema) = FactSchema::of(output) else {
-            return Err(format!("decision `{rule_id}` emits no fact changes"));
-        };
-        let names = |member: &str| schema.values(member).unwrap_or_default();
-        if !names("lifecycle").contains(&self.lifecycle.property.as_str()) {
-            return Err(format!(
-                "decision `{rule_id}` transitions no {:?} lifecycle",
-                self.lifecycle.property
-            ));
-        }
-        if !names("transition").contains(&id) {
-            return Err(format!(
-                "decision `{rule_id}`'s fact schema does not name transition `{id}`"
-            ));
-        }
-        Ok(())
-    }
-
-    /// The assumptions by page state index, as lifecycle state index sets. `None` when an entry
-    /// names an undeclared state.
-    fn assumptions(
-        &self,
-        backend: &Backend<'_>,
-        findings: &mut Vec<Finding>,
-    ) -> Option<BTreeMap<usize, BTreeSet<usize>>> {
-        let mut assumed = BTreeMap::new();
-        let mut usable = true;
-        for (index, entry) in self.lifecycle.assumes.iter().enumerate() {
-            let pointer = format!("{}/assumes/{index}", self.base);
-            let Some(state) = self
-                .machine
-                .states
-                .iter()
-                .position(|state| state.state_id == entry.state_id)
-            else {
-                Self::push(
-                    findings,
-                    UNKNOWN_REFERENCE,
-                    format!("{pointer}/stateId"),
-                    format!("the page declares no state `{}`", entry.state_id),
-                );
-                usable = false;
-                continue;
-            };
-            if assumed.contains_key(&state) {
-                Self::push(
-                    findings,
-                    UNKNOWN_REFERENCE,
-                    format!("{pointer}/stateId"),
-                    format!(
-                        "page state `{}` declares duplicate lifecycle assumptions",
-                        entry.state_id
-                    ),
-                );
-                usable = false;
-                continue;
-            }
-            if entry.lifecycle_states.is_empty() {
-                Self::push(
-                    findings,
-                    UNKNOWN_REFERENCE,
-                    format!("{pointer}/lifecycleStates"),
-                    format!(
-                        "assumption for page state `{}` must list at least one lifecycle state",
-                        entry.state_id
-                    ),
-                );
-                usable = false;
-                continue;
-            }
-            let mut states = BTreeSet::new();
-            for (position, name) in entry.lifecycle_states.iter().enumerate() {
-                if let Some(found) = backend.state(name) {
-                    states.insert(found);
-                } else {
-                    Self::push(
-                        findings,
-                        UNKNOWN_REFERENCE,
-                        format!("{pointer}/lifecycleStates/{position}"),
-                        format!("the lifecycle declares no state `{name}`"),
-                    );
-                    usable = false;
-                }
-            }
-            assumed.insert(state, states);
-        }
-        usable.then_some(assumed)
-    }
-
-    /// Option to complete over the product: one finding per reachable (page state, object state)
-    /// pair that is stuck or Unknown, each with its shortest run as a witness.
-    fn completion(
-        &self,
-        ui: &Net,
-        backend: &Backend<'_>,
-        product: &Product,
-        findings: &mut Vec<Finding>,
     ) {
-        let verdict = soundness::analyse(product.net());
-        for (state, found) in verdict.states.iter().enumerate() {
-            let Some((ui_state, backend_state)) = product.pairs.get(state).copied() else {
-                continue;
-            };
-            let (code, what) = if found.stuck() {
-                (STUCK, "no ending of both is reachable")
-            } else if found.is_reachable() && found.completion == Completion::Unknown {
-                (
-                    COMPLETION_UNKNOWN,
-                    "an ending of both is reachable only through guarded transitions",
-                )
-            } else {
-                continue;
-            };
-            let object = backend
-                .machine
-                .states
-                .get(backend_state)
-                .copied()
-                .unwrap_or_default();
-            let run = soundness::witness(product.net(), state).unwrap_or_default();
-            findings.push(Finding {
-                code,
-                pointer: self.state_pointer(ui_state),
-                message: format!(
-                    "page state `{}` with the object `{object}`: {what}{}",
-                    self.ui_state(ui_state),
-                    self.run(ui, backend, product, &run)
-                ),
-                witness: Some(self.witness(ui, backend, product, &run)),
-            });
-        }
+        return None;
     }
+    let from = machine.states.iter().find(|s| s.state_id == tr.from)?;
+    match from.awaits.as_ref()? {
+        WidgetMachineCall::Action { binding_id } => Some(binding_id.as_str()),
+        WidgetMachineCall::Read { .. } | WidgetMachineCall::Operation { .. } => None,
+    }
+}
 
-    fn run_transitions<'a>(
-        &'a self,
-        ui: &'a Net,
-        backend: &'a Backend<'_>,
-        product: &'a Product,
-        run: &'a [usize],
-    ) -> impl Iterator<Item = (usize, Option<&'a str>, Option<&'a str>)> + 'a {
-        run.iter().filter_map(move |edge| {
-            let origin = product
-                .net()
-                .edges
-                .get(*edge)
-                .and_then(|step| product.origins.get(step.label))?;
-            let page = origin
-                .ui
-                .and_then(|index| ui.edges.get(index))
-                .and_then(|step| self.machine.transitions.get(step.label))
-                .map(|transition| transition.transition_id.as_str());
-            let object = origin
-                .backend
-                .and_then(|index| backend.net.edges.get(index))
-                .and_then(|step| backend.machine.transitions.get(step.label))
-                .map(|transition| transition.id.as_str());
-            Some((*edge, page, object))
+fn emits(
+    ux: &WidgetUx,
+    combined: &[&ArtifactEnvelope],
+    lifecycle: &WidgetMachineLifecycle,
+    binding: &str,
+    id: &str,
+) -> Result<(), String> {
+    let bound = ux
+        .action_bindings
+        .iter()
+        .find(|c| c.binding_id == binding)
+        .ok_or_else(|| format!("the contract declares no action binding `{binding}`"))?;
+    let action = combined
+        .iter()
+        .find(|a| {
+            a.artifact_id == bound.action.id
+                && a.version == bound.action.version
+                && matches!(a.payload, ArtifactPayload::Action(_))
         })
+        .ok_or_else(|| format!("action `{}` is not in the artifact set", bound.action.id))?;
+    let payload = action.payload.to_json_value();
+    let rule = payload
+        .as_object()
+        .and_then(|o| o.get("synchronousRule"))
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| "the action runs no synchronous decision".to_owned())?;
+    let (Some(rule_id), Some(rule_ver)) = (
+        rule.get("artifactId").and_then(JsonValue::as_string),
+        rule.get("version").and_then(JsonValue::as_string),
+    ) else {
+        return Err("the action's synchronous rule reference is malformed".to_owned());
+    };
+    let decision = combined
+        .iter()
+        .find(|a| a.artifact_id == rule_id && a.version == rule_ver)
+        .ok_or_else(|| format!("decision `{rule_id}` is not in the artifact set"))?;
+    let decisions = fact_decisions([*decision]);
+    let Some(schema) = decisions.first().and_then(|(_, out)| FactSchema::of(out)) else {
+        return Err(format!("decision `{rule_id}` emits no fact changes"));
+    };
+    let names = |m: &str| schema.values(m).unwrap_or_default();
+    if !names("lifecycle").contains(&lifecycle.property.as_str()) {
+        return Err(format!(
+            "decision `{rule_id}` transitions no {:?} lifecycle",
+            lifecycle.property
+        ));
     }
+    if !names("transition").contains(&id) {
+        return Err(format!(
+            "decision `{rule_id}`'s fact schema does not name transition `{id}`"
+        ));
+    }
+    Ok(())
+}
 
-    /// A product run as a witness: per step, the product edge and each side's transition.
-    fn witness(
-        &self,
-        ui: &Net,
-        backend: &Backend<'_>,
-        product: &Product,
-        run: &[usize],
-    ) -> DiagnosticWitness {
-        let steps = self
-            .run_transitions(ui, backend, product, run)
-            .map(|(edge, page, object)| {
-                let page = page.map(|label| WitnessMove {
-                    side: WitnessSide::Ui,
-                    label: label.to_owned(),
-                });
-                let object = object.map(|label| WitnessMove {
-                    side: WitnessSide::Backend,
-                    label: label.to_owned(),
-                });
-                WitnessStep {
-                    edge,
-                    moves: page.into_iter().chain(object).collect(),
-                }
+fn format_witness(
+    machine: &WidgetMachine,
+    ui: &Net,
+    backend_machine: &Machine<'_>,
+    backend_net: &Net,
+    product: &Product,
+    run: &[usize],
+) -> (String, DiagnosticWitness) {
+    let (mut step_texts, mut steps) = (Vec::new(), Vec::new());
+    for &edge in run {
+        let Some(origin) = product
+            .net()
+            .edges
+            .get(edge)
+            .and_then(|s| product.origins.get(s.label))
+        else {
+            continue;
+        };
+        let page = origin
+            .ui
+            .and_then(|i| ui.edges.get(i))
+            .and_then(|s| machine.transitions.get(s.label))
+            .map(|t| t.transition_id.as_str());
+        let object = origin
+            .backend
+            .and_then(|i| backend_net.edges.get(i))
+            .and_then(|s| backend_machine.transitions.get(s.label))
+            .map(|t| t.id.as_str());
+        step_texts.push(match (page, object) {
+            (Some(p), Some(o)) => format!("page {p} with object {o}"),
+            (Some(p), None) => format!("page {p}"),
+            (None, Some(o)) => format!("object {o}"),
+            (None, None) => String::new(),
+        });
+        let moves = page
+            .map(|l| WitnessMove {
+                side: WitnessSide::Ui,
+                label: l.to_owned(),
             })
+            .into_iter()
+            .chain(object.map(|l| WitnessMove {
+                side: WitnessSide::Backend,
+                label: l.to_owned(),
+            }))
             .collect();
+        steps.push(WitnessStep { edge, moves });
+    }
+    let text = if step_texts.is_empty() {
+        String::new()
+    } else {
+        format!("; shortest run: {}", step_texts.join(", "))
+    };
+    (
+        text,
         DiagnosticWitness {
             steps,
             counterexample: None,
-        }
-    }
-
-    /// A product run as the steps of each side.
-    fn run(&self, ui: &Net, backend: &Backend<'_>, product: &Product, run: &[usize]) -> String {
-        let steps = self.steps(ui, backend, product, run);
-        if steps.is_empty() {
-            String::new()
-        } else {
-            format!("; shortest run: {}", steps.join(", "))
-        }
-    }
-
-    /// The steps of a product run, each as the page's and the object's transitions it took.
-    fn steps(
-        &self,
-        ui: &Net,
-        backend: &Backend<'_>,
-        product: &Product,
-        run: &[usize],
-    ) -> Vec<String> {
-        self.run_transitions(ui, backend, product, run)
-            .map(|(_, page, object)| match (page, object) {
-                (Some(page), Some(object)) => format!("page {page} with object {object}"),
-                (Some(page), None) => format!("page {page}"),
-                (None, Some(object)) => format!("object {object}"),
-                (None, None) => String::new(),
-            })
-            .collect()
-    }
+        },
+    )
 }

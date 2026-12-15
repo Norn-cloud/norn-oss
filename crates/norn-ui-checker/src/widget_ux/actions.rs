@@ -6,37 +6,28 @@ use norn_ir::v2::core::CoreProgram;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionEffectProgram, ArtifactKind, ArtifactPayload, WidgetActionConfirmation,
-    WidgetActionLocation, WidgetActionSeverity, WidgetExpressionInputs, WidgetSelectionMode,
-    WidgetUxActionBinding,
+    WidgetActionLocation, WidgetActionPlacement, WidgetActionSeverity, WidgetConfirmationStrength,
+    WidgetExpressionInputs, WidgetSelectionMode, WidgetUxActionBinding,
 };
 
 use super::types::schema_accepts_empty_array;
 use super::{ParsedAction, UxChecker};
 
-#[derive(Clone, Copy)]
-struct MappedExpression<'a> {
-    source: &'a CoreProgram,
-    schema: &'a Schema,
-    required: bool,
-    binding: &'a WidgetUxActionBinding,
-    action_field_name: &'a str,
-    action: &'a ParsedAction,
-    env: Option<&'a ZenTypeEnv>,
-    path: &'a str,
+fn set_has_str(set: &std::collections::BTreeSet<String>, value: &str) -> bool {
+    set.contains(value)
 }
 
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_actions(&mut self) {
-        let ux = self.ux;
-        for (index, binding) in ux.action_bindings.iter().enumerate() {
-            let path = format!("/payload/ux/actionBindings/{index}");
+        for (i, binding) in self.ux.action_bindings.iter().enumerate() {
+            let path = format!("/payload/ux/actionBindings/{i}");
             if binding.required_capability.trim().is_empty() {
                 self.error(
                     &format!("{path}/requiredCapability"),
                     "required capability must not be blank",
                 );
             }
-            let Some(action_artifact) = self.resolve_ref(
+            let Some(art) = self.resolve_ref(
                 &binding.action.id,
                 &binding.action.version,
                 &ArtifactKind::Action,
@@ -44,7 +35,7 @@ impl UxChecker<'_, '_, '_, '_> {
             ) else {
                 continue;
             };
-            let ArtifactPayload::Action(payload) = &action_artifact.payload else {
+            let ArtifactPayload::Action(payload) = &art.payload else {
                 continue;
             };
             let Some(root) = self.effect_action(
@@ -55,19 +46,19 @@ impl UxChecker<'_, '_, '_, '_> {
             ) else {
                 continue;
             };
-            let Some(raw_schema) = payload.input_schema.as_value() else {
+            let Some(raw) = payload.input_schema.as_value() else {
                 self.error(
                     &format!("{path}/action"),
                     "ActionIR input schema is missing",
                 );
                 continue;
             };
-            let schema = match Schema::parse_action(raw_schema, "$.inputSchema") {
-                Ok(schema) => schema,
-                Err(error) => {
+            let schema = match Schema::parse_action(raw, "$.inputSchema") {
+                Ok(s) => s,
+                Err(e) => {
                     self.error(
                         &format!("{path}/action"),
-                        format!("ActionIR input schema is invalid: {}", error.reason),
+                        format!("ActionIR input schema is invalid: {}", e.reason),
                     );
                     continue;
                 }
@@ -80,130 +71,108 @@ impl UxChecker<'_, '_, '_, '_> {
                 continue;
             };
             let required = schema.required().cloned().unwrap_or_default();
-            let parsed = ParsedAction {
-                fields: fields
-                    .iter()
-                    .map(|(name, schema)| (name.clone(), (schema.clone(), required.contains(name))))
-                    .collect(),
-                root,
-            };
-            self.actions.insert(binding.binding_id.clone(), parsed);
-        }
-        for (index, binding) in ux.action_bindings.iter().enumerate() {
-            let path = format!("/payload/ux/actionBindings/{index}/inputMapping");
-            let input_env = self.expression_env(
-                &binding.inputs,
-                &format!("/payload/ux/actionBindings/{index}"),
+            self.actions.insert(
+                binding.binding_id.clone(),
+                ParsedAction {
+                    fields: fields
+                        .iter()
+                        .map(|(n, s)| (n.clone(), (s.clone(), set_has_str(&required, n))))
+                        .collect(),
+                    root,
+                },
             );
+        }
+        for (i, binding) in self.ux.action_bindings.iter().enumerate() {
+            let base = format!("/payload/ux/actionBindings/{i}");
+            let env = self.expression_env(&binding.inputs, &base);
             if let Some(action) = self.actions.get(binding.binding_id.as_str()) {
-                self.check_action_mapping(binding, action, input_env.as_ref(), &path);
+                let path = format!("{base}/inputMapping");
+                for (name, (schema, required)) in &action.fields {
+                    if let Some(expr) = binding.input_mapping.get(name) {
+                        self.check_mapped_expr(
+                            expr,
+                            (schema, *required, name),
+                            binding,
+                            action,
+                            env.as_ref(),
+                            &format!("{path}/{name}"),
+                        );
+                    }
+                }
+                for name in binding.input_mapping.keys() {
+                    if !action.fields.contains_key(name) {
+                        self.error(
+                            &format!("{path}/{name}"),
+                            "mapping names an input not declared by ActionIR",
+                        );
+                    }
+                }
             }
         }
     }
 
-    fn check_action_mapping(
+    fn check_mapped_expr(
         &self,
+        source: &CoreProgram,
+        (schema, required, field_name): (&Schema, bool, &str),
         binding: &WidgetUxActionBinding,
         action: &ParsedAction,
-        input_env: Option<&ZenTypeEnv>,
+        env: Option<&ZenTypeEnv>,
         path: &str,
     ) {
-        for (name, (schema, required)) in &action.fields {
-            if let Some(expression) = binding.input_mapping.get(name) {
-                self.check_mapped_expression(MappedExpression {
-                    source: expression,
-                    schema,
-                    required: *required,
-                    binding,
-                    action_field_name: name,
-                    action,
-                    env: input_env,
-                    path: &format!("{path}/{name}"),
-                });
-            }
-        }
-        for name in binding.input_mapping.keys() {
-            if !action.fields.contains_key(name) {
-                self.error(
-                    &format!("{path}/{name}"),
-                    "mapping names an input not declared by ActionIR",
-                );
-            }
-        }
-    }
-
-    fn check_mapped_expression(&self, input: MappedExpression<'_>) {
-        let MappedExpression {
-            source,
-            schema,
-            required,
-            binding,
-            action_field_name,
-            action,
-            env,
-            path,
-        } = input;
         let Some(env) = env else {
             return;
         };
-        if self.is_parent_rows_draft_json_mapping(
-            source,
-            schema,
-            required,
-            binding,
-            action_field_name,
-            action,
-        ) {
-            if let Err(errors) = crate::ui_core::admit_ui_structure(source) {
-                for error in errors {
-                    self.error(path, format!("Core mapping failed admission: {error}"));
+        if self.is_parent_rows_draft_json(source, schema, required, binding, field_name, action) {
+            if let Err(errs) = crate::ui_core::admit_ui_structure(source) {
+                for e in errs {
+                    self.error(path, format!("Core mapping failed admission: {e}"));
                 }
             }
             return;
         }
         if crate::ui_core::is_empty_list(source) && schema_accepts_empty_array(schema) {
-            if let Err(errors) = crate::ui_core::admit_ui_program(source, env) {
-                for error in errors {
-                    self.error(path, format!("Core mapping failed admission: {error}"));
+            if let Err(errs) = crate::ui_core::admit_ui_program(source, env) {
+                for e in errs {
+                    self.error(path, format!("Core mapping failed admission: {e}"));
                 }
             }
             return;
         }
         match crate::ui_core::admit_ui_program(source, env) {
-            Ok(_core) => {
+            Ok(_) => {
                 let Some(result_ty) = crate::ui_core::result_core_type(source) else {
                     self.error(path, "Core mapping result binding is missing");
                     return;
                 };
                 let actual = if let CoreType::Option { inner } = result_ty
                     && !required
-                    && self.is_optional_draft_member_mapping(source, &binding.inputs)
+                    && self.is_optional_draft_member(source, &binding.inputs)
                 {
                     inner.as_ref()
                 } else {
                     result_ty
                 };
-                if let Err(error) =
-                    crate::ui_core::program_matches_schema(source, actual, schema, path)
+                if let Err(e) = crate::ui_core::program_matches_schema(source, actual, schema, path)
                 {
-                    self.error(path, error);
+                    self.error(path, e);
                 }
             }
-            Err(errors) => {
-                for error in errors {
-                    self.error(path, format!("Core mapping has incompatible type: {error}"));
+            Err(errs) => {
+                for e in errs {
+                    self.error(path, format!("Core mapping has incompatible type: {e}"));
                 }
             }
         }
     }
 
-    fn is_parent_rows_draft_json_mapping(
+    fn is_parent_rows_draft_json(
         &self,
         source: &CoreProgram,
         schema: &Schema,
         required: bool,
         binding: &WidgetUxActionBinding,
-        action_field_name: &str,
+        field_name: &str,
         action: &ParsedAction,
     ) -> bool {
         if !required || !matches!(schema, Schema::Json) {
@@ -217,28 +186,21 @@ impl UxChecker<'_, '_, '_, '_> {
         else {
             return false;
         };
-        if action_field_name != parent_values_field && action_field_name != row_ops_field {
-            return false;
-        }
-        if binding.input_mapping.get(action_field_name) != Some(source) {
-            return false;
-        }
-        if crate::ui_core::direct_draft_member(source) != Some(action_field_name) {
-            return false;
-        }
-        let Some(form_id) = binding.inputs.draft_form_id.as_deref() else {
-            return false;
-        };
-        self.forms.get(form_id).is_some_and(|form| {
-            form.submit_binding_id == binding.binding_id
-                && form
-                    .input_names
-                    .iter()
-                    .any(|input_name| input_name == action_field_name)
-        })
+        (field_name == parent_values_field || field_name == row_ops_field)
+            && binding.input_mapping.get(field_name) == Some(source)
+            && crate::ui_core::direct_draft_member(source) == Some(field_name)
+            && binding
+                .inputs
+                .draft_form_id
+                .as_deref()
+                .and_then(|fid| self.forms.get(fid))
+                .is_some_and(|f| {
+                    f.submit_binding_id == binding.binding_id
+                        && f.input_names.iter().any(|n| n == field_name)
+                })
     }
 
-    fn is_optional_draft_member_mapping(
+    fn is_optional_draft_member(
         &self,
         source: &CoreProgram,
         inputs: &WidgetExpressionInputs,
@@ -246,76 +208,61 @@ impl UxChecker<'_, '_, '_, '_> {
         let Some(name) = crate::ui_core::direct_draft_member(source) else {
             return false;
         };
-        let Some(form_id) = inputs.draft_form_id.as_deref() else {
+        let Some(form) = inputs
+            .draft_form_id
+            .as_deref()
+            .and_then(|fid| self.forms.get(fid))
+        else {
             return false;
         };
-        let Some(form) = self.forms.get(form_id) else {
-            return false;
-        };
-        if !form.input_names.iter().any(|input_name| input_name == name) {
-            return false;
-        }
-        let Some(binding) = self.action_bindings.get(form.submit_binding_id.as_str()) else {
-            return false;
-        };
-        self.actions
-            .get(binding.binding_id.as_str())
-            .and_then(|action| action.fields.get(name))
-            .is_some_and(|(_, required)| !required)
+        form.input_names.iter().any(|n| n == name)
+            && self
+                .action_bindings
+                .get(form.submit_binding_id.as_str())
+                .and_then(|b| self.actions.get(b.binding_id.as_str()))
+                .and_then(|a| a.fields.get(name))
+                .is_some_and(|(_, req)| !req)
     }
 
     pub(super) fn check_placements(&mut self) {
-        let ux = self.ux;
-        for (index, placement) in ux.action_placements.iter().enumerate() {
-            let path = format!("/payload/ux/actionPlacements/{index}");
-            self.check_generated_transition_condition(&placement.binding_id, &path);
-            if placement.label.is_blank() {
+        for (i, pl) in self.ux.action_placements.iter().enumerate() {
+            let path = format!("/payload/ux/actionPlacements/{i}");
+            self.check_generated_transition_condition(&pl.binding_id, &path);
+            if pl.label.is_blank() {
                 self.error(
                     &format!("{path}/label"),
                     "action placement label must contain nonblank localized text",
                 );
             }
-            let action_binding = self
-                .action_bindings
-                .get(placement.binding_id.as_str())
-                .copied();
-            if let Some(form_id) = &placement.form_id {
-                self.check_placement_form_opener(placement, form_id, action_binding, &path);
+            let ab = self.action_bindings.get(pl.binding_id.as_str()).copied();
+            if let Some(form_id) = &pl.form_id {
+                self.check_placement_form_opener(pl, form_id, ab, &path);
             }
-            if placement
-                .group
-                .as_ref()
-                .is_some_and(|group| group.trim().is_empty())
-            {
+            if pl.group.as_ref().is_some_and(|g| g.trim().is_empty()) {
                 self.error(&format!("{path}/group"), "action group must not be blank");
             }
-            if !placement.selection_input_mapping.is_empty()
-                && placement.location != WidgetActionLocation::Selection
+            if !pl.selection_input_mapping.is_empty()
+                && pl.location != WidgetActionLocation::Selection
             {
                 self.error(
                     &format!("{path}/selectionInputMapping"),
                     "selection input mappings are only valid on selection placements",
                 );
             }
-            if !self.check_placement_selection_context(placement, action_binding, &path) {
+            if !self.check_placement_selection_ctx(pl, ab, &path) {
                 continue;
             }
-            self.check_confirmation(&placement.confirmation, &format!("{path}/confirmation"));
-            self.check_optional_condition(
-                placement.enabled_when.as_ref(),
-                &format!("{path}/enabledWhen"),
-            );
-            if let Some(binding) = action_binding {
-                self.check_placement_selection_mappings(placement, binding, &path);
+            self.check_confirmation(&pl.confirmation, &format!("{path}/confirmation"));
+            self.check_optional_condition(pl.enabled_when.as_ref(), &format!("{path}/enabledWhen"));
+            if let Some(binding) = ab {
+                self.check_placement_selection_mappings(pl, binding, &path);
             }
         }
-        let placement_ids: Vec<String> =
-            self.placements.keys().map(|id| (*id).to_owned()).collect();
-        for placement_id in placement_ids {
-            if !self.referenced_placements.contains(&placement_id) {
+        for id in self.placements.keys() {
+            if !set_has_str(&self.referenced_placements, id) {
                 self.error(
                     "/payload/ux/actionPlacements",
-                    format!("placement {placement_id:?} is not present in a page component tree"),
+                    format!("placement {id:?} is not present in a page component tree"),
                 );
             }
         }
@@ -323,230 +270,203 @@ impl UxChecker<'_, '_, '_, '_> {
 
     fn check_placement_form_opener(
         &self,
-        placement: &norn_ir::WidgetActionPlacement,
+        pl: &WidgetActionPlacement,
         form_id: &str,
-        action_binding: Option<&WidgetUxActionBinding>,
+        ab: Option<&WidgetUxActionBinding>,
         path: &str,
     ) {
         let pages = self.pages_at(path);
         if pages.is_empty()
-            || self.rendered_forms.get(form_id).is_none_or(|rendered| {
-                pages
-                    .iter()
-                    .any(|page| page.is_none() || !rendered.contains(page))
-            })
+            || self
+                .rendered_forms
+                .get(form_id)
+                .is_none_or(|r| pages.iter().any(|p| p.is_none() || !r.contains(p)))
         {
             self.error(
                 &format!("{path}/formId"),
                 "form opener requires a matching Form node on every page where it is rendered",
             );
         }
-        if let Some(form) = self.forms.get(form_id) {
-            if form.submit_binding_id != placement.binding_id {
-                self.error(
-                    &format!("{path}/formId"),
-                    "a form-opening placement must use the form's submit action binding",
-                );
-            }
-            if action_binding.and_then(|binding| binding.inputs.record_binding_id.as_deref())
-                != form.data_binding_id.as_deref()
-            {
-                self.error(
-                    &format!("{path}/formId"),
-                    "form opener record snapshot must match the form's declared data binding",
-                );
-            }
-            if placement.confirmation.severity != WidgetActionSeverity::Safe
-                || placement.confirmation.strength != norn_ir::WidgetConfirmationStrength::None
-                || placement.confirmation.message.is_some()
-                || placement.confirmation.phrase.is_some()
-            {
-                self.error(&format!("{path}/confirmation"), "a form-opening placement is a safe, unconfirmed opener; confirmation belongs to form submission");
-            }
-            if placement.location == WidgetActionLocation::FormFooter {
-                self.error(
-                    &format!("{path}/formId"),
-                    "form_footer placements are secondary actions and cannot open a form",
-                );
-            }
-        } else {
+        let Some(form) = self.forms.get(form_id) else {
             self.error(
                 &format!("{path}/formId"),
                 "action placement names an unknown form",
             );
+            return;
+        };
+        if form.submit_binding_id != pl.binding_id {
+            self.error(
+                &format!("{path}/formId"),
+                "a form-opening placement must use the form's submit action binding",
+            );
+        }
+        if ab.and_then(|b| b.inputs.record_binding_id.as_deref()) != form.data_binding_id.as_deref()
+        {
+            self.error(
+                &format!("{path}/formId"),
+                "form opener record snapshot must match the form's declared data binding",
+            );
+        }
+        if pl.confirmation.severity != WidgetActionSeverity::Safe
+            || pl.confirmation.strength != WidgetConfirmationStrength::None
+            || pl.confirmation.message.is_some()
+            || pl.confirmation.phrase.is_some()
+        {
+            self.error(
+                &format!("{path}/confirmation"),
+                "a form-opening placement is a safe, unconfirmed opener; confirmation belongs to form submission",
+            );
+        }
+        if pl.location == WidgetActionLocation::FormFooter {
+            self.error(
+                &format!("{path}/formId"),
+                "form_footer placements are secondary actions and cannot open a form",
+            );
         }
     }
 
-    fn check_placement_selection_context(
+    fn check_placement_selection_ctx(
         &self,
-        placement: &norn_ir::WidgetActionPlacement,
-        action_binding: Option<&WidgetUxActionBinding>,
+        pl: &WidgetActionPlacement,
+        ab: Option<&WidgetUxActionBinding>,
         path: &str,
     ) -> bool {
-        if matches!(
-            placement.location,
+        let sp = format!("{path}/selectionBindingId");
+        if !matches!(
+            pl.location,
             WidgetActionLocation::Row | WidgetActionLocation::Selection
         ) {
-            let Some(selection) = placement.selection_binding_id.as_deref() else {
+            if pl.selection_binding_id.is_some() || !pl.selection_input_mapping.is_empty() {
                 self.error(
-                    &format!("{path}/selectionBindingId"),
-                    "row and selection actions require a list binding",
-                );
-                return false;
-            };
-            if !self.is_bounded_list_binding(selection) {
-                self.error(
-                    &format!("{path}/selectionBindingId"),
-                    "action selection source must be a bounded list or traversal binding",
+                    &sp,
+                    "selection inputs are supported only on row or selection placements",
                 );
             }
-            if placement.location == WidgetActionLocation::Selection
-                && self
-                    .list_selections
-                    .get(selection)
-                    .is_none_or(|mode| *mode == WidgetSelectionMode::None)
-            {
-                self.error(
-                    &format!("{path}/selectionBindingId"),
-                    "selection actions require a list with single or multiple selection enabled",
-                );
-            }
-            self.check_placement_record_and_selection_binding(
-                placement,
-                action_binding,
-                selection,
-                path,
+            return true;
+        }
+        let Some(sel) = pl.selection_binding_id.as_deref() else {
+            self.error(&sp, "row and selection actions require a list binding");
+            return false;
+        };
+        if !self.is_bounded_list_binding(sel) {
+            self.error(
+                &sp,
+                "action selection source must be a bounded list or traversal binding",
             );
-        } else if placement.selection_binding_id.is_some()
-            || !placement.selection_input_mapping.is_empty()
+        }
+        if pl.location == WidgetActionLocation::Selection
+            && self
+                .list_selections
+                .get(sel)
+                .is_none_or(|m| *m == WidgetSelectionMode::None)
         {
             self.error(
-                &format!("{path}/selectionBindingId"),
-                "selection inputs are supported only on row or selection placements",
+                &sp,
+                "selection actions require a list with single or multiple selection enabled",
+            );
+        }
+        if ab.is_some_and(|b| {
+            b.inputs
+                .record_binding_id
+                .as_deref()
+                .is_some_and(|r| r != sel)
+        }) {
+            let msg = if pl.location == WidgetActionLocation::Row {
+                "row action input.record must name its containing list binding"
+            } else {
+                "selection action input.record must name its selected list binding"
+            };
+            self.error(&sp, msg);
+        }
+        if let Some(bid) = ab
+            .and_then(|b| b.inputs.record_binding_id.as_deref())
+            .filter(|bid| set_has_str(&self.list_row_contexts, bid))
+        {
+            let ok = bid == sel
+                && (pl.location == WidgetActionLocation::Row
+                    || (pl.location == WidgetActionLocation::Selection
+                        && self.list_selections.get(sel) == Some(&WidgetSelectionMode::Single)));
+            if !ok {
+                self.error(
+                    &sp,
+                    "a list-row record input is available only to its row action or single-selection action",
+                );
+            }
+        }
+        if pl.location == WidgetActionLocation::Selection
+            && ab.is_some_and(|b| {
+                b.inputs
+                    .selection_binding_id
+                    .as_deref()
+                    .is_some_and(|d| d != sel)
+            })
+        {
+            self.error(
+                &sp,
+                "selection action input.selection must name the placement's list binding",
+            );
+        }
+        if pl.location != WidgetActionLocation::Selection
+            && ab.is_some_and(|b| b.inputs.selection_binding_id.is_some())
+        {
+            self.error(
+                &sp,
+                "input.selection is only available to a selection placement",
             );
         }
         true
     }
 
-    fn check_placement_record_and_selection_binding(
-        &self,
-        placement: &norn_ir::WidgetActionPlacement,
-        action_binding: Option<&WidgetUxActionBinding>,
-        selection: &str,
-        path: &str,
-    ) {
-        if action_binding.is_some_and(|binding| {
-            binding
-                .inputs
-                .record_binding_id
-                .as_deref()
-                .is_some_and(|record| record != selection)
-        }) {
-            let message = match placement.location {
-                WidgetActionLocation::Row => {
-                    Some("row action input.record must name its containing list binding")
-                }
-                WidgetActionLocation::Selection => {
-                    Some("selection action input.record must name its selected list binding")
-                }
-                WidgetActionLocation::Toolbar
-                | WidgetActionLocation::Detail
-                | WidgetActionLocation::FormFooter => None,
-            };
-            if let Some(message) = message {
-                self.error(&format!("{path}/selectionBindingId"), message);
-            }
-        }
-        if let Some(binding_id) = action_binding
-            .and_then(|binding| binding.inputs.record_binding_id.as_deref())
-            .filter(|binding_id| self.list_row_contexts.contains(*binding_id))
-        {
-            let contextual_record = (placement.location == WidgetActionLocation::Row
-                && binding_id == selection)
-                || (placement.location == WidgetActionLocation::Selection
-                    && binding_id == selection
-                    && self.list_selections.get(selection) == Some(&WidgetSelectionMode::Single));
-            if !contextual_record {
-                self.error(&format!("{path}/selectionBindingId"), "a list-row record input is available only to its row action or single-selection action");
-            }
-        }
-        if placement.location == WidgetActionLocation::Selection
-            && action_binding.is_some_and(|binding| {
-                binding
-                    .inputs
-                    .selection_binding_id
-                    .as_deref()
-                    .is_some_and(|declared| declared != selection)
-            })
-        {
-            self.error(
-                &format!("{path}/selectionBindingId"),
-                "selection action input.selection must name the placement's list binding",
-            );
-        }
-        if placement.location != WidgetActionLocation::Selection
-            && action_binding.is_some_and(|binding| binding.inputs.selection_binding_id.is_some())
-        {
-            self.error(
-                &format!("{path}/selectionBindingId"),
-                "input.selection is only available to a selection placement",
-            );
-        }
-    }
-
     fn check_placement_selection_mappings(
         &self,
-        placement: &norn_ir::WidgetActionPlacement,
+        pl: &WidgetActionPlacement,
         binding: &WidgetUxActionBinding,
         path: &str,
     ) {
-        let Some(action) = self.actions.get(placement.binding_id.as_str()) else {
+        let Some(action) = self.actions.get(pl.binding_id.as_str()) else {
             return;
         };
         let mut inputs = binding.inputs.clone();
-        if placement.selection_binding_id.is_some() {
+        if pl.selection_binding_id.is_some() {
             inputs
                 .selection_binding_id
-                .clone_from(&placement.selection_binding_id);
+                .clone_from(&pl.selection_binding_id);
         }
-        let input_env = if placement.selection_input_mapping.is_empty() {
-            None
-        } else {
-            self.expression_env(&inputs, path)
-        };
-        let mut placement_binding = binding.clone();
-        placement_binding.inputs.clone_from(&inputs);
-        for (name, expression) in &placement.selection_input_mapping {
+        let env = (!pl.selection_input_mapping.is_empty())
+            .then(|| self.expression_env(&inputs, path))
+            .flatten();
+        let mut pl_binding = binding.clone();
+        pl_binding.inputs = inputs;
+        for (name, expr) in &pl.selection_input_mapping {
+            let mp = format!("{path}/selectionInputMapping/{name}");
             if binding.input_mapping.contains_key(name) {
                 self.error(
-                    &format!("{path}/selectionInputMapping/{name}"),
+                    &mp,
                     "selection and action binding mappings must use disjoint input names",
                 );
                 continue;
             }
-            if let Some((schema, required)) = action.fields.get(name) {
-                self.check_mapped_expression(MappedExpression {
-                    source: expression,
-                    schema,
-                    required: *required,
-                    binding: &placement_binding,
-                    action_field_name: name,
+            if let Some((schema, req)) = action.fields.get(name) {
+                self.check_mapped_expr(
+                    expr,
+                    (schema, *req, name),
+                    &pl_binding,
                     action,
-                    env: input_env.as_ref(),
-                    path: &format!("{path}/selectionInputMapping/{name}"),
-                });
+                    env.as_ref(),
+                    &mp,
+                );
             } else {
                 self.error(
-                    &format!("{path}/selectionInputMapping/{name}"),
+                    &mp,
                     "selection mapping names an input not declared by ActionIR",
                 );
             }
         }
-        if placement.form_id.is_none() {
-            for (name, (_, required)) in &action.fields {
-                if *required
+        if pl.form_id.is_none() {
+            for (name, (_, req)) in &action.fields {
+                if *req
                     && !binding.input_mapping.contains_key(name)
-                    && !placement.selection_input_mapping.contains_key(name)
+                    && !pl.selection_input_mapping.contains_key(name)
                 {
                     self.error(
                         &format!("{path}/selectionInputMapping"),
@@ -559,8 +479,8 @@ impl UxChecker<'_, '_, '_, '_> {
         }
     }
 
-    pub(super) fn check_confirmation(&self, confirmation: &WidgetActionConfirmation, path: &str) {
-        if confirmation
+    pub(super) fn check_confirmation(&self, conf: &WidgetActionConfirmation, path: &str) {
+        if conf
             .message
             .as_ref()
             .is_some_and(norn_ir::WidgetText::is_blank)
@@ -573,11 +493,11 @@ impl UxChecker<'_, '_, '_, '_> {
         crate::ui_laws::confirmation(
             &mut self.law_facts.borrow_mut(),
             &format!("{path}/strength"),
-            confirmation,
+            conf,
         );
-        match (&confirmation.strength, &confirmation.phrase) {
-            (norn_ir::WidgetConfirmationStrength::Typed, Some(phrase)) if !phrase.is_blank() => {}
-            (norn_ir::WidgetConfirmationStrength::Typed, _) => self.error(
+        match (&conf.strength, &conf.phrase) {
+            (WidgetConfirmationStrength::Typed, Some(p)) if !p.is_blank() => {}
+            (WidgetConfirmationStrength::Typed, _) => self.error(
                 &format!("{path}/phrase"),
                 "typed confirmation requires nonblank localized confirmation text",
             ),
@@ -594,7 +514,5 @@ pub(super) fn direct_draft_mapping(binding: &WidgetUxActionBinding, input_name: 
     binding
         .input_mapping
         .get(input_name)
-        .is_some_and(|expression| {
-            crate::ui_core::direct_draft_member(expression) == Some(input_name)
-        })
+        .is_some_and(|e| crate::ui_core::direct_draft_member(e) == Some(input_name))
 }

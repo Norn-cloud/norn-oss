@@ -1,23 +1,15 @@
 //! Laws of a page's place in the UI ontology (UI-VIEW-1).
-//!
-//! A `WidgetPage.view` names a semantic view kind and the domain concept it presents. The laws keep
-//! the ontology honest: the kind fits the subject (a collection presents an object type, a form an
-//! action), an object-type or action subject is one the contract actually reads or calls, and each
-//! accessibility behaviour is a UI SDK foundation behaviour (the generated catalog,
-//! [`crate::ui_sdk`]) that the node's component is built from: a UI SDK primitive's own, a custom
-//! catalog entry's declared ones, or those the Norn renderer draws a native component with.
-//! Rendering stays with renderers; nothing here is visual.
 
 use std::collections::BTreeSet;
 
+use norn_checker::{Diagnostic, DiagnosticSeverity};
 use norn_ir::{
     ArtifactEnvelope, WidgetComponent, WidgetNode, WidgetUx, WidgetViewKind, WidgetViewSubject,
 };
 
 use crate::ui_interaction::ComposedUx;
+use crate::ui_ontology::datalog::{has_str, pointer_diag};
 use crate::ui_sdk;
-
-use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 
 const SUBJECT_MISMATCH: &str = "widget.view.subject_mismatch";
 const SUBJECT_UNBOUND: &str = "widget.view.subject_unbound";
@@ -34,8 +26,9 @@ pub(crate) fn check(
     composed: &ComposedUx<'_>,
 ) -> Vec<Diagnostic> {
     let mut findings: Vec<(&'static str, String, String)> = Vec::new();
-    for (index, page) in ux.pages.iter().enumerate() {
-        let base = format!("/payload/ux/pages/{index}");
+    let known = ui_sdk::catalog().map(|c| &c.behaviors);
+    for (i, page) in ux.pages.iter().enumerate() {
+        let base = format!("/payload/ux/pages/{i}");
         if let Some(view) = &page.view {
             if !kind_fits_subject(view.kind, &view.subject) {
                 findings.push((
@@ -48,14 +41,12 @@ pub(crate) fn check(
                 ));
             }
             let bound = match &view.subject {
-                WidgetViewSubject::ObjectType { object } => ux
-                    .data_bindings
-                    .iter()
-                    .any(|binding| &binding.object == object),
-                WidgetViewSubject::Action { action } => ux
-                    .action_bindings
-                    .iter()
-                    .any(|binding| &binding.action == action),
+                WidgetViewSubject::ObjectType { object } => {
+                    ux.data_bindings.iter().any(|b| &b.object == object)
+                }
+                WidgetViewSubject::Action { action } => {
+                    ux.action_bindings.iter().any(|b| &b.action == action)
+                }
                 WidgetViewSubject::Question { .. }
                 | WidgetViewSubject::Transform { .. }
                 | WidgetViewSubject::Dashboard { .. }
@@ -63,53 +54,39 @@ pub(crate) fn check(
                 | WidgetViewSubject::Decisions => true,
             };
             if !bound {
-                findings.push((
-                    SUBJECT_UNBOUND,
-                    format!("{base}/view/subject"),
-                    "the view's subject is neither read by a data binding nor called by an action binding of this contract".to_owned(),
-                ));
+                findings.push((SUBJECT_UNBOUND, format!("{base}/view/subject"), "the view's subject is neither read by a data binding nor called by an action binding of this contract".to_owned()));
             }
         }
-        behaviors(
+        check_behaviors(
             ux,
             composed,
+            known,
             &page.root,
             &format!("{base}/root"),
             &mut findings,
         );
     }
-    let known = crate::ui_sdk::catalog().map(|catalog| &catalog.behaviors);
-    for (index, entry) in ux.catalog.iter().enumerate() {
-        for (at, behavior) in entry.behaviors.iter().enumerate() {
-            if !known.is_some_and(|known| known.contains(&behavior.0)) {
-                findings.push((
-                    BEHAVIOR_UNFIT,
-                    format!("/payload/ux/catalog/{index}/behaviors/{at}"),
-                    format!(
-                        "catalog entry `{}` names `{}`, which is not a foundation behaviour of the pinned UI SDK",
-                        entry.entry_id, behavior.0
-                    ),
-                ));
+    for (i, entry) in ux.catalog.iter().enumerate() {
+        for (at, b) in entry.behaviors.iter().enumerate() {
+            if !known.is_some_and(|k| has_str(k, &b.0)) {
+                findings.push((BEHAVIOR_UNFIT, format!("/payload/ux/catalog/{i}/behaviors/{at}"), format!("catalog entry `{}` names `{}`, which is not a foundation behaviour of the pinned UI SDK", entry.entry_id, b.0)));
             }
         }
     }
     findings
         .into_iter()
-        .map(|(code, pointer, message)| Diagnostic {
-            witness: None,
-            code: DiagnosticCode::new(code),
-            severity: DiagnosticSeverity::Error,
-            message,
-            span: Some(Span::pointer(pointer)),
-            artifact_id: Some(owner.artifact_id.clone()),
-            remediation: norn_checker::RemediationHint::Suggested(
-                DiagnosticRemediation::FixDefinition,
-            ),
+        .map(|(code, ptr, msg)| {
+            pointer_diag(
+                Some(owner.artifact_id.clone()),
+                DiagnosticSeverity::Error,
+                code,
+                &ptr,
+                msg,
+            )
         })
         .collect()
 }
 
-/// Which subject each view kind presents.
 fn kind_fits_subject(kind: WidgetViewKind, subject: &WidgetViewSubject) -> bool {
     matches!(
         (kind, subject),
@@ -133,79 +110,66 @@ fn kind_fits_subject(kind: WidgetViewKind, subject: &WidgetViewSubject) -> bool 
     )
 }
 
-/// The foundation behaviours a node's component can carry: a UI SDK primitive's own, a custom
-/// catalog entry's declared ones (local or composed from another widget), or the native
-/// renderer's. An unresolvable catalog entry carries none (fails closed).
 fn carried(
     ux: &WidgetUx,
     composed: &ComposedUx<'_>,
     component: &WidgetComponent,
 ) -> BTreeSet<String> {
     if let WidgetComponent::Catalog { entry, .. } = component {
+        let from_cat = |cat: &[norn_ir::WidgetCatalogEntry]| -> BTreeSet<String> {
+            cat.iter()
+                .filter(|d| d.entry_id == entry.entry_id)
+                .flat_map(|d| d.behaviors.iter().map(|b| b.0.clone()))
+                .collect()
+        };
         if let Some(widget) = &entry.widget {
-            return composed(widget).map_or_default(|other| {
-                other
-                    .catalog
-                    .iter()
-                    .filter(|declared| declared.entry_id == entry.entry_id)
-                    .flat_map(|declared| declared.behaviors.iter().map(|b| b.0.clone()))
-                    .collect()
-            });
+            return composed(widget).map_or_default(|o| from_cat(&o.catalog));
         }
         if let Some(name) = ui_sdk::component(&entry.entry_id) {
             return ui_sdk::catalog()
-                .and_then(|catalog| catalog.primitives.get(name))
-                .map_or_default(|primitive| primitive.behaviors.clone());
+                .and_then(|c| c.primitives.get(name))
+                .map_or_default(|p| p.behaviors.clone());
         }
-        return ux
-            .catalog
-            .iter()
-            .filter(|declared| declared.entry_id == entry.entry_id)
-            .flat_map(|declared| declared.behaviors.iter().map(|b| b.0.clone()))
-            .collect();
+        return from_cat(&ux.catalog);
     }
     ui_sdk::native_behaviors(component)
 }
 
-fn behaviors(
+fn check_behaviors(
     ux: &WidgetUx,
     composed: &ComposedUx<'_>,
+    known: Option<&BTreeSet<String>>,
     root: &WidgetNode,
     root_pointer: &str,
     findings: &mut Vec<(&'static str, String, String)>,
 ) {
-    let known = ui_sdk::catalog().map(|catalog| &catalog.behaviors);
     let mut stack = vec![(root, root_pointer.to_owned())];
-    while let Some((node, pointer)) = stack.pop() {
+    while let Some((node, ptr)) = stack.pop() {
         if !node.behaviors.is_empty() {
             let fits = carried(ux, composed, &node.component);
-            for (index, behavior) in node.behaviors.iter().enumerate() {
-                let name = behavior.0.as_str();
-                let problem = if !known.is_some_and(|known| known.contains(name)) {
+            let mut seen = BTreeSet::new();
+            for (i, b) in node.behaviors.iter().enumerate() {
+                let name = b.0.as_str();
+                let problem = if !known.is_some_and(|k| has_str(k, name)) {
                     Some("is not a foundation behaviour of the pinned UI SDK")
-                } else if !fits.contains(name) {
+                } else if !has_str(&fits, name) {
                     Some("is not one its component is built from")
-                } else if node
-                    .behaviors
-                    .iter()
-                    .take(index)
-                    .any(|earlier| earlier == behavior)
-                {
+                } else if !seen.insert(name) {
                     Some("is listed twice")
                 } else {
                     None
                 };
-                if let Some(problem) = problem {
+                if let Some(p) = problem {
                     findings.push((
                         BEHAVIOR_UNFIT,
-                        format!("{pointer}/behaviors/{index}"),
-                        format!("behaviour `{name}` of node `{}` {problem}", node.node_id),
+                        format!("{ptr}/behaviors/{i}"),
+                        format!("behaviour `{name}` of node `{}` {p}", node.node_id),
                     ));
                 }
             }
         }
-        for (index, child) in node.children.iter().enumerate().rev() {
-            stack.push((child, format!("{pointer}/children/{index}")));
+        for (i, child) in node.children.iter().enumerate().rev() {
+            stack.push((child, format!("{ptr}/children/{i}")));
         }
     }
 }

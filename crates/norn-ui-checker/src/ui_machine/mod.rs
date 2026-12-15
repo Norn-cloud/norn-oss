@@ -1,78 +1,58 @@
-//! Laws of a page's declared interaction statechart (UI-MACHINE-1).
-//!
-//! A `WidgetPage.machine` is the only behaviour a renderer may execute: client state is a typed
-//! field record changed only by a transition's `assign`, and every effect is a closed call, read,
-//! cancel or navigation the server decides. These laws hold the frontend to the standard the
-//! backend's lifecycles meet (`entity_model/lifecycles.rs`):
-//!
-//! - nothing is absorbing: every non-terminal state has an exit, and every state can reach an
-//!   `idle` or `terminal` state (`absorbing_state`, `trap_region`); every state is reachable;
-//! - every `pending` state names the one call or read it awaits, has a deadline, is entered only by
-//!   a transition that starts that call, is left only by its outcome, and handles every outcome the
-//!   server can produce for it with an unguarded transition (`pending_outcome_uncovered`);
-//! - every `error` state, and every state a failure outcome enters, offers a person Retry or Close
-//!   (a timer alone is no recovery);
-//! - a refusal handler that names an error code names one the awaited action declares; it refines
-//!   its category and never covers it (coverage stays at the seven refusal categories);
-//! - no cycle runs on timers alone (`input_free_cycle`): a loop needs an input;
-//! - for one state and one event, at most one unguarded transition fires (`nondeterministic`);
-//! - guards, assignments and request members type-check against the field record and the event
-//!   payload.
-//!
-//! What this establishes is **structural**, like the lifecycle checks, and it runs on the same core
-//! (`soundness`, LIFE-SOUND-1): an `idle` state is a resting ending, a `terminal` one a good ending,
-//! and a guarded transition (the page's guard or a catalog component's) is **may**. Reachability
-//! counts may edges (an over-approximation, so nothing unreachable is missed); option to complete
-//! counts only unguarded ones, so a state that settles only through guards is reported Unknown
-//! (`completion_unknown`, information), never passed. Coverage likewise counts only unguarded
-//! transitions. The laws read the document only and add no client-side authority.
+//! Declarative `norn-datalog` + soundness laws for page and catalog statecharts (UI-MACHINE-1).
 
-mod passes;
+mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
-use norn_checker::soundness::{Ending, Net, NetEdge};
-use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
-use norn_expr::{EnvOptions, Type, ZenTypeEnv};
-use norn_ir::v2::core::CoreProgram;
+use norn_checker::soundness::{self, Completion, Ending, Net, NetEdge};
+use norn_checker::{Diagnostic, DiagnosticSeverity};
+use norn_expr::Type;
 use norn_ir::{
-    ArtifactEnvelope, JsonValue, RuntimeValue, WidgetCallOutcome, WidgetComponent, WidgetMachine,
-    WidgetMachineCall, WidgetMachineEvent, WidgetMachineEventSource, WidgetMachineField,
-    WidgetMachineState, WidgetNode, WidgetRefusalCategory, WidgetStateRole, WidgetUx,
-    WidgetValueType,
+    ArtifactEnvelope, WidgetCallOutcome, WidgetComponent, WidgetControlInput, WidgetMachine,
+    WidgetMachineCall, WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource,
+    WidgetMachineState, WidgetMachineTransition, WidgetNode, WidgetPage, WidgetRefusalCategory,
+    WidgetStateRole, WidgetUx, WidgetValueType,
 };
 
-pub(super) const DUPLICATE_ID: &str = "widget.machine.duplicate_id";
-pub(super) const UNKNOWN_REFERENCE: &str = "widget.machine.unknown_reference";
-pub(super) const INVALID_EVENT: &str = "widget.machine.invalid_event";
-pub(super) const INVALID_FIELD: &str = "widget.machine.invalid_field";
-pub(super) const INVALID_EXPRESSION: &str = "widget.machine.invalid_expression";
-pub(super) const INITIAL_NOT_IDLE: &str = "widget.machine.initial_not_idle";
-pub(super) const UNREACHABLE_STATE: &str = "widget.machine.unreachable_state";
-pub(super) const ABSORBING_STATE: &str = "widget.machine.absorbing_state";
-pub(super) const TRAP_REGION: &str = "widget.machine.trap_region";
-pub(super) const COMPLETION_UNKNOWN: &str = "widget.machine.completion_unknown";
-pub(super) const TERMINAL_HAS_TRANSITION: &str = "widget.machine.terminal_has_transition";
-pub(super) const PENDING_WITHOUT_AWAIT: &str = "widget.machine.pending_without_await";
-pub(super) const PENDING_WITHOUT_DEADLINE: &str = "widget.machine.pending_without_deadline";
-pub(super) const AWAIT_OUTSIDE_PENDING: &str = "widget.machine.await_outside_pending";
-pub(super) const OUTCOME_OUTSIDE_PENDING: &str = "widget.machine.outcome_outside_pending";
-pub(super) const OUTCOME_IMPOSSIBLE: &str = "widget.machine.outcome_impossible";
-pub(super) const PENDING_OUTCOME_UNCOVERED: &str = "widget.machine.pending_outcome_uncovered";
-pub(super) const PENDING_ABANDONED: &str = "widget.machine.pending_abandoned";
-pub(super) const START_WITHOUT_PENDING: &str = "widget.machine.start_without_pending";
-pub(super) const PENDING_ENTERED_WITHOUT_START: &str =
-    "widget.machine.pending_entered_without_start";
-pub(super) const CANCEL_OUTSIDE_PENDING: &str = "widget.machine.cancel_outside_pending";
-pub(super) const ERROR_WITHOUT_RECOVERY: &str = "widget.machine.error_without_recovery";
-pub(super) const INPUT_FREE_CYCLE: &str = "widget.machine.input_free_cycle";
-pub(super) const NONDETERMINISTIC: &str = "widget.machine.nondeterministic";
-pub(super) const CONTROL_WITHOUT_EVENT: &str = "widget.machine.control_without_event";
-pub(super) const COMPONENT_GUARD_OUTSIDE_CATALOG: &str =
-    "widget.machine.component_guard_outside_catalog";
-pub(super) const OUTCOME_CODE_UNDECLARED: &str = "widget.machine.outcome_code_undeclared";
-pub(super) const FAILURE_WITHOUT_RETRY_OR_CLOSE: &str =
-    "widget.machine.failure_without_retry_or_close";
+use support::{
+    check_call, check_fields, check_transition_exprs, check_unique, is_failure,
+    is_outcome_possible, matched_outcomes, outcome_name, show_outcome, subscribed,
+};
+pub(crate) use support::{field_type, machine_env};
+
+use crate::ui_ontology::datalog::{
+    CompiledProgram, FactBag, eval, has_str, parse_program, pointer_diag,
+};
+
+const DUPLICATE_ID: &str = "widget.machine.duplicate_id";
+const UNKNOWN_REFERENCE: &str = "widget.machine.unknown_reference";
+const INVALID_EVENT: &str = "widget.machine.invalid_event";
+const INVALID_FIELD: &str = "widget.machine.invalid_field";
+const INVALID_EXPRESSION: &str = "widget.machine.invalid_expression";
+const INITIAL_NOT_IDLE: &str = "widget.machine.initial_not_idle";
+const UNREACHABLE_STATE: &str = "widget.machine.unreachable_state";
+const ABSORBING_STATE: &str = "widget.machine.absorbing_state";
+const TRAP_REGION: &str = "widget.machine.trap_region";
+const COMPLETION_UNKNOWN: &str = "widget.machine.completion_unknown";
+const TERMINAL_HAS_TRANSITION: &str = "widget.machine.terminal_has_transition";
+const PENDING_WITHOUT_AWAIT: &str = "widget.machine.pending_without_await";
+const PENDING_WITHOUT_DEADLINE: &str = "widget.machine.pending_without_deadline";
+const AWAIT_OUTSIDE_PENDING: &str = "widget.machine.await_outside_pending";
+const OUTCOME_OUTSIDE_PENDING: &str = "widget.machine.outcome_outside_pending";
+const OUTCOME_IMPOSSIBLE: &str = "widget.machine.outcome_impossible";
+const PENDING_OUTCOME_UNCOVERED: &str = "widget.machine.pending_outcome_uncovered";
+const PENDING_ABANDONED: &str = "widget.machine.pending_abandoned";
+const START_WITHOUT_PENDING: &str = "widget.machine.start_without_pending";
+const PENDING_ENTERED_WITHOUT_START: &str = "widget.machine.pending_entered_without_start";
+const CANCEL_OUTSIDE_PENDING: &str = "widget.machine.cancel_outside_pending";
+const ERROR_WITHOUT_RECOVERY: &str = "widget.machine.error_without_recovery";
+const INPUT_FREE_CYCLE: &str = "widget.machine.input_free_cycle";
+const NONDETERMINISTIC: &str = "widget.machine.nondeterministic";
+const CONTROL_WITHOUT_EVENT: &str = "widget.machine.control_without_event";
+const COMPONENT_GUARD_OUTSIDE_CATALOG: &str = "widget.machine.component_guard_outside_catalog";
+const OUTCOME_CODE_UNDECLARED: &str = "widget.machine.outcome_code_undeclared";
+const FAILURE_WITHOUT_RETRY_OR_CLOSE: &str = "widget.machine.failure_without_retry_or_close";
 
 /// Every code these laws can emit.
 pub const CODES: [&str; 28] = [
@@ -106,21 +86,57 @@ pub const CODES: [&str; 28] = [
     FAILURE_WITHOUT_RETRY_OR_CLOSE,
 ];
 
-const REFUSAL_CATEGORIES: [WidgetRefusalCategory; 7] = [
-    WidgetRefusalCategory::Visibility,
-    WidgetRefusalCategory::Permission,
-    WidgetRefusalCategory::Precondition,
-    WidgetRefusalCategory::Conflict,
-    WidgetRefusalCategory::Invalid,
-    WidgetRefusalCategory::Limit,
-    WidgetRefusalCategory::Internal,
+const ALL_OUTCOMES: [&str; 16] = [
+    "accepted",
+    "refused:visibility",
+    "refused:permission",
+    "refused:precondition",
+    "refused:conflict",
+    "refused:invalid",
+    "refused:limit",
+    "refused:internal",
+    "pending_approval",
+    "answer_moved",
+    "network_failure",
+    "not_served",
+    "stale",
+    "subscription_refused",
+    "timeout",
+    "cancelled",
 ];
 
-/// One concrete way an awaited call ends: an outcome, and for `refused` its category.
-pub(super) type OutcomeValue = (WidgetCallOutcome, Option<WidgetRefusalCategory>);
+const BASE_OUTCOMES: [&str; 11] = [
+    "accepted",
+    "refused:visibility",
+    "refused:permission",
+    "refused:precondition",
+    "refused:conflict",
+    "refused:invalid",
+    "refused:limit",
+    "refused:internal",
+    "network_failure",
+    "not_served",
+    "timeout",
+];
 
-/// Outcome value to the unguarded transitions that take it: `(index, specific)`.
-pub(super) type Covered = BTreeMap<OutcomeValue, Vec<(usize, bool)>>;
+const RULES: &str = "
+err_control_no_event(N) :- control_node(N), !user_event_node(N).
+err_cancelled_impossible(I, S) :- cancelled_tr(I, S), !cancellable(S).
+pending_requires(S, O) :- pending_state(S), base_outcome(O).
+pending_requires(S, 'pending_approval') :- pending_kind(S, 'call').
+pending_requires(S, 'answer_moved') :- pending_kind(S, 'read').
+pending_requires(S, 'stale') :- pending_live(S).
+pending_requires(S, 'subscription_refused') :- pending_live(S).
+pending_requires(S, 'cancelled') :- cancellable(S).
+err_uncovered(S, O) :- pending_requires(S, O), !state_covers(S, O).
+err_error_no_recovery(S) :- error_completes(S), !recovers(S).
+err_failure_no_recovery(S, I) :- failure_target(S, I), !error_or_terminal(S), !recovers(S).
+";
+
+fn compiled_program() -> Option<&'static CompiledProgram> {
+    static PROGRAM: OnceLock<Option<CompiledProgram>> = OnceLock::new();
+    PROGRAM.get_or_init(|| parse_program(RULES)).as_ref()
+}
 
 /// Action binding id to the error codes its action declares (`ActionUiEffect::Error`).
 pub(crate) type DeclaredCodes = BTreeMap<String, BTreeSet<String>>;
@@ -128,18 +144,32 @@ pub(crate) type DeclaredCodes = BTreeMap<String, BTreeSet<String>>;
 /// The field record and the event payload an expression sees.
 pub(crate) type Env<'e> = (&'e BTreeMap<String, Type>, &'e BTreeMap<String, Type>);
 
-pub(super) struct Finding {
-    code: &'static str,
-    pointer: String,
-    message: String,
+type OutcomeValue = (WidgetCallOutcome, Option<WidgetRefusalCategory>);
+type CoveredMap<'m> = BTreeMap<&'m str, BTreeMap<OutcomeValue, Vec<(usize, bool)>>>;
+type HeldMap<'m> = BTreeMap<&'m str, Vec<&'m [String]>>;
+type Finding = (&'static str, String, String);
+
+enum MachineScope<'m> {
+    Page(&'m WidgetPage, HeldMap<'m>),
+    Catalog,
 }
 
-/// Codes reported as information, not errors: an Unknown verdict is never a pass, but the guards
-/// that decide it are the server's to evaluate, not this pass's.
-const INFO: [&str; 1] = [COMPLETION_UNKNOWN];
+struct CheckCtx<'m> {
+    ux: &'m WidgetUx,
+    codes: Option<&'m DeclaredCodes>,
+    is_catalog: bool,
+    machine: &'m WidgetMachine,
+    held: HeldMap<'m>,
+    base: &'m str,
+    page: Option<&'m WidgetPage>,
+    binding_owner: Option<&'m WidgetUx>,
+    states: BTreeMap<&'m str, &'m WidgetMachineState>,
+    events: BTreeMap<&'m str, &'m WidgetMachineEvent>,
+    facts: FactBag,
+    findings: Vec<Finding>,
+}
 
-/// Check the declared machine of every page in one widget's UX contract against the error codes
-/// its action bindings' actions declare.
+/// Check the declared machine of every page and catalog entry in one widget's UX contract.
 #[must_use]
 pub(crate) fn check_with_codes(
     owner: &ArtifactEnvelope,
@@ -147,20 +177,20 @@ pub(crate) fn check_with_codes(
     codes: Option<&DeclaredCodes>,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
-    for (index, page) in ux.pages.iter().enumerate() {
-        if let Some(machine) = &page.machine {
-            let base = format!("/payload/ux/pages/{index}/machine");
+    for (i, page) in ux.pages.iter().enumerate() {
+        if let Some(m) = &page.machine {
             let mut held = BTreeMap::new();
             collect_held(&page.root, &[], &mut held);
-            let checker = MachineChecker::new(ux, codes, false, machine, held, &base);
-            findings.extend(checker.run(Some(page)));
+            let base = format!("/payload/ux/pages/{i}/machine");
+            findings.extend(
+                CheckCtx::new(ux, codes, MachineScope::Page(page, held), m, &base, None).run(),
+            );
         }
     }
-    for (index, entry) in ux.catalog.iter().enumerate() {
-        if let Some(machine) = &entry.machine {
-            let base = format!("/payload/ux/catalog/{index}/machine");
-            let checker = MachineChecker::new(ux, codes, true, machine, BTreeMap::new(), &base);
-            findings.extend(checker.run(None));
+    for (i, entry) in ux.catalog.iter().enumerate() {
+        if let Some(m) = &entry.machine {
+            let base = format!("/payload/ux/catalog/{i}/machine");
+            findings.extend(CheckCtx::new(ux, codes, MachineScope::Catalog, m, &base, None).run());
         }
     }
     to_diagnostics(owner, findings)
@@ -174,15 +204,13 @@ pub(crate) fn check_catalog_entries(
     entry_ids: &BTreeSet<String>,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
-    for (index, entry) in ux.catalog.iter().enumerate() {
-        if !entry_ids.contains(&entry.entry_id) {
-            continue;
-        }
-        if let Some(machine) = &entry.machine {
-            let base = format!("/payload/ux/catalog/{index}/machine");
-            let mut checker = MachineChecker::new(ux, None, true, machine, BTreeMap::new(), &base);
-            checker.binding_owner = Some(ux);
-            findings.extend(checker.run(None));
+    for (i, entry) in ux.catalog.iter().enumerate() {
+        if has_str(entry_ids, &entry.entry_id)
+            && let Some(m) = &entry.machine
+        {
+            let base = format!("/payload/ux/catalog/{i}/machine");
+            findings
+                .extend(CheckCtx::new(ux, None, MachineScope::Catalog, m, &base, Some(ux)).run());
         }
     }
     to_diagnostics(owner, findings)
@@ -191,317 +219,45 @@ pub(crate) fn check_catalog_entries(
 fn to_diagnostics(owner: &ArtifactEnvelope, findings: Vec<Finding>) -> Vec<Diagnostic> {
     findings
         .into_iter()
-        .map(|finding| Diagnostic {
-            witness: None,
-            code: DiagnosticCode::new(finding.code),
-            severity: if INFO.contains(&finding.code) {
+        .map(|(code, ptr, msg)| {
+            let sev = if code == COMPLETION_UNKNOWN {
                 DiagnosticSeverity::Info
             } else {
                 DiagnosticSeverity::Error
-            },
-            message: finding.message,
-            span: Some(Span::pointer(finding.pointer)),
-            artifact_id: Some(owner.artifact_id.clone()),
-            remediation: norn_checker::RemediationHint::Suggested(
-                DiagnosticRemediation::FixDefinition,
-            ),
+            };
+            pointer_diag(Some(owner.artifact_id.clone()), sev, code, &ptr, msg)
         })
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CancelPolicy {
-    Unavailable,
-    Offered,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FeedSubscription {
-    Polling,
-    Live,
-}
-
-/// Every outcome value the server can produce for `call`. Approval gates only calls; only reads
-/// can see their answer move, and only a read of a binding the machine subscribes to can find its
-/// live feed lapsed (`stale`) or its subscription refused. `cancelled` is possible only where the
-/// page offers a cancel.
-pub(super) fn possible_outcomes(
-    call: &WidgetMachineCall,
-    cancel: CancelPolicy,
-    feed: FeedSubscription,
-) -> BTreeSet<OutcomeValue> {
-    let mut values: BTreeSet<OutcomeValue> = [
-        (WidgetCallOutcome::Accepted, None),
-        (WidgetCallOutcome::NetworkFailure, None),
-        (WidgetCallOutcome::NotServed, None),
-        (WidgetCallOutcome::Timeout, None),
-    ]
-    .into_iter()
-    .collect();
-    values.extend(
-        REFUSAL_CATEGORIES
-            .iter()
-            .map(|category| (WidgetCallOutcome::Refused, Some(*category))),
-    );
-    match call {
-        WidgetMachineCall::Action { .. } | WidgetMachineCall::Operation { .. } => {
-            values.insert((WidgetCallOutcome::PendingApproval, None));
-        }
-        WidgetMachineCall::Read { .. } => {
-            values.insert((WidgetCallOutcome::AnswerMoved, None));
-            if feed == FeedSubscription::Live {
-                values.insert((WidgetCallOutcome::Stale, None));
-                values.insert((WidgetCallOutcome::SubscriptionRefused, None));
-            }
-        }
-    }
-    if cancel == CancelPolicy::Offered {
-        values.insert((WidgetCallOutcome::Cancelled, None));
-    }
-    values
-}
-
-/// Whether `call` reads a binding `machine` subscribes to (it has a `subscription` event for it).
-pub(super) fn subscribed(machine: &WidgetMachine, call: &WidgetMachineCall) -> FeedSubscription {
-    let WidgetMachineCall::Read { binding_id } = call else {
-        return FeedSubscription::Polling;
-    };
-    if machine.events.iter().any(|event| {
-        matches!(&event.source, WidgetMachineEventSource::Subscription { binding_id: read } if read == binding_id)
-    }) {
-        FeedSubscription::Live
-    } else {
-        FeedSubscription::Polling
-    }
-}
-
-/// Outcomes that end a call without its answer: a person needs Retry or Close after one.
-pub(super) const fn is_failure(outcome: WidgetCallOutcome) -> bool {
-    match outcome {
-        WidgetCallOutcome::Refused
-        | WidgetCallOutcome::NetworkFailure
-        | WidgetCallOutcome::NotServed
-        | WidgetCallOutcome::Timeout
-        | WidgetCallOutcome::SubscriptionRefused => true,
-        WidgetCallOutcome::Accepted
-        | WidgetCallOutcome::PendingApproval
-        | WidgetCallOutcome::AnswerMoved
-        | WidgetCallOutcome::Stale
-        | WidgetCallOutcome::Cancelled => false,
-    }
-}
-
-/// The outcome values one `outcome` event source matches.
-pub(super) fn matched_outcomes(
-    outcome: WidgetCallOutcome,
-    category: Option<WidgetRefusalCategory>,
-) -> Vec<OutcomeValue> {
-    match (outcome, category) {
-        (WidgetCallOutcome::Refused, None) => REFUSAL_CATEGORIES
-            .iter()
-            .map(|category| (WidgetCallOutcome::Refused, Some(*category)))
-            .collect(),
-        (outcome, category) => vec![(
-            outcome,
-            category.filter(|_| outcome == WidgetCallOutcome::Refused),
-        )],
-    }
-}
-
-pub(super) fn outcome_name(outcome: WidgetCallOutcome) -> &'static str {
-    match outcome {
-        WidgetCallOutcome::Accepted => "accepted",
-        WidgetCallOutcome::Refused => "refused",
-        WidgetCallOutcome::PendingApproval => "pending_approval",
-        WidgetCallOutcome::AnswerMoved => "answer_moved",
-        WidgetCallOutcome::NetworkFailure => "network_failure",
-        WidgetCallOutcome::NotServed => "not_served",
-        WidgetCallOutcome::Stale => "stale",
-        WidgetCallOutcome::SubscriptionRefused => "subscription_refused",
-        WidgetCallOutcome::Timeout => "timeout",
-        WidgetCallOutcome::Cancelled => "cancelled",
-    }
-}
-
-fn category_name(category: WidgetRefusalCategory) -> &'static str {
-    match category {
-        WidgetRefusalCategory::Visibility => "visibility",
-        WidgetRefusalCategory::Permission => "permission",
-        WidgetRefusalCategory::Precondition => "precondition",
-        WidgetRefusalCategory::Conflict => "conflict",
-        WidgetRefusalCategory::Invalid => "invalid",
-        WidgetRefusalCategory::Limit => "limit",
-        WidgetRefusalCategory::Internal => "internal",
-    }
-}
-
-pub(super) fn show_outcome((outcome, category): OutcomeValue) -> String {
-    match category {
-        Some(category) => format!("{}:{}", outcome_name(outcome), category_name(category)),
-        None => outcome_name(outcome).to_owned(),
-    }
-}
-
-/// The fixed payload an outcome event carries.
-fn outcome_payload(outcome: WidgetCallOutcome) -> BTreeMap<String, Type> {
-    match outcome {
-        WidgetCallOutcome::Refused => BTreeMap::from([
-            ("code".to_owned(), Type::text()),
-            ("retryable".to_owned(), Type::Bool),
-        ]),
-        WidgetCallOutcome::SubscriptionRefused => {
-            BTreeMap::from([("code".to_owned(), Type::text())])
-        }
-        WidgetCallOutcome::PendingApproval => {
-            BTreeMap::from([("decisionId".to_owned(), Type::text())])
-        }
-        WidgetCallOutcome::AnswerMoved => BTreeMap::from([("code".to_owned(), Type::text())]),
-        WidgetCallOutcome::Accepted
-        | WidgetCallOutcome::NetworkFailure
-        | WidgetCallOutcome::NotServed
-        | WidgetCallOutcome::Stale
-        | WidgetCallOutcome::Timeout
-        | WidgetCallOutcome::Cancelled => BTreeMap::new(),
-    }
-}
-
-/// The payload record an event's guards and assignments see.
-pub(super) fn event_payload(event: &WidgetMachineEvent) -> BTreeMap<String, Type> {
-    match &event.source {
-        WidgetMachineEventSource::Outcome { outcome, .. } => outcome_payload(*outcome),
-        WidgetMachineEventSource::PageOpened
-        | WidgetMachineEventSource::User { .. }
-        | WidgetMachineEventSource::Subscription { .. }
-        | WidgetMachineEventSource::Timer { .. } => event
-            .payload
-            .iter()
-            .map(|member| (member.field_id.clone(), field_type(member)))
-            .collect(),
-    }
-}
-
-pub(super) fn outcome_of(event: &WidgetMachineEvent) -> Option<OutcomeValue> {
-    match &event.source {
-        WidgetMachineEventSource::Outcome {
-            outcome, category, ..
-        } => Some((*outcome, *category)),
-        WidgetMachineEventSource::PageOpened
-        | WidgetMachineEventSource::User { .. }
-        | WidgetMachineEventSource::Subscription { .. }
-        | WidgetMachineEventSource::Timer { .. } => None,
-    }
-}
-
-pub(crate) fn field_type(field: &WidgetMachineField) -> Type {
-    crate::widget_ux::value_type(field.value_type, field.required)
-}
-
-fn initial_fits(value: &JsonValue, value_type: WidgetValueType, required: bool) -> bool {
-    match (value, value_type) {
-        (JsonValue::Null, _) => !required,
-        (_, WidgetValueType::Json)
-        | (JsonValue::Bool(_), WidgetValueType::Boolean)
-        | (JsonValue::Number(_), WidgetValueType::Number)
-        | (
-            JsonValue::String(_),
-            WidgetValueType::Text
-            | WidgetValueType::Date
-            | WidgetValueType::Timestamp
-            | WidgetValueType::Duration,
-        ) => true,
-        (JsonValue::Number(_), WidgetValueType::Integer) => matches!(
-            RuntimeValue::from_ir(value),
-            Ok(RuntimeValue::Number(number)) if number.is_integer()
-        ),
-        _ => false,
-    }
-}
-
-/// Each node of `node`'s tree to the `heldIn` lists of it and of the catalog nodes above it: the
-/// renderer draws a node in a state only when every one of them names that state, so only there
-/// can a person raise its events. It mirrors the renderer's catalog paths (`nodes.tsx`): a layer
-/// (a UI SDK primitive a person dismisses) draws through `Layer`, open only in the states its
-/// `heldIn` names, so one held in no state is drawn in none; any other primitive or island held
-/// in no state is drawn in all of them.
-pub(super) fn collect_held<'n>(
-    node: &'n WidgetNode,
-    above: &[&'n [String]],
-    out: &mut BTreeMap<&'n str, Vec<&'n [String]>>,
-) {
-    let mut lists = above.to_vec();
-    if let WidgetComponent::Catalog { held_in, .. } = &node.component
-        && (!held_in.is_empty()
-            || crate::ui_sdk::primitive_of(node)
-                .is_some_and(|(_, primitive)| !primitive.dismiss_attempts.is_empty()))
-    {
-        lists.push(held_in);
-    }
-    for child in &node.children {
-        collect_held(child, &lists, out);
-    }
-    out.insert(node.node_id.as_str(), lists);
-}
-
-pub(super) fn collect_nodes<'n>(
-    node: &'n WidgetNode,
-    out: &mut BTreeMap<&'n str, &'n WidgetComponent>,
-) {
-    out.insert(node.node_id.as_str(), &node.component);
-    for child in &node.children {
-        collect_nodes(child, out);
-    }
-}
-
-pub(crate) fn machine_env(env: Env<'_>) -> Result<ZenTypeEnv, String> {
-    ZenTypeEnv::input_only_with_records(
-        BTreeMap::from([
-            ("machine.fields".to_owned(), env.0.clone()),
-            ("machine.event".to_owned(), env.1.clone()),
-        ]),
-        BTreeMap::from([
-            (
-                "fields".to_owned(),
-                Type::Record("machine.fields".to_owned()),
-            ),
-            ("event".to_owned(), Type::Record("machine.event".to_owned())),
-        ]),
-        EnvOptions::default(),
-    )
-    .map_err(|error| format!("{error:?}"))
-}
-
-/// A page machine as a [`Net`] (LIFE-SOUND-1's core, shared with the backend lifecycles): states
-/// by declaration index, an `idle` state a resting ending and a `terminal` one a good ending, and
-/// one edge per transition between declared states (its label is the transition's index), may when
-/// a guard (the page's or a catalog component's) decides it, or when it handles one refusal code. Transitions that name an undeclared
-/// state or event, or leave a terminal state, are reported by the laws and left out.
+/// Lower a page machine to a soundness [`Net`].
 pub(crate) fn page_net(machine: &WidgetMachine) -> Net {
-    let mut state_index = BTreeMap::new();
-    for (index, state) in machine.states.iter().enumerate() {
-        state_index.entry(state.state_id.as_str()).or_insert(index);
+    let mut sidx = BTreeMap::new();
+    for (i, s) in machine.states.iter().enumerate() {
+        sidx.entry(s.state_id.as_str()).or_insert(i);
     }
-    let mut event_index = BTreeMap::new();
-    for event in &machine.events {
-        event_index.entry(event.event_id.as_str()).or_insert(event);
+    let mut eidx = BTreeMap::new();
+    for e in &machine.events {
+        eidx.entry(e.event_id.as_str()).or_insert(e);
     }
     let edges = machine
         .transitions
         .iter()
         .enumerate()
-        .filter_map(|(label, transition)| {
-            let from = *state_index.get(transition.from.as_str())?;
-            let to = *state_index.get(transition.target.as_str())?;
-            let event = *event_index.get(transition.on.as_str())?;
+        .filter_map(|(label, tr)| {
+            let from = *sidx.get(tr.from.as_str())?;
+            let to = *sidx.get(tr.target.as_str())?;
+            let ev = *eidx.get(tr.on.as_str())?;
             if machine.states.get(from)?.role == WidgetStateRole::Terminal {
                 return None;
             }
-            let input = !matches!(event.source, WidgetMachineEventSource::Timer { .. });
+            let input = !matches!(ev.source, WidgetMachineEventSource::Timer { .. });
             let coded = matches!(
-                &event.source,
+                &ev.source,
                 WidgetMachineEventSource::Outcome { code: Some(_), .. }
             );
             Some(
-                if transition.guard.is_some() || transition.component_guard.is_some() || coded {
+                if tr.guard.is_some() || tr.component_guard.is_some() || coded {
                     NetEdge::guarded(from, to, label, input)
                 } else {
                     NetEdge::unguarded(from, to, label, input)
@@ -511,7 +267,7 @@ pub(crate) fn page_net(machine: &WidgetMachine) -> Net {
         .collect();
     Net {
         states: machine.states.len(),
-        initial: state_index
+        initial: sidx
             .get(machine.initial_state_id.as_str())
             .copied()
             .into_iter()
@@ -519,7 +275,7 @@ pub(crate) fn page_net(machine: &WidgetMachine) -> Net {
         endings: machine
             .states
             .iter()
-            .map(|state| match state.role {
+            .map(|s| match s.role {
                 WidgetStateRole::Idle => Some(Ending::Resting),
                 WidgetStateRole::Terminal => Some(Ending::Good),
                 WidgetStateRole::Pending | WidgetStateRole::Error => None,
@@ -529,206 +285,709 @@ pub(crate) fn page_net(machine: &WidgetMachine) -> Net {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Facts<'m> {
-    /// States with an unguarded exit a person drives (Retry or Close).
-    pub(super) recovers: BTreeSet<&'m str>,
-    /// Transitions on a user event whose source node is not drawn in the state they leave: no
-    /// person can take them, so they are no edge of the page's net.
-    pub(super) held_out: BTreeSet<usize>,
-    /// `(state, refusal code)` to the code-specific transitions that handle it.
-    pub(super) coded: BTreeMap<(&'m str, &'m str), Vec<usize>>,
-    /// States a failure outcome enters, with the transition that enters each.
-    pub(super) failures: BTreeMap<&'m str, usize>,
-    /// Pending states that offer a cancel.
-    pub(super) cancellable: BTreeSet<&'m str>,
-    /// `(transition_index, from_state)` pairs handling `WidgetCallOutcome::Cancelled`.
-    pub(super) cancelled_transitions: Vec<(usize, &'m str)>,
-    /// `(state, event)` to unguarded transition indexes, for non-outcome events.
-    pub(super) unguarded: BTreeMap<(&'m str, &'m str), Vec<usize>>,
-    /// `state` to outcome value to unguarded transitions: `(index, specific)`, where `specific`
-    /// marks an event that names the refusal category. A specific transition takes precedence over
-    /// a catch-all one, so only two of the same specificity conflict.
-    pub(super) covered: BTreeMap<&'m str, Covered>,
+fn collect_held<'n>(node: &'n WidgetNode, above: &[&'n [String]], out: &mut HeldMap<'n>) {
+    let mut lists = above.to_vec();
+    if let WidgetComponent::Catalog { held_in, .. } = &node.component
+        && (!held_in.is_empty()
+            || crate::ui_sdk::primitive_of(node)
+                .is_some_and(|(_, p)| !p.dismiss_attempts.is_empty()))
+    {
+        lists.push(held_in);
+    }
+    for child in &node.children {
+        collect_held(child, &lists, out);
+    }
+    out.insert(node.node_id.as_str(), lists);
 }
 
-pub(super) struct MachineChecker<'m> {
-    pub(super) ux: &'m WidgetUx,
-    /// Error codes each action binding's action declares; `None` when they are not known here.
-    pub(super) codes: Option<&'m DeclaredCodes>,
-    /// Checking a catalog entry's own machine (component guards allowed).
-    pub(super) in_catalog: bool,
-    pub(super) machine: &'m WidgetMachine,
-    /// Each node of the page's tree to the `heldIn` lists that decide where it is drawn
-    /// ([`collect_held`]); empty for a catalog entry's machine, whose nodes the contract does
-    /// not enumerate.
-    pub(super) held: BTreeMap<&'m str, Vec<&'m [String]>>,
-    pub(super) state_index: BTreeMap<&'m str, &'m WidgetMachineState>,
-    pub(super) event_index: BTreeMap<&'m str, &'m WidgetMachineEvent>,
-    pub(super) base: &'m str,
-    pub(super) findings: Vec<Finding>,
-    pub(super) binding_owner: Option<&'m WidgetUx>,
+fn collect_nodes<'n>(node: &'n WidgetNode, out: &mut BTreeMap<&'n str, &'n WidgetComponent>) {
+    out.insert(node.node_id.as_str(), &node.component);
+    for child in &node.children {
+        collect_nodes(child, out);
+    }
 }
 
-impl<'m> MachineChecker<'m> {
+struct TransAccum<'m> {
+    held_out: BTreeSet<usize>,
+    unguarded: BTreeMap<(&'m str, &'m str), Vec<usize>>,
+    refusal_coded: BTreeMap<(&'m str, &'m str), Vec<usize>>,
+    covered: CoveredMap<'m>,
+    failures: BTreeMap<&'m str, usize>,
+}
+
+impl<'m> CheckCtx<'m> {
     fn new(
         ux: &'m WidgetUx,
         codes: Option<&'m DeclaredCodes>,
-        in_catalog: bool,
+        scope: MachineScope<'m>,
         machine: &'m WidgetMachine,
-        held: BTreeMap<&'m str, Vec<&'m [String]>>,
         base: &'m str,
+        binding_owner: Option<&'m WidgetUx>,
     ) -> Self {
-        let mut state_index = BTreeMap::new();
-        for state in &machine.states {
-            state_index.entry(state.state_id.as_str()).or_insert(state);
+        let (is_catalog, page, held) = match scope {
+            MachineScope::Page(p, h) => (false, Some(p), h),
+            MachineScope::Catalog => (true, None, BTreeMap::new()),
+        };
+        let mut states = BTreeMap::new();
+        for s in &machine.states {
+            states.entry(s.state_id.as_str()).or_insert(s);
         }
-        let mut event_index = BTreeMap::new();
-        for event in &machine.events {
-            event_index.entry(event.event_id.as_str()).or_insert(event);
+        let mut events = BTreeMap::new();
+        for e in &machine.events {
+            events.entry(e.event_id.as_str()).or_insert(e);
+        }
+        let mut facts = FactBag::default();
+        for o in BASE_OUTCOMES {
+            facts.add("base_outcome", [o]);
         }
         Self {
             ux,
             codes,
-            in_catalog,
+            is_catalog,
             machine,
             held,
-            state_index,
-            event_index,
             base,
+            page,
+            binding_owner,
+            states,
+            events,
+            facts,
             findings: Vec::new(),
-            binding_owner: None,
         }
     }
 
-    pub(super) fn push(&mut self, code: &'static str, pointer: String, message: String) {
-        self.findings.push(Finding {
-            code,
-            pointer,
-            message,
-        });
+    fn run(mut self) -> Vec<Finding> {
+        self.check_decls();
+        self.check_events();
+        self.check_states();
+        let acc = self.check_transitions();
+        self.check_nondet(&acc);
+        let state_pos = self.check_soundness(&acc.held_out);
+        self.eval_rules(&state_pos);
+        self.findings
     }
 
-    pub(super) fn unique<'i>(
-        &mut self,
-        ids: impl IntoIterator<Item = &'i str>,
-        list: &str,
-        member: &str,
-    ) {
-        let mut seen = BTreeSet::new();
-        for (index, id) in ids.into_iter().enumerate() {
-            if !seen.insert(id) {
-                self.push(
-                    DUPLICATE_ID,
-                    format!("{}/{list}/{index}/{member}", self.base),
-                    format!("{list} id `{id}` is declared twice"),
+    fn check_decls(&mut self) {
+        let m = self.machine;
+        check_unique(
+            m.fields.iter().map(|f| f.field_id.as_str()),
+            self.base,
+            "fields",
+            "fieldId",
+            &mut self.findings,
+        );
+        check_unique(
+            m.events.iter().map(|e| e.event_id.as_str()),
+            self.base,
+            "events",
+            "eventId",
+            &mut self.findings,
+        );
+        check_unique(
+            m.states.iter().map(|s| s.state_id.as_str()),
+            self.base,
+            "states",
+            "stateId",
+            &mut self.findings,
+        );
+        check_unique(
+            m.transitions.iter().map(|t| t.transition_id.as_str()),
+            self.base,
+            "transitions",
+            "transitionId",
+            &mut self.findings,
+        );
+        check_fields(&m.fields, self.base, "fields", false, &mut self.findings);
+        match self.states.get(m.initial_state_id.as_str()) {
+            None => self.findings.push((
+                UNKNOWN_REFERENCE,
+                format!("{}/initialStateId", self.base),
+                format!("initial state `{}` is not declared", m.initial_state_id),
+            )),
+            Some(s) if s.role != WidgetStateRole::Idle => self.findings.push((
+                INITIAL_NOT_IDLE,
+                format!("{}/initialStateId", self.base),
+                format!(
+                    "initial state `{}` must have the idle role",
+                    m.initial_state_id
+                ),
+            )),
+            Some(_) => {}
+        }
+    }
+
+    fn check_events(&mut self) {
+        let mut nodes = BTreeMap::new();
+        if let Some(p) = self.page {
+            collect_nodes(&p.root, &mut nodes);
+            for (nid, comp) in &nodes {
+                self.facts.add_if(
+                    matches!(comp, WidgetComponent::Control { .. }),
+                    "control_node",
+                    [*nid],
                 );
             }
         }
-    }
-
-    pub(super) fn state(&self, id: &str) -> Option<&'m WidgetMachineState> {
-        self.state_index.get(id).copied()
-    }
-
-    pub(super) fn event(&self, id: &str) -> Option<&'m WidgetMachineEvent> {
-        self.event_index.get(id).copied()
-    }
-
-    pub(super) fn check_call(&mut self, call: &WidgetMachineCall, pointer: &str) {
-        let known = match call {
-            WidgetMachineCall::Action { binding_id } => self.binding_owner.is_none_or(|ux| {
-                ux.action_bindings
-                    .iter()
-                    .any(|binding| &binding.binding_id == binding_id)
-            }),
-            WidgetMachineCall::Read { binding_id } => self.binding_owner.is_none_or(|ux| {
-                ux.data_bindings
-                    .iter()
-                    .any(|binding| &binding.binding_id == binding_id)
-                    || ux
-                        .context_reads
-                        .iter()
-                        .any(|read| &read.binding_id == binding_id)
-            }),
-            WidgetMachineCall::Operation { operation_id } => {
-                !operation_id.is_empty()
-                    && operation_id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        for (i, ev) in self.machine.events.iter().enumerate() {
+            let ptr = format!("{}/events/{i}", self.base);
+            let carries = self.check_event_source(ev, &nodes, &ptr);
+            if !carries && !ev.payload.is_empty() {
+                self.findings.push((
+                    INVALID_EVENT,
+                    format!("{ptr}/payload"),
+                    "only user and subscription events declare a payload".to_owned(),
+                ));
             }
-        };
-        if !known {
-            self.push(
-                UNKNOWN_REFERENCE,
-                pointer.to_owned(),
-                format!("{call:?} names no declared binding or valid operation id"),
+            check_fields(
+                &ev.payload,
+                self.base,
+                &format!("events/{i}/payload"),
+                true,
+                &mut self.findings,
             );
         }
     }
 
-    pub(super) fn check_fields(
+    fn check_event_source(
         &mut self,
-        fields: &[WidgetMachineField],
-        list: &str,
-        payload: bool,
-    ) {
-        for (index, field) in fields.iter().enumerate() {
-            let pointer = format!("{}/{list}/{index}", self.base);
-            match (&field.initial, payload) {
-                (Some(_), true) => self.push(
-                    INVALID_FIELD,
-                    format!("{pointer}/initial"),
-                    format!(
-                        "payload member `{}` cannot carry an initial value",
-                        field.field_id
-                    ),
-                ),
-                (None, false) if field.required => self.push(
-                    INVALID_FIELD,
-                    pointer,
-                    format!("required field `{}` needs an initial value", field.field_id),
-                ),
-                (Some(value), false) if !initial_fits(value, field.value_type, field.required) => {
-                    self.push(
-                        INVALID_FIELD,
-                        format!("{pointer}/initial"),
-                        format!(
-                            "initial value of `{}` does not fit its declared type",
-                            field.field_id
-                        ),
-                    );
+        ev: &WidgetMachineEvent,
+        nodes: &BTreeMap<&str, &WidgetComponent>,
+        ptr: &str,
+    ) -> bool {
+        match &ev.source {
+            WidgetMachineEventSource::User { node_id, .. } => {
+                match nodes.get(node_id.as_str()) {
+                    None if self.page.is_none() => {}
+                    None => self.findings.push((
+                        UNKNOWN_REFERENCE,
+                        format!("{ptr}/source/nodeId"),
+                        format!("node `{node_id}` is not in this page's tree"),
+                    )),
+                    Some(WidgetComponent::Control { input, .. }) => {
+                        self.facts.add("user_event_node", [node_id.as_str()]);
+                        let has_val = ev.payload.iter().any(|m| {
+                            m.field_id == "value"
+                                && m.value_type == WidgetValueType::Text
+                                && m.required
+                        });
+                        if *input != WidgetControlInput::Trigger && !has_val {
+                            self.findings.push((
+                                INVALID_EVENT,
+                                format!("{ptr}/payload"),
+                                format!("an event from the choice or text control `{node_id}` declares the required text payload member `value`"),
+                            ));
+                        }
+                    }
+                    Some(_) => {}
                 }
-                (Some(_) | None, false) | (None, true) => {}
+                true
+            }
+            WidgetMachineEventSource::Subscription { binding_id } => {
+                if !self
+                    .ux
+                    .data_bindings
+                    .iter()
+                    .any(|b| &b.binding_id == binding_id)
+                {
+                    self.findings.push((
+                        UNKNOWN_REFERENCE,
+                        format!("{ptr}/source/bindingId"),
+                        format!("data binding `{binding_id}` is not declared"),
+                    ));
+                }
+                true
+            }
+            WidgetMachineEventSource::Timer { after_ms } => {
+                if after_ms.0 == 0 {
+                    self.findings.push((
+                        INVALID_EVENT,
+                        format!("{ptr}/source/afterMs"),
+                        "a timer must wait a positive number of milliseconds".to_owned(),
+                    ));
+                }
+                false
+            }
+            WidgetMachineEventSource::Outcome {
+                outcome,
+                category,
+                code,
+            } => {
+                for (member, present) in
+                    [("category", category.is_some()), ("code", code.is_some())]
+                {
+                    if present && *outcome != WidgetCallOutcome::Refused {
+                        self.findings.push((
+                            INVALID_EVENT,
+                            format!("{ptr}/source/{member}"),
+                            format!("only a refused outcome has a {member}"),
+                        ));
+                    }
+                }
+                false
+            }
+            WidgetMachineEventSource::PageOpened => false,
+        }
+    }
+
+    fn check_states(&mut self) {
+        for (i, st) in self.machine.states.iter().enumerate() {
+            let ptr = format!("{}/states/{i}", self.base);
+            self.facts.add_if(
+                matches!(st.role, WidgetStateRole::Error | WidgetStateRole::Terminal),
+                "error_or_terminal",
+                [st.state_id.as_str()],
+            );
+            if st.role == WidgetStateRole::Pending {
+                match &st.awaits {
+                    None => self.findings.push((
+                        PENDING_WITHOUT_AWAIT,
+                        ptr.clone(),
+                        format!(
+                            "pending state `{}` does not name the call it awaits",
+                            st.state_id
+                        ),
+                    )),
+                    Some(call) => {
+                        check_call(
+                            self.binding_owner,
+                            call,
+                            &format!("{ptr}/awaits"),
+                            &mut self.findings,
+                        );
+                        self.facts.add("pending_state", [st.state_id.as_str()]);
+                        let ck = match call {
+                            WidgetMachineCall::Action { .. }
+                            | WidgetMachineCall::Operation { .. } => "call",
+                            WidgetMachineCall::Read { .. } => "read",
+                        };
+                        self.facts.add("pending_kind", [st.state_id.as_str(), ck]);
+                        self.facts.add_if(
+                            subscribed(self.machine, call),
+                            "pending_live",
+                            [st.state_id.as_str()],
+                        );
+                    }
+                }
+                if st.deadline_ms.is_none_or(|d| d.0 == 0) {
+                    self.findings.push((
+                        PENDING_WITHOUT_DEADLINE,
+                        ptr,
+                        format!("pending state `{}` needs a positive deadline", st.state_id),
+                    ));
+                }
+            } else if st.awaits.is_some() || st.deadline_ms.is_some() {
+                self.findings.push((
+                    AWAIT_OUTSIDE_PENDING,
+                    ptr,
+                    format!(
+                        "only a pending state awaits a call; `{}` is not pending",
+                        st.state_id
+                    ),
+                ));
             }
         }
     }
 
-    pub(super) fn check_expression_with_env(
-        &mut self,
-        program: &CoreProgram,
-        env: &Result<ZenTypeEnv, String>,
-        expected: &Type,
-        pointer: String,
-    ) {
-        let env = match env {
-            Ok(env) => env,
-            Err(error) => {
-                self.push(
-                    INVALID_EXPRESSION,
-                    pointer,
-                    format!("expression environment is invalid: {error}"),
-                );
-                return;
-            }
+    fn check_transitions(&mut self) -> TransAccum<'m> {
+        let field_types: BTreeMap<String, Type> = self
+            .machine
+            .fields
+            .iter()
+            .map(|f| (f.field_id.clone(), field_type(f)))
+            .collect();
+        let mut acc = TransAccum {
+            held_out: BTreeSet::new(),
+            unguarded: BTreeMap::new(),
+            refusal_coded: BTreeMap::new(),
+            covered: BTreeMap::new(),
+            failures: BTreeMap::new(),
         };
-        if let Err(errors) = crate::ui_core::check_ui_program(program, env, expected) {
-            for error in errors {
-                self.push(
-                    INVALID_EXPRESSION,
-                    pointer.clone(),
-                    format!("expression does not type-check: {error}"),
-                );
+        for (i, tr) in self.machine.transitions.iter().enumerate() {
+            self.check_one_transition(i, tr, &field_types, &mut acc);
+        }
+        for (state, idx) in &acc.failures {
+            let s = idx.to_string();
+            self.facts.add("failure_target", [*state, s.as_str()]);
+        }
+        acc
+    }
+
+    fn check_one_transition(
+        &mut self,
+        index: usize,
+        tr: &'m WidgetMachineTransition,
+        field_types: &BTreeMap<String, Type>,
+        acc: &mut TransAccum<'m>,
+    ) {
+        let ptr = format!("{}/transitions/{index}", self.base);
+        let (fs, ts, ev) = (
+            self.states.get(tr.from.as_str()).copied(),
+            self.states.get(tr.target.as_str()).copied(),
+            self.events.get(tr.on.as_str()).copied(),
+        );
+        for (member, id, known) in [
+            ("from", &tr.from, fs.is_some()),
+            ("target", &tr.target, ts.is_some()),
+            ("on", &tr.on, ev.is_some()),
+        ] {
+            if !known {
+                self.findings.push((
+                    UNKNOWN_REFERENCE,
+                    format!("{ptr}/{member}"),
+                    format!("`{id}` is not declared"),
+                ));
+            }
+        }
+        if tr.component_guard.is_some() && !self.is_catalog {
+            self.findings.push((
+                COMPONENT_GUARD_OUTSIDE_CATALOG,
+                format!("{ptr}/componentGuard"),
+                "a page machine's guards are ZEN expressions; only a catalog entry's machine leaves a guard to its component".to_owned(),
+            ));
+        }
+        check_transition_exprs(
+            self.ux,
+            self.binding_owner,
+            tr,
+            ev,
+            field_types,
+            &ptr,
+            &mut self.findings,
+        );
+        let (Some(fs), Some(ts), Some(ev)) = (fs, ts, ev) else {
+            return;
+        };
+        let (from, target) = (fs.state_id.as_str(), ts.state_id.as_str());
+        if fs.role == WidgetStateRole::Terminal {
+            self.findings.push((
+                TERMINAL_HAS_TRANSITION,
+                format!("{ptr}/from"),
+                format!("terminal state `{from}` cannot be left"),
+            ));
+            return;
+        }
+        let unguarded = tr.guard.is_none() && tr.component_guard.is_none();
+        if let WidgetMachineEventSource::User { node_id, .. } = &ev.source {
+            if self
+                .held
+                .get(node_id.as_str())
+                .is_some_and(|lists| lists.iter().any(|st| !st.iter().any(|s| s == from)))
+            {
+                acc.held_out.insert(index);
+                self.findings.push((
+                    INVALID_EVENT,
+                    format!("{ptr}/from"),
+                    format!("`{}` comes from node `{node_id}`, which is not drawn in `{from}` (it or a node above it is held in other states): no person can raise it there", ev.event_id),
+                ));
+            } else if unguarded && from != target && ts.role != WidgetStateRole::Error {
+                self.facts.add("recovers", [from]);
+            }
+        } else if matches!(ev.source, WidgetMachineEventSource::PageOpened)
+            && from != self.machine.initial_state_id
+        {
+            self.findings.push((
+                INVALID_EVENT,
+                format!("{ptr}/on"),
+                "page_opened fires once, in the initial state".to_owned(),
+            ));
+        }
+        let is_outcome = self.check_transition_outcome(index, &ptr, (fs, ts, ev), unguarded, acc);
+        self.check_transition_effects(&ptr, tr, (fs, ts, ev), is_outcome);
+    }
+
+    fn check_transition_outcome(
+        &mut self,
+        index: usize,
+        ptr: &str,
+        (fs, ts, ev): (
+            &'m WidgetMachineState,
+            &'m WidgetMachineState,
+            &'m WidgetMachineEvent,
+        ),
+        unguarded: bool,
+        acc: &mut TransAccum<'m>,
+    ) -> bool {
+        let (from, target) = (fs.state_id.as_str(), ts.state_id.as_str());
+        let WidgetMachineEventSource::Outcome {
+            outcome,
+            category,
+            code,
+        } = &ev.source
+        else {
+            if unguarded {
+                acc.unguarded
+                    .entry((from, ev.event_id.as_str()))
+                    .or_default()
+                    .push(index);
+            }
+            return false;
+        };
+        if is_failure(*outcome) && ts.role != WidgetStateRole::Pending {
+            acc.failures.entry(target).or_insert(index);
+        }
+        match (fs.role, &fs.awaits) {
+            (WidgetStateRole::Pending, Some(call)) => {
+                if *outcome == WidgetCallOutcome::Cancelled {
+                    let s = index.to_string();
+                    self.facts.add("cancelled_tr", [s.as_str(), from]);
+                }
+                let matched = matched_outcomes(*outcome, *category);
+                if matched
+                    .iter()
+                    .all(|v| !is_outcome_possible(self.machine, call, *v))
+                {
+                    self.findings.push((
+                        OUTCOME_IMPOSSIBLE,
+                        format!("{ptr}/on"),
+                        format!(
+                            "the call `{from}` awaits cannot end `{}`",
+                            outcome_name(*outcome)
+                        ),
+                    ));
+                } else if let Some(code) = code.as_deref() {
+                    if let Some(declared) = self.codes {
+                        let ok = matches!(call, WidgetMachineCall::Action { binding_id } if declared.get(binding_id).is_some_and(|s| has_str(s, code)));
+                        if !ok {
+                            self.findings.push((OUTCOME_CODE_UNDECLARED, format!("{ptr}/on"), format!("the call `{from}` awaits cannot refuse with `{code}`: handle a code only when the bound action declares it")));
+                        }
+                    }
+                    if unguarded {
+                        acc.refusal_coded
+                            .entry((from, code))
+                            .or_default()
+                            .push(index);
+                    }
+                } else if unguarded {
+                    let slot = acc.covered.entry(from).or_default();
+                    for val in matched {
+                        self.facts
+                            .add("state_covers", [from, show_outcome(val).as_str()]);
+                        slot.entry(val)
+                            .or_default()
+                            .push((index, category.is_some()));
+                    }
+                }
+            }
+            (WidgetStateRole::Pending, None) => {}
+            (WidgetStateRole::Idle | WidgetStateRole::Error | WidgetStateRole::Terminal, _) => {
+                self.findings.push((OUTCOME_OUTSIDE_PENDING, format!("{ptr}/on"), format!("outcome event `{}` can only fire in a pending state; `{from}` is not pending", ev.event_id)));
+            }
+        }
+        true
+    }
+
+    fn check_transition_effects(
+        &mut self,
+        ptr: &str,
+        tr: &WidgetMachineTransition,
+        (fs, ts, ev): (
+            &WidgetMachineState,
+            &WidgetMachineState,
+            &WidgetMachineEvent,
+        ),
+        is_outcome: bool,
+    ) {
+        let (from, target) = (fs.state_id.as_str(), ts.state_id.as_str());
+        if fs.role == WidgetStateRole::Pending && !is_outcome && from != target {
+            self.findings.push((PENDING_ABANDONED, ptr.to_owned(), format!("leaving pending state `{from}` on `{}` abandons the call in flight; cancel it and handle the outcome", ev.event_id)));
+        }
+        let starts: Vec<&WidgetMachineCall> = tr
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                WidgetMachineEffect::Start { call, .. } => Some(call),
+                WidgetMachineEffect::Cancel | WidgetMachineEffect::Navigate { .. } => None,
+            })
+            .collect();
+        if ts.role == WidgetStateRole::Pending && (from != target || is_outcome) {
+            if !matches!((starts.as_slice(), &ts.awaits), ([s], Some(a)) if *s == a) {
+                self.findings.push((
+                    PENDING_ENTERED_WITHOUT_START,
+                    format!("{ptr}/effects"),
+                    format!(
+                        "entering pending state `{target}` must start exactly the call it awaits"
+                    ),
+                ));
+            }
+        } else if !starts.is_empty() {
+            let msg = if ts.role == WidgetStateRole::Pending {
+                format!("pending state `{target}` already has its call in flight")
+            } else {
+                format!("a started call must be awaited, but `{target}` is not pending")
+            };
+            self.findings
+                .push((START_WITHOUT_PENDING, format!("{ptr}/effects"), msg));
+        }
+        if tr
+            .effects
+            .iter()
+            .any(|e| matches!(e, WidgetMachineEffect::Cancel))
+        {
+            if fs.role == WidgetStateRole::Pending && from == target && !is_outcome {
+                self.facts.add("cancellable", [from]);
+            } else {
+                self.findings.push((CANCEL_OUTSIDE_PENDING, format!("{ptr}/effects"), "cancel requests the end of the call in flight: it fires in a pending state, stays there, and the outcome follows".to_owned()));
+            }
+        }
+    }
+
+    fn check_nondet(&mut self, acc: &TransAccum<'m>) {
+        for ((from, ev), idxs) in &acc.unguarded {
+            if let Some(s) = idxs.get(1) {
+                self.findings.push((
+                    NONDETERMINISTIC,
+                    format!("{}/transitions/{s}", self.base),
+                    format!(
+                        "state `{from}` has {} unguarded transitions on `{ev}`",
+                        idxs.len()
+                    ),
+                ));
+            }
+        }
+        for ((from, code), idxs) in &acc.refusal_coded {
+            if let Some(s) = idxs.get(1) {
+                self.findings.push((
+                    NONDETERMINISTIC,
+                    format!("{}/transitions/{s}", self.base),
+                    format!(
+                        "state `{from}` has {} unguarded transitions on refusal code `{code}`",
+                        idxs.len()
+                    ),
+                ));
+            }
+        }
+        for (from, values) in &acc.covered {
+            for (val, entries) in values {
+                let spec = entries.iter().any(|(_, s)| *s);
+                let idxs: Vec<usize> = entries
+                    .iter()
+                    .filter(|(_, s)| *s == spec)
+                    .map(|(i, _)| *i)
+                    .collect();
+                if let Some(s) = idxs.get(1) {
+                    self.findings.push((
+                        NONDETERMINISTIC,
+                        format!("{}/transitions/{s}", self.base),
+                        format!(
+                            "state `{from}` has {} unguarded transitions on outcome `{}`",
+                            idxs.len(),
+                            show_outcome(*val)
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_soundness(&mut self, held_out: &BTreeSet<usize>) -> BTreeMap<&'m str, usize> {
+        let mut net = page_net(self.machine);
+        net.edges
+            .retain(|e| !BTreeSet::contains(held_out, &e.label));
+        let verdict = soundness::analyse(&net);
+        let seeded = !net.initial.is_empty();
+        let cycles = soundness::input_free_cycles(&net);
+        let mut pos = BTreeMap::new();
+        for (i, st) in self.machine.states.iter().enumerate() {
+            let id = st.state_id.as_str();
+            pos.entry(id).or_insert(i);
+            let ptr = format!("{}/states/{i}", self.base);
+            let Some(found) = verdict.states.get(i) else {
+                continue;
+            };
+            if seeded && !found.is_reachable() {
+                self.findings.push((
+                    UNREACHABLE_STATE,
+                    ptr.clone(),
+                    format!("state `{id}` is unreachable from the initial state"),
+                ));
+            }
+            if cycles.get(i).copied().unwrap_or(false) {
+                self.findings.push((
+                    INPUT_FREE_CYCLE,
+                    ptr.clone(),
+                    format!("state `{id}` is on a cycle that runs on timers alone"),
+                ));
+            }
+            if st.role == WidgetStateRole::Terminal {
+                continue;
+            }
+            if found.is_deadlock() {
+                self.findings.push((
+                    ABSORBING_STATE,
+                    ptr,
+                    format!("non-terminal state `{id}` has no exit"),
+                ));
+                continue;
+            }
+            match found.completion {
+                Completion::None => self.findings.push((TRAP_REGION, ptr, format!("no idle or terminal state is reachable from `{id}`"))),
+                Completion::Unknown => self.findings.push((COMPLETION_UNKNOWN, ptr, format!("an idle or terminal state is reachable from `{id}` only through guarded transitions"))),
+                Completion::Must if st.role == WidgetStateRole::Error => self.facts.add("error_completes", [id]),
+                Completion::Must => {}
+            }
+        }
+        pos
+    }
+
+    fn eval_rules(&mut self, state_pos: &BTreeMap<&str, usize>) {
+        let Some(res) = compiled_program().and_then(|p| eval(p, &self.facts).ok()) else {
+            return;
+        };
+        for row in res.tuples("err_control_no_event") {
+            if let [node] = row.as_slice() {
+                self.findings.push((
+                    CONTROL_WITHOUT_EVENT,
+                    format!("{}/events", self.base),
+                    format!(
+                        "control `{}` raises no event of this page's machine",
+                        res.text(node)
+                    ),
+                ));
+            }
+        }
+        for row in res.tuples("err_cancelled_impossible") {
+            if let [idx, from] = row.as_slice() {
+                self.findings.push((
+                    OUTCOME_IMPOSSIBLE,
+                    format!("{}/transitions/{}/on", self.base, res.text(idx)),
+                    format!(
+                        "the call `{}` awaits cannot end `cancelled`",
+                        res.text(from)
+                    ),
+                ));
+            }
+        }
+        let uncovered = res.map2("err_uncovered");
+        for (i, st) in self.machine.states.iter().enumerate() {
+            if let Some(mset) = uncovered.get(st.state_id.as_str()) {
+                let missing: Vec<&str> = ALL_OUTCOMES
+                    .into_iter()
+                    .filter(|o| has_str(mset, o))
+                    .collect();
+                if !missing.is_empty() {
+                    self.findings.push((
+                        PENDING_OUTCOME_UNCOVERED,
+                        format!("{}/states/{i}", self.base),
+                        format!(
+                            "pending state `{}` has no unguarded transition for: {}",
+                            st.state_id,
+                            missing.join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
+        for row in res.tuples("err_error_no_recovery") {
+            if let [st] = row.as_slice() {
+                let id = res.text(st);
+                if let Some(&i) = state_pos.get(id.as_str()) {
+                    self.findings.push((ERROR_WITHOUT_RECOVERY, format!("{}/states/{i}", self.base), format!("error state `{id}` offers no Retry or Close: no unguarded transition a person drives (a timer alone is no recovery)")));
+                }
+            }
+        }
+        for row in res.tuples("err_failure_no_recovery") {
+            if let [st, idx] = row.as_slice() {
+                self.findings.push((FAILURE_WITHOUT_RETRY_OR_CLOSE, format!("{}/transitions/{}/target", self.base, res.text(idx)), format!("state `{}` follows a failed call but offers no Retry or Close: give it an unguarded transition a person drives", res.text(st))));
             }
         }
     }

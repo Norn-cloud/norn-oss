@@ -2,26 +2,32 @@
 
 use std::collections::BTreeSet;
 
+use norn_checker::Diagnostic;
+use norn_checker::entity_scopes::{ScopedView, scope_visible};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, WidgetComponent, WidgetFieldTarget,
     WidgetNode, WidgetOverrideValue, WidgetUx,
 };
-
-use norn_checker::Diagnostic;
-use norn_checker::entity_scopes::{ScopedView, scope_visible};
 
 use super::{
     ActionSurface, MAX_COMPOSITION_EXPANSIONS, MAX_WIDGET_NODE_DEPTH, Usage, UxChecker,
     dependency_matches, exceeds_widget_node_depth,
 };
 
+fn set_has(set: &BTreeSet<String>, value: &str) -> bool {
+    set.contains(value)
+}
+
+fn set_has_opt(set: &BTreeSet<Option<String>>, value: Option<&str>) -> bool {
+    set.contains(&value.map(str::to_owned))
+}
+
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_overrides(&mut self) {
-        let ux = self.ux;
-        let mut operations = BTreeSet::new();
-        for (index, override_) in ux.overrides.iter().enumerate() {
-            let path = format!("/payload/ux/overrides/{index}");
-            let operation = match &override_.value {
+        let mut ops = BTreeSet::new();
+        for (i, ov) in self.ux.overrides.iter().enumerate() {
+            let path = format!("/payload/ux/overrides/{i}");
+            let op = match &ov.value {
                 WidgetOverrideValue::Label { .. } => "label",
                 WidgetOverrideValue::Order { .. } => "order",
                 WidgetOverrideValue::Grouping { .. } => "grouping",
@@ -29,49 +35,37 @@ impl UxChecker<'_, '_, '_, '_> {
                 WidgetOverrideValue::Control { .. } => "control",
                 WidgetOverrideValue::ActionPlacement { .. } => "action_placement",
             };
-            if !operations.insert((override_.target_semantic_id.as_str(), operation)) {
+            if !ops.insert((ov.target_semantic_id.as_str(), op)) {
                 self.error(
                     &format!("{path}/value"),
                     "a target semantic id may receive each override operation at most once",
                 );
             }
-            if !self
-                .composed_semantic_ids
-                .contains(&override_.target_semantic_id)
-            {
+            if !set_has(&self.composed_semantic_ids, &ov.target_semantic_id) {
                 self.error(
                     &format!("{path}/targetSemanticId"),
                     "overrides must target a semantic id from a composed baseline page",
                 );
             }
-            let Some(target) = self
-                .semantic_nodes
-                .get(&override_.target_semantic_id)
-                .cloned()
-            else {
+            let Some(target) = self.semantic_nodes.get(&ov.target_semantic_id).cloned() else {
                 self.error(
                     &format!("{path}/targetSemanticId"),
                     "override target does not exist in the composed component tree",
                 );
                 continue;
             };
-            match &override_.value {
-                WidgetOverrideValue::Label { value } => {
-                    if value.is_blank() {
-                        self.error(
-                            &format!("{path}/value"),
-                            "label override must contain nonblank localized text",
-                        );
-                    }
+            match &ov.value {
+                WidgetOverrideValue::Label { value } if value.is_blank() => {
+                    self.error(
+                        &format!("{path}/value"),
+                        "label override must contain nonblank localized text",
+                    );
                 }
-                WidgetOverrideValue::Order { .. } => {}
-                WidgetOverrideValue::Grouping { value } => {
-                    if value.trim().is_empty() {
-                        self.error(
-                            &format!("{path}/value"),
-                            "grouping override must not be blank",
-                        );
-                    }
+                WidgetOverrideValue::Grouping { value } if value.trim().is_empty() => {
+                    self.error(
+                        &format!("{path}/value"),
+                        "grouping override must not be blank",
+                    );
                 }
                 WidgetOverrideValue::Visibility { condition } => {
                     self.check_condition(condition, &format!("{path}/value/condition"));
@@ -82,7 +76,7 @@ impl UxChecker<'_, '_, '_, '_> {
                         target.form_input_initialization,
                         &format!("{path}/value/control"),
                     );
-                    let (Some(value_type), super::SemanticTargetKind::Control) =
+                    let (Some(vt), super::SemanticTargetKind::Control) =
                         (target.value_type, target.target_kind)
                     else {
                         self.error(
@@ -95,7 +89,7 @@ impl UxChecker<'_, '_, '_, '_> {
                         *control,
                         None,
                         target.option_key_type.as_ref(),
-                        &value_type,
+                        &vt,
                         &path,
                     );
                 }
@@ -113,6 +107,9 @@ impl UxChecker<'_, '_, '_, '_> {
                         );
                     }
                 }
+                WidgetOverrideValue::Label { .. }
+                | WidgetOverrideValue::Order { .. }
+                | WidgetOverrideValue::Grouping { .. } => {}
             }
         }
     }
@@ -121,12 +118,11 @@ impl UxChecker<'_, '_, '_, '_> {
         let ArtifactPayload::Widget(payload) = &artifact.payload else {
             return None;
         };
-        let Some(raw_ux) = payload.ux.as_value() else {
+        let Some(raw) = payload.ux.as_value() else {
             self.error(path, "composed widget has no typed UX contract");
             return None;
         };
-        let Ok(ux) = serde_json::to_value(raw_ux).and_then(serde_json::from_value::<WidgetUx>)
-        else {
+        let Ok(ux) = serde_json::to_value(raw).and_then(serde_json::from_value::<WidgetUx>) else {
             self.error(path, "composed widget root cannot be decoded");
             return None;
         };
@@ -179,24 +175,31 @@ impl UxChecker<'_, '_, '_, '_> {
         let Some(ux) = self.decode_composed_ux(artifact, path) else {
             return;
         };
-        let Some(selected_page) = ux.pages.iter().find(|page| page.page_id == page_id) else {
+        let Some(selected_page) = ux.pages.iter().find(|p| p.page_id == page_id) else {
             self.error(
                 &format!("{path}/pageId"),
                 "composed widget page does not exist",
             );
             return;
         };
-        if selected_page
-            .context_params
-            .iter()
-            .any(|param| param.required)
-        {
+        if selected_page.context_params.iter().any(|p| p.required) {
             self.error(
                 &format!("{path}/pageId"),
                 "composition cannot supply required context parameters to its baseline page",
             );
         }
-        let selected_ids = composed_page_semantic_ids(self.all, artifact, &ux, page_id);
+        let mut selected_ids = BTreeSet::new();
+        let mut selected_stack = BTreeSet::new();
+        let mut sem_expansions = 0_usize;
+        collect_composed_page_semantic_ids(
+            self.all,
+            artifact,
+            &ux,
+            page_id,
+            &mut selected_stack,
+            &mut sem_expansions,
+            &mut selected_ids,
+        );
         let composed = self.composed;
         let Some(view) = composed.get(artifact) else {
             self.error(
@@ -241,41 +244,35 @@ impl UxChecker<'_, '_, '_, '_> {
         host_page_id: &str,
         path: &str,
     ) {
-        for (semantic_id, target) in source
+        for (sid, target) in source
             .semantic_nodes
             .iter()
-            .filter(|(id, _)| selected_ids.contains(*id))
+            .filter(|(id, _)| set_has(selected_ids, id))
         {
-            if self.local_semantic_ids.contains(semantic_id)
-                || self.local_field_ids.contains(semantic_id)
-                || self.semantic_nodes.contains_key(semantic_id)
+            if set_has(&self.local_semantic_ids, sid)
+                || set_has(&self.local_field_ids, sid)
+                || self.semantic_nodes.contains_key(sid)
             {
                 self.error(
                     path,
-                    format!(
-                        "composed semantic id {semantic_id:?} collides with another component id"
-                    ),
+                    format!("composed semantic id {sid:?} collides with another component id"),
                 );
                 continue;
             }
-            self.composed_semantic_ids.insert(semantic_id.clone());
-            if source.form_owned_semantics.contains(semantic_id) {
-                self.form_owned_semantics.insert(semantic_id.clone());
+            self.composed_semantic_ids.insert(sid.clone());
+            if set_has(&source.form_owned_semantics, sid) {
+                self.form_owned_semantics.insert(sid.clone());
             }
             self.page_uses
-                .entry(Usage::Semantic(semantic_id.clone()))
+                .entry(Usage::Semantic(sid.clone()))
                 .or_default()
                 .insert(Some(host_page_id.to_owned()));
-            if let Some(surface) = source.action_surfaces.get(semantic_id) {
-                self.action_surfaces
-                    .insert(semantic_id.clone(), surface.clone());
+            if let Some(surface) = source.action_surfaces.get(sid) {
+                self.action_surfaces.insert(sid.clone(), surface.clone());
             }
-            if let Some(surfaces) = source
-                .usage_surfaces
-                .get(&Usage::Semantic(semantic_id.clone()))
-            {
+            if let Some(surfaces) = source.usage_surfaces.get(&Usage::Semantic(sid.clone())) {
                 for surface in surfaces {
-                    let surface = match surface {
+                    let mapped = match surface {
                         ActionSurface::List(id) | ActionSurface::Detail(id)
                             if source.bindings.get(id.as_str()).copied()
                                 != self.bindings.get(id.as_str()).copied() =>
@@ -293,11 +290,10 @@ impl UxChecker<'_, '_, '_, '_> {
                         | ActionSurface::Detail(_)
                         | ActionSurface::Form(_) => surface.clone(),
                     };
-                    self.add_surface_use(Usage::Semantic(semantic_id.clone()), &surface);
+                    self.add_surface_use(Usage::Semantic(sid.clone()), &mapped);
                 }
             }
-            self.semantic_nodes
-                .insert(semantic_id.clone(), target.clone());
+            self.semantic_nodes.insert(sid.clone(), target.clone());
         }
     }
 
@@ -308,8 +304,9 @@ impl UxChecker<'_, '_, '_, '_> {
         host_page_id: &str,
         path: &str,
     ) {
+        let key = Some(page_id.to_owned());
         for (id, pages) in &source.rendered_lists {
-            if !pages.contains(&Some(page_id.to_owned())) {
+            if !set_has_opt(pages, key.as_deref()) {
                 continue;
             }
             let Some(binding) = source.bindings.get(id.as_str()).copied() else {
@@ -324,7 +321,7 @@ impl UxChecker<'_, '_, '_, '_> {
             if self
                 .list_selections
                 .get(id)
-                .is_some_and(|mode| *mode != selection)
+                .is_some_and(|m| *m != selection)
             {
                 self.error(
                     path,
@@ -342,29 +339,6 @@ impl UxChecker<'_, '_, '_, '_> {
     }
 }
 
-/// The semantic ids of a composed page and of every page it references,
-/// collected from a fresh recursion stack and expansion budget.
-fn composed_page_semantic_ids(
-    all: &[&ArtifactEnvelope],
-    artifact: &ArtifactEnvelope,
-    ux: &WidgetUx,
-    page_id: &str,
-) -> BTreeSet<String> {
-    let mut selected_ids = BTreeSet::new();
-    let mut selected_stack = BTreeSet::new();
-    let mut semantic_expansions = 0usize;
-    collect_composed_page_semantic_ids(
-        all,
-        artifact,
-        ux,
-        page_id,
-        &mut selected_stack,
-        &mut semantic_expansions,
-        &mut selected_ids,
-    );
-    selected_ids
-}
-
 fn collect_composed_page_semantic_ids(
     all: &[&ArtifactEnvelope],
     artifact: &ArtifactEnvelope,
@@ -377,19 +351,19 @@ fn collect_composed_page_semantic_ids(
     if *expansions >= MAX_COMPOSITION_EXPANSIONS {
         return;
     }
-    let identity = (
+    let id = (
         artifact.artifact_id.clone(),
         artifact.version.clone(),
         page_id.to_owned(),
     );
-    if !stack.insert(identity.clone()) {
+    if !stack.insert(id.clone()) {
         return;
     }
     *expansions = expansions.saturating_add(1);
-    if let Some(page) = ux.pages.iter().find(|page| page.page_id == page_id) {
+    if let Some(page) = ux.pages.iter().find(|p| p.page_id == page_id) {
         collect_tree_semantic_ids(all, artifact, ux, &page.root, stack, expansions, out);
     }
-    stack.remove(&identity);
+    stack.remove(&id);
 }
 
 fn collect_tree_semantic_ids(
@@ -406,54 +380,28 @@ fn collect_tree_semantic_ids(
     }
     match &node.component {
         WidgetComponent::Section { section } => {
-            for property in &section.fields {
-                for field in &ux.fields {
-                    if matches!(&field.target, WidgetFieldTarget::Property { property: target }
-                        if target.binding_id == property.binding_id && target.property_id == property.property_id)
-                    {
-                        out.insert(field.field_id.clone());
-                    }
-                }
-            }
+            collect_prop_field_ids(ux, &section.fields, out);
         }
         WidgetComponent::List { fields, .. } => {
-            for property in fields {
-                for field in &ux.fields {
-                    if matches!(&field.target, WidgetFieldTarget::Property { property: target }
-                        if target.binding_id == property.binding_id && target.property_id == property.property_id)
-                    {
-                        out.insert(field.field_id.clone());
-                    }
-                }
-            }
+            collect_prop_field_ids(ux, fields, out);
         }
-        WidgetComponent::ChildGrid { field_ids, .. } => {
-            out.extend(field_ids.iter().cloned());
-        }
+        WidgetComponent::ChildGrid { field_ids, .. } => out.extend(field_ids.iter().cloned()),
         WidgetComponent::Field { field_id } => {
             out.insert(field_id.clone());
         }
         WidgetComponent::Composition { widget, page_id } => {
-            let pinned = owner.dependencies.iter().any(|dependency| {
-                dependency_matches(
-                    dependency,
-                    &widget.id,
-                    &widget.version,
-                    &ArtifactKind::Widget,
-                )
-            });
+            let pinned = owner
+                .dependencies
+                .iter()
+                .any(|d| dependency_matches(d, &widget.id, &widget.version, &ArtifactKind::Widget));
             if pinned
-                && let Some(composed) = all.iter().rev().find(|candidate| {
-                    candidate.kind() == ArtifactKind::Widget
-                        && candidate.artifact_id == widget.id
-                        && candidate.version == widget.version
-                        && scope_visible(&owner.scope, &candidate.scope)
+                && let Some(composed) = all.iter().rev().find(|c| {
+                    c.kind() == ArtifactKind::Widget
+                        && c.artifact_id == widget.id
+                        && c.version == widget.version
+                        && scope_visible(&owner.scope, &c.scope)
                 })
-                && let ArtifactPayload::Widget(payload) = &composed.payload
-                && let Some(raw_ux) = payload.ux.as_value()
-                && let Ok(composed_ux) =
-                    serde_json::to_value(raw_ux).and_then(serde_json::from_value::<WidgetUx>)
-                && exceeds_widget_node_depth(&composed_ux).is_none()
+                && let Some(composed_ux) = super::composed_ux(owner, all, widget)
             {
                 collect_composed_page_semantic_ids(
                     all,
@@ -479,24 +427,33 @@ fn collect_tree_semantic_ids(
     }
 }
 
-/// The lifecycle composition and catalog findings of the composed page
-/// `page_id` of `widget`, and the declaration findings of the catalog
-/// entries it places, read under the composed widget's own scope and
-/// dependencies.
+fn collect_prop_field_ids(
+    ux: &WidgetUx,
+    props: &[norn_ir::PropertyRef],
+    out: &mut BTreeSet<String>,
+) {
+    for prop in props {
+        for field in &ux.fields {
+            if matches!(&field.target, WidgetFieldTarget::Property { property: t } if t == prop) {
+                out.insert(field.field_id.clone());
+            }
+        }
+    }
+}
+
 fn page_findings(
     widget: &ArtifactEnvelope,
     ux: &WidgetUx,
     page_id: &str,
     view: &ScopedView<'_>,
 ) -> Vec<Diagnostic> {
-    let Some(index) = ux.pages.iter().position(|page| page.page_id == page_id) else {
+    let Some(index) = ux.pages.iter().position(|p| p.page_id == page_id) else {
         return Vec::new();
     };
-    let names_lifecycle = ux.pages.get(index).is_some_and(|page| {
-        page.machine
-            .as_ref()
-            .is_some_and(|machine| machine.lifecycle.is_some())
-    });
+    let names_lifecycle = ux
+        .pages
+        .get(index)
+        .is_some_and(|p| p.machine.as_ref().is_some_and(|m| m.lifecycle.is_some()));
     let lifecycle = if names_lifecycle {
         crate::ui_lifecycle::check(widget, ux, view.pool(), view.installed_model())
     } else {
@@ -508,11 +465,10 @@ fn page_findings(
     lifecycle
         .into_iter()
         .chain(crate::ui_catalog::check(widget, ux, &composed))
-        .filter(|finding| {
-            finding
-                .span
+        .filter(|f| {
+            f.span
                 .as_ref()
-                .is_some_and(|span| span.pointer.starts_with(&prefix))
+                .is_some_and(|s| s.pointer.starts_with(&prefix))
         })
         .chain(crate::ui_catalog::placed_entry_findings(
             widget, ux, index, &composed,

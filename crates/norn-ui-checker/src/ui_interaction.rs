@@ -1,32 +1,20 @@
-//! Interaction rules over a server-driven UI document ("Verified UI").
-//!
-//! Each widget contributes facts about controls, pages, bindings and dialogs.
-//! The Datalog program closes the ancestor and navigation relations, derives
-//! available labels and restore targets, and reports missing controls or paths
-//! through stratified negation. Distinct dialog ancestors determine modal depth.
-//!
-//! What these rules establish is **structural**: a restore target, a close path or a
-//! control exists *in the document*. They do not prove that the target is still mounted
-//! when a dialog closes (the renderer statechart in PR handles that at run time) and
-//! they do not see controls that live in other artifacts, except composed baseline pages: the
-//! selected page of a `Composition` node is walked in the host's context, with the host's label
-//! overrides applied, so a name an override empties is found. Navigation, bindings and nullable
-//! inputs of a composed page belong to the baseline artifact and stay checked there.
-
-mod relations;
+//! Declarative `norn-datalog` interaction rules over a server-driven UI document.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
+use norn_checker::{Diagnostic, DiagnosticSeverity};
 use norn_ir::{
     ArtifactEnvelope, WidgetArtifactRef, WidgetComponent, WidgetDismissalMethod,
     WidgetFieldControl, WidgetFieldTarget, WidgetNavigationDestination, WidgetNode,
     WidgetOverrideValue, WidgetSectionKind, WidgetText, WidgetUx,
 };
 
-use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
+use crate::ui_ontology::datalog::{
+    CompiledProgram, EvalResult, FactBag, eval, has_str, parse_program, pointer_diag,
+};
 
-/// Deepest dialog nesting the renderer interaction statechart models (`NDLG` in
-/// `knowledge/verification/sdui-interaction-v1/models/interaction.qnt`, PR ).
+/// Deepest dialog nesting the renderer interaction statechart models.
 pub const VERIFIED_MODAL_DEPTH: usize = 3;
 
 const NULLABLE_WITHOUT_CLEAR: &str = "widget.interaction.nullable_without_clear";
@@ -39,40 +27,54 @@ const CONTROL_MISSING: &str = "widget.interaction.control_missing_for_transition
 const CONTROL_ILLEGAL: &str = "widget.interaction.control_without_legal_transition";
 const KEYBOARD_UNREACHABLE: &str = "widget.interaction.keyboard_unreachable_control";
 
+const RULES: &str = "
+ancestor(N, A) :- parent(N, A).
+ancestor(N, A) :- parent(N, P), ancestor(P, A).
+nest(D, A) :- ancestor(D, A), dialog(D), dialog(A).
+unnamed(N) :- interactive(N), !labelled(N).
+unnamed(N) :- interactive(N), bad_label(N).
+restore(D) :- action(N), ancestor(N, D), dialog(D).
+restore(D) :- dialog(D), ancestor(D, A), named_container(A).
+restore(D) :- dialog(D), ancestor(D, A), named_scope(A).
+restore(D) :- dialog(D), in_page(D, P), named_page(P).
+no_restore(D) :- dialog(D), !restore(D).
+pointer_only(D) :- dialog(D), dismissible(D), !key_close(D).
+trapped(N) :- interactive(N), ancestor(N, D), pointer_only(D).
+edge(P, Q) :- nav(N, I), in_page(N, P), destination(I, Q), !hidden(I).
+reach(P) :- entry(P).
+reach(P) :- routed(P).
+reach(P) :- shell(I), destination(I, P), !hidden(I).
+reach(Q) :- reach(P), edge(P, Q).
+stranded_page(P) :- app_page(P), !reach(P).
+keyboard_unreachable(N) :- interactive(N), in_page(N, P), stranded_page(P).
+keyboard_unreachable(N) :- trapped(N).
+rendered(I) :- nav(N, I), !hidden(I).
+rendered(I) :- shell(I), !hidden(I).
+missing_control(I) :- item(I), !rendered(I).
+unused_binding(B) :- binding(B), !used(B).
+outside(I) :- destination(I, P), !app_page(P).
+illegal_control(N) :- nav(N, I), outside(I).
+illegal_shell(I) :- shell(I), outside(I).
+no_clear(N) :- nullable(N), !clear(N).
+no_clear(N) :- nullable(N), required(N).
+";
+
+fn compiled_program() -> Option<&'static CompiledProgram> {
+    static PROGRAM: OnceLock<Option<CompiledProgram>> = OnceLock::new();
+    PROGRAM.get_or_init(|| parse_program(RULES)).as_ref()
+}
+
 type Pair = (String, String);
 
 /// Resolves a pinned widget reference to its typed UX contract (composed baselines).
 pub(crate) type ComposedUx<'r> = dyn Fn(&WidgetArtifactRef) -> Option<WidgetUx> + 'r;
 
-/// Base facts extracted from one UX document. Every field is a relation; the
-/// pointer maps only locate findings and take no part in the rules.
-#[derive(Debug, Default)]
-struct Facts {
+#[derive(Default)]
+struct Extracted {
     app_present: bool,
-    entry: BTreeSet<String>,
-    routed_page: BTreeSet<String>,
-    app_page: BTreeSet<String>,
-    page_named: BTreeSet<String>,
-    named_scope: BTreeSet<String>,
-    in_page: BTreeMap<String, String>,
-    parent: BTreeMap<String, String>,
-    interactive: BTreeSet<String>,
-    label: BTreeSet<(String, String, bool)>,
-    has_label: BTreeSet<String>,
-    dialog: BTreeSet<String>,
-    dismissal: BTreeSet<Pair>,
-    action_node: BTreeSet<String>,
-    named_container: BTreeSet<String>,
-    nullable_field: BTreeSet<String>,
-    clear_capable: BTreeSet<String>,
+    facts: FactBag,
+    dialogs: BTreeSet<String>,
     always_required: BTreeSet<String>,
-    declared_item: BTreeSet<String>,
-    hidden_item: BTreeSet<String>,
-    shell_item: BTreeSet<String>,
-    nav_node: BTreeSet<Pair>,
-    item_page: BTreeMap<String, String>,
-    action_binding: BTreeSet<String>,
-    uses: BTreeSet<String>,
     node_pointer: BTreeMap<String, String>,
     page_pointer: BTreeMap<String, String>,
     item_pointer: BTreeMap<String, String>,
@@ -80,16 +82,7 @@ struct Facts {
     expansions: usize,
 }
 
-/// One derived violation: the registered code, the pointer, and the message.
-struct Finding {
-    code: &'static str,
-    pointer: String,
-    message: String,
-}
-
-/// Check the interaction rules of one widget's typed UX contract. `nullable_inputs` holds the
-/// `(form id, input name)` pairs whose submit `ActionIR` leaf the server declares nullable;
-/// `composed` resolves the baselines a `Composition` node pins.
+/// Check the interaction rules of one widget's typed UX contract.
 #[must_use]
 pub(crate) fn check(
     owner: &ArtifactEnvelope,
@@ -97,165 +90,70 @@ pub(crate) fn check(
     nullable_inputs: &BTreeSet<Pair>,
     composed: &ComposedUx<'_>,
 ) -> Vec<Diagnostic> {
-    derive(&Facts::extract(ux, nullable_inputs, composed))
+    let extracted = Extracted::from_ux(ux, nullable_inputs, composed);
+    derive(&extracted)
         .into_iter()
-        .map(|finding| Diagnostic {
-            witness: None,
-            code: DiagnosticCode::new(finding.code),
-            severity: DiagnosticSeverity::Error,
-            message: finding.message,
-            span: Some(Span::pointer(finding.pointer)),
-            artifact_id: Some(owner.artifact_id.clone()),
-            remediation: norn_checker::RemediationHint::Suggested(
-                DiagnosticRemediation::FixDefinition,
-            ),
+        .map(|(code, ptr, msg)| {
+            pointer_diag(
+                Some(owner.artifact_id.clone()),
+                DiagnosticSeverity::Error,
+                code,
+                &ptr,
+                msg,
+            )
         })
         .collect()
 }
 
-fn node_key(id: &str) -> String {
-    format!("n:{id}")
-}
-
-fn shell_key(item: &str) -> String {
-    format!("s:{item}")
-}
-
-fn input_key(grid: &str, field: &str) -> String {
-    format!("i:{}:{grid}{field}", grid.len())
-}
-
-fn composed_key(host: &str, id: &str) -> String {
-    format!("c:{}:{host}{id}", host.len())
-}
-
-/// The author-facing name of an element key, for messages.
 fn show(key: &str) -> String {
     fn split(rest: &str) -> Option<(&str, &str)> {
         let (len, tail) = rest.split_once(':')?;
         let len: usize = len.parse().ok()?;
-        (tail.is_char_boundary(len)).then(|| tail.split_at(len))
+        tail.is_char_boundary(len).then(|| tail.split_at(len))
     }
     match key.split_once(':') {
         Some(("n", id)) => id.to_owned(),
         Some(("s", item)) => format!("shell item {item}"),
-        Some(("i", rest)) => split(rest).map_or_else(
-            || key.to_owned(),
-            |(grid, field)| format!("{}#{field}", show(grid)),
-        ),
-        Some(("c", rest)) => split(rest).map_or_else(
-            || key.to_owned(),
-            |(host, id)| format!("{}::{id}", show(host)),
-        ),
+        Some(("i", rest)) => {
+            split(rest).map_or_else(|| key.to_owned(), |(g, f)| format!("{}#{f}", show(g)))
+        }
+        Some(("c", rest)) => {
+            split(rest).map_or_else(|| key.to_owned(), |(h, id)| format!("{}::{id}", show(h)))
+        }
         _ => key.to_owned(),
     }
-}
-
-fn label_overrides(ux: &WidgetUx) -> BTreeMap<&str, &WidgetText> {
-    ux.overrides
-        .iter()
-        .filter_map(|over| match &over.value {
-            WidgetOverrideValue::Label { value } => Some((over.target_semantic_id.as_str(), value)),
-            WidgetOverrideValue::Order { .. }
-            | WidgetOverrideValue::Grouping { .. }
-            | WidgetOverrideValue::Visibility { .. }
-            | WidgetOverrideValue::Control { .. }
-            | WidgetOverrideValue::ActionPlacement { .. } => None,
-        })
-        .collect()
-}
-
-fn control_overrides(ux: &WidgetUx) -> BTreeMap<&str, WidgetFieldControl> {
-    ux.overrides
-        .iter()
-        .filter_map(|over| match &over.value {
-            WidgetOverrideValue::Control { control } => {
-                Some((over.target_semantic_id.as_str(), *control))
-            }
-            WidgetOverrideValue::Label { .. }
-            | WidgetOverrideValue::Order { .. }
-            | WidgetOverrideValue::Grouping { .. }
-            | WidgetOverrideValue::Visibility { .. }
-            | WidgetOverrideValue::ActionPlacement { .. } => None,
-        })
-        .collect()
 }
 
 fn text_is_named(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
 
-fn locale_text_is_named(text: &WidgetText) -> bool {
-    !text.is_empty() && text.entries().iter().all(|(_, value)| text_is_named(value))
+fn locale_named(text: &WidgetText) -> bool {
+    !text.is_empty() && text.entries().iter().all(|(_, v)| text_is_named(v))
 }
 
-/// Controls the renderer can clear to an explicit null: free-form and date inputs and checkboxes
-/// through the Clear control, closed choices through their "not set" option. A
-/// read-only `display` has no input to clear, so a new control kind must be classified here.
-const fn clear_capable(control: WidgetFieldControl) -> bool {
-    match control {
-        WidgetFieldControl::Text
-        | WidgetFieldControl::TextArea
-        | WidgetFieldControl::Number
-        | WidgetFieldControl::Date
-        | WidgetFieldControl::DateTime
-        | WidgetFieldControl::Checkbox
-        | WidgetFieldControl::Select
-        | WidgetFieldControl::Link => true,
-        WidgetFieldControl::Display => false,
-    }
-}
-
-fn dismissal_name(method: WidgetDismissalMethod) -> &'static str {
-    match method {
-        WidgetDismissalMethod::VisibleClose => "visible_close",
-        WidgetDismissalMethod::Scrim => "scrim",
-        WidgetDismissalMethod::Swipe => "swipe",
-        WidgetDismissalMethod::Escape => "escape",
-    }
-}
-
-/// A condition the author wrote as the literal `false` hides its control permanently.
-fn never_visible(condition: Option<&norn_ir::WidgetCondition>) -> bool {
-    condition.is_some_and(|condition| {
-        crate::ui_core::const_literal(&condition.expression)
-            == Some(&norn_ir::v2::core::Literal::Bool(false))
+fn const_bool(cond: Option<&norn_ir::WidgetCondition>, expected: bool) -> bool {
+    cond.is_some_and(|c| {
+        crate::ui_core::const_literal(&c.expression)
+            == Some(&norn_ir::v2::core::Literal::Bool(expected))
     })
 }
 
-struct Context<'a> {
-    index: &'a UxIndex<'a>,
-    nullable: &'a BTreeSet<Pair>,
-    /// Label overrides by semantic id: the effective label of a node is the override when present.
-    label_overrides: BTreeMap<&'a str, &'a WidgetText>,
-    /// Control overrides by semantic id: the renderer shows the override's control when present.
-    control_overrides: BTreeMap<&'a str, WidgetFieldControl>,
-    composed: &'a ComposedUx<'a>,
-    /// Composed baselines being walked, to stop a cycle.
-    stack: Vec<(String, String, String)>,
-    /// Set while walking a composed baseline page: ids are prefixed with the host node, pointers stay
-    /// at the host `Composition` node, and the baseline's own navigation, bindings and nullable inputs
-    /// are left to the baseline's artifact.
-    host: Option<String>,
-}
-
-impl Context<'_> {
-    fn effective<'t>(&'t self, node: &WidgetNode, declared: &'t WidgetText) -> &'t WidgetText {
-        node.semantic_id
-            .as_deref()
-            .and_then(|semantic| self.label_overrides.get(semantic).copied())
-            .unwrap_or(declared)
+fn overrides_of(
+    ux: &WidgetUx,
+) -> (
+    BTreeMap<&str, &WidgetText>,
+    BTreeMap<&str, WidgetFieldControl>,
+) {
+    let (mut labels, mut controls) = (BTreeMap::new(), BTreeMap::new());
+    for over in &ux.overrides {
+        if let WidgetOverrideValue::Label { value } = &over.value {
+            labels.insert(over.target_semantic_id.as_str(), value);
+        } else if let WidgetOverrideValue::Control { control } = &over.value {
+            controls.insert(over.target_semantic_id.as_str(), *control);
+        }
     }
-
-    fn effective_control(
-        &self,
-        semantic: Option<&str>,
-        declared: WidgetFieldControl,
-    ) -> WidgetFieldControl {
-        semantic
-            .and_then(|semantic| self.control_overrides.get(semantic).copied())
-            .unwrap_or(declared)
-    }
+    (labels, controls)
 }
 
 struct UxIndex<'u> {
@@ -271,163 +169,209 @@ impl<'u> UxIndex<'u> {
             placements: ux
                 .action_placements
                 .iter()
-                .map(|placement| (placement.placement_id.as_str(), placement))
+                .map(|p| (p.placement_id.as_str(), p))
                 .collect(),
             items: ux
                 .navigation_items
                 .iter()
-                .map(|item| (item.item_id.as_str(), item))
+                .map(|i| (i.item_id.as_str(), i))
                 .collect(),
-            fields: ux
-                .fields
-                .iter()
-                .map(|field| (field.field_id.as_str(), field))
-                .collect(),
-            forms: ux
-                .forms
-                .iter()
-                .map(|form| (form.form_id.as_str(), form))
-                .collect(),
+            fields: ux.fields.iter().map(|f| (f.field_id.as_str(), f)).collect(),
+            forms: ux.forms.iter().map(|f| (f.form_id.as_str(), f)).collect(),
         }
     }
 }
 
-impl Facts {
-    fn extract(ux: &WidgetUx, nullable_inputs: &BTreeSet<Pair>, composed: &ComposedUx<'_>) -> Self {
-        let mut facts = Self::default();
-        let index = UxIndex::from_ux(ux);
-        let label_overrides = label_overrides(ux);
-        let control_overrides = control_overrides(ux);
+struct WalkCtx<'a> {
+    index: &'a UxIndex<'a>,
+    nullable: &'a BTreeSet<Pair>,
+    labels: BTreeMap<&'a str, &'a WidgetText>,
+    controls: BTreeMap<&'a str, WidgetFieldControl>,
+    composed: &'a ComposedUx<'a>,
+    stack: Vec<(String, String, String)>,
+    host: Option<String>,
+}
 
-        facts.declare(ux, &index.items);
-        let context = Context {
+impl WalkCtx<'_> {
+    fn effective<'t>(&'t self, node: &WidgetNode, declared: &'t WidgetText) -> &'t WidgetText {
+        node.semantic_id
+            .as_deref()
+            .and_then(|s| self.labels.get(s).copied())
+            .unwrap_or(declared)
+    }
+
+    fn effective_control(
+        &self,
+        semantic: Option<&str>,
+        declared: WidgetFieldControl,
+    ) -> WidgetFieldControl {
+        semantic
+            .and_then(|s| self.controls.get(s).copied())
+            .unwrap_or(declared)
+    }
+}
+
+struct NodeLoc<'a> {
+    id: &'a str,
+    pointer: &'a str,
+    scope: Option<&'a str>,
+    page: &'a str,
+}
+
+fn stack_has(stack: &[(String, String, String)], key: &(String, String, String)) -> bool {
+    stack.contains(key)
+}
+
+impl Extracted {
+    fn from_ux(ux: &WidgetUx, nullable: &BTreeSet<Pair>, composed: &ComposedUx<'_>) -> Self {
+        let mut out = Self::default();
+        let index = UxIndex::from_ux(ux);
+        let (labels, controls) = overrides_of(ux);
+        out.declare(ux, &index.items);
+        let ctx = WalkCtx {
             index: &index,
-            nullable: nullable_inputs,
-            label_overrides,
-            control_overrides,
+            nullable,
+            labels,
+            controls,
             composed,
             stack: Vec::new(),
             host: None,
         };
-        for (index, page) in ux.pages.iter().enumerate() {
-            facts
-                .page_pointer
-                .insert(page.page_id.clone(), format!("/payload/ux/pages/{index}"));
-            if text_is_named(&page.name) {
-                facts.page_named.insert(page.page_id.clone());
-            }
-            facts.walk(
-                &context,
+        for (i, page) in ux.pages.iter().enumerate() {
+            out.page_pointer
+                .insert(page.page_id.clone(), format!("/payload/ux/pages/{i}"));
+            out.facts.add_if(
+                text_is_named(&page.name),
+                "named_page",
+                [page.page_id.as_str()],
+            );
+            out.walk(
+                &ctx,
                 &page.root,
-                &format!("/payload/ux/pages/{index}/root"),
+                &format!("/payload/ux/pages/{i}/root"),
                 None,
                 &page.page_id,
             );
         }
-        facts
+        out
     }
 
-    /// Declared bindings, placements, forms, navigation items and the app shell (routes and shell items).
     fn declare(&mut self, ux: &WidgetUx, items: &BTreeMap<&str, &norn_ir::WidgetNavigationItem>) {
-        for (index, binding) in ux.action_bindings.iter().enumerate() {
-            self.action_binding.insert(binding.binding_id.clone());
+        for (i, b) in ux.action_bindings.iter().enumerate() {
+            self.facts.add("binding", [b.binding_id.as_str()]);
             self.binding_pointer.insert(
-                binding.binding_id.clone(),
-                format!("/payload/ux/actionBindings/{index}"),
+                b.binding_id.clone(),
+                format!("/payload/ux/actionBindings/{i}"),
             );
         }
-        for placement in &ux.action_placements {
-            self.uses.insert(placement.binding_id.clone());
+        for p in &ux.action_placements {
+            self.facts.add("used", [p.binding_id.as_str()]);
         }
-        for form in &ux.forms {
-            self.uses.insert(form.submit_binding_id.clone());
+        for f in &ux.forms {
+            self.facts.add("used", [f.submit_binding_id.as_str()]);
         }
-        for (index, item) in ux.navigation_items.iter().enumerate() {
-            self.declared_item.insert(item.item_id.clone());
+        for (i, item) in ux.navigation_items.iter().enumerate() {
+            let id = item.item_id.as_str();
+            self.facts.add("item", [id]);
             self.item_pointer.insert(
                 item.item_id.clone(),
-                format!("/payload/ux/navigationItems/{index}"),
+                format!("/payload/ux/navigationItems/{i}"),
             );
-            if never_visible(item.visible_when.as_ref()) {
-                self.hidden_item.insert(item.item_id.clone());
-            }
+            self.facts.add_if(
+                const_bool(item.visible_when.as_ref(), false),
+                "hidden",
+                [id],
+            );
             if let WidgetNavigationDestination::Page { page_id, .. } = &item.destination {
-                self.item_page.insert(item.item_id.clone(), page_id.clone());
+                self.facts.add("destination", [id, page_id.as_str()]);
             }
         }
         if let Some(app) = &ux.app {
             self.app_present = true;
-            self.entry.insert(app.entry_page_id.clone());
-            self.app_page
-                .extend(app.page_refs.iter().map(|page| page.page_id.clone()));
-            self.routed_page
-                .extend(app.routes.iter().map(|route| route.page_id.clone()));
+            self.facts.add("entry", [app.entry_page_id.as_str()]);
+            for p in &app.page_refs {
+                self.facts.add("app_page", [p.page_id.as_str()]);
+            }
+            for r in &app.routes {
+                self.facts.add("routed", [r.page_id.as_str()]);
+            }
             for item_id in &app.navigation_item_ids {
-                self.shell_item.insert(item_id.clone());
+                self.facts.add("shell", [item_id.as_str()]);
                 if let Some(item) = items.get(item_id.as_str()) {
-                    let element = shell_key(item_id);
-                    let pointer = self
-                        .item_pointer
-                        .get(item_id)
-                        .cloned()
-                        .unwrap_or_else(|| "/payload/ux".to_owned());
-                    self.interactive.insert(element.clone());
-                    self.add_label(&element, &item.label);
-                    self.node_pointer.insert(element, pointer);
+                    let elem = format!("s:{item_id}");
+                    let ptr = ptr(&self.item_pointer, item_id);
+                    self.facts.add("interactive", [elem.as_str()]);
+                    self.add_label(&elem, &item.label);
+                    self.node_pointer.insert(elem, ptr);
                 }
             }
         }
     }
 
-    fn add_label(&mut self, element: &str, text: &WidgetText) {
-        if !text.is_empty() {
-            self.has_label.insert(element.to_owned());
+    fn add_label(&mut self, elem: &str, text: &WidgetText) {
+        self.facts.add_if(!text.is_empty(), "labelled", [elem]);
+        self.facts.add_if(
+            text.entries().iter().any(|(_, v)| !text_is_named(v)),
+            "bad_label",
+            [elem],
+        );
+    }
+
+    fn add_interactive(&mut self, loc: &NodeLoc<'_>, label: &WidgetText) {
+        self.facts.add("interactive", [loc.id]);
+        self.facts.add("in_page", [loc.id, loc.page]);
+        if let Some(parent) = loc.scope {
+            self.facts.add("parent", [loc.id, parent]);
         }
-        for (locale, value) in text.entries() {
-            self.label
-                .insert((element.to_owned(), locale.to_owned(), text_is_named(value)));
-        }
+        self.add_label(loc.id, label);
     }
 
     fn walk(
         &mut self,
-        context: &Context<'_>,
+        ctx: &WalkCtx<'_>,
         node: &WidgetNode,
         pointer: &str,
-        parent: Option<&str>,
+        scope: Option<&str>,
         page: &str,
     ) {
-        let id = match &context.host {
-            Some(host) => composed_key(host, &node.node_id),
-            None => node_key(&node.node_id),
+        let id = match &ctx.host {
+            Some(host) => format!("c:{}:{host}{}", host.len(), node.node_id),
+            None => format!("n:{}", node.node_id),
         };
         self.node_pointer.insert(id.clone(), pointer.to_owned());
-        self.in_page.insert(id.clone(), page.to_owned());
-        if let Some(parent) = parent {
-            self.parent.insert(id.clone(), parent.to_owned());
-        }
-        self.classify(context, node, &id);
+        let loc = NodeLoc {
+            id: &id,
+            pointer,
+            scope,
+            page,
+        };
+        let is_scope = self.classify(ctx, node, &loc);
+        let next_scope = if is_scope { Some(id.as_str()) } else { scope };
         if let WidgetComponent::Composition { widget, page_id } = &node.component {
-            self.walk_composed(context, &id, pointer, page, widget, page_id);
+            self.walk_composed(
+                ctx,
+                &NodeLoc {
+                    scope: next_scope,
+                    ..loc
+                },
+                widget,
+                page_id,
+            );
         }
-        for (index, child) in node.children.iter().enumerate() {
-            let child_pointer = if context.host.is_some() {
+        for (i, child) in node.children.iter().enumerate() {
+            let child_ptr = if ctx.host.is_some() {
                 pointer.to_owned()
             } else {
-                format!("{pointer}/children/{index}")
+                format!("{pointer}/children/{i}")
             };
-            self.walk(context, child, &child_pointer, Some(&id), page);
+            self.walk(ctx, child, &child_ptr, next_scope, page);
         }
     }
 
-    /// The selected page of a composed baseline is part of the host page: its controls are named
-    /// with the host's overrides applied, and its dialogs and keyboard paths are judged in the host.
     fn walk_composed(
         &mut self,
-        context: &Context<'_>,
-        host_node: &str,
-        pointer: &str,
-        host_page: &str,
+        ctx: &WalkCtx<'_>,
+        loc: &NodeLoc<'_>,
         widget: &WidgetArtifactRef,
         page_id: &str,
     ) {
@@ -436,339 +380,350 @@ impl Facts {
             widget.version.clone(),
             page_id.to_owned(),
         );
-        if context.stack.contains(&identity)
+        if stack_has(&ctx.stack, &identity)
             || self.expansions >= crate::widget_ux::MAX_COMPOSITION_EXPANSIONS
         {
             return;
         }
         self.expansions = self.expansions.saturating_add(1);
-        let Some(baseline) = (context.composed)(widget) else {
+        let Some(baseline) = (ctx.composed)(widget) else {
             return;
         };
-        let Some(selected) = baseline.pages.iter().find(|page| page.page_id == page_id) else {
+        let Some(selected) = baseline.pages.iter().find(|p| p.page_id == page_id) else {
             return;
         };
         let index = UxIndex::from_ux(&baseline);
-        let mut overrides = label_overrides(&baseline);
-        overrides.extend(context.label_overrides.iter().map(|(k, v)| (*k, *v)));
-        let mut controls = control_overrides(&baseline);
-        controls.extend(context.control_overrides.iter().map(|(k, v)| (*k, *v)));
-        let no_nullable: BTreeSet<Pair> = BTreeSet::new();
-        let mut stack = context.stack.clone();
+        let (mut labels, mut controls) = overrides_of(&baseline);
+        labels.extend(ctx.labels.iter().map(|(k, v)| (*k, *v)));
+        controls.extend(ctx.controls.iter().map(|(k, v)| (*k, *v)));
+        let no_nullable = BTreeSet::new();
+        let mut stack = ctx.stack.clone();
         stack.push(identity);
-        let nested = Context {
+        let nested = WalkCtx {
             index: &index,
             nullable: &no_nullable,
-            label_overrides: overrides,
-            control_overrides: controls,
-            composed: context.composed,
+            labels,
+            controls,
+            composed: ctx.composed,
             stack,
-            host: Some(host_node.to_owned()),
+            host: Some(loc.id.to_owned()),
         };
-        if text_is_named(&selected.name) {
-            self.named_scope.insert(host_node.to_owned());
-        }
-        self.walk(&nested, &selected.root, pointer, Some(host_node), host_page);
+        let child_scope = if text_is_named(&selected.name) {
+            self.facts.add("named_scope", [loc.id]);
+            if let Some(parent) = loc.scope {
+                self.facts.add("parent", [loc.id, parent]);
+            }
+            Some(loc.id)
+        } else {
+            loc.scope
+        };
+        self.walk(&nested, &selected.root, loc.pointer, child_scope, loc.page);
     }
 
-    fn classify(&mut self, context: &Context<'_>, node: &WidgetNode, id: &str) {
+    fn classify(&mut self, ctx: &WalkCtx<'_>, node: &WidgetNode, loc: &NodeLoc<'_>) -> bool {
         match &node.component {
             WidgetComponent::Section { section } => {
-                let label = context.effective(node, &section.label);
+                let label = ctx.effective(node, &section.label);
                 if matches!(section.kind, WidgetSectionKind::Tab) {
-                    self.interactive.insert(id.to_owned());
-                    self.add_label(id, label);
+                    self.add_interactive(loc, label);
                 }
-                if locale_text_is_named(label) {
-                    self.named_container.insert(id.to_owned());
+                if locale_named(label) {
+                    self.facts.add("named_container", [loc.id]);
+                    if let Some(p) = loc.scope {
+                        self.facts.add("parent", [loc.id, p]);
+                    }
+                    return true;
                 }
+                false
             }
             WidgetComponent::Dialog {
                 binding_id,
                 dismissal_methods,
                 ..
             } => {
-                self.dialog.insert(id.to_owned());
-                for method in dismissal_methods {
-                    self.dismissal
-                        .insert((id.to_owned(), dismissal_name(*method).to_owned()));
+                self.dialogs.insert(loc.id.to_owned());
+                self.facts.add("dialog", [loc.id]);
+                self.facts.add("in_page", [loc.id, loc.page]);
+                if let Some(p) = loc.scope {
+                    self.facts.add("parent", [loc.id, p]);
                 }
-                if let Some(binding) = binding_id
-                    && context.host.is_none()
+                for m in dismissal_methods {
+                    self.facts.add("dismissible", [loc.id]);
+                    self.facts.add_if(
+                        matches!(
+                            m,
+                            WidgetDismissalMethod::Escape | WidgetDismissalMethod::VisibleClose
+                        ),
+                        "key_close",
+                        [loc.id],
+                    );
+                }
+                if let Some(b) = binding_id
+                    && ctx.host.is_none()
                 {
-                    self.uses.insert(binding.clone());
+                    self.facts.add("used", [b.as_str()]);
                 }
+                true
             }
             WidgetComponent::Form { form_id } => {
-                if let Some(form) = context.index.forms.get(form_id.as_str()) {
-                    self.interactive.insert(id.to_owned());
-                    self.add_label(id, context.effective(node, &form.submit.label));
+                if let Some(f) = ctx.index.forms.get(form_id.as_str()) {
+                    self.add_interactive(loc, ctx.effective(node, &f.submit.label));
                 }
+                false
             }
             WidgetComponent::ChildGrid {
                 label, field_ids, ..
-            } => self.classify_grid(context, node, id, label, field_ids),
-            WidgetComponent::Field { field_id } => self.classify_field(context, node, id, field_id),
+            } => self.classify_grid(ctx, node, loc, label, field_ids),
+            WidgetComponent::Field { field_id } => {
+                self.classify_field(ctx, node, loc, field_id);
+                false
+            }
             WidgetComponent::Action { placement_id } => {
-                if let Some(placement) = context.index.placements.get(placement_id.as_str()) {
-                    self.interactive.insert(id.to_owned());
-                    self.action_node.insert(id.to_owned());
-                    self.add_label(id, context.effective(node, &placement.label));
+                if let Some(p) = ctx.index.placements.get(placement_id.as_str()) {
+                    self.facts.add("action", [loc.id]);
+                    self.add_interactive(loc, ctx.effective(node, &p.label));
                 }
+                false
             }
             WidgetComponent::Navigation { item_id } => {
-                if let Some(item) = context.index.items.get(item_id.as_str()) {
-                    self.interactive.insert(id.to_owned());
-                    self.add_label(id, context.effective(node, &item.label));
-                    if context.host.is_none() {
-                        self.nav_node.insert((id.to_owned(), item_id.clone()));
-                    }
+                if let Some(item) = ctx.index.items.get(item_id.as_str()) {
+                    self.add_interactive(loc, ctx.effective(node, &item.label));
+                    self.facts
+                        .add_if(ctx.host.is_none(), "nav", [loc.id, item_id.as_str()]);
                 }
+                false
             }
             WidgetComponent::Control { label, .. } => {
-                self.interactive.insert(id.to_owned());
-                self.add_label(id, context.effective(node, label));
+                self.add_interactive(loc, ctx.effective(node, label));
+                false
             }
             WidgetComponent::List { .. }
             | WidgetComponent::Detail { .. }
             | WidgetComponent::Composition { .. }
-            | WidgetComponent::Catalog { .. } => {}
+            | WidgetComponent::Catalog { .. } => false,
         }
     }
 
-    /// A child grid is a labelled region; every row repeats its inputs, so each needs its own name.
     fn classify_grid(
         &mut self,
-        context: &Context<'_>,
+        ctx: &WalkCtx<'_>,
         node: &WidgetNode,
-        id: &str,
+        loc: &NodeLoc<'_>,
         label: &WidgetText,
         field_ids: &[String],
-    ) {
-        let label = context.effective(node, label);
-        self.interactive.insert(id.to_owned());
-        self.add_label(id, label);
-        if locale_text_is_named(label) {
-            self.named_container.insert(id.to_owned());
-        }
-        for field_id in field_ids {
-            if let Some(field) = context.index.fields.get(field_id.as_str())
+    ) -> bool {
+        let eff = ctx.effective(node, label);
+        self.add_interactive(loc, eff);
+        let is_scope = locale_named(eff);
+        self.facts.add_if(is_scope, "named_container", [loc.id]);
+        let child_scope = if is_scope { Some(loc.id) } else { loc.scope };
+        for fid in field_ids {
+            if let Some(field) = ctx.index.fields.get(fid.as_str())
                 && !matches!(
-                    context.effective_control(Some(field_id.as_str()), field.control),
+                    ctx.effective_control(Some(fid.as_str()), field.control),
                     WidgetFieldControl::Display
                 )
             {
-                let element = input_key(id, field_id);
-                self.interactive.insert(element.clone());
-                let label = context
-                    .label_overrides
-                    .get(field_id.as_str())
+                let elem = format!("i:{}:{}{fid}", loc.id.len(), loc.id);
+                let flabel = ctx
+                    .labels
+                    .get(fid.as_str())
                     .copied()
                     .unwrap_or(&field.label);
-                self.add_label(&element, label);
-                self.parent.insert(element.clone(), id.to_owned());
-                if let Some(page) = self.in_page.get(id).cloned() {
-                    self.in_page.insert(element.clone(), page);
-                }
-                if let Some(pointer) = self.node_pointer.get(id).cloned() {
-                    self.node_pointer.insert(element, pointer);
-                }
+                self.add_interactive(
+                    &NodeLoc {
+                        id: &elem,
+                        pointer: loc.pointer,
+                        scope: child_scope,
+                        page: loc.page,
+                    },
+                    flabel,
+                );
+                self.node_pointer.insert(elem, loc.pointer.to_owned());
             }
         }
+        is_scope
     }
 
-    /// An editable field is an interactive control; record what a clear path needs to know.
     fn classify_field(
         &mut self,
-        context: &Context<'_>,
+        ctx: &WalkCtx<'_>,
         node: &WidgetNode,
-        id: &str,
+        loc: &NodeLoc<'_>,
         field_id: &str,
     ) {
-        let Some(field) = context.index.fields.get(field_id) else {
+        let Some(field) = ctx.index.fields.get(field_id) else {
             return;
         };
-        let control = context.effective_control(node.semantic_id.as_deref(), field.control);
+        let control = ctx.effective_control(node.semantic_id.as_deref(), field.control);
         if matches!(control, WidgetFieldControl::Display) {
             return;
         }
-        self.interactive.insert(id.to_owned());
-        self.add_label(id, context.effective(node, &field.label));
+        self.add_interactive(loc, ctx.effective(node, &field.label));
         if let WidgetFieldTarget::FormInput {
             form_id,
             input_name,
             ..
         } = &field.target
-            && context
+            && ctx
                 .nullable
                 .contains(&(form_id.clone(), input_name.clone()))
         {
-            self.nullable_field.insert(id.to_owned());
+            self.facts.add("nullable", [loc.id]);
         }
-        if clear_capable(control) {
-            self.clear_capable.insert(id.to_owned());
-        }
-        if field
-            .conditions
-            .required_when
-            .as_ref()
-            .is_some_and(|condition| {
-                crate::ui_core::const_literal(&condition.expression)
-                    == Some(&norn_ir::v2::core::Literal::Bool(true))
-            })
-        {
-            self.always_required.insert(id.to_owned());
+        self.facts.add("clear", [loc.id]);
+        if const_bool(field.conditions.required_when.as_ref(), true) {
+            self.facts.add("required", [loc.id]);
+            self.always_required.insert(loc.id.to_owned());
         }
     }
 }
 
-fn evaluation_refusal(error: &str) -> Finding {
-    Finding {
-        code: "widget.interaction.evaluation_refused",
-        pointer: "/payload/ux".into(),
-        message: format!("interaction closure could not be evaluated: {error}"),
-    }
-}
-
-fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
+fn ptr(map: &BTreeMap<String, String>, id: &str) -> String {
     map.get(id)
         .cloned()
         .unwrap_or_else(|| "/payload/ux".to_owned())
 }
 
-/// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
-fn derive(facts: &Facts) -> Vec<Finding> {
-    let result = match relations::derive(facts) {
-        Ok(result) => result,
-        Err(error) => return vec![evaluation_refusal(&error.to_string())],
+fn derive(extracted: &Extracted) -> Vec<(&'static str, String, String)> {
+    let Some(program) = compiled_program() else {
+        return vec![(
+            "widget.interaction.evaluation_refused",
+            "/payload/ux".to_owned(),
+            "interaction closure could not be evaluated: program parse failed".to_owned(),
+        )];
     };
-    let mut findings = Vec::new();
-    for element in result.ids("unnamed") {
-        findings.push(Finding {
-                code: UNNAMED_CONTROL,
-                pointer: pointer_of(&facts.node_pointer, element),
-                message: format!(
-                    "interactive control {:?} needs an accessible name: every localized label must contain a letter or digit",
-                    show(element),
-                ),
-            });
+    let res = match eval(program, &extracted.facts) {
+        Ok(res) => res,
+        Err(err) => {
+            return vec![(
+                "widget.interaction.evaluation_refused",
+                "/payload/ux".to_owned(),
+                format!("interaction closure could not be evaluated: {err}"),
+            )];
+        }
+    };
+    let mut out = Vec::new();
+    for elem in res.set1("unnamed") {
+        out.push((UNNAMED_CONTROL, ptr(&extracted.node_pointer, &elem), format!("interactive control {:?} needs an accessible name: every localized label must contain a letter or digit", show(&elem))));
     }
-    dialog_findings(facts, &result, &mut findings);
-    for field in result.ids("no_clear") {
-        let forced = facts.always_required.contains(field);
-        let why = if forced {
+    emit_dialog_findings(extracted, &res, &mut out);
+    emit_nav_and_field_findings(extracted, &res, &mut out);
+    out
+}
+
+fn emit_dialog_findings(
+    extracted: &Extracted,
+    res: &EvalResult,
+    out: &mut Vec<(&'static str, String, String)>,
+) {
+    let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+    for row in res.tuples("nest") {
+        if let [d, _] = row.as_slice() {
+            let entry = depth.entry(res.text(d)).or_default();
+            *entry = entry.saturating_add(1);
+        }
+    }
+    let (pointer_only, no_restore) = (res.set1("pointer_only"), res.set1("no_restore"));
+    for dialog in &extracted.dialogs {
+        let p = ptr(&extracted.node_pointer, dialog);
+        if has_str(&pointer_only, dialog) {
+            out.push((
+                DIALOG_NO_KEYBOARD_CLOSE,
+                p.clone(),
+                format!(
+                    "dialog {:?} can only be dismissed by pointer; declare visible_close or escape",
+                    show(dialog)
+                ),
+            ));
+        }
+        if has_str(&no_restore, dialog) {
+            out.push((DIALOG_NO_RESTORE_TARGET, p.clone(), format!("dialog {:?} has no focus restore target in the document: it needs an action control inside it or a named enclosing region or page", show(dialog))));
+        }
+        if depth.get(dialog).copied().unwrap_or(0) >= VERIFIED_MODAL_DEPTH {
+            out.push((DIALOG_DEPTH, p, format!("dialog {:?} nests deeper than the {VERIFIED_MODAL_DEPTH} stacked dialogs the renderer statechart models", show(dialog))));
+        }
+    }
+}
+
+fn emit_nav_and_field_findings(
+    extracted: &Extracted,
+    res: &EvalResult,
+    out: &mut Vec<(&'static str, String, String)>,
+) {
+    for field in res.set1("no_clear") {
+        let why = if has_str(&extracted.always_required, &field) {
             "its requiredWhen is always true, so a cleared value could never be submitted"
         } else {
             "its control has no clear affordance"
         };
-        findings.push(Finding {
-            code: NULLABLE_WITHOUT_CLEAR,
-            pointer: pointer_of(&facts.node_pointer, field),
-            message: format!(
+        out.push((
+            NULLABLE_WITHOUT_CLEAR,
+            ptr(&extracted.node_pointer, &field),
+            format!(
                 "field {:?} is bound to a nullable input but cannot be cleared to null: {why}",
-                show(field),
+                show(&field)
             ),
-        });
+        ));
     }
-    for page in result.ids("stranded_page") {
-        findings.push(Finding {
-            code: UNREACHABLE_PAGE,
-            pointer: pointer_of(&facts.page_pointer, page),
-            message: format!(
+    for page in res.set1("stranded_page") {
+        out.push((
+            UNREACHABLE_PAGE,
+            ptr(&extracted.page_pointer, &page),
+            format!(
                 "page {page:?} has no control or route that reaches it from the app entry page"
             ),
-        });
+        ));
     }
-    for item in result.ids("missing_control") {
-        findings.push(Finding {
-            code: CONTROL_MISSING,
-            pointer: pointer_of(&facts.item_pointer, item),
-            message: format!(
-                "navigation item {item:?} is declared but no visible control renders it"
-            ),
-        });
+    for item in res.set1("missing_control") {
+        out.push((
+            CONTROL_MISSING,
+            ptr(&extracted.item_pointer, &item),
+            format!("navigation item {item:?} is declared but no visible control renders it"),
+        ));
     }
-    for binding in result.ids("unused_binding") {
-        findings.push(Finding {
-            code: CONTROL_MISSING,
-            pointer: pointer_of(&facts.binding_pointer, binding),
-            message: format!(
+    for binding in res.set1("unused_binding") {
+        out.push((
+            CONTROL_MISSING,
+            ptr(&extracted.binding_pointer, &binding),
+            format!(
                 "action binding {binding:?} is declared but no placement, form or dialog uses it"
             ),
-        });
+        ));
     }
-    if facts.app_present {
-        for node in result.ids("illegal_control") {
-            findings.push(Finding {
-                code: CONTROL_ILLEGAL,
-                pointer: pointer_of(&facts.node_pointer, node),
-                message: format!(
+    if extracted.app_present {
+        for node in res.set1("illegal_control") {
+            out.push((
+                CONTROL_ILLEGAL,
+                ptr(&extracted.node_pointer, &node),
+                format!(
                     "navigation control {:?} leads to a page the app does not declare",
-                    show(node),
+                    show(&node)
                 ),
-            });
+            ));
         }
-        for item in result.ids("illegal_shell") {
-            findings.push(Finding {
-                code: CONTROL_ILLEGAL,
-                pointer: pointer_of(&facts.item_pointer, item),
-                message: format!(
-                    "shell navigation item {item:?} leads to a page the app does not declare"
-                ),
-            });
+        for item in res.set1("illegal_shell") {
+            out.push((
+                CONTROL_ILLEGAL,
+                ptr(&extracted.item_pointer, &item),
+                format!("shell navigation item {item:?} leads to a page the app does not declare"),
+            ));
         }
     }
-    for element in result.ids("keyboard_unreachable") {
-        let trapped = result.contains("trapped", element);
-        let cause = if trapped {
+    let trapped = res.set1("trapped");
+    for elem in res.set1("keyboard_unreachable") {
+        let cause = if has_str(&trapped, &elem) {
             "sits inside a dialog with no keyboard dismissal"
         } else {
             "is on a page no control or route reaches"
         };
-        findings.push(Finding {
-            code: KEYBOARD_UNREACHABLE,
-            pointer: pointer_of(&facts.node_pointer, element),
-            message: format!(
+        out.push((
+            KEYBOARD_UNREACHABLE,
+            ptr(&extracted.node_pointer, &elem),
+            format!(
                 "control {:?} is not keyboard reachable: it {cause}",
-                show(element)
+                show(&elem)
             ),
-        });
-    }
-    findings
-}
-
-fn dialog_findings(facts: &Facts, result: &relations::ResultSets, findings: &mut Vec<Finding>) {
-    for dialog in &facts.dialog {
-        let pointer = pointer_of(&facts.node_pointer, dialog);
-        if result.contains("pointer_only", dialog) {
-            findings.push(Finding {
-                code: DIALOG_NO_KEYBOARD_CLOSE,
-                pointer: pointer.clone(),
-                message: format!(
-                    "dialog {:?} can only be dismissed by pointer; declare visible_close or escape",
-                    show(dialog),
-                ),
-            });
-        }
-        if result.contains("no_restore", dialog) {
-            findings.push(Finding {
-                code: DIALOG_NO_RESTORE_TARGET,
-                pointer: pointer.clone(),
-                message: format!(
-                    "dialog {:?} has no focus restore target in the document: it needs an action control inside it or a named enclosing region or page",
-                    show(dialog),
-                ),
-            });
-        }
-        if result.nesting(dialog) >= VERIFIED_MODAL_DEPTH {
-            findings.push(Finding {
-                code: DIALOG_DEPTH,
-                pointer,
-                message: format!(
-                    "dialog {:?} nests deeper than the {VERIFIED_MODAL_DEPTH} stacked dialogs the renderer statechart models",
-                    show(dialog),
-                ),
-            });
-        }
+        ));
     }
 }
