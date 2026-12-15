@@ -237,10 +237,12 @@ impl Builtin {
                     hi: DecimalLiteral(amount.clone()),
                     rounding: None,
                 }));
+                let lo = Dec::new(-norn_core::MAX_MANTISSA, *scale)?;
+                let hi = Dec::new(norn_core::MAX_MANTISSA, *scale)?;
                 let res_ty = CoreType::Decimal(Box::new(DecimalTy {
                     scale: *scale,
-                    lo: DecimalLiteral("-999999999999".into()),
-                    hi: DecimalLiteral("999999999999".into()),
+                    lo: DecimalLiteral(lo.to_string()),
+                    hi: DecimalLiteral(hi.to_string()),
                     rounding: Some(*rounding),
                 }));
                 (
