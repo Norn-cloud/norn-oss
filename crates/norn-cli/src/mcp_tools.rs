@@ -659,6 +659,7 @@ pub(crate) fn call_tool(
         Command::Test(test_args) => run_mcp_test(test_args, workspace_root),
         Command::Mcp
         | Command::Cell(_)
+        | Command::Introspect(_)
         | Command::Profile(_)
         | Command::Question(_)
         | Command::Dashboard(_)

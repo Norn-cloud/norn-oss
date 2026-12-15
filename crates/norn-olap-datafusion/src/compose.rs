@@ -6,4 +6,5 @@ mod expr_check;
 mod plan_check;
 
 pub use exec::{compose_views, compose_views_async};
+pub use norn_cell::compose::COMPOSE_SEMANTIC_CHASM_TRAP;
 pub use plan_check::check_compose_plan;

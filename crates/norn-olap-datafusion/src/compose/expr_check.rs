@@ -392,14 +392,19 @@ pub(super) const fn merge_additivity(
 
 #[allow(
     clippy::wildcard_enum_match_arm,
-    reason = "extracts column name from wrapper Expr variants only"
+    reason = "extracts qualified column reference from wrapper Expr variants only"
 )]
-pub(super) fn extract_column_name(expr: &Expr) -> Option<String> {
+pub(super) fn extract_column_ref(expr: &Expr) -> Option<(Option<String>, String)> {
     match expr {
-        Expr::Column(col) => Some(col.name.to_ascii_lowercase()),
-        Expr::Alias(alias) => extract_column_name(&alias.expr),
-        Expr::Cast(cast) => extract_column_name(&cast.expr),
-        Expr::TryCast(cast) => extract_column_name(&cast.expr),
+        Expr::Column(col) => Some((
+            col.relation
+                .as_ref()
+                .map(|r| r.table().to_ascii_lowercase()),
+            col.name.to_ascii_lowercase(),
+        )),
+        Expr::Alias(alias) => extract_column_ref(&alias.expr),
+        Expr::Cast(cast) => extract_column_ref(&cast.expr),
+        Expr::TryCast(cast) => extract_column_ref(&cast.expr),
         _other => None,
     }
 }
