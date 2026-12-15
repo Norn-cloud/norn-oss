@@ -160,7 +160,7 @@ fn primary<'r>(
         .action_bindings
         .get(action)
         .ok_or_else(|| access_error(at, format!("{action} is not a Norn.action declared above")))?;
-    [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+    BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
         .ok_or_else(|| access_error(at, format!("{action} binds no resource")))

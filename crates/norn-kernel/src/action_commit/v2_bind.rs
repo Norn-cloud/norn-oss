@@ -74,7 +74,7 @@ impl<'a> Gate<'a> {
         authorizer: &'a dyn ActionAuthorizer,
         decl: &'a ActionDecl,
     ) -> Self {
-        let primary = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+        let primary = BindingMode::PRIMARY_ORDER
             .into_iter()
             .find_map(|mode| decl.contract.bindings.iter().find(|b| b.mode == mode))
             .map(|binding| binding.name.as_str());
@@ -447,7 +447,7 @@ fn bind_with_series<H: CellHost + ?Sized>(
             *slot = Some(row);
         }
     }
-    let trigger_index = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+    let trigger_index = BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| decl.contract.bindings.iter().position(|b| b.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;

@@ -309,7 +309,7 @@ pub(super) fn receipt(
             let name = scope.string(name)?;
             bindings.iter().find(|resource| resource.name == name)
         }
-        None => [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+        None => BindingMode::PRIMARY_ORDER
             .into_iter()
             .find_map(|mode| bindings.iter().find(|resource| resource.mode == mode)),
     }
