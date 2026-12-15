@@ -701,35 +701,28 @@ mod tests {
             ResultAuthorizer, ResultAuthzRequest, ResultDenial,
         };
         use std::sync::Arc;
-
         struct AllowWorker;
         impl Authorizer for AllowWorker {
-            fn authorize(&self, _request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
                 Ok(())
             }
-
-            fn result(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
-                if request.authority.id == "svc.worker" {
-                    Ok(())
-                } else {
-                    Err(ResultDenial {
+            fn result(&self, req: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
+                (req.authority.id == "svc.worker")
+                    .then_some(())
+                    .ok_or_else(|| ResultDenial {
                         reason: codes::AUTHZ_DENIED.into(),
                     })
-                }
             }
         }
-
         impl ResultAuthorizer for AllowWorker {
-            fn authorize(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
-                self.result(request)
+            fn authorize(&self, req: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
+                self.result(req)
             }
         }
-
         let scope = "org_demo/dev";
         let denied = HostResultAuthorizer::new(scope, Arc::new(DenyAll));
         let hosted = HostResultAuthorizer::new(scope, Arc::new(AllowWorker));
         let custom = ScopedResultAuthorizer::boxed(scope, Box::new(AllowWorker));
-        let policies: [&dyn ResultAuthorizer; 2] = [&hosted, custom.as_ref()];
         let manifest = Digest(format!("sha256:{}", "a".repeat(64)));
         let tenant = tc.draw(gs::from_regex("org_(demo|other)/(dev|other)"));
         let id = tc.draw(gs::from_regex("svc[.](worker|other)|[ ]{0,3}"));
@@ -738,7 +731,7 @@ mod tests {
             kind: AuthorityKind::Service,
             id: id.clone(),
         };
-        let request = ResultAuthzRequest {
+        let req = ResultAuthzRequest {
             tenant: &tenant,
             authority: &authority,
             command: &command,
@@ -746,20 +739,17 @@ mod tests {
             destination: None,
             now: LogicalTime::from_millis(1_000),
         };
-        let refusal = || {
+        let deny = || {
             Err(ResultDenial {
                 reason: codes::AUTHZ_DENIED.into(),
             })
         };
         let allowed = tenant == scope && id == "svc.worker" && !command.trim().is_empty();
-        assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
-        let expected = if allowed { Ok(()) } else { refusal() };
-        for policy in policies {
-            assert_eq!(
-                policy.authorize(&request),
-                expected,
-                "{tenant} {id} {command:?}"
-            );
+        assert_eq!(ResultAuthorizer::authorize(&denied, &req), deny());
+        let expected = if allowed { Ok(()) } else { deny() };
+        let policies: [&dyn ResultAuthorizer; 2] = [&hosted, custom.as_ref()];
+        for p in policies {
+            assert_eq!(p.authorize(&req), expected, "{tenant} {id} {command:?}");
         }
     }
 }
