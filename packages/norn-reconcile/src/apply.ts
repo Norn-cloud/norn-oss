@@ -1,0 +1,1946 @@
+/**
+ * Concurrent crash-safe DAG executor (`applyPlan`):
+ * - Phase 0: FQN rename migrations (write-before-delete for shifts & crash safety)
+ * - Phase 1: Dual-deferred concurrent execution (`ready` for same-SCC peers, `readyStable` otherwise)
+ * - Phase 2: Iterative reverse-topological garbage collection & deletion (`.old` chains, `DeleteInProgress`)
+ * - Phase 3: Fixed-point convergence loop + destroy verification / stack output commit
+ */
+import { Cause, Data, Deferred, Effect, Option } from "effect"
+import {
+  deepEqual,
+  hashInput,
+  havePropsChanged,
+  stripEffects,
+  stripUnresolved,
+  type BindingEntry,
+} from "./diff.ts"
+import { emitEvent, formatFailureMessage, type ApplyResourceStatus } from "./events.ts"
+import { findCycles, sameStringSet, type FQN } from "./fqn.ts"
+import {
+  collectUpstream,
+  evaluateAvailable,
+  evaluateOutputs,
+  isResolved,
+  UnresolvedOutputError,
+} from "./output.ts"
+import {
+  isUnowned,
+  isUnresolved,
+  OwnedBySomeoneElse,
+  stripUnowned,
+  UnresolvedObservation,
+  UnverifiableReplacement,
+} from "./policies.ts"
+import {
+  DeleteInProgress,
+  missingProviderError,
+  ProviderRegistry,
+  type AnyProviderService,
+} from "./provider.ts"
+import { withDeployRetry, type DeployRetryOptions } from "./retry.ts"
+import {
+  collectOldChain,
+  generateDistinctInstanceId,
+  generateInstanceId,
+  isResourceState,
+  nextOldGeneration,
+  stampedMode,
+  StateStore,
+  StateStoreError,
+  withoutGeneration,
+  type ActionState,
+  type CreatedResourceState,
+  type CreatingResourceState,
+  type DeletingResourceState,
+  type RanActionState,
+  type ReplacedResourceState,
+  type ReplacementOldResourceState,
+  type ReplacingResourceState,
+  type ResourceState,
+  type RunningActionState,
+  type UpdatedResourceState,
+  type UpdatingResourceState,
+} from "./state.ts"
+import type {
+  CreatePlanNode,
+  NoopPlanNode,
+  Plan,
+  PlanActionNode,
+  PlanDeleteNode,
+  PlanResourceNode,
+  ReplacePlanNode,
+  UpdatePlanNode,
+} from "./plan.ts"
+
+// ---------------------------------------------------------------------------
+// Apply Errors & Result Types
+// ---------------------------------------------------------------------------
+
+export interface BlockedDelete {
+  readonly fqn: FQN
+  readonly blockedBy: readonly FQN[]
+}
+
+export class DestroyError extends Data.TaggedError("DestroyError")<{
+  readonly failures: readonly { readonly fqn: FQN; readonly message: string }[]
+  readonly blocked: readonly BlockedDelete[]
+  readonly message: string
+}> {}
+
+export class NonConvergentApplyError extends Data.TaggedError("NonConvergentApplyError")<{
+  readonly rounds: number
+  readonly fqns: readonly FQN[]
+  readonly message: string
+}> {}
+
+export interface ApplyOptions {
+  /** Retry policy for transient provider errors (default enabled with standard backoff). */
+  readonly retry?: DeployRetryOptions | false | undefined
+  /** Maximum convergence loop rounds in Phase 3 (default: 16). */
+  readonly maxConvergeRounds?: number | undefined
+}
+
+export interface ApplyResult {
+  readonly stack: string
+  readonly stage: string
+  readonly outputs: Readonly<Record<FQN, unknown>>
+  readonly stackOutput: unknown
+  readonly statuses: Readonly<Record<FQN, ApplyResourceStatus>>
+  readonly convergedRounds: number
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+function sanitizeResourceState<S extends ResourceState>(state: S): S {
+  const cleanProps = stripUnresolved(state.props)
+  const cleanBindings = state.bindings.map((b) => ({
+    ...b,
+    data: stripUnresolved(b.data),
+  }))
+  const incomplete: true | undefined =
+    state.attr === undefined &&
+    (state.propsIncomplete === true || !isResolved(stripEffects(state.props)))
+      ? true
+      : undefined
+  return {
+    ...state,
+    kind: "resource",
+    props: cleanProps,
+    bindings: cleanBindings,
+    ...(incomplete === true ? { propsIncomplete: true as const } : { propsIncomplete: undefined }),
+  }
+}
+
+function runProviderCall<A, E>(
+  effect: Effect.Effect<A, E>,
+  retry: DeployRetryOptions | false | undefined,
+): Effect.Effect<A, E> {
+  if (retry === false) return effect
+  return withDeployRetry(effect, retry)
+}
+
+function observeResolved(
+  provider: AnyProviderService,
+  meta: {
+    readonly id: string
+    readonly fqn: FQN
+    readonly instanceId: string
+    readonly stack: string
+    readonly stage: string
+  },
+  news: Record<string, unknown>,
+  previous: Record<string, unknown> | undefined,
+  retry: DeployRetryOptions | false | undefined,
+): Effect.Effect<Record<string, unknown> | undefined, unknown> {
+  if (provider.read !== undefined) {
+    return runProviderCall(
+      provider.read({ ...meta, olds: news, output: previous }),
+      retry,
+    )
+  }
+  if (provider.observe !== undefined) {
+    return runProviderCall(
+      provider.observe({ ...meta, news, previous }),
+      retry,
+    ).pipe(
+      Effect.flatMap((result) => {
+        if (isUnresolved(result)) {
+          return Effect.fail(
+            new UnresolvedObservation({
+              fqn: meta.fqn,
+              resourceType: provider.type,
+              message: `Provider '${provider.type}' returned Unresolved from observe() for '${meta.fqn}' despite all props being resolved.`,
+            }),
+          )
+        }
+        return Effect.succeed(result)
+      }),
+    )
+  }
+  return Effect.succeed(undefined)
+}
+
+function evaluateStrictly<T>(
+  value: T,
+  outputs: ReadonlyMap<FQN, unknown>,
+): Effect.Effect<T, UnresolvedOutputError> {
+  const res = evaluateOutputs(value, outputs)
+  if (!res.ok) {
+    return Effect.fail(
+      new UnresolvedOutputError({
+        fqn: res.missingFqn,
+        message: `Cannot evaluate output: dependency '${res.missingFqn}' has not produced attributes.`,
+      }),
+    )
+  }
+  return Effect.succeed(res.value)
+}
+
+function evalBindings(
+  bindings: readonly BindingEntry[],
+  outputs: ReadonlyMap<FQN, unknown>,
+): Effect.Effect<readonly BindingEntry[], UnresolvedOutputError> {
+  return Effect.forEach(bindings, (b) =>
+    evaluateStrictly(b.data, outputs).pipe(Effect.map((data): BindingEntry => ({ ...b, data }))),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Main Apply Entry Point
+// ---------------------------------------------------------------------------
+
+/**
+ * Execute a computed `Plan` with crash-safe checkpoints, concurrent DAG scheduling,
+ * reverse-topological GC/deletion, and fixed-point convergence.
+ */
+export function applyPlan(
+  plan: Plan,
+  options: ApplyOptions = {},
+): Effect.Effect<ApplyResult, unknown, StateStore | ProviderRegistry> {
+  return Effect.gen(function* () {
+    const stateStore = yield* StateStore
+    const registry = yield* ProviderRegistry
+    const scope = { stack: plan.stack, stage: plan.stage }
+    const retry = options.retry
+
+    const commitResource = (state: ResourceState) =>
+      stateStore.set({
+        ...scope,
+        fqn: state.fqn,
+        value: sanitizeResourceState(state),
+      })
+
+    const commitAction = (state: ActionState) =>
+      stateStore.set({
+        ...scope,
+        fqn: state.fqn,
+        value: state,
+      })
+
+    // -----------------------------------------------------------------------
+    // Phase 0: FQN Migrations (write target BEFORE deleting former rows)
+    // -----------------------------------------------------------------------
+    if (plan.renameMigrations.length > 0) {
+      const migrationTargets = new Set<FQN>(plan.renameMigrations.map((m) => m.fqn))
+      yield* Effect.forEach(
+        plan.renameMigrations,
+        (migration) => commitResource(migration.state),
+        { concurrency: "unbounded" },
+      )
+      const toDeleteFormers = new Set<FQN>()
+      for (const migration of plan.renameMigrations) {
+        for (const former of migration.formerFqns) {
+          if (!migrationTargets.has(former)) {
+            toDeleteFormers.add(former)
+          }
+        }
+      }
+      yield* Effect.forEach(
+        [...toDeleteFormers],
+        (formerFqn) => stateStore.delete({ ...scope, fqn: formerFqn }),
+        { concurrency: "unbounded" },
+      )
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 1: Dual-Deferred Concurrent Execution (`executePlan`)
+    // -----------------------------------------------------------------------
+    const allNodeFqns: readonly FQN[] = [
+      ...Object.keys(plan.resources),
+      ...Object.keys(plan.actions),
+    ].sort()
+
+    const readyMap = new Map<FQN, Deferred.Deferred<unknown, unknown>>()
+    const readyStableMap = new Map<FQN, Deferred.Deferred<unknown, unknown>>()
+    for (const fqn of allNodeFqns) {
+      readyMap.set(fqn, yield* Deferred.make<unknown, unknown>())
+      readyStableMap.set(fqn, yield* Deferred.make<unknown, unknown>())
+    }
+
+    const outputsMap = new Map<FQN, unknown>()
+    const tracker = new Map<
+      FQN,
+      {
+        readonly props: unknown
+        readonly bindings: readonly BindingEntry[]
+        readonly output: Record<string, unknown>
+        readonly instanceId: string
+      }
+    >()
+    const actionTracker = new Map<
+      FQN,
+      { readonly inputHash: string; readonly output: unknown }
+    >()
+    const terminalStatuses = new Map<FQN, ApplyResourceStatus>()
+    const heldStatuses = new Map<
+      FQN,
+      { readonly resourceType: string; readonly status: ApplyResourceStatus }
+    >()
+    const phase1Failures: { readonly fqn: FQN; readonly cause: Cause.Cause<unknown> }[] = []
+
+    const storeAndSignalReady = (fqn: FQN, value: unknown): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        outputsMap.set(fqn, value)
+        const d = readyMap.get(fqn)
+        if (d !== undefined) {
+          yield* Deferred.succeed(d, value)
+        }
+      })
+
+    const signalBoth = (fqn: FQN, value: unknown): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        outputsMap.set(fqn, value)
+        const d1 = readyMap.get(fqn)
+        const d2 = readyStableMap.get(fqn)
+        if (d1 !== undefined) yield* Deferred.succeed(d1, value)
+        if (d2 !== undefined) yield* Deferred.succeed(d2, value)
+      })
+
+    const failBoth = (fqn: FQN, cause: Cause.Cause<unknown>): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const d1 = readyMap.get(fqn)
+        const d2 = readyStableMap.get(fqn)
+        if (d1 !== undefined) yield* Deferred.failCause(d1, cause)
+        if (d2 !== undefined) yield* Deferred.failCause(d2, cause)
+      })
+
+    const markTerminal = (
+      fqn: FQN,
+      resourceType: string,
+      status: ApplyResourceStatus,
+      deferInCycle: boolean,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        terminalStatuses.set(fqn, status)
+        if (deferInCycle && plan.cycleMembers.has(fqn)) {
+          heldStatuses.set(fqn, { resourceType, status })
+        } else {
+          yield* emitEvent({
+            kind: "apply.resource.status",
+            fqn,
+            resourceType,
+            status,
+          })
+        }
+      })
+
+    const waitForDeps = (
+      downstreamFqn: FQN,
+      deps: ReadonlySet<FQN>,
+      forceStable = false,
+    ): Effect.Effect<void, unknown> => {
+      const scc = plan.cycles.get(downstreamFqn)
+      const list = [...deps].filter((u) => u !== downstreamFqn && readyMap.has(u)).sort()
+      return Effect.forEach(
+        list,
+        (up) => {
+          const sameCycle = !forceStable && scc !== undefined && scc.has(up)
+          const target = sameCycle ? readyMap.get(up) : readyStableMap.get(up)
+          return target === undefined ? Effect.void : Deferred.await(target).pipe(Effect.asVoid)
+        },
+        { concurrency: "unbounded" },
+      ).pipe(Effect.asVoid)
+    }
+
+    // Helper: delete old generation chain synchronously for delete-first replacements,
+    // splicing and checkpointing each deleted generation so crashes never re-delete.
+    const deleteOldGenerationsInline = (
+      owner: ReplacingResourceState,
+    ): Effect.Effect<ResourceState, unknown> =>
+      Effect.gen(function* () {
+        let currentOwner: ResourceState = owner
+        const chain = collectOldChain(owner.old)
+        for (const gen of chain) {
+          if (gen.removalPolicy !== "retain" && gen.attr !== undefined) {
+            const provOpt = yield* registry.find(gen.resourceType, stampedMode(gen))
+            if (Option.isNone(provOpt)) {
+              return yield* Effect.fail(missingProviderError(gen.resourceType, gen.fqn))
+            }
+            yield* runProviderCall(
+              provOpt.value.delete({
+                id: gen.logicalId,
+                fqn: gen.fqn,
+                instanceId: gen.instanceId,
+                stack: plan.stack,
+                stage: plan.stage,
+                olds: gen.props,
+                output: gen.attr,
+                bindings: gen.bindings,
+              }),
+              retry,
+            )
+          }
+          if (currentOwner.status === "replacing" || currentOwner.status === "replaced") {
+            currentOwner = withoutGeneration(currentOwner, gen.instanceId)
+            yield* commitResource(currentOwner)
+          }
+        }
+        return currentOwner
+      })
+
+    const executeNoop = (node: NoopPlanNode): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const s = node.state
+        const metadataChanged =
+          s.resourceType !== node.resourceType ||
+          s.removalPolicy !== node.removalPolicy ||
+          !sameStringSet(s.downstream, node.downstream) ||
+          !deepEqual(s.refs, node.refs)
+
+        if (metadataChanged) {
+          if (s.removalPolicy !== node.removalPolicy) {
+            yield* emitEvent({
+              kind: "apply.resource.note",
+              fqn: node.fqn,
+              resourceType: node.resourceType,
+              note: `RemovalPolicy updated: ${s.removalPolicy ?? "destroy"} -> ${node.removalPolicy ?? "destroy"}`,
+            })
+          }
+          yield* commitResource({
+            ...s,
+            resourceType: node.resourceType,
+            removalPolicy: node.removalPolicy,
+            downstream: node.downstream,
+            refs: node.refs,
+            providerVersion: node.provider.version ?? s.providerVersion,
+          })
+        }
+
+        tracker.set(node.fqn, {
+          props: s.props,
+          bindings: s.bindings,
+          output: s.attr,
+          instanceId: s.instanceId,
+        })
+        yield* signalBoth(node.fqn, s.attr)
+        terminalStatuses.set(node.fqn, "skipped")
+      })
+
+    const executeCreate = (node: CreatePlanNode): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const fqn = node.fqn
+        const inCycle = plan.cycleMembers.has(fqn)
+        const scc = plan.cycles.get(fqn)
+        const instanceId = node.state?.instanceId ?? (yield* generateInstanceId)
+        const meta = {
+          id: node.logicalId,
+          fqn,
+          instanceId,
+          stack: plan.stack,
+          stage: plan.stage,
+        }
+
+        let attr: Record<string, unknown> | undefined = node.state?.attr
+        let admitted = attr !== undefined || node.deferredAdoption === undefined
+
+        if (node.state === undefined) {
+          const initial: CreatingResourceState = {
+            kind: "resource",
+            status: "creating",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: node.props,
+            bindings: node.bindings,
+            attr: undefined,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(initial)
+        }
+
+        if (attr !== undefined) {
+          yield* storeAndSignalReady(fqn, attr)
+        }
+
+        // Cycle precreate
+        if (inCycle && node.provider.precreate !== undefined && attr === undefined) {
+          const propDeps = collectUpstream(node.props)
+          const nonPeerDeps = new Set([...propDeps].filter((d) => !(scc?.has(d) ?? false)))
+          yield* waitForDeps(fqn, nonPeerDeps, true)
+          const precreateProps = evaluateAvailable(node.props, outputsMap) as Record<string, unknown>
+
+          if (node.provider.observe !== undefined && node.deferredAdoption !== undefined && !admitted) {
+            const obs = yield* runProviderCall(
+              node.provider.observe({ ...meta, news: precreateProps }),
+              retry,
+            )
+            if (!isUnresolved(obs)) {
+              if (obs !== undefined && isUnowned(obs) && !node.deferredAdoption.adopt) {
+                return yield* Effect.fail(
+                  new OwnedBySomeoneElse({
+                    fqn,
+                    resourceType: node.resourceType,
+                    message: `Physical resource '${fqn}' (${node.resourceType}) already exists and is not owned by this stack/stage.`,
+                  }),
+                )
+              }
+              admitted = true
+              if (obs !== undefined) {
+                attr = stripUnowned(obs)
+              }
+            }
+          }
+
+          if (attr === undefined) {
+            yield* emitEvent({
+              kind: "apply.resource.status",
+              fqn,
+              resourceType: node.resourceType,
+              status: "pre-creating",
+            })
+            attr = yield* runProviderCall(
+              node.provider.precreate({
+                ...meta,
+                news: precreateProps,
+                bindings: [],
+              }),
+              retry,
+            )
+            yield* commitResource({
+              kind: "resource",
+              status: "creating",
+              fqn,
+              logicalId: node.logicalId,
+              namespace: node.namespace,
+              resourceType: node.resourceType,
+              instanceId,
+              providerVersion: node.provider.version ?? 0,
+              downstream: node.downstream,
+              props: precreateProps,
+              bindings: [],
+              attr,
+              removalPolicy: node.removalPolicy,
+              adoptionBlocked: node.adoptionBlocked,
+              providerMode: node.providerMode,
+              refs: node.refs,
+            })
+          }
+          yield* storeAndSignalReady(fqn, attr)
+        }
+
+        // Await dependencies
+        const allDeps = new Set<FQN>([
+          ...collectUpstream(node.props),
+          ...node.bindings.flatMap((b) => [...collectUpstream(b.data)]),
+        ])
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: "pending",
+        })
+        yield* waitForDeps(fqn, allDeps)
+
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: "creating",
+        })
+
+        const news = yield* evaluateStrictly(node.props, outputsMap)
+        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+
+        // Deferred admission once all props are resolved
+        if (!admitted && node.deferredAdoption !== undefined) {
+          yield* commitResource({
+            kind: "resource",
+            status: "creating",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          })
+
+          const observed = yield* observeResolved(node.provider, meta, news, undefined, retry)
+          if (observed !== undefined) {
+            if (isUnowned(observed) && !node.deferredAdoption.adopt) {
+              return yield* Effect.fail(
+                new OwnedBySomeoneElse({
+                  fqn,
+                  resourceType: node.resourceType,
+                  message: `Physical resource '${fqn}' (${node.resourceType}) already exists and is not owned by this stack/stage.`,
+                }),
+              )
+            }
+            if (attr === undefined) {
+              attr = stripUnowned(observed)
+            }
+            yield* commitResource({
+              kind: "resource",
+              status: "creating",
+              fqn,
+              logicalId: node.logicalId,
+              namespace: node.namespace,
+              resourceType: node.resourceType,
+              instanceId,
+              providerVersion: node.provider.version ?? 0,
+              downstream: node.downstream,
+              props: news,
+              bindings: bindingOutputs,
+              attr,
+              removalPolicy: node.removalPolicy,
+              adoptionBlocked: node.adoptionBlocked,
+              providerMode: node.providerMode,
+              refs: node.refs,
+            })
+          }
+          admitted = true
+        }
+
+        const reconciled = yield* runProviderCall(
+          node.provider.reconcile({
+            ...meta,
+            news,
+            olds: undefined,
+            output: attr,
+            bindings: bindingOutputs,
+            protected: node.removalPolicy === "protect",
+            op: "create",
+          }),
+          retry,
+        )
+
+        const finalState: CreatedResourceState = {
+          kind: "resource",
+          status: "created",
+          fqn,
+          logicalId: node.logicalId,
+          namespace: node.namespace,
+          resourceType: node.resourceType,
+          instanceId,
+          providerVersion: node.provider.version ?? 0,
+          downstream: node.downstream,
+          props: news,
+          bindings: bindingOutputs,
+          attr: reconciled,
+          removalPolicy: node.removalPolicy,
+          adoptionBlocked: node.adoptionBlocked,
+          providerMode: node.providerMode,
+          refs: node.refs,
+        }
+        yield* commitResource(finalState)
+
+        tracker.set(fqn, {
+          props: news,
+          bindings: bindingOutputs,
+          output: reconciled,
+          instanceId,
+        })
+        yield* signalBoth(fqn, reconciled)
+        yield* markTerminal(fqn, node.resourceType, "created", true)
+      })
+
+    const executeUpdate = (node: UpdatePlanNode): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const fqn = node.fqn
+        const inCycle = plan.cycleMembers.has(fqn)
+        const state = node.state
+        const instanceId = state.instanceId
+        const meta = {
+          id: node.logicalId,
+          fqn,
+          instanceId,
+          stack: plan.stack,
+          stage: plan.stage,
+        }
+
+        if (inCycle && state.attr !== undefined) {
+          yield* storeAndSignalReady(fqn, state.attr)
+        }
+
+        const allDeps = new Set<FQN>([
+          ...collectUpstream(node.props),
+          ...node.bindings.flatMap((b) => [...collectUpstream(b.data)]),
+        ])
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: "pending",
+        })
+        yield* waitForDeps(fqn, allDeps)
+
+        const news = yield* evaluateStrictly(node.props, outputsMap)
+        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+        const adopting =
+          node.adopting === true ||
+          (state.status === "updating" && state.adopting === true)
+
+        // Pre-reconcile checkpoint
+        if (state.status === "replaced") {
+          const checkpoint: ReplacedResourceState = {
+            ...state,
+            resourceType: node.resourceType,
+            providerVersion: node.provider.version ?? state.providerVersion,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(checkpoint)
+        } else {
+          const baseline =
+            state.status === "updating"
+              ? state.old
+              : {
+                  props: state.props,
+                  bindings: state.bindings,
+                  attr: state.attr,
+                  removalPolicy: state.removalPolicy,
+                }
+          const checkpoint: UpdatingResourceState = {
+            kind: "resource",
+            status: "updating",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? state.providerVersion,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr: state.attr,
+            old: baseline,
+            ...(adopting ? { adopting: true as const } : {}),
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(checkpoint)
+        }
+
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: adopting ? "adopting" : "updating",
+        })
+
+        const previousProps = adopting
+          ? undefined
+          : state.status === "updating"
+            ? state.old.props
+            : state.props
+
+        const reconciled = yield* runProviderCall(
+          node.provider.reconcile({
+            ...meta,
+            news,
+            olds: previousProps,
+            output: state.attr,
+            bindings: bindingOutputs,
+            protected: node.removalPolicy === "protect",
+            op: "update",
+          }),
+          retry,
+        )
+
+        if (state.status === "replaced") {
+          const updatedReplaced: ReplacedResourceState = {
+            ...state,
+            resourceType: node.resourceType,
+            providerVersion: node.provider.version ?? state.providerVersion,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr: reconciled,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(updatedReplaced)
+        } else {
+          const updatedState: UpdatedResourceState = {
+            kind: "resource",
+            status: "updated",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? state.providerVersion,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr: reconciled,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(updatedState)
+        }
+
+        tracker.set(fqn, {
+          props: news,
+          bindings: bindingOutputs,
+          output: reconciled,
+          instanceId,
+        })
+        yield* signalBoth(fqn, reconciled)
+        yield* markTerminal(fqn, node.resourceType, adopting ? "adopted" : "updated", true)
+      })
+
+    const executeReplace = (node: ReplacePlanNode): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const fqn = node.fqn
+        const inCycle = plan.cycleMembers.has(fqn)
+        const scc = plan.cycles.get(fqn)
+
+        // Fast path: already-replaced row only draining old generation in Phase 2
+        if (node.state.status === "replaced" && node.restart !== true) {
+          if (node.state.removalPolicy !== node.removalPolicy) {
+            yield* commitResource({ ...node.state, removalPolicy: node.removalPolicy })
+          }
+          tracker.set(fqn, {
+            props: node.state.props,
+            bindings: node.state.bindings,
+            output: node.state.attr,
+            instanceId: node.state.instanceId,
+          })
+          yield* signalBoth(fqn, node.state.attr)
+          yield* markTerminal(fqn, node.resourceType, "created", true)
+          return
+        }
+
+        const resuming = node.state.status === "replacing" && node.restart !== true
+        const oldGeneration: ReplacementOldResourceState = resuming
+          ? node.state.old
+          : node.state
+        const avoidIds = new Set(collectOldChain(oldGeneration).map((gen) => gen.instanceId))
+        const instanceId = resuming
+          ? node.state.instanceId
+          : yield* generateDistinctInstanceId(avoidIds)
+
+        let replState: ReplacingResourceState
+        if (resuming && node.state.status === "replacing") {
+          replState = node.state
+        } else {
+          replState = {
+            kind: "resource",
+            status: "replacing",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: node.props,
+            bindings: node.bindings,
+            attr: undefined,
+            old: oldGeneration,
+            deleteFirst: node.deleteFirst,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(replState)
+        }
+
+        const meta = {
+          id: node.logicalId,
+          fqn,
+          instanceId,
+          stack: plan.stack,
+          stage: plan.stage,
+        }
+
+        let attr: Record<string, unknown> | undefined = replState.attr
+        let admitted = attr !== undefined || node.deferredAdoption === undefined
+        let deletedFirst = false
+
+        const admit = (
+          resolvedProps: Record<string, unknown>,
+        ): Effect.Effect<void, unknown> =>
+          Effect.gen(function* () {
+            if (admitted || node.deferredAdoption === undefined) return
+            const observed = yield* observeResolved(
+              node.provider,
+              meta,
+              resolvedProps,
+              replState.old.attr,
+              retry,
+            )
+            if (observed !== undefined) {
+              if (isUnowned(observed) && !node.deferredAdoption.adopt) {
+                return yield* Effect.fail(
+                  new OwnedBySomeoneElse({
+                    fqn,
+                    resourceType: node.resourceType,
+                    message: `Replacement target for '${fqn}' (${node.resourceType}) is already owned externally.`,
+                  }),
+                )
+              }
+              if (!node.deleteFirst && attr === undefined) {
+                attr = stripUnowned(observed)
+              }
+            }
+            admitted = true
+          })
+
+        // Precreate props & early admission in cycles
+        let precreateProps: Record<string, unknown> = node.props
+        if (inCycle) {
+          const propDeps = collectUpstream(node.props)
+          const nonPeerDeps = new Set([...propDeps].filter((d) => !(scc?.has(d) ?? false)))
+          yield* waitForDeps(fqn, nonPeerDeps, true)
+          precreateProps = evaluateAvailable(node.props, outputsMap) as Record<string, unknown>
+        }
+
+        if (!admitted && isResolved(stripEffects(precreateProps))) {
+          yield* admit(precreateProps)
+        } else if (!admitted && inCycle && node.deferredAdoption !== undefined) {
+          if (node.provider.observe !== undefined) {
+            const obs = yield* runProviderCall(
+              node.provider.observe({
+                ...meta,
+                news: precreateProps,
+                previous: replState.old.attr,
+              }),
+              retry,
+            )
+            if (isUnresolved(obs)) {
+              if (node.deleteFirst && !node.deferredAdoption.adopt) {
+                return yield* Effect.fail(
+                  new UnverifiableReplacement({
+                    fqn,
+                    resourceType: node.resourceType,
+                    message: `Refused delete-first replacement of '${fqn}' in cycle because target identity is unresolved and adoption is disabled.`,
+                  }),
+                )
+              }
+            } else {
+              if (obs !== undefined && isUnowned(obs) && !node.deferredAdoption.adopt) {
+                return yield* Effect.fail(
+                  new OwnedBySomeoneElse({
+                    fqn,
+                    resourceType: node.resourceType,
+                    message: `Replacement target for '${fqn}' (${node.resourceType}) is already owned externally.`,
+                  }),
+                )
+              }
+              admitted = true
+              if (!node.deleteFirst && obs !== undefined && attr === undefined) {
+                attr = stripUnowned(obs)
+              }
+            }
+          } else if (node.deleteFirst && !node.deferredAdoption.adopt) {
+            return yield* Effect.fail(
+              new UnverifiableReplacement({
+                fqn,
+                resourceType: node.resourceType,
+                message: `Refused delete-first replacement of '${fqn}' in cycle without provider.observe.`,
+              }),
+            )
+          }
+        }
+
+        // Delete-first (in-cycle) BEFORE precreate so name/port collisions are cleared
+        let postDeleteState: ResourceState = replState
+        if (node.deleteFirst && inCycle) {
+          postDeleteState = yield* deleteOldGenerationsInline(replState)
+          deletedFirst = true
+        }
+
+        if (attr !== undefined) {
+          yield* storeAndSignalReady(fqn, attr)
+        }
+
+        // Cycle precreate for replacement
+        if (inCycle && node.provider.precreate !== undefined && attr === undefined) {
+          yield* emitEvent({
+            kind: "apply.resource.status",
+            fqn,
+            resourceType: node.resourceType,
+            status: "pre-creating",
+          })
+          attr = yield* runProviderCall(
+            node.provider.precreate({
+              ...meta,
+              news: precreateProps,
+              bindings: [],
+            }),
+            retry,
+          )
+          yield* commitResource({
+            ...postDeleteState,
+            props: precreateProps,
+            attr,
+          } as ResourceState)
+          yield* storeAndSignalReady(fqn, attr)
+        }
+
+        // Await dependencies
+        const allDeps = new Set<FQN>([
+          ...collectUpstream(node.props),
+          ...node.bindings.flatMap((b) => [...collectUpstream(b.data)]),
+        ])
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: "pending",
+        })
+        yield* waitForDeps(fqn, allDeps)
+
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.resourceType,
+          status: "creating replacement",
+        })
+
+        const news = yield* evaluateStrictly(node.props, outputsMap)
+        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+
+        if (!admitted) {
+          yield* admit(news)
+        }
+
+        // Delete-first (non-cycle): run right before reconcile so failed upstreams never delete old gen
+        if (node.deleteFirst && !deletedFirst) {
+          postDeleteState = yield* deleteOldGenerationsInline(replState)
+          deletedFirst = true
+        }
+
+        const reconciled = yield* runProviderCall(
+          node.provider.reconcile({
+            ...meta,
+            news,
+            olds: undefined,
+            output: attr,
+            bindings: bindingOutputs,
+            protected: node.removalPolicy === "protect",
+            op: "create",
+          }),
+          retry,
+        )
+
+        if (node.deleteFirst) {
+          const createdState: CreatedResourceState = {
+            kind: "resource",
+            status: "created",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr: reconciled,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(createdState)
+        } else {
+          const replacedState: ReplacedResourceState = {
+            kind: "resource",
+            status: "replaced",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: news,
+            bindings: bindingOutputs,
+            attr: reconciled,
+            old: replState.old,
+            deleteFirst: false,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(replacedState)
+        }
+
+        tracker.set(fqn, {
+          props: news,
+          bindings: bindingOutputs,
+          output: reconciled,
+          instanceId,
+        })
+        yield* signalBoth(fqn, reconciled)
+        yield* markTerminal(fqn, node.resourceType, "created", true)
+      })
+
+    const executeAction = (node: PlanActionNode): Effect.Effect<void, unknown> =>
+      Effect.gen(function* () {
+        const fqn = node.fqn
+        if (node.action === "noop") {
+          if (!sameStringSet(node.state.downstream, node.downstream)) {
+            yield* commitAction({ ...node.state, downstream: node.downstream })
+          }
+          actionTracker.set(fqn, {
+            inputHash: node.state.inputHash,
+            output: node.state.output,
+          })
+          yield* signalBoth(fqn, node.state.output)
+          terminalStatuses.set(fqn, "skipped")
+          yield* emitEvent({
+            kind: "apply.resource.status",
+            fqn,
+            resourceType: node.actionType,
+            status: "skipped",
+          })
+          return
+        }
+
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.actionType,
+          status: "pending",
+        })
+        yield* waitForDeps(fqn, collectUpstream(node.input), true)
+        const resolvedInput = yield* evaluateStrictly(node.input, outputsMap)
+        const digest = hashInput(resolvedInput)
+
+        // Late skip if resolved input hash matches prior ran action and not forced
+        if (
+          !node.forced &&
+          node.state?.status === "ran" &&
+          node.state.inputHash === digest
+        ) {
+          actionTracker.set(fqn, {
+            inputHash: digest,
+            output: node.state.output,
+          })
+          yield* signalBoth(fqn, node.state.output)
+          terminalStatuses.set(fqn, "skipped")
+          yield* emitEvent({
+            kind: "apply.resource.status",
+            fqn,
+            resourceType: node.actionType,
+            status: "skipped",
+          })
+          return
+        }
+
+        const running: RunningActionState = {
+          kind: "action",
+          status: "running",
+          fqn,
+          logicalId: node.logicalId,
+          namespace: node.namespace,
+          actionType: node.actionType,
+          downstream: node.downstream,
+          inputHash: digest,
+          input: stripUnresolved(resolvedInput),
+        }
+        yield* commitAction(running)
+
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn,
+          resourceType: node.actionType,
+          status: "running",
+        })
+
+        const result = yield* node.run(resolvedInput)
+        const ran: RanActionState = {
+          kind: "action",
+          status: "ran",
+          fqn,
+          logicalId: node.logicalId,
+          namespace: node.namespace,
+          actionType: node.actionType,
+          downstream: node.downstream,
+          inputHash: digest,
+          input: stripUnresolved(resolvedInput),
+          output: result,
+        }
+        yield* commitAction(ran)
+        actionTracker.set(fqn, { inputHash: digest, output: result })
+        yield* signalBoth(fqn, result)
+        yield* markTerminal(fqn, node.actionType, "ran", true)
+      })
+
+    const executeResourceNode = (node: PlanResourceNode): Effect.Effect<void, unknown> => {
+      switch (node.action) {
+        case "noop":
+          return executeNoop(node)
+        case "create":
+          return executeCreate(node)
+        case "update":
+        case "adopted":
+          return executeUpdate(node)
+        case "replace":
+          return executeReplace(node)
+      }
+    }
+
+    // Run every resource & action node concurrently with full failure isolation
+    yield* Effect.forEach(
+      allNodeFqns,
+      (fqn) => {
+        const resNode = plan.resources[fqn]
+        const actNode = plan.actions[fqn]
+        const resourceType = resNode?.resourceType ?? actNode?.actionType ?? "unknown"
+        const effect =
+          resNode !== undefined
+            ? executeResourceNode(resNode)
+            : actNode !== undefined
+              ? executeAction(actNode)
+              : Effect.void
+
+        return effect.pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.interrupt
+            }
+            return Effect.gen(function* () {
+              phase1Failures.push({ fqn, cause })
+              yield* failBoth(fqn, cause)
+              terminalStatuses.set(fqn, "fail")
+              yield* emitEvent({
+                kind: "apply.resource.status",
+                fqn,
+                resourceType,
+                status: "fail",
+                message: formatFailureMessage(cause),
+              })
+            })
+          }),
+        )
+      },
+      { concurrency: "unbounded" },
+    )
+
+    if (phase1Failures.length > 0) {
+      const combined = phase1Failures
+        .map((f) => f.cause)
+        .reduce((acc, cur) => Cause.combine(acc, cur))
+      return yield* Effect.failCause(combined)
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2: Iterative Reverse-Topological Garbage Collection & Deletions
+    // -----------------------------------------------------------------------
+    // Action deletions first (state-only)
+    const actionDeletionList = Object.values(plan.actionDeletions)
+    if (actionDeletionList.length > 0) {
+      yield* Effect.forEach(
+        actionDeletionList,
+        (del) => stateStore.delete({ ...scope, fqn: del.fqn }),
+        { concurrency: "unbounded" },
+      )
+    }
+
+    const pendingDeletes = new Map<FQN, PlanDeleteNode>(Object.entries(plan.deletions))
+    const inProgressOld = new Set<string>()
+    const inProgressFqns = new Set<FQN>()
+    const failedFqns = new Set<FQN>()
+    const destroyFailures: { readonly fqn: FQN; readonly message: string }[] = []
+    const blockedDeletes = new Map<FQN, Set<FQN>>()
+
+    type DeleteOutcome = "deleted" | "pending" | "deferred" | "failed" | "blocked"
+
+    interface PassItem {
+      readonly fqn: FQN
+      readonly isDeleteNode: boolean
+      readonly deleteNode?: PlanDeleteNode | undefined
+      readonly replacedOwner?: ReplacingResourceState | ReplacedResourceState | undefined
+      readonly generation?: ResourceState | undefined
+      readonly downstream: readonly FQN[]
+    }
+
+    const recordBlocked = (fqn: FQN, blocker: FQN): void => {
+      let set = blockedDeletes.get(fqn)
+      if (set === undefined) {
+        set = new Set<FQN>()
+        blockedDeletes.set(fqn, set)
+      }
+      set.add(blocker)
+    }
+
+    while (true) {
+      const replacedRows = yield* stateStore.getReplacedResources(scope)
+      const passItems = new Map<FQN, PassItem>()
+
+      // 1. Collect old generations from `replacing`/`replaced` rows
+      for (const row of replacedRows) {
+        if (failedFqns.has(row.fqn)) continue
+        if (plan.selectedFqns !== undefined && !plan.selectedFqns.has(row.fqn)) continue
+        const gen = nextOldGeneration(row, inProgressOld)
+        if (gen === undefined) {
+          inProgressFqns.add(row.fqn)
+          continue
+        }
+        passItems.set(row.fqn, {
+          fqn: row.fqn,
+          isDeleteNode: false,
+          replacedOwner: row,
+          generation: gen,
+          downstream: gen.downstream,
+        })
+      }
+
+      // 2. Merge pending delete nodes (always drain `.old` chains first — even for `orphaned` rows!)
+      for (const [fqn, delNode] of pendingDeletes) {
+        if (failedFqns.has(fqn)) continue
+        const currentRow = yield* stateStore.get({ ...scope, fqn })
+        if (currentRow === undefined || !isResourceState(currentRow)) {
+          pendingDeletes.delete(fqn)
+          continue
+        }
+        if (currentRow.status === "replacing" || currentRow.status === "replaced") {
+          const gen = nextOldGeneration(currentRow, inProgressOld)
+          if (gen !== undefined) {
+            passItems.set(fqn, {
+              fqn,
+              isDeleteNode: false,
+              replacedOwner: currentRow,
+              generation: gen,
+              downstream: gen.downstream,
+            })
+            continue
+          }
+          if (inProgressFqns.has(fqn)) {
+            continue
+          }
+        }
+        passItems.set(fqn, {
+          fqn,
+          isDeleteNode: true,
+          deleteNode: { ...delNode, state: currentRow },
+          downstream: delNode.downstream,
+        })
+      }
+
+      if (passItems.size === 0) break
+
+      // Pre-compute and break historical `downstream` cycles across passItems so concurrent Deferred waits never deadlock
+      const passGraph = new Map<FQN, Set<FQN>>()
+      for (const [fqn, item] of passItems) {
+        passGraph.set(
+          fqn,
+          new Set(item.downstream.filter((d) => d !== fqn && passItems.has(d))),
+        )
+      }
+      const passCycles = findCycles(passGraph)
+      for (const [fqn, deps] of passGraph) {
+        const scc = passCycles.get(fqn)
+        if (scc === undefined) continue
+        for (const dep of deps) {
+          if (scc.has(dep)) {
+            deps.delete(dep)
+          }
+        }
+      }
+
+      // Single-execution per-pass reverse-topological deletion backed by Deferred
+      const passDeferreds = new Map<FQN, Deferred.Deferred<DeleteOutcome>>()
+      for (const fqn of passItems.keys()) {
+        passDeferreds.set(fqn, yield* Deferred.make<DeleteOutcome>())
+      }
+      const passStarted = new Set<FQN>()
+
+      const runPassItem = (fqn: FQN): Effect.Effect<DeleteOutcome> => {
+        const item = passItems.get(fqn)
+        if (item === undefined) {
+          if (failedFqns.has(fqn)) return Effect.succeed("blocked")
+          if (inProgressFqns.has(fqn)) return Effect.succeed("pending")
+          return Effect.succeed("deleted")
+        }
+        const def = passDeferreds.get(fqn)
+        if (def === undefined) {
+          return Effect.succeed("deleted")
+        }
+        if (passStarted.has(fqn)) {
+          return Deferred.await(def)
+        }
+        passStarted.add(fqn)
+
+        return Effect.gen(function* () {
+          // Await all acyclic downstream dependents first
+          const activeDeps = passGraph.get(fqn) ?? new Set<FQN>()
+          const externalDeps = item.downstream.filter((d) => d !== fqn && !passItems.has(d))
+          const depOutcomes = yield* Effect.forEach(
+            [...activeDeps, ...externalDeps],
+            (dep) => {
+              if (passItems.has(dep)) {
+                return runPassItem(dep).pipe(Effect.map((o) => [dep, o] as const))
+              }
+              if (failedFqns.has(dep)) return Effect.succeed([dep, "blocked" as const] as const)
+              if (inProgressFqns.has(dep)) return Effect.succeed([dep, "pending" as const] as const)
+              return Effect.succeed([dep, "deleted" as const] as const)
+            },
+            { concurrency: "unbounded" },
+          )
+
+          const blockers = depOutcomes
+            .filter(([, o]) => o === "failed" || o === "blocked")
+            .map(([dep]) => dep)
+          let outcome: DeleteOutcome
+          if (blockers.length > 0) {
+            failedFqns.add(fqn)
+            for (const b of blockers) recordBlocked(fqn, b)
+            const resourceType =
+              item.deleteNode?.resourceType ?? item.generation?.resourceType ?? "unknown"
+            terminalStatuses.set(fqn, "skipped")
+            yield* emitEvent({
+              kind: "apply.resource.status",
+              fqn,
+              resourceType,
+              status: "skipped",
+              message: `Blocked by failed downstream deletion: ${blockers.join(", ")}`,
+            })
+            outcome = "blocked"
+          } else if (
+            depOutcomes.some(
+              ([dep, o]) =>
+                o === "deferred" ||
+                (item.isDeleteNode && (o === "pending" || inProgressFqns.has(dep))),
+            )
+          ) {
+            outcome = "deferred"
+          } else {
+            // Execute physical/state deletion
+            outcome = yield* executeSingleDelete(item).pipe(
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) {
+                  return Effect.interrupt
+                }
+                return Effect.gen(function* () {
+                  const msg = formatFailureMessage(cause)
+                  const resourceType =
+                    item.deleteNode?.resourceType ?? item.generation?.resourceType ?? "unknown"
+                  failedFqns.add(fqn)
+                  destroyFailures.push({ fqn, message: msg })
+                  terminalStatuses.set(fqn, "fail")
+                  yield* emitEvent({
+                    kind: "apply.resource.status",
+                    fqn,
+                    resourceType,
+                    status: "fail",
+                    message: msg,
+                  })
+                  return "failed" as const
+                })
+              }),
+            )
+          }
+
+          yield* Deferred.succeed(def, outcome)
+          return outcome
+        })
+      }
+
+      const executeSingleDelete = (item: PassItem): Effect.Effect<DeleteOutcome, unknown> =>
+        Effect.gen(function* () {
+          // Case A: Explicit Delete / Orphaned node
+          if (item.isDeleteNode && item.deleteNode !== undefined) {
+            const del = item.deleteNode
+            if (del.action === "orphaned") {
+              yield* emitEvent({
+                kind: "apply.resource.status",
+                fqn: del.fqn,
+                resourceType: del.resourceType,
+                status: "orphaning",
+              })
+              yield* stateStore.delete({ ...scope, fqn: del.fqn })
+              pendingDeletes.delete(del.fqn)
+              terminalStatuses.set(del.fqn, "orphaned")
+              yield* emitEvent({
+                kind: "apply.resource.status",
+                fqn: del.fqn,
+                resourceType: del.resourceType,
+                status: "orphaned",
+              })
+              return "deleted" as const
+            }
+
+            let attr = del.state.attr
+            // Attr-less interrupted-create recovery before delete
+            if (attr === undefined) {
+              if (
+                del.state.adoptionBlocked === "migrated-fqn" ||
+                del.state.propsIncomplete === true ||
+                del.provider.read === undefined
+              ) {
+                yield* emitEvent({
+                  kind: "apply.resource.note",
+                  fqn: del.fqn,
+                  resourceType: del.resourceType,
+                  note: "Skipping remote delete for attr-less row (manual cleanup may be required).",
+                })
+              } else {
+                const observed = yield* runProviderCall(
+                  del.provider.read({
+                    id: del.logicalId,
+                    fqn: del.fqn,
+                    instanceId: del.state.instanceId,
+                    stack: plan.stack,
+                    stage: plan.stage,
+                    olds: del.state.props,
+                    output: undefined,
+                  }),
+                  retry,
+                ).pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
+
+                if (observed !== undefined && !isUnowned(observed)) {
+                  attr = stripUnowned(observed)
+                }
+              }
+            }
+
+            const deletingCheckpoint: DeletingResourceState = {
+              kind: "resource",
+              status: "deleting",
+              fqn: del.fqn,
+              logicalId: del.logicalId,
+              namespace: del.namespace,
+              resourceType: del.resourceType,
+              instanceId: del.state.instanceId,
+              providerVersion: del.state.providerVersion,
+              downstream: del.downstream,
+              props: del.state.props,
+              bindings: del.state.bindings,
+              attr,
+              removalPolicy: del.state.removalPolicy,
+              adoptionBlocked: del.state.adoptionBlocked,
+              propsIncomplete: del.state.propsIncomplete,
+              providerMode: del.state.providerMode,
+              refs: del.state.refs,
+            }
+            yield* commitResource(deletingCheckpoint)
+            yield* emitEvent({
+              kind: "apply.resource.status",
+              fqn: del.fqn,
+              resourceType: del.resourceType,
+              status: "deleting",
+            })
+
+            if (attr !== undefined) {
+              yield* runProviderCall(
+                del.provider.delete({
+                  id: del.logicalId,
+                  fqn: del.fqn,
+                  instanceId: del.state.instanceId,
+                  stack: plan.stack,
+                  stage: plan.stage,
+                  olds: del.state.props,
+                  output: attr,
+                  bindings: del.state.bindings,
+                }),
+                retry,
+              )
+            }
+
+            yield* stateStore.delete({ ...scope, fqn: del.fqn })
+            pendingDeletes.delete(del.fqn)
+            terminalStatuses.set(del.fqn, "deleted")
+            yield* emitEvent({
+              kind: "apply.resource.status",
+              fqn: del.fqn,
+              resourceType: del.resourceType,
+              status: "deleted",
+            })
+            return "deleted" as const
+          }
+
+          // Case B: Old generation inside a `replacing` / `replaced` chain
+          const owner = item.replacedOwner
+          const gen = item.generation
+          if (owner === undefined || gen === undefined) {
+            return "deleted" as const
+          }
+
+          const canFinishLater = !pendingDeletes.has(owner.fqn)
+          const retainOld = gen.removalPolicy === "retain"
+
+          if (!retainOld && gen.attr !== undefined) {
+            const provOpt = yield* registry.find(gen.resourceType, stampedMode(gen))
+            if (Option.isNone(provOpt)) {
+              return yield* Effect.fail(missingProviderError(gen.resourceType, gen.fqn))
+            }
+            const deleteResult = yield* runProviderCall(
+              provOpt.value.delete({
+                id: gen.logicalId,
+                fqn: gen.fqn,
+                instanceId: gen.instanceId,
+                stack: plan.stack,
+                stage: plan.stage,
+                olds: gen.props,
+                output: gen.attr,
+                bindings: gen.bindings,
+              }),
+              retry,
+            ).pipe(
+              Effect.map(() => "ok" as const),
+              Effect.catch((err) => {
+                if (canFinishLater && err instanceof DeleteInProgress) {
+                  return Effect.succeed("in-progress" as const)
+                }
+                return Effect.fail(err)
+              }),
+            )
+
+            if (deleteResult === "in-progress") {
+              inProgressOld.add(gen.instanceId)
+              inProgressFqns.add(owner.fqn)
+              yield* emitEvent({
+                kind: "apply.resource.note",
+                fqn: owner.fqn,
+                resourceType: owner.resourceType,
+                note: `Previous generation ${gen.instanceId} delete is still in progress; will retry on next apply.`,
+              })
+              return "pending" as const
+            }
+          }
+
+          // Splice deleted old generation out of the `.old` chain (or collapse to created/creating)
+          const freshOwner = yield* stateStore.get({ ...scope, fqn: owner.fqn })
+          if (
+            freshOwner !== undefined &&
+            isResourceState(freshOwner) &&
+            (freshOwner.status === "replacing" || freshOwner.status === "replaced")
+          ) {
+            const collapsed = withoutGeneration(freshOwner, gen.instanceId)
+            yield* commitResource(collapsed)
+          }
+          return "deleted" as const
+        })
+
+      const passOutcomes = yield* Effect.forEach(
+        [...passItems.keys()].sort(),
+        (fqn) => runPassItem(fqn),
+        { concurrency: "unbounded" },
+      )
+
+      const madeProgress = passOutcomes.some((o) => o === "deleted")
+      if (!madeProgress) {
+        // Only pending/deferred/blocked left — stop draining
+        break
+      }
+    }
+
+    if (destroyFailures.length > 0) {
+      const blockedList: BlockedDelete[] = [...blockedDeletes.entries()]
+        .map(([fqn, blockers]) => ({ fqn, blockedBy: [...blockers].sort() }))
+        .sort((a, b) => (a.fqn < b.fqn ? -1 : 1))
+      return yield* Effect.fail(
+        new DestroyError({
+          failures: destroyFailures,
+          blocked: blockedList,
+          message: `Failed to delete ${destroyFailures.length} resource(s): ${destroyFailures.map((f) => `${f.fqn} (${f.message})`).join("; ")}`,
+        }),
+      )
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 3: Fixed-Point Convergence Loop
+    // -----------------------------------------------------------------------
+    const maxRounds = options.maxConvergeRounds ?? 16
+    let convergedRounds = 0
+    let lastUpdatedFqns: FQN[] = []
+
+    for (let round = 0; round <= maxRounds; round += 1) {
+      const roundUpdatedFqns: FQN[] = []
+
+      for (const fqn of Object.keys(plan.resources).sort()) {
+        const node = plan.resources[fqn]
+        if (node === undefined || node.action === "noop") continue
+        const tracked = tracker.get(fqn)
+        if (tracked === undefined) continue
+
+        const nextProps = yield* evaluateStrictly(node.props, outputsMap)
+        const nextBindings = yield* evalBindings(node.bindings, outputsMap)
+        const propsChanged = havePropsChanged(tracked.props, nextProps)
+        const bindingsChanged = !deepEqual(
+          stripUnresolved(tracked.bindings),
+          stripUnresolved(nextBindings),
+          { stripNullish: true },
+        )
+
+        if (!propsChanged && !bindingsChanged) continue
+        roundUpdatedFqns.push(fqn)
+        if (round === maxRounds) continue
+
+        const meta = {
+          id: node.logicalId,
+          fqn,
+          instanceId: tracked.instanceId,
+          stack: plan.stack,
+          stage: plan.stage,
+        }
+
+        if (propsChanged && node.deferredAdoption !== undefined) {
+          const observed = yield* observeResolved(
+            node.provider,
+            meta,
+            nextProps,
+            tracked.output,
+            retry,
+          )
+          if (observed !== undefined && isUnowned(observed) && !node.deferredAdoption.adopt) {
+            return yield* Effect.fail(
+              new OwnedBySomeoneElse({
+                fqn,
+                resourceType: node.resourceType,
+                message: `Converged target for '${fqn}' (${node.resourceType}) is already owned externally.`,
+              }),
+            )
+          }
+        }
+
+        // Pre-reconcile checkpoint before calling provider.reconcile in Phase 3
+        const currentRow = yield* stateStore.get({ ...scope, fqn })
+        if (
+          currentRow !== undefined &&
+          isResourceState(currentRow) &&
+          currentRow.status === "replaced"
+        ) {
+          yield* commitResource({
+            ...currentRow,
+            props: nextProps,
+            bindings: nextBindings,
+            refs: node.refs,
+          })
+        } else {
+          const preConvergeCheckpoint: UpdatingResourceState = {
+            kind: "resource",
+            status: "updating",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId: tracked.instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: nextProps,
+            bindings: nextBindings,
+            attr: tracked.output,
+            old: {
+              props: tracked.props,
+              bindings: tracked.bindings,
+              attr: tracked.output,
+              removalPolicy: node.removalPolicy,
+            },
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(preConvergeCheckpoint)
+        }
+
+        const reconciled = yield* runProviderCall(
+          node.provider.reconcile({
+            ...meta,
+            news: nextProps,
+            olds: tracked.props,
+            output: tracked.output,
+            bindings: nextBindings,
+            protected: node.removalPolicy === "protect",
+            op: "update",
+          }),
+          retry,
+        )
+
+        // Commit updated state (preserving `refs` and any remaining `.old` chain!)
+        if (
+          currentRow !== undefined &&
+          isResourceState(currentRow) &&
+          currentRow.status === "replaced"
+        ) {
+          yield* commitResource({
+            ...currentRow,
+            props: nextProps,
+            bindings: nextBindings,
+            attr: reconciled,
+            refs: node.refs,
+          })
+        } else {
+          const convergedState: UpdatedResourceState = {
+            kind: "resource",
+            status: "updated",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId: tracked.instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: nextProps,
+            bindings: nextBindings,
+            attr: reconciled,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(convergedState)
+        }
+
+        tracker.set(fqn, {
+          props: nextProps,
+          bindings: nextBindings,
+          output: reconciled,
+          instanceId: tracked.instanceId,
+        })
+        outputsMap.set(fqn, reconciled)
+        terminalStatuses.set(fqn, "updated")
+        if (heldStatuses.has(fqn)) {
+          heldStatuses.set(fqn, { resourceType: node.resourceType, status: "updated" })
+        }
+      }
+
+      for (const fqn of Object.keys(plan.actions).sort()) {
+        const act = plan.actions[fqn]
+        if (act === undefined || act.action !== "run") continue
+        const tracked = actionTracker.get(fqn)
+        if (tracked === undefined) continue
+        const nextInput = yield* evaluateStrictly(act.input, outputsMap)
+        const nextHash = hashInput(nextInput)
+        if (nextHash === tracked.inputHash) continue
+        roundUpdatedFqns.push(fqn)
+        if (round === maxRounds) continue
+
+        yield* commitAction({
+          kind: "action",
+          status: "running",
+          fqn,
+          logicalId: act.logicalId,
+          namespace: act.namespace,
+          actionType: act.actionType,
+          downstream: act.downstream,
+          inputHash: nextHash,
+          input: stripUnresolved(nextInput),
+        })
+        const result = yield* act.run(nextInput)
+        yield* commitAction({
+          kind: "action",
+          status: "ran",
+          fqn,
+          logicalId: act.logicalId,
+          namespace: act.namespace,
+          actionType: act.actionType,
+          downstream: act.downstream,
+          inputHash: nextHash,
+          input: stripUnresolved(nextInput),
+          output: result,
+        })
+        actionTracker.set(fqn, { inputHash: nextHash, output: result })
+        outputsMap.set(fqn, result)
+        terminalStatuses.set(fqn, "ran")
+      }
+
+      if (roundUpdatedFqns.length === 0) break
+      lastUpdatedFqns = roundUpdatedFqns
+      if (round === maxRounds) {
+        return yield* Effect.fail(
+          new NonConvergentApplyError({
+            rounds: maxRounds,
+            fqns: lastUpdatedFqns,
+            message: `Apply failed to converge after ${maxRounds} round(s); oscillating nodes: ${lastUpdatedFqns.join(", ")}.`,
+          }),
+        )
+      }
+      convergedRounds += 1
+    }
+
+    // Flush terminal statuses held back by cycle members until convergence completes
+    for (const [fqn, held] of heldStatuses) {
+      yield* emitEvent({
+        kind: "apply.resource.status",
+        fqn,
+        resourceType: held.resourceType,
+        status: held.status,
+      })
+    }
+
+    // -----------------------------------------------------------------------
+    // Finalization: Destroy verification or Stack Output evaluation
+    // -----------------------------------------------------------------------
+    let stackOutput: unknown = undefined
+    if (plan.destroy === true) {
+      yield* stateStore.deleteStack(scope)
+      const remaining = yield* stateStore.list(scope)
+      if (remaining.length > 0) {
+        return yield* Effect.fail(
+          new StateStoreError({
+            operation: "deleteStack",
+            message: `Destroy completed with ${remaining.length} leftover row(s) in state: ${remaining.join(", ")}.`,
+          }),
+        )
+      }
+    } else if (plan.selectedFqns === undefined && plan.output !== undefined) {
+      stackOutput = yield* evaluateStrictly(plan.output, outputsMap)
+      yield* stateStore.setOutput({ ...scope, value: stackOutput })
+    }
+
+    const outputsRecord: Record<FQN, unknown> = {}
+    for (const [k, v] of outputsMap) {
+      outputsRecord[k] = v
+    }
+    const statusesRecord: Record<FQN, ApplyResourceStatus> = {}
+    for (const [k, v] of terminalStatuses) {
+      statusesRecord[k] = v
+    }
+
+    return {
+      stack: plan.stack,
+      stage: plan.stage,
+      outputs: outputsRecord,
+      stackOutput,
+      statuses: statusesRecord,
+      convergedRounds,
+    }
+  })
+}

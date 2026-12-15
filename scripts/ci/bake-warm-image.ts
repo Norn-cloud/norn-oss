@@ -89,7 +89,7 @@ ln -sf mold "$bin/ld.mold"
 fetch bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip \\
   94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb bun-linux-x64/bun
 
-for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
+for pkg_dir in tools/norn-ts packages/norn-sdk packages/norn-reconcile tools/lint; do
   if [[ -f "$source_root/$pkg_dir/package.json" && -f "$source_root/$pkg_dir/bun.lock" ]]; then
     (cd "$source_root/$pkg_dir" && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
   fi
@@ -300,7 +300,7 @@ export function runBakeWarmImage(argv: readonly string[]): Effect.Effect<number,
             "sdks/python/requirements.txt",
             "sdks/python/examples/requirements.txt",
           ]
-          for (const pkgDir of ["tools/norn-ts", "packages/norn-sdk", "tools/lint"]) {
+          for (const pkgDir of ["tools/norn-ts", "packages/norn-sdk", "packages/norn-reconcile", "tools/lint"]) {
             if (isRegularFile(join(root, pkgDir, "package.json")) && isRegularFile(join(root, pkgDir, "bun.lock"))) {
               archivePaths.push(`${pkgDir}/package.json`, `${pkgDir}/bun.lock`)
             }

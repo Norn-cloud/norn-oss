@@ -20,7 +20,7 @@ export type TestTier = "all" | "fast" | "heavy"
 export type TestProfile = "default" | "pr" | "nightly" | "release" | "staging"
 export type RustTargetKind = "lib" | "bin" | "test"
 export type RustTestBucket = "fast" | "release-evidence-heavy" | "heavy"
-export type TsPackage = "authoring" | "sdk"
+export type TsPackage = "authoring" | "sdk" | "reconcile"
 export type TsTestBucket = "fast" | "heavy"
 
 export interface ReleaseEvidenceRow {
@@ -841,6 +841,7 @@ export function scanTsTests(root: string = REPO): Effect.Effect<readonly TsTestF
     const targets: readonly { readonly pkg: TsPackage; readonly dir: string }[] = [
       { pkg: "authoring", dir: "tools/norn-ts/test" },
       { pkg: "sdk", dir: "packages/norn-sdk/test" },
+      { pkg: "reconcile", dir: "packages/norn-reconcile/test" },
     ]
     for (const { pkg, dir } of targets) {
       const fullDir = join(root, dir)
@@ -1166,6 +1167,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const moonYml = yield* readFileText(join(root, "moon.yml"))
     const authoringMoon = yield* readFileText(join(root, "tools/norn-ts/moon.yml"))
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
+    const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
 
     // 1. ci.yml must preserve every required merge gate job and gate PR heavy skipping behind explicit cutover var
     for (const jobId of ["plan", "gate", "core", "test", "verus", "spock", "ci"]) {
@@ -1246,6 +1248,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       ["moon.yml", moonYml],
       ["tools/norn-ts/moon.yml", authoringMoon],
       ["packages/norn-sdk/moon.yml", sdkMoon],
+      ["packages/norn-reconcile/moon.yml", reconcileMoon],
     ] as const) {
       if (!text.includes("$NORN_TEST_TIER")) {
         errors.push(`${label} must declare $NORN_TEST_TIER as a task input`)
@@ -1363,10 +1366,14 @@ export function verifyInventoryAndParity(
     const sdkFast = selectTsTestFiles(inv, "sdk", "fast")
     const sdkHeavy = selectTsTestFiles(inv, "sdk", "heavy")
     const sdkAll = selectTsTestFiles(inv, "sdk", "all")
+    const reconcileFast = selectTsTestFiles(inv, "reconcile", "fast")
+    const reconcileHeavy = selectTsTestFiles(inv, "reconcile", "heavy")
+    const reconcileAll = selectTsTestFiles(inv, "reconcile", "all")
 
-    for (const [label, fast, heavy, all] of [
-      ["authoring", authoringFast, authoringHeavy, authoringAll],
-      ["sdk", sdkFast, sdkHeavy, sdkAll],
+    for (const [label, fast, heavy, all, requireHeavy] of [
+      ["authoring", authoringFast, authoringHeavy, authoringAll, true],
+      ["sdk", sdkFast, sdkHeavy, sdkAll, true],
+      ["reconcile", reconcileFast, reconcileHeavy, reconcileAll, false],
     ] as const) {
       const fastSet = new Set(fast)
       const overlap = heavy.filter(f => fastSet.has(f))
@@ -1377,8 +1384,8 @@ export function verifyInventoryAndParity(
       if (JSON.stringify(union) !== JSON.stringify(all)) {
         errors.push(`${label} TS fast ∪ heavy does not equal all`)
       }
-      if (fast.length === 0 || heavy.length === 0) {
-        errors.push(`${label} TS must have both fast and heavy suites (got fast=${fast.length}, heavy=${heavy.length})`)
+      if (fast.length === 0 || (requireHeavy && heavy.length === 0)) {
+        errors.push(`${label} TS must have required suites (got fast=${fast.length}, heavy=${heavy.length})`)
       }
     }
 
@@ -1438,7 +1445,7 @@ function formatInventoryTable(inv: WorkspaceTestInventory): string {
   )
   lines.push(`Unwalked Rust test files: ${inv.unwalkedRustTestFiles.length}`)
   lines.push("")
-  for (const pkg of ["authoring", "sdk"] as const) {
+  for (const pkg of ["authoring", "sdk", "reconcile"] as const) {
     const fast = selectTsTestFiles(inv, pkg, "fast")
     const heavy = selectTsTestFiles(inv, pkg, "heavy")
     lines.push(`TS ${pkg}: fast=${fast.length} (${fast.join(", ")})`)
@@ -1452,7 +1459,7 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
     const cmd = argv[0]
     if (!cmd || cmd === "--help" || cmd === "-h") {
       yield* writeLine(
-        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk --tier all|fast|heavy | verify-parity [--no-workflows]>",
+        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk|reconcile --tier all|fast|heavy | verify-parity [--no-workflows]>",
       )
       return 0
     }
@@ -1494,9 +1501,9 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
           tierRaw = argv[++i]
         }
       }
-      if (pkgRaw !== "authoring" && pkgRaw !== "sdk") {
+      if (pkgRaw !== "authoring" && pkgRaw !== "sdk" && pkgRaw !== "reconcile") {
         return yield* Effect.fail(
-          new ScriptError({ message: `ts-files requires --package authoring|sdk, got ${JSON.stringify(pkgRaw)}`, exitCode: 2 }),
+          new ScriptError({ message: `ts-files requires --package authoring|sdk|reconcile, got ${JSON.stringify(pkgRaw)}`, exitCode: 2 }),
         )
       }
       const tier = yield* parseTestTier(tierRaw)

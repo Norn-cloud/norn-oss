@@ -87,6 +87,7 @@ tasks:
       - "guard:format"
       - "lint-ts:anti-slop-corpus"
       - "sdk:test"
+      - "reconcile:test"
     options:
       cache: false
   prepare-gate:
