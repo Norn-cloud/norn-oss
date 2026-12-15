@@ -3,8 +3,9 @@
 //! and canonical JSON round-trip.
 use super::programs::{Gen, env, value_of};
 use norn_core::{
-    AdmittedCore, EvalExit, EvalReport, ReadSet, Totality, ValidatedInputs, Value, admit_core,
-    eval, eval_elided, eval_with_budget,
+    AdmittedCore, EvalExit, EvalReport, EvalScratch, ReadSet, Totality, ValidatedInputs, Value,
+    admit_core, eval, eval_batch, eval_batch_bound, eval_bound, eval_bound_with_scratch,
+    eval_elided, eval_reference, eval_with_budget, eval_with_scratch,
 };
 use norn_ir::v2::core::{CoreProgram, ElisionCertificate, Footprint, ReadPath, TrapKind};
 use norn_ir::v2::ty::CoreType;
@@ -81,11 +82,39 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let inputs = ValidatedInputs::new(&core, params, reads).unwrap();
     let report = eval(&core, &inputs).unwrap();
     assert_eq!(eval(&core, &inputs).unwrap(), report, "seed {seed}: det");
+    assert_eq!(
+        eval_reference(&core, &inputs, u64::MAX).unwrap(),
+        report,
+        "seed {seed}: flat vm vs reference parity"
+    );
+    let mut scratch = EvalScratch::new();
+    assert_eq!(
+        eval_with_scratch(&core, &inputs, &mut scratch).unwrap(),
+        report,
+        "seed {seed}: scratch reuse"
+    );
     check_budget(seed, &core, &inputs, &report);
     let bound = core.report();
     let elided = |cert: &ElisionCertificate| eval_elided(&core, &inputs, cert);
     let mut cert = core.elision_certificate();
     assert_eq!(elided(&cert), Ok(report.clone()));
+    let bound_elision = core.bind_elision(&cert).unwrap();
+    assert_eq!(eval_bound(&core, &inputs, &bound_elision), Ok(report.clone()));
+    assert_eq!(
+        eval_bound_with_scratch(&core, &inputs, &bound_elision, &mut scratch),
+        Ok(report.clone())
+    );
+    let batch_rows = [inputs.clone(), inputs.clone(), inputs.clone(), inputs.clone()];
+    assert_eq!(
+        eval_batch(&core, &batch_rows).unwrap(),
+        vec![report.clone(); 4],
+        "seed {seed}: batch parity"
+    );
+    assert_eq!(
+        eval_batch_bound(&core, &batch_rows, &bound_elision).unwrap(),
+        vec![report.clone(); 4],
+        "seed {seed}: batch bound parity"
+    );
     let mut sites = cert.proven_elidable.clone();
     sites.extend(bound.traps.iter().map(|site| site.at));
     let forged = ElisionCertificate::seal(core.digest(), sites);

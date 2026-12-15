@@ -22,17 +22,17 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             core(inner, present).map(|v| Value::Some(Box::new(v)))
         }
         (CoreType::Bool, RuntimeValue::Bool(flag)) => Some(Value::Bool(*flag)),
-        (CoreType::Int(_), RuntimeValue::Number(number)) => {
-            number.to_string().parse().ok().map(Value::Int)
-        }
+        (CoreType::Int(_), RuntimeValue::Number(number)) => number.to_i64().map(Value::Int),
         (CoreType::Decimal(decimal), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, decimal.scale).map(Value::Dec)
+            let scale = u8::try_from(number.scale()).ok()?;
+            rescale(Dec::new(number.mantissa(), scale)?, decimal.scale).map(Value::Dec)
         }
         (CoreType::Decimal(decimal), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, decimal.scale).map(Value::Dec)
         }
         (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, quantity.amount.scale).map(Value::Dec)
+            let scale = u8::try_from(number.scale()).ok()?;
+            rescale(Dec::new(number.mantissa(), scale)?, quantity.amount.scale).map(Value::Dec)
         }
         (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, quantity.amount.scale).map(Value::Dec)
@@ -51,7 +51,7 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             parse_duration_nanos(text).map(Value::Duration)
         }
         (CoreType::Duration, RuntimeValue::Number(number)) => {
-            number.to_string().parse::<i128>().ok().map(Value::Duration)
+            (number.scale() == 0).then(|| Value::Duration(number.mantissa()))
         }
         (CoreType::List { elem, max_len }, RuntimeValue::Array(items)) => {
             if items.len() > usize::try_from(*max_len).ok()? {
@@ -100,10 +100,10 @@ pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
         return Some(number);
     }
     if number.scale() < scale {
-        let factor = 10_i128.checked_pow(u32::from(scale.checked_sub(number.scale())?))?;
+        let factor = crate::num::pow10(scale.checked_sub(number.scale())?)?;
         return Dec::new(number.mantissa().checked_mul(factor)?, scale);
     }
-    let factor = 10_i128.checked_pow(u32::from(number.scale().checked_sub(scale)?))?;
+    let factor = crate::num::pow10(number.scale().checked_sub(scale)?)?;
     if number.mantissa().checked_rem(factor)? != 0 {
         return None;
     }

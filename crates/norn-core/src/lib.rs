@@ -58,6 +58,7 @@
 #![forbid(unsafe_code)]
 
 mod abs;
+mod batch;
 mod check;
 mod compiled;
 mod eval;
@@ -78,12 +79,17 @@ pub mod temporal;
 mod tokens;
 mod tzdb;
 mod value;
+mod vm;
 
 pub use abs::Abs;
-pub use check::{AdmittedCore, CheckError, CoreEnv, ErrorCode, Totality, admit_core};
+pub use batch::{eval_batch, eval_batch_bound};
+pub use check::{
+    AdmittedCore, BoundElision, CheckError, CoreEnv, ErrorCode, Totality, admit_core,
+};
 pub use eval::{
-    ContractError, EvalExit, EvalReport, ValidatedInputs, eval, eval_elided, eval_with_budget,
-    eval_with_budget_in,
+    ContractError, EvalExit, EvalReport, EvalScratch, ValidatedInputs, eval, eval_bound,
+    eval_bound_with_scratch, eval_elided, eval_reference, eval_with_budget, eval_with_budget_in,
+    eval_with_scratch,
 };
 pub use footprint::{Footprints, ReadSet};
 pub use fuel::{EvaluationBudget, FuelExhausted, TurnFuel, sort_cost};

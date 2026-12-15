@@ -161,6 +161,22 @@ impl TimeZoneResolver for PinnedTzdb {
     }
 }
 
+/// Zero-sized lazy proxy for [`PinnedTzdb::v2025b`]: avoids hashing 221 KB and
+/// parsing 340 `TZif` blobs during cold non-temporal evaluations, initializing
+/// the pinned `OnceLock` bundle only when a temporal op actually resolves a
+/// timezone.
+pub(crate) struct LazyDefaultTzdb;
+
+impl TimeZoneResolver for LazyDefaultTzdb {
+    fn timezone(&self, name: &str) -> Option<&TimeZone> {
+        PinnedTzdb::v2025b().timezone(name)
+    }
+
+    fn sha256(&self) -> &str {
+        TZDB_SHA256_2025B
+    }
+}
+
 struct ParsedSections<'a> {
     release: &'a str,
     zone_count: usize,

@@ -35,15 +35,47 @@ impl Budget {
 
 /// The atoms of `context` grouped by which of `sets` contain them, ordered by
 /// their least atom. Every set holds each class whole or not at all.
+///
+/// Uses bit-packed `u64` signatures (zero heap allocation per atom for ≤ 64
+/// sets, and 8× denser `Vec<u64>` words above 64 sets).
 pub(crate) fn classes(
     context: &AtomSet,
     sets: &[&AtomSet],
     budget: &mut Budget,
 ) -> Result<Vec<AtomSet>, Exhausted> {
-    let mut groups: BTreeMap<Vec<bool>, Vec<u32>> = BTreeMap::new();
+    if sets.len() <= 64 {
+        let mut groups: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+        for atom in context.atoms() {
+            budget.charge(sets.len())?;
+            let mut signature = 0_u64;
+            for (bit, set) in sets.iter().enumerate() {
+                if set.holds(atom)
+                    && let Ok(shift) = u32::try_from(bit)
+                {
+                    signature |= 1_u64.checked_shl(shift).unwrap_or(0);
+                }
+            }
+            groups.entry(signature).or_default().push(atom);
+        }
+        let mut out: Vec<AtomSet> = groups.into_values().map(AtomSet::from_atoms).collect();
+        out.sort();
+        return Ok(out);
+    }
+
+    let words = sets.len().saturating_add(63).checked_div(64).unwrap_or(1);
+    let mut groups: BTreeMap<Vec<u64>, Vec<u32>> = BTreeMap::new();
     for atom in context.atoms() {
         budget.charge(sets.len())?;
-        let signature = sets.iter().map(|set| set.holds(atom)).collect();
+        let mut signature = vec![0_u64; words];
+        for (bit, set) in sets.iter().enumerate() {
+            if set.holds(atom) {
+                let word = bit.checked_div(64).unwrap_or(0);
+                let offset = u32::try_from(bit.checked_rem(64).unwrap_or(0)).unwrap_or(0);
+                if let Some(slot) = signature.get_mut(word) {
+                    *slot |= 1_u64.checked_shl(offset).unwrap_or(0);
+                }
+            }
+        }
         groups.entry(signature).or_default().push(atom);
     }
     let mut out: Vec<AtomSet> = groups.into_values().map(AtomSet::from_atoms).collect();
@@ -160,6 +192,9 @@ pub(crate) fn overlaps(matrix: &Matrix, budget: &mut Budget) -> Result<Vec<[ArmI
     let mut out = Vec::new();
     for (at, row) in matrix.rows.iter().enumerate() {
         for (later, other) in matrix.rows.iter().enumerate().skip(at.saturating_add(1)) {
+            if row.is_empty() {
+                budget.charge(1)?;
+            }
             let mut overlap = true;
             for (mine, theirs) in row.iter().zip(other) {
                 budget.charge(

@@ -9,18 +9,64 @@ use norn_ir::v2::core::{DateOverflowMode, TrapKind};
 use crate::num::{self, MAX_MANTISSA, MAX_SCALE, Num};
 
 /// An exact decimal: a mantissa of at most 96 bits at a scale of at most 28.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Packed into 16 bytes (`[u32; 4]`, align 4): 96-bit unsigned magnitude in
+/// `words[0..3]` (little-endian), sign in bit 31 of `words[3]`, and scale
+/// (`0..=28`) in bits `0..8` of `words[3]`. Zero always has sign bit `0`, so
+/// derived `PartialEq`/`Eq`/`Hash` match exact `(mantissa, scale)` identity.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Dec {
-    mantissa: i128,
-    scale: u8,
+    words: [u32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<Dec>() == 16);
+const _: () = assert!(std::mem::align_of::<Dec>() == 4);
+
+impl fmt::Debug for Dec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Dec")
+            .field("mantissa", &self.mantissa())
+            .field("scale", &self.scale())
+            .finish()
+    }
 }
 
 impl Dec {
     /// The decimal `mantissa / 10^scale`, if it is within the 96-bit bound.
     #[must_use]
     pub fn new(mantissa: i128, scale: u8) -> Option<Self> {
-        ((-MAX_MANTISSA..=MAX_MANTISSA).contains(&mantissa) && scale <= MAX_SCALE)
-            .then_some(Self { mantissa, scale })
+        if !((-MAX_MANTISSA..=MAX_MANTISSA).contains(&mantissa) && scale <= MAX_SCALE) {
+            return None;
+        }
+        let negative = mantissa < 0;
+        let mag = mantissa.unsigned_abs();
+        let [
+            b0,
+            b1,
+            b2,
+            b3,
+            b4,
+            b5,
+            b6,
+            b7,
+            b8,
+            b9,
+            b10,
+            b11,
+            _,
+            _,
+            _,
+            _,
+        ] = mag.to_le_bytes();
+        let lo = u32::from_le_bytes([b0, b1, b2, b3]);
+        let mid = u32::from_le_bytes([b4, b5, b6, b7]);
+        let hi = u32::from_le_bytes([b8, b9, b10, b11]);
+        let sign_byte = if negative { 0x80_u8 } else { 0_u8 };
+        let flags = u32::from_le_bytes([scale, 0, 0, sign_byte]);
+        Some(Self {
+            words: [lo, mid, hi, flags],
+        })
     }
 
     /// Parse canonical decimal text, keeping its fraction digits as the scale.
@@ -32,28 +78,49 @@ impl Dec {
     }
 
     /// The mantissa.
+    #[inline]
     #[must_use]
     pub const fn mantissa(self) -> i128 {
-        self.mantissa
+        let [lo, mid, hi, flags] = self.words;
+        let [b0, b1, b2, b3] = lo.to_le_bytes();
+        let [b4, b5, b6, b7] = mid.to_le_bytes();
+        let [b8, b9, b10, b11] = hi.to_le_bytes();
+        let mag = i128::from_le_bytes([
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, 0, 0, 0, 0,
+        ]);
+        if (flags & 0x8000_0000) != 0 {
+            mag.wrapping_neg()
+        } else {
+            mag
+        }
     }
 
     /// The fraction-digit count.
+    #[inline]
     #[must_use]
     pub const fn scale(self) -> u8 {
-        self.scale
+        let [_, _, _, flags] = self.words;
+        let [scale, _, _, _] = flags.to_le_bytes();
+        scale
     }
 
+    #[inline]
     pub(crate) const fn num(self) -> Num {
         Num {
-            m: self.mantissa,
-            s: self.scale,
+            m: self.mantissa(),
+            s: self.scale(),
         }
     }
 }
 
 impl fmt::Display for Dec {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&num::format_dec(self.mantissa, self.scale))
+        let mut buf = [0_u8; 48];
+        formatter.write_str(num::format_dec_to_buf(
+            self.mantissa(),
+            self.scale(),
+            &mut buf,
+        ))
     }
 }
 
@@ -214,6 +281,8 @@ pub enum Value {
     /// Canonical JSON text the checker does not interpret.
     Json(String),
 }
+
+const _: () = assert!(std::mem::size_of::<Value>() <= 32);
 
 impl Value {
     /// Turn a decoded row field into an entry for the Core read map.

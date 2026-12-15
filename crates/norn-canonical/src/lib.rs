@@ -26,9 +26,8 @@ pub mod hex;
 pub mod number;
 mod pretty;
 
-use byte_len::CanonicalSink;
-pub use byte_len::canonical_json_byte_len;
-use direct::Sha256Sink;
+pub use byte_len::{ByteCounter, CanonicalSink, byte_len_of, canonical_json_byte_len};
+pub use direct::Sha256Sink;
 pub use pretty::{canonical_json_pretty, canonical_json_pretty_of};
 
 /// Deterministic per-thread work counters for the commit path.
@@ -545,12 +544,10 @@ enum ParseMode {
 }
 
 fn parse_with(bytes: &[u8], mode: ParseMode) -> Result<JsonValue, CanonicalJsonError> {
-    if let Err(error) = str::from_utf8(bytes) {
-        return Err(CanonicalJsonError::InvalidUtf8 {
-            offset: error.valid_up_to(),
-        });
-    }
-    Parser::new(bytes, mode).parse_document()
+    let text = str::from_utf8(bytes).map_err(|error| CanonicalJsonError::InvalidUtf8 {
+        offset: error.valid_up_to(),
+    })?;
+    Parser::new(text, mode).parse_document()
 }
 
 /// Parse and normalize one Norn1 JSON document.
@@ -719,9 +716,7 @@ pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJs
 /// Debug builds only: if the direct encoding and the text path ever produce
 /// different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate.
 pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
-    if let Some(direct) = direct::to_value(value)
-        && let Ok(bytes) = direct::serialize(&direct)
-    {
+    if let Some(bytes) = direct::stream_to_vec(value) {
         #[cfg(debug_assertions)]
         assert_eq!(
             canonical_json_of_text(value).as_deref(),
@@ -741,6 +736,92 @@ fn canonical_json_of_text<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, C
     canonicalize_json(bytes)
 }
 
+/// Raw SHA-256 digest of `profile`'s canonical JSON for `value`, streaming
+/// directly into a [`Sha256Sink`] without materializing canonical JSON bytes
+/// or an intermediate value tree under [`HashProfile::Norn1`].
+///
+/// # Errors
+///
+/// As [`canonical_json_of`] for [`HashProfile::Norn1`], or
+/// [`legacy_canonicalize_json`] for [`HashProfile::Legacy0`].
+pub fn digest_of<T: Serialize + ?Sized>(
+    profile: HashProfile,
+    value: &T,
+) -> Result<[u8; 32], CanonicalJsonError> {
+    match profile {
+        HashProfile::Legacy0 => {
+            let bytes = serde_json::to_vec(value).map_err(|error| CanonicalJsonError::Serialize {
+                message: error.to_string(),
+            })?;
+            profile.digest_json(bytes)
+        }
+        HashProfile::Norn1 => {
+            let mut sink = Sha256Sink::new(Some(NORN1_DOMAIN_TAG));
+            if direct::stream_into(value, &mut sink) {
+                let digest = sink.finish();
+                #[cfg(debug_assertions)]
+                {
+                    let expected = canonical_json_of_text(value).map(|bytes| {
+                        let mut check = Sha256::new();
+                        check.update(NORN1_DOMAIN_TAG);
+                        check.update(bytes.as_slice());
+                        let out: [u8; 32] = check.finalize().into();
+                        out
+                    });
+                    assert_eq!(
+                        expected,
+                        Ok(digest),
+                        "the streaming Norn1 digest differs from the text path"
+                    );
+                }
+                counters::bump(counters::Counter::Hashes);
+                return Ok(digest);
+            }
+            let bytes = canonical_json_of_text(value)?;
+            Ok(profile.digest_canonical_bytes(bytes.as_slice()))
+        }
+    }
+}
+
+/// Raw SHA-256 digest of `domain || canonical_json_of(value)`, streamed
+/// directly without materializing canonical JSON bytes or an intermediate tree.
+///
+/// # Errors
+///
+/// As [`canonical_json_of`].
+pub fn domain_digest_of<T: Serialize + ?Sized>(
+    domain: &[u8],
+    value: &T,
+) -> Result<[u8; 32], CanonicalJsonError> {
+    let mut sink = Sha256Sink::new(Some(domain));
+    if direct::stream_into(value, &mut sink) {
+        let digest = sink.finish();
+        #[cfg(debug_assertions)]
+        {
+            let expected = canonical_json_of_text(value).map(|bytes| {
+                let mut check = Sha256::new();
+                check.update(domain);
+                check.update(bytes.as_slice());
+                let out: [u8; 32] = check.finalize().into();
+                out
+            });
+            assert_eq!(
+                expected,
+                Ok(digest),
+                "the streaming Norn1 domain hash differs from the text path"
+            );
+        }
+        counters::bump(counters::Counter::Hashes);
+        return Ok(digest);
+    }
+    let bytes = canonical_json_of_text(value)?;
+    counters::bump(counters::Counter::Hashes);
+    let mut hasher = Sha256::new();
+    hasher.update(domain);
+    hasher.update(bytes.as_slice());
+    Ok(hasher.finalize().into())
+}
+
 /// Lower-case hexadecimal SHA-256 of `domain || canonical_json_of(value)`.
 ///
 /// `domain` is the caller's own separator (for example
@@ -754,36 +835,8 @@ pub fn domain_hash_hex<T: Serialize + ?Sized>(
     domain: &[u8],
     value: &T,
 ) -> Result<String, CanonicalJsonError> {
-    if let Some(direct) = direct::to_value(value) {
-        let mut sink = Sha256Sink::new(Some(domain));
-        let mut number_bytes = 0;
-        if direct::write_direct_value(&direct, &mut sink, 0, &mut number_bytes).is_ok() {
-            let digest = sink.finish();
-            #[cfg(debug_assertions)]
-            {
-                let expected = canonical_json_of_text(value).map(|bytes| {
-                    let mut check = Sha256::new();
-                    check.update(domain);
-                    check.update(bytes.as_slice());
-                    let out: [u8; 32] = check.finalize().into();
-                    out
-                });
-                assert_eq!(
-                    expected,
-                    Ok(digest),
-                    "the streaming Norn1 domain hash differs from the text path"
-                );
-            }
-            counters::bump(counters::Counter::Hashes);
-            return Ok(hex::encode(&digest));
-        }
-    }
-    let bytes = canonical_json_of_text(value)?;
-    counters::bump(counters::Counter::Hashes);
-    let mut hasher = Sha256::new();
-    hasher.update(domain);
-    hasher.update(bytes.as_slice());
-    Ok(hex::encode(&hasher.finalize()))
+    let digest = domain_digest_of(domain, value)?;
+    Ok(hex::encode(&digest))
 }
 
 /// Hash one JSON document using an explicit profile.
@@ -849,6 +902,7 @@ pub fn legacy_hash_value(value: &serde_json::Value) -> Result<String, CanonicalJ
 }
 
 struct Parser<'a> {
+    text: &'a str,
     input: &'a [u8],
     position: usize,
     mode: ParseMode,
@@ -857,9 +911,10 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(input: &'a [u8], mode: ParseMode) -> Self {
+    fn new(text: &'a str, mode: ParseMode) -> Self {
         Self {
-            input,
+            text,
+            input: text.as_bytes(),
             position: 0,
             mode,
             number_bytes: 0,
@@ -968,17 +1023,21 @@ impl<'a> Parser<'a> {
                 return Err(self.invalid("object keys must be strings"));
             }
             let key = self.parse_string()?;
-            if values.contains_key(&key) {
-                return Err(CanonicalJsonError::DuplicateKey {
-                    key,
-                    offset: key_offset,
-                });
+            match values.entry(key) {
+                std::collections::btree_map::Entry::Occupied(occupied) => {
+                    return Err(CanonicalJsonError::DuplicateKey {
+                        key: occupied.key().clone(),
+                        offset: key_offset,
+                    });
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    self.skip_whitespace();
+                    self.expect_byte(b':')?;
+                    let child_depth = next_depth(depth, self.position)?;
+                    let value = self.parse_value(child_depth)?;
+                    slot.insert(value);
+                }
             }
-            self.skip_whitespace();
-            self.expect_byte(b':')?;
-            let child_depth = next_depth(depth, self.position)?;
-            let value = self.parse_value(child_depth)?;
-            values.insert(key, value);
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {
@@ -997,7 +1056,34 @@ impl<'a> Parser<'a> {
 
     fn parse_string(&mut self) -> Result<String, CanonicalJsonError> {
         self.expect_byte(b'"')?;
+        let start = self.position;
+        while self
+            .peek()
+            .is_some_and(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
+        {
+            self.position = self.position.saturating_add(1);
+        }
+        if self.peek() == Some(b'"') {
+            let slice = self
+                .text
+                .get(start..self.position)
+                .ok_or_else(|| self.invalid("string slice overflow"))?;
+            self.expect_byte(b'"')?;
+            return Ok(if self.mode == ParseMode::Canonical && !is_nfc(slice) {
+                slice.nfc().collect()
+            } else {
+                slice.to_owned()
+            });
+        }
+
         let mut value = String::new();
+        if self.position > start {
+            let slice = self
+                .text
+                .get(start..self.position)
+                .ok_or_else(|| self.invalid("string slice overflow"))?;
+            value.push_str(slice);
+        }
         loop {
             match self.peek() {
                 Some(b'"') => {
@@ -1015,44 +1101,19 @@ impl<'a> Parser<'a> {
                 Some(byte) if byte < 0x20 => {
                     return Err(self.invalid("unescaped control character in string"));
                 }
-                Some(byte) if byte < 0x80 => {
-                    let start = self.position;
+                Some(_) => {
+                    let run_start = self.position;
                     while self
                         .peek()
-                        .is_some_and(|b| (0x20..0x80).contains(&b) && b != b'"' && b != b'\\')
+                        .is_some_and(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
                     {
                         self.position = self.position.saturating_add(1);
                     }
                     let slice = self
-                        .input
-                        .get(start..self.position)
-                        .and_then(|bytes| str::from_utf8(bytes).ok())
+                        .text
+                        .get(run_start..self.position)
                         .ok_or_else(|| self.invalid("string slice overflow"))?;
                     value.push_str(slice);
-                }
-                Some(byte) => {
-                    let width = match byte {
-                        0xc2..=0xdf => 2,
-                        0xe0..=0xef => 3,
-                        0xf0..=0xf4 => 4,
-                        _ => return Err(self.invalid("invalid UTF-8 while reading string")),
-                    };
-                    let end = self
-                        .position
-                        .checked_add(width)
-                        .ok_or_else(|| self.invalid("string position overflow"))?;
-                    let encoded = self
-                        .input
-                        .get(self.position..end)
-                        .ok_or_else(|| self.invalid("invalid UTF-8 while reading string"))?;
-                    let encoded = str::from_utf8(encoded)
-                        .map_err(|_error| self.invalid("invalid UTF-8 while reading string"))?;
-                    let character = encoded
-                        .chars()
-                        .next()
-                        .ok_or_else(|| self.invalid("invalid UTF-8 while reading string"))?;
-                    self.position = end;
-                    value.push(character);
                 }
                 None => return Err(self.invalid("unterminated string")),
             }
@@ -1170,11 +1231,9 @@ impl<'a> Parser<'a> {
         }
 
         let raw = self
-            .input
+            .text
             .get(start..self.position)
             .ok_or_else(|| self.invalid("number range overflow"))?;
-        let raw = str::from_utf8(raw)
-            .map_err(|_error| CanonicalJsonError::InvalidUtf8 { offset: start })?;
         if self.mode == ParseMode::RawTokens {
             Ok(raw.to_owned())
         } else {
@@ -1214,9 +1273,8 @@ impl<'a> Parser<'a> {
         {
             self.position = self.position.saturating_add(1);
         }
-        self.input
+        self.text
             .get(start..self.position)
-            .and_then(|bytes| str::from_utf8(bytes).ok())
             .map_or_else(String::new, str::to_owned)
     }
 
@@ -1275,6 +1333,35 @@ pub(crate) fn nfc_borrowed(value: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(value);
     }
     std::borrow::Cow::Owned(value.nfc().collect())
+}
+
+/// Fast NFC check with an `is_ascii` short-circuit (every ASCII string is
+/// already in Unicode NFC).
+#[inline]
+#[must_use]
+pub fn is_nfc_str(value: &str) -> bool {
+    is_nfc(value)
+}
+
+/// Borrowed NFC normalization: avoids copying text that is already in NFC.
+#[inline]
+#[must_use]
+pub fn nfc_cow(value: &str) -> std::borrow::Cow<'_, str> {
+    nfc_borrowed(value)
+}
+
+/// Write `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) into any
+/// [`CanonicalSink`].
+#[inline]
+pub fn write_canonical_str<S: CanonicalSink>(value: &str, sink: &mut S) {
+    write_string(value, sink);
+}
+
+/// Write an already-NFC string as a quoted, escaped JSON string into any
+/// [`CanonicalSink`].
+#[inline]
+pub fn write_canonical_str_raw<S: CanonicalSink>(value: &str, sink: &mut S) {
+    write_string_raw(value, sink);
 }
 
 /// Append `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) to
@@ -1398,15 +1485,47 @@ fn decimal_parts(raw: &str, offset: usize) -> Result<DecimalParts<'_>, Canonical
     })
 }
 
-/// Whether `raw` is already a Norn1-canonical integer string (`"0"` or
-/// optional `'-'` followed by `[1-9][0-9]*`).
-fn is_canonical_integer(raw: &str) -> bool {
+/// Whether `raw` is already a Norn1-canonical integer or fractional decimal
+/// string (`"0"`, optional `'-'` + `[1-9][0-9]*`, or optional `'-'` +
+/// `("0" | [1-9][0-9]*)` + `'.'` + `[0-9]*[1-9]`).
+pub(crate) fn is_canonical_number(raw: &str) -> bool {
     if raw == "0" {
         return true;
     }
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    let mut bytes = digits.bytes();
-    matches!(bytes.next(), Some(b'1'..=b'9')) && bytes.all(|byte| byte.is_ascii_digit())
+    let body = raw.strip_prefix('-').unwrap_or(raw);
+    let bytes = body.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    let mut idx = 1_usize;
+    if first == b'0' {
+        if bytes.get(idx) != Some(&b'.') {
+            return false;
+        }
+    } else if first.is_ascii_digit() {
+        while bytes.get(idx).is_some_and(u8::is_ascii_digit) {
+            idx = idx.saturating_add(1);
+        }
+        if idx == bytes.len() {
+            return true;
+        }
+        if bytes.get(idx) != Some(&b'.') {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let frac_start = idx.saturating_add(1);
+    let Some(frac) = bytes.get(frac_start..) else {
+        return false;
+    };
+    let Some(&last) = frac.last() else {
+        return false;
+    };
+    if !matches!(last, b'1'..=b'9') {
+        return false;
+    }
+    frac.iter().all(u8::is_ascii_digit)
 }
 
 pub(crate) fn normalize_number_cow<'a>(
@@ -1414,7 +1533,7 @@ pub(crate) fn normalize_number_cow<'a>(
     offset: usize,
     budget: &mut usize,
 ) -> Result<std::borrow::Cow<'a, str>, CanonicalJsonError> {
-    if is_canonical_integer(raw) {
+    if is_canonical_number(raw) {
         charge_number_bytes(raw, offset, raw.len(), budget)?;
         return Ok(std::borrow::Cow::Borrowed(raw));
     }
@@ -1426,7 +1545,7 @@ fn normalize_number(
     offset: usize,
     budget: &mut usize,
 ) -> Result<String, CanonicalJsonError> {
-    if is_canonical_integer(raw) {
+    if is_canonical_number(raw) {
         charge_number_bytes(raw, offset, raw.len(), budget)?;
         return Ok(raw.to_owned());
     }
@@ -1465,7 +1584,7 @@ fn normalize_number_slow(
     format_decimal(raw, offset, parts.negative, significant, scale, budget)
 }
 
-fn charge_number_bytes(
+pub(crate) fn charge_number_bytes(
     raw: &str,
     offset: usize,
     output_len: usize,
@@ -1716,19 +1835,28 @@ pub(crate) fn write_string<S: CanonicalSink>(value: &str, output: &mut S) {
 
 pub(crate) fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
     output.push_char('"');
-    let mut rest = value;
-    while let Some(at) =
-        rest.find(|character: char| matches!(character, '"' | '\\' | '\u{0}'..='\u{1f}'))
-    {
-        let (plain, tail) = rest.split_at(at);
-        output.push_str(plain);
-        let mut characters = tail.chars();
-        if let Some(character) = characters.next() {
-            write_escaped(character, output);
+    let bytes = value.as_bytes();
+    let mut start = 0_usize;
+    let mut idx = 0_usize;
+    while let Some(&byte) = bytes.get(idx) {
+        if byte == b'"' || byte == b'\\' || byte < 0x20 {
+            if idx > start
+                && let Some(plain) = value.get(start..idx)
+            {
+                output.push_str(plain);
+            }
+            write_escaped(char::from(byte), output);
+            idx = idx.saturating_add(1);
+            start = idx;
+        } else {
+            idx = idx.saturating_add(1);
         }
-        rest = characters.as_str();
     }
-    output.push_str(rest);
+    if start < bytes.len()
+        && let Some(tail) = value.get(start..)
+    {
+        output.push_str(tail);
+    }
     output.push_char('"');
 }
 
@@ -1903,20 +2031,20 @@ mod direct_equivalence {
     use super::{canonical_json_of, canonical_json_of_text, direct, domain_hash_hex};
 
     /// Where the direct path answers, the text path answers the same bytes;
-    /// where the direct encoding refuses, so does the text path.
+    /// where the direct encoding declines, the text path decides.
     fn agrees<T: Serialize + ?Sized>(value: &T) -> bool {
         let text = canonical_json_of_text(value);
-        let Some(direct) = direct::to_value(value) else {
+        let Some(bytes) = direct::stream_to_vec(value) else {
             return true;
         };
-        match direct::serialize(&direct) {
-            Ok(b) => text.as_deref() == Ok(b.as_slice()) && domain_hash_hex(b"", value).is_ok(),
-            Err(_refused) => text.is_err(),
-        }
+        text.as_deref() == Ok(bytes.as_slice())
+            && domain_hash_hex(b"", value).is_ok()
+            && super::digest_of(super::HashProfile::Norn1, value).is_ok()
+            && super::byte_len_of(value) == Ok(bytes.len())
     }
 
     fn accepted<T: Serialize + ?Sized>(value: &T) -> bool {
-        direct::to_value(value).is_some_and(|direct| direct::serialize(&direct).is_ok())
+        direct::stream_to_vec(value).is_some()
     }
 
     #[derive(Serialize)]
@@ -2009,20 +2137,20 @@ mod direct_equivalence {
 
     #[test]
     fn what_the_text_path_must_decide_is_declined_or_refused_alike() {
-        assert!(direct::to_value(&Repeated).is_none());
+        assert!(direct::stream_to_vec(&Repeated).is_none());
         assert!(canonical_json_of(&Repeated).is_err());
         let colliding: BTreeMap<&str, u8> = [("\u{e9}", 1), ("e\u{301}", 2)].into_iter().collect();
         assert!(agrees(&colliding));
         assert!(canonical_json_of(&colliding).is_err());
         let numbered: BTreeMap<u8, u8> = [(1, 2)].into_iter().collect();
-        assert!(direct::to_value(&numbered).is_none());
+        assert!(direct::stream_to_vec(&numbered).is_none());
         assert!(agrees(&numbered));
-        assert!(direct::to_value(&serde_bytes_like()).is_none());
+        assert!(direct::stream_to_vec(&serde_bytes_like()).is_none());
         let raw_object = serde_json::value::RawValue::from_string("{\"a\":1}".to_owned()).unwrap();
-        assert!(direct::to_value(&raw_object).is_none());
+        assert!(direct::stream_to_vec(&raw_object).is_none());
         crate::check_property(300..=315, |depth| {
             let deep = (0..depth).fold(Value::Null, |v, _| Value::Array(vec![v]));
-            assert!(direct::to_value(&deep).is_none());
+            assert!(direct::stream_to_vec(&deep).is_none());
             assert!(canonical_json_of(&deep).is_err());
         });
     }

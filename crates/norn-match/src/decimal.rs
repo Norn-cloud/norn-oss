@@ -3,6 +3,58 @@
 
 use norn_ir::entity_v2::property::DecimalLiteral;
 
+/// Precomputed powers of 10 from `10^0` through `10^38` (all powers fitting in `i128`).
+const POW10: [i128; 39] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+    10_000_000_000,
+    100_000_000_000,
+    1_000_000_000_000,
+    10_000_000_000_000,
+    100_000_000_000_000,
+    1_000_000_000_000_000,
+    10_000_000_000_000_000,
+    100_000_000_000_000_000,
+    1_000_000_000_000_000_000,
+    10_000_000_000_000_000_000,
+    100_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000_000_000_000_000,
+];
+
+/// Return `10^exp` when it fits in `i128`.
+#[inline]
+#[must_use]
+pub(crate) fn pow10(exp: u32) -> Option<i128> {
+    usize::try_from(exp)
+        .ok()
+        .and_then(|idx| POW10.get(idx).copied())
+}
+
 /// Which way a literal with more fraction digits than the scale goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Round {
@@ -12,13 +64,14 @@ pub enum Round {
     Ceil,
 }
 
-/// `literal` (an optional `-`, digits, and an optional `.` fraction) as units
-/// of `10^-scale`, rounded by `round` when it has more fraction digits than
-/// `scale`.
-///
-/// `None` when the literal is malformed or its units do not fit an `i128`.
-#[must_use]
-pub fn to_units(literal: &str, scale: u8, round: Round) -> Option<i128> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseRound {
+    Floor,
+    Ceil,
+    Exact,
+}
+
+fn parse_units(literal: &str, scale: u8, mode: ParseRound) -> Option<i128> {
     let (negative, body) = literal
         .strip_prefix('-')
         .map_or((false, literal), |rest| (true, rest));
@@ -39,23 +92,66 @@ pub fn to_units(literal: &str, scale: u8, round: Round) -> Option<i128> {
     let digits = u32::try_from(fraction.len()).ok()?;
     let scale = u32::from(scale);
     if let Some(widen) = scale.checked_sub(digits) {
-        return mantissa.checked_mul(10_i128.checked_pow(widen)?);
+        return mantissa.checked_mul(pow10(widen)?);
     }
-    let divisor = 10_i128.checked_pow(digits.checked_sub(scale)?)?;
+    let divisor = pow10(digits.checked_sub(scale)?)?;
     let floor = mantissa.checked_div_euclid(divisor)?;
     let exact = mantissa.checked_rem_euclid(divisor)? == 0;
-    if round == Round::Ceil && !exact {
-        floor.checked_add(1)
-    } else {
-        Some(floor)
+    match mode {
+        ParseRound::Floor => Some(floor),
+        ParseRound::Ceil => {
+            if exact {
+                Some(floor)
+            } else {
+                floor.checked_add(1)
+            }
+        }
+        ParseRound::Exact => exact.then_some(floor),
     }
 }
 
+/// `literal` (an optional `-`, digits, and an optional `.` fraction) as units
+/// of `10^-scale`, rounded by `round` when it has more fraction digits than
+/// `scale`.
+///
+/// `None` when the literal is malformed or its units do not fit an `i128`.
+#[must_use]
+pub fn to_units(literal: &str, scale: u8, round: Round) -> Option<i128> {
+    let mode = match round {
+        Round::Floor => ParseRound::Floor,
+        Round::Ceil => ParseRound::Ceil,
+    };
+    parse_units(literal, scale, mode)
+}
+
 /// `literal` as units of `10^-scale` when it is exactly representable there.
+/// Parses in a single pass without double-parsing.
 #[must_use]
 pub fn to_units_exact(literal: &str, scale: u8) -> Option<i128> {
-    let floor = to_units(literal, scale, Round::Floor)?;
-    (to_units(literal, scale, Round::Ceil)? == floor).then_some(floor)
+    parse_units(literal, scale, ParseRound::Exact)
+}
+
+/// Rescale an exact `(mantissa, from_scale)` decimal into units of `10^-to_scale`
+/// without any string formatting or parsing. Returns `None` if rescaling would
+/// lose fractional precision or overflow `i128`.
+#[inline]
+#[must_use]
+pub fn rescale_exact(mantissa: i128, from_scale: u8, to_scale: u8) -> Option<i128> {
+    if from_scale == to_scale {
+        return Some(mantissa);
+    }
+    if mantissa == 0 {
+        return Some(0);
+    }
+    if let Some(widen) = to_scale.checked_sub(from_scale) {
+        return mantissa.checked_mul(pow10(u32::from(widen))?);
+    }
+    let narrow = from_scale.checked_sub(to_scale)?;
+    let divisor = pow10(u32::from(narrow))?;
+    if mantissa.checked_rem(divisor)? != 0 {
+        return None;
+    }
+    mantissa.checked_div(divisor)
 }
 
 /// `units` of `10^-scale` as a literal with exactly `scale` fraction digits.

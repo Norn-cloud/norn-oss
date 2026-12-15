@@ -299,15 +299,17 @@ impl ValueLimits {
         text: &str,
         explicit_max_chars: Option<u64>,
     ) -> Result<(), ValueBoundViolation> {
-        let chars = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
-        let max_chars = self.effective_string_max_chars(explicit_max_chars);
-        if chars > max_chars {
-            return Err(ValueBoundViolation::StringChars {
-                actual: chars,
-                limit: max_chars,
-            });
-        }
         let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let max_chars = self.effective_string_max_chars(explicit_max_chars);
+        if bytes > max_chars {
+            let chars = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+            if chars > max_chars {
+                return Err(ValueBoundViolation::StringChars {
+                    actual: chars,
+                    limit: max_chars,
+                });
+            }
+        }
         let max_bytes = self.effective_string_max_bytes(explicit_max_chars);
         if bytes > max_bytes {
             return Err(ValueBoundViolation::StringBytes {
@@ -377,13 +379,13 @@ impl ValueLimits {
                     self.check_runtime_value_inner(item, false)?;
                 }
                 if measure_collection_bytes {
-                    let bytes = value.canonical_json().map_err(|error| {
+                    let byte_len = value.canonical_byte_len().map_err(|error| {
                         ValueBoundViolation::CollectionEncoding {
                             reason: error.to_string(),
                         }
                     })?;
                     self.check_collection_bytes(
-                        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        u64::try_from(byte_len).unwrap_or(u64::MAX),
                         None,
                     )?;
                 }
@@ -396,13 +398,13 @@ impl ValueLimits {
                     self.check_runtime_value_inner(entry, false)?;
                 }
                 if measure_collection_bytes {
-                    let bytes = value.canonical_json().map_err(|error| {
+                    let byte_len = value.canonical_byte_len().map_err(|error| {
                         ValueBoundViolation::CollectionEncoding {
                             reason: error.to_string(),
                         }
                     })?;
                     self.check_collection_bytes(
-                        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        u64::try_from(byte_len).unwrap_or(u64::MAX),
                         None,
                     )?;
                 }
