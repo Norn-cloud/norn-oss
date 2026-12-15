@@ -108,7 +108,8 @@ impl<'a> CommitOptions<'a> {
             self.cleared_link_markings = Some(p.cleared_link_markings());
         }
         if !p.action_call_markings().is_empty() {
-            self.action_call_markings = p.action_call_markings().clone();
+            p.action_call_markings()
+                .clone_into(&mut self.action_call_markings);
         }
     }
 

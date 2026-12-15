@@ -31,28 +31,30 @@ fn patch_hi(v: &mut Value, hi: i64) {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
+fn ptr_str<'a>(op: &'a Value, p: &str) -> &'a str {
+    op.pointer(p).and_then(Value::as_str).expect(p)
+}
 fn apply_case(spec: &Value, case: &Value, hi: i64) -> Vec<norn_ir::ArtifactEnvelope> {
     let (mut doc, arr) = (spec.get("base").expect("b").clone(), |k| {
         case.get(k).and_then(Value::as_array)
     });
-    let s = |op: &Value, p: &str| op.pointer(p).and_then(Value::as_str).expect(p);
     for op in arr("remove").into_iter().flatten() {
-        doc.pointer_mut(s(op, "/0"))
+        doc.pointer_mut(ptr_str(op, "/0"))
             .expect("p")
             .as_object_mut()
             .expect("o")
-            .remove(s(op, "/1"));
+            .remove(ptr_str(op, "/1"));
     }
     for op in arr("insert").into_iter().flatten() {
         let v = op.pointer("/2").expect("v").clone();
-        doc.pointer_mut(s(op, "/0"))
+        doc.pointer_mut(ptr_str(op, "/0"))
             .expect("p")
             .as_object_mut()
             .expect("o")
-            .insert(s(op, "/1").into(), v);
+            .insert(ptr_str(op, "/1").into(), v);
     }
     for op in arr("set").into_iter().flatten() {
-        *doc.pointer_mut(s(op, "/0")).expect("p") = op.pointer("/1").expect("v").clone();
+        *doc.pointer_mut(ptr_str(op, "/0")).expect("p") = op.pointer("/1").expect("v").clone();
     }
     if let Some(w) = case.get("pushWrite").and_then(Value::as_str) {
         let e = spec
