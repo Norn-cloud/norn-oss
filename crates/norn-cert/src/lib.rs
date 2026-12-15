@@ -29,8 +29,6 @@ pub mod proof_log;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
-
 use sha2::{Digest, Sha256};
 
 pub use norn_ir::v2::proof::Certificate;
@@ -397,6 +395,19 @@ fn farkas_evidence(
     farkas::check(multipliers, rows, columns)
 }
 
+fn hash_point(point: &[i64]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &v in point {
+        let mut x = v.cast_unsigned().wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        h ^= x;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 fn finite_evidence(
     variables: u32,
     domain_size: u64,
@@ -429,20 +440,62 @@ fn finite_evidence(
     if rows.iter().any(|row| row.coefficients.len() != cols) {
         return Err(CertError::MalformedShape);
     }
-    let mut seen = BTreeSet::new();
+    // Pre-extract sparse non-zero terms per row to avoid zero-coefficient work per point.
+    let sparse_rows: Vec<(i128, Vec<(usize, i128)>)> = rows
+        .iter()
+        .map(|row| {
+            let terms = row
+                .coefficients
+                .iter()
+                .enumerate()
+                .filter(|(_, coeff)| **coeff != 0)
+                .map(|(col, coeff)| (col, i128::from(*coeff)))
+                .collect();
+            (i128::from(row.constant), terms)
+        })
+        .collect();
+    // Flat open-addressed table for O(1) duplicate detection without HashSet or BTreeSet churn.
+    let table_cap = domain
+        .len()
+        .saturating_mul(2)
+        .max(16)
+        .checked_next_power_of_two()
+        .ok_or(CertError::Oversized)?;
+    let mask = table_cap.saturating_sub(1);
+    let mask_u64 = u64::try_from(mask).unwrap_or(u64::MAX);
+    let mut table: Vec<u32> = vec![0; table_cap];
+    let mut flat_points: Vec<i64> = Vec::with_capacity(domain.len().saturating_mul(cols));
     for (case_index, point) in domain.iter().enumerate() {
         if point.len() != cols {
             return Err(CertError::MalformedShape);
         }
-        if !seen.insert(point.as_slice()) {
-            return Err(CertError::DuplicateDomainPoint { case_index });
+        let slot_id =
+            u32::try_from(case_index.saturating_add(1)).map_err(|_ovf| CertError::Oversized)?;
+        let mut idx = usize::try_from(hash_point(point) & mask_u64).unwrap_or(0);
+        loop {
+            let occupied = table.get(idx).copied().unwrap_or(0);
+            if occupied == 0 {
+                if let Some(entry) = table.get_mut(idx) {
+                    *entry = slot_id;
+                }
+                break;
+            }
+            let prev_idx = usize::try_from(occupied.saturating_sub(1)).unwrap_or(usize::MAX);
+            let start = prev_idx.saturating_mul(cols);
+            if flat_points.get(start..start.saturating_add(cols)) == Some(point.as_slice()) {
+                return Err(CertError::DuplicateDomainPoint { case_index });
+            }
+            idx = idx.wrapping_add(1) & mask;
         }
+        flat_points.extend_from_slice(point);
+
         let mut refuted = false;
-        for row in rows {
-            let mut sum = i128::from(row.constant);
-            for (coeff, value) in row.coefficients.iter().zip(point) {
-                let term = i128::from(*coeff)
-                    .checked_mul(i128::from(*value))
+        for (constant, terms) in &sparse_rows {
+            let mut sum = *constant;
+            for &(col, coeff) in terms {
+                let value = point.get(col).copied().unwrap_or(0);
+                let term = coeff
+                    .checked_mul(i128::from(value))
                     .ok_or(CertError::ArithmeticOverflow)?;
                 sum = sum.checked_add(term).ok_or(CertError::ArithmeticOverflow)?;
             }

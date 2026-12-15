@@ -64,6 +64,26 @@ pub(crate) fn json_source_span(document: &Value) -> Option<SourceSpan> {
     (start <= end).then_some(SourceSpan { start, end })
 }
 
+/// Extract `(artifactId, SourceSpan)` from a canonical JSON artifact object, matching
+/// [`runtime_source_span`] without requiring a `RuntimeValue` copy.
+#[must_use]
+pub fn json_source_span_entry(document: &Value) -> Option<(String, SourceSpan)> {
+    let artifact = document.as_object()?;
+    let id = artifact.get("artifactId")?.as_str()?;
+    let span = artifact
+        .get("provenance")?
+        .as_object()?
+        .get("sourceSpan")?
+        .as_object()?;
+    let offset = |key: &str| {
+        let value = span.get(key)?;
+        let num = value.as_i64()?;
+        usize::try_from(num).ok()
+    };
+    let (start, end) = (offset("start")?, offset("end")?);
+    (start <= end).then_some((id.to_owned(), SourceSpan { start, end }))
+}
+
 pub(crate) fn runtime_source_span(document: &RuntimeValue) -> Option<(String, SourceSpan)> {
     let artifact = document.as_object()?;
     let id = artifact.get("artifactId")?.as_str()?;

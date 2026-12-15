@@ -221,6 +221,25 @@ impl ReceiptSources {
         })
     }
 
+    /// Prepare receipt sources from already-decoded candidate and base envelopes
+    /// alongside pre-extracted expression source spans, avoiding duplicate decode passes.
+    ///
+    /// # Errors
+    /// Refuses envelopes whose canonical identity cannot be hashed under Norn1.
+    pub fn from_decoded(
+        artifacts: Vec<ArtifactEnvelope>,
+        base: Vec<ArtifactEnvelope>,
+        source_spans: BTreeMap<String, crate::SourceSpan>,
+    ) -> Result<Self, ReceiptError> {
+        let identity = ArtifactSetRef::of(&artifacts, &base)?;
+        Ok(Self {
+            artifacts,
+            base,
+            identity,
+            source_spans,
+        })
+    }
+
     #[must_use]
     pub fn artifacts(&self) -> &[ArtifactEnvelope] {
         &self.artifacts
@@ -784,6 +803,16 @@ impl CheckReceipt {
     /// Fails if canonical serialization fails.
     pub fn content_sha256(&self) -> Result<String, CanonicalJsonError> {
         Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&self.canonical_json()?))
+    }
+
+    /// Norn1 canonical JSON bytes and lowercase hex SHA-256 computed in a single pass.
+    ///
+    /// # Errors
+    /// Fails if canonical serialization fails.
+    pub fn canonical_json_and_sha256(&self) -> Result<(Vec<u8>, String), CanonicalJsonError> {
+        let bytes = self.canonical_json()?;
+        let sha256 = RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes);
+        Ok((bytes, sha256))
     }
 }
 

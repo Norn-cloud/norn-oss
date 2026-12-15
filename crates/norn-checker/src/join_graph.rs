@@ -487,6 +487,13 @@ impl JoinPathError {
 pub struct JoinGraph {
     nodes: BTreeMap<String, JoinNode>,
     edges: Vec<JoinEdge>,
+    outgoing: BTreeMap<String, Vec<usize>>,
+    incoming: BTreeMap<String, Vec<usize>>,
+}
+
+struct ForwardSafeDag<'a> {
+    dist: BTreeMap<&'a str, usize>,
+    preds: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
 impl JoinGraph {
@@ -561,6 +568,12 @@ impl JoinGraph {
             self.nodes
                 .insert(edge.to.clone(), JoinNode::new(edge.to.clone(), Vec::new()));
         }
+        let idx = self.edges.len();
+        self.outgoing
+            .entry(edge.from.clone())
+            .or_default()
+            .push(idx);
+        self.incoming.entry(edge.to.clone()).or_default().push(idx);
         self.edges.push(edge);
     }
 
@@ -724,14 +737,17 @@ impl JoinGraph {
             return Ok(Vec::new());
         }
 
-        let left_reach = self.forward_safe_reachable(left, options.max_hops);
-        let right_reach = self.forward_safe_reachable(right, options.max_hops);
+        let left_dag = self.forward_safe_dag(left, options.max_hops);
+        let right_dag = self.forward_safe_dag(right, options.max_hops);
 
         let mut bridges = Vec::new();
         let mut unanchored_hubs = Vec::new();
         let mut first_ambiguity: Option<JoinPathError> = None;
 
-        for hub in left_reach.intersection(&right_reach) {
+        for &hub in left_dag.dist.keys() {
+            if !right_dag.dist.contains_key(hub) {
+                continue;
+            }
             if hub == left || hub == right {
                 continue;
             }
@@ -739,10 +755,10 @@ impl JoinGraph {
                 continue;
             };
             if !hub_node.has_declared_pk() {
-                unanchored_hubs.push(hub.clone());
+                unanchored_hubs.push(hub.to_owned());
                 continue;
             }
-            let left_path = match self.synthesize_join_path(left, hub, options) {
+            let left_path = match self.synthesize_from_forward_dag(left, hub, &left_dag, options) {
                 Ok(path) => path,
                 Err(err) => {
                     if err.is_ambiguity() && first_ambiguity.is_none() {
@@ -751,7 +767,8 @@ impl JoinGraph {
                     continue;
                 }
             };
-            let right_path = match self.synthesize_join_path(right, hub, options) {
+            let right_path = match self.synthesize_from_forward_dag(right, hub, &right_dag, options)
+            {
                 Ok(path) => path,
                 Err(err) => {
                     if err.is_ambiguity() && first_ambiguity.is_none() {
@@ -762,7 +779,7 @@ impl JoinGraph {
             };
             let total_hops = left_path.hop_count().saturating_add(right_path.hop_count());
             bridges.push(SharedHubBridge {
-                hub: hub.clone(),
+                hub: hub.to_owned(),
                 hub_primary_key: hub_node.primary_key.clone(),
                 left_path,
                 right_path,
@@ -849,34 +866,116 @@ impl JoinGraph {
 
     fn safe_outgoing_grouped(&self, from: &str) -> BTreeMap<String, Vec<&JoinEdge>> {
         let mut grouped: BTreeMap<String, Vec<&JoinEdge>> = BTreeMap::new();
-        for edge in &self.edges {
-            if edge.from == from && edge.cardinality.is_fan_out_free() {
+        for &idx in self.outgoing.get(from).into_iter().flatten() {
+            if let Some(edge) = self.edges.get(idx)
+                && edge.cardinality.is_fan_out_free()
+            {
                 grouped.entry(edge.to.clone()).or_default().push(edge);
             }
         }
         grouped
     }
 
-    fn forward_safe_reachable(&self, start: &str, max_hops: usize) -> BTreeSet<String> {
-        let mut visited = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        visited.insert(start.to_owned());
-        queue.push_back((start.to_owned(), 0usize));
+    fn forward_safe_dag<'a>(&'a self, start: &'a str, max_hops: usize) -> ForwardSafeDag<'a> {
+        let mut dist: BTreeMap<&'a str, usize> = BTreeMap::new();
+        let mut preds: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+        let mut queue: VecDeque<(&'a str, usize)> = VecDeque::new();
+        let start_key = self.nodes.get_key_value(start).map_or(start, |(k, _)| k.as_str());
+        dist.insert(start_key, 0usize);
+        queue.push_back((start_key, 0usize));
 
         while let Some((node, depth)) = queue.pop_front() {
             if depth >= max_hops {
                 continue;
             }
-            for edge in &self.edges {
-                if edge.from == node
-                    && edge.cardinality.is_fan_out_free()
-                    && visited.insert(edge.to.clone())
-                {
-                    queue.push_back((edge.to.clone(), depth.saturating_add(1)));
+            let next_depth = depth.saturating_add(1);
+            for &idx in self.outgoing.get(node).into_iter().flatten() {
+                let Some(edge) = self.edges.get(idx) else {
+                    continue;
+                };
+                if !edge.cardinality.is_fan_out_free() {
+                    continue;
+                }
+                let target = edge.to.as_str();
+                match dist.get(target).copied() {
+                    None => {
+                        dist.insert(target, next_depth);
+                        preds.entry(target).or_default().push(node);
+                        queue.push_back((target, next_depth));
+                    }
+                    Some(existing) if existing == next_depth => {
+                        let list = preds.entry(target).or_default();
+                        if !list.contains(&node) {
+                            list.push(node);
+                        }
+                    }
+                    Some(_) => {}
                 }
             }
         }
-        visited
+        ForwardSafeDag { dist, preds }
+    }
+
+    fn synthesize_from_forward_dag(
+        &self,
+        source: &str,
+        target: &str,
+        dag: &ForwardSafeDag<'_>,
+        options: &JoinPathOptions,
+    ) -> Result<JoinPath, JoinPathError> {
+        let Some(&shortest) = dag.dist.get(target) else {
+            return Err(JoinPathError::Unreachable {
+                source: source.to_owned(),
+                target: target.to_owned(),
+            });
+        };
+        if shortest == 0 {
+            return Ok(JoinPath {
+                source: source.to_owned(),
+                target: target.to_owned(),
+                steps: Vec::new(),
+                all_required: true,
+            });
+        }
+        // Walk backward solely along shortest-path predecessors of `target` to compute
+        // exact `dist_to_target` for nodes on the `source -> target` shortest-path DAG.
+        let mut dist_to_target: BTreeMap<String, usize> = BTreeMap::new();
+        let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
+        dist_to_target.insert(target.to_owned(), 0);
+        queue.push_back((target, 0));
+        while let Some((node, rem)) = queue.pop_front() {
+            let next_rem = rem.saturating_add(1);
+            for &pred in dag.preds.get(node).into_iter().flatten() {
+                if !dist_to_target.contains_key(pred) {
+                    dist_to_target.insert(pred.to_owned(), next_rem);
+                    queue.push_back((pred, next_rem));
+                }
+            }
+        }
+
+        let mut frontier: BTreeMap<String, Vec<Vec<JoinStep>>> = BTreeMap::new();
+        frontier.insert(source.to_owned(), vec![Vec::new()]);
+        for depth in 0..shortest {
+            let next_depth = depth.saturating_add(1);
+            let mut next_frontier = self.expand_frontier_level(
+                &frontier,
+                &dist_to_target,
+                shortest,
+                next_depth,
+                options,
+            )?;
+            if let Some(target_paths) = next_frontier.remove(target) {
+                return finalize_target_paths(source, target, target_paths);
+            }
+            if next_frontier.is_empty() {
+                break;
+            }
+            frontier = next_frontier;
+        }
+        Err(JoinPathError::Unreachable {
+            source: source.to_owned(),
+            target: target.to_owned(),
+        })
     }
 
     fn reverse_safe_reachable(&self, target: &str, max_hops: usize) -> BTreeMap<String, usize> {
@@ -890,8 +989,8 @@ impl JoinGraph {
                 continue;
             }
             let next_depth = depth.saturating_add(1);
-            for edge in &self.edges {
-                if edge.to == node
+            for &idx in self.incoming.get(&node).into_iter().flatten() {
+                if let Some(edge) = self.edges.get(idx)
                     && edge.cardinality.is_fan_out_free()
                     && !dist_to_target.contains_key(&edge.from)
                 {
@@ -920,7 +1019,21 @@ impl JoinGraph {
             if depth >= max_hops {
                 continue;
             }
-            for edge in &self.edges {
+            // Merge incident edge indices in original declaration order.
+            let mut incident: Vec<usize> = self
+                .outgoing
+                .get(&current)
+                .into_iter()
+                .flatten()
+                .chain(self.incoming.get(&current).into_iter().flatten())
+                .copied()
+                .collect();
+            incident.sort_unstable();
+            incident.dedup();
+            for idx in incident {
+                let Some(edge) = self.edges.get(idx) else {
+                    continue;
+                };
                 let candidate = if edge.from == current {
                     let mut next_blocked = blocked.clone();
                     if !edge.cardinality.is_fan_out_free() {

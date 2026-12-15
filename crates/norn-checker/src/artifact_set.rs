@@ -123,6 +123,13 @@ pub fn resolve_artifact_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
 ) -> Result<ResolvedArtifactSet<'a>, Vec<Diagnostic>> {
+    resolve_artifact_set_with_scopes(artifacts, base).map(|(resolved, _)| resolved)
+}
+
+pub(crate) fn resolve_artifact_set_with_scopes<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+) -> Result<(ResolvedArtifactSet<'a>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let pools = Pools {
         artifacts,
         base,
@@ -130,6 +137,7 @@ pub fn resolve_artifact_set<'a>(
         base_by_id: index_by_id(base),
     };
     let mut findings = identity_findings(artifacts, &pools.base_by_id);
+    let mut scope_diags = Vec::new();
 
     let mut edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut base_dependencies = BTreeSet::new();
@@ -151,6 +159,11 @@ pub fn resolve_artifact_set<'a>(
             }
             match pools.resolve(owner, &reference) {
                 Ok(Some(Target::Candidate(index))) => {
+                    if let Some(target) = artifacts.get(index)
+                        && let Some(diag) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        scope_diags.push(diag);
+                    }
                     if index != owner_index {
                         targets.insert(index);
                     } else if reference.origin == ReferenceOrigin::PackMember {
@@ -166,6 +179,11 @@ pub fn resolve_artifact_set<'a>(
                     }
                 }
                 Ok(Some(Target::Base(index))) => {
+                    if let Some(target) = base.get(index)
+                        && let Some(diag) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        scope_diags.push(diag);
+                    }
                     base_dependencies.insert(index);
                 }
                 Ok(None) => {}
@@ -190,13 +208,16 @@ pub fn resolve_artifact_set<'a>(
     base_dependencies.dedup_by(|left, right| {
         left.artifact_id == right.artifact_id && left.version == right.version
     });
-    Ok(ResolvedArtifactSet {
-        artifacts: order
-            .into_iter()
-            .filter_map(|index| artifacts.get(index))
-            .collect(),
-        base_dependencies,
-    })
+    Ok((
+        ResolvedArtifactSet {
+            artifacts: order
+                .into_iter()
+                .filter_map(|index| artifacts.get(index))
+                .collect(),
+            base_dependencies,
+        },
+        scope_diags,
+    ))
 }
 
 /// Expand protected roots through dependencies, members, instance releases
@@ -211,16 +232,32 @@ pub fn protected_closure<'a>(
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut protected = roots.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for artifact in &resolved.artifacts {
-            if protected.contains(&artifact.artifact_id) {
-                for dep in &artifact.dependencies {
-                    if protected.insert(dep.artifact_id.clone()) {
-                        changed = true;
-                    }
+    let by_id: BTreeMap<&str, usize> = resolved
+        .artifacts
+        .iter()
+        .enumerate()
+        .map(|(idx, artifact)| (artifact.artifact_id.as_str(), idx))
+        .collect();
+    let mut visited = vec![false; resolved.artifacts.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for root in roots {
+        if let Some(&idx) = by_id.get(root.as_str())
+            && let Some(slot) = visited.get_mut(idx)
+            && !*slot
+        {
+            *slot = true;
+            queue.push_back(idx);
+        }
+    }
+    while let Some(idx) = queue.pop_front() {
+        if let Some(artifact) = resolved.artifacts.get(idx) {
+            for dep in &artifact.dependencies {
+                if let Some(&dep_idx) = by_id.get(dep.artifact_id.as_str())
+                    && let Some(slot) = visited.get_mut(dep_idx)
+                    && !*slot
+                {
+                    *slot = true;
+                    queue.push_back(dep_idx);
                 }
             }
         }
@@ -228,8 +265,10 @@ pub fn protected_closure<'a>(
     Ok(resolved
         .artifacts
         .into_iter()
+        .enumerate()
         .rev()
-        .filter(|artifact| protected.remove(&artifact.artifact_id))
+        .filter(|(idx, _)| visited.get(*idx).copied().unwrap_or(false))
+        .map(|(_, artifact)| artifact)
         .collect())
 }
 
@@ -265,15 +304,17 @@ pub fn check_artifact_set_observed(
     observer: &CheckObserver<'_>,
 ) -> Vec<Diagnostic> {
     let observe = Observe(Some(observer));
-    let phases = check_phases(
-        artifacts,
-        context,
-        &mut crate::check_artifact,
-        observe,
-        |_, _, _, _| (),
-    )
-    .0;
-    observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
+    let (per_artifact, pre_ux_set, post_ux_set) =
+        admission::check_findings_only(artifacts, context, &mut crate::check_artifact, observe);
+    observe.run(CheckPhase::Deduplicate, || {
+        dedupe_findings(
+            per_artifact
+                .into_iter()
+                .flatten()
+                .chain(pre_ux_set)
+                .chain(post_ux_set),
+        )
+    })
 }
 
 /// Complete Ring-0 artifact-set findings partitioned by phase for higher rings.
@@ -353,25 +394,15 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    merge_phases(check_phases(artifacts, context, local, Observe(None), |_, _, _, _| ()).0)
-}
-
-fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {
+    let (per_artifact, pre_ux_set, post_ux_set) =
+        admission::check_findings_only(artifacts, context, local, Observe(None));
     dedupe_findings(
-        phases
-            .per_artifact
+        per_artifact
             .into_iter()
             .flatten()
-            .chain(phases.pre_ux_set)
-            .chain(phases.post_ux_set),
+            .chain(pre_ux_set)
+            .chain(post_ux_set),
     )
-}
-
-fn normalize_artifacts(
-    artifacts: &[ArtifactEnvelope],
-    _findings: &mut Vec<Diagnostic>,
-) -> Vec<ArtifactEnvelope> {
-    artifacts.to_vec()
 }
 
 /// The first scope dimension, as `(wire name, referenced value, referring
@@ -422,32 +453,6 @@ pub(crate) fn scope_finding(
         artifact_id: Some(owner.artifact_id.clone()),
         remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::CheckScope),
     })
-}
-
-/// Scope compatibility of every resolved reference of every candidate.
-fn scope_findings(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let pools = Pools {
-        artifacts,
-        base,
-        artifacts_by_id: index_by_id(artifacts),
-        base_by_id: index_by_id(base),
-    };
-    let mut findings = Vec::new();
-    for owner in artifacts {
-        for reference in references(owner) {
-            let target = match pools.resolve(owner, &reference) {
-                Ok(Some(Target::Candidate(index))) => artifacts.get(index),
-                Ok(Some(Target::Base(index))) => base.get(index),
-                Ok(None) | Err(_) => None,
-            };
-            if let Some(finding) =
-                target.and_then(|target| scope_finding(owner, target, &reference.pointer))
-            {
-                findings.push(finding);
-            }
-        }
-    }
-    findings
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

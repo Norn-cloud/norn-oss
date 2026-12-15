@@ -475,8 +475,7 @@ fn push(
     pointer: &str,
     message: String,
 ) {
-    let severity = crate::codes::lookup(code)
-        .map_or(DiagnosticSeverity::Error, |entry| entry.severity.clone());
+    let severity = crate::codes::severity_of(code).unwrap_or(DiagnosticSeverity::Error);
     out.push(Diagnostic {
         code: DiagnosticCode::new(code),
         severity,

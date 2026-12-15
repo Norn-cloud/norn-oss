@@ -27,7 +27,7 @@
 //! might be disabled. A state with an exit only along may edges is [`Completion::Unknown`],
 //! never a pass. Everything is linear in the size of the net.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 pub mod compose;
 
@@ -210,24 +210,6 @@ pub struct Verdict {
 }
 
 fn closure(seeds: impl IntoIterator<Item = usize>, next: &[Vec<usize>]) -> Vec<bool> {
-    use norn_datalog::graph::{Budget, Direction, Graph, reachability};
-    let seeds: Vec<_> = seeds.into_iter().filter(|i| *i < next.len()).collect();
-    let graph = Graph {
-        nodes: (0..next.len()).collect(),
-        edges: next
-            .iter()
-            .enumerate()
-            .flat_map(|(from, adjacent)| adjacent.iter().map(move |to| (from, *to)))
-            .collect(),
-    };
-    let budget = Budget {
-        max_nodes: graph.nodes.len(),
-        max_edges: graph.edges.len(),
-        max_steps: norn_datalog::ExecBudget::default().max_work,
-    };
-    if let Ok(found) = reachability(&graph, &seeds, Direction::Downstream, budget) {
-        return (0..next.len()).map(|i| found.contains(&i)).collect();
-    }
     adjacent_closure(seeds, next)
 }
 
@@ -291,12 +273,15 @@ pub fn analyse(net: &Net) -> Verdict {
         &adjacency(net, |edge| edge.modality() == Modality::Must, true),
     );
     let may_exit = closure(endings(), &adjacency(net, |_| true, true));
-    let leaves: BTreeSet<usize> = net
-        .edges
-        .iter()
-        .filter(|edge| edge.from != edge.to && edge.to < net.states)
-        .map(|edge| edge.from)
-        .collect();
+    let mut leaves = vec![false; net.states];
+    for edge in &net.edges {
+        if edge.from != edge.to
+            && edge.to < net.states
+            && let Some(slot) = leaves.get_mut(edge.from)
+        {
+            *slot = true;
+        }
+    }
     let states = (0..net.states)
         .map(|state| {
             let ending = net.endings.get(state).copied().flatten();
@@ -306,7 +291,9 @@ pub fn analyse(net: &Net) -> Verdict {
                 } else {
                     StateReachability::Unreachable
                 },
-                exit: if !ending.is_some_and(Ending::is_final) && !leaves.contains(&state) {
+                exit: if !ending.is_some_and(Ending::is_final)
+                    && !leaves.get(state).copied().unwrap_or(false)
+                {
                     StateExit::Deadlock
                 } else {
                     StateExit::HasExit
@@ -324,38 +311,100 @@ pub fn analyse(net: &Net) -> Verdict {
     Verdict { states }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WitnessParent {
+    Unseen,
+    Initial,
+    Edge(usize),
+}
+
+/// Build the full BFS shortest-path parent tree from `net.initial` in `O(V + E)`.
+/// Each reachable state stores `Initial` or `Edge(edge_index)` with declaration-order tie breaking.
+pub(crate) fn witness_parents(net: &Net) -> Vec<WitnessParent> {
+    let mut outgoing: Vec<Vec<(usize, usize)>> = vec![Vec::new(); net.states];
+    for (index, edge) in net.edges.iter().enumerate() {
+        if let Some(list) = outgoing.get_mut(edge.from)
+            && edge.to < net.states
+        {
+            list.push((index, edge.to));
+        }
+    }
+    let mut parent = vec![WitnessParent::Unseen; net.states];
+    let mut queue = VecDeque::new();
+    for &state in &net.initial {
+        if let Some(slot) = parent.get_mut(state)
+            && *slot == WitnessParent::Unseen
+        {
+            *slot = WitnessParent::Initial;
+            queue.push_back(state);
+        }
+    }
+    while let Some(state) = queue.pop_front() {
+        for &(index, to) in outgoing.get(state).into_iter().flatten() {
+            if let Some(slot) = parent.get_mut(to)
+                && *slot == WitnessParent::Unseen
+            {
+                *slot = WitnessParent::Edge(index);
+                queue.push_back(to);
+            }
+        }
+    }
+    parent
+}
+
+pub(crate) fn reconstruct_witness(
+    net: &Net,
+    parent: &[WitnessParent],
+    target: usize,
+) -> Option<Vec<usize>> {
+    if matches!(
+        parent.get(target).copied(),
+        None | Some(WitnessParent::Unseen)
+    ) {
+        return None;
+    }
+    let mut run = Vec::new();
+    let mut current = target;
+    while let Some(WitnessParent::Edge(edge)) = parent.get(current).copied() {
+        run.push(edge);
+        current = net.edges.get(edge)?.from;
+    }
+    run.reverse();
+    Some(run)
+}
+
 /// A shortest run from an initial state to `target`, as edge indices into `net.edges`
 /// (declaration order breaks ties). `None` when `target` is unreachable.
 #[must_use]
 pub fn witness(net: &Net, target: usize) -> Option<Vec<usize>> {
-    let mut parent: Vec<Option<Option<usize>>> = vec![None; net.states];
+    let mut outgoing: Vec<Vec<(usize, usize)>> = vec![Vec::new(); net.states];
+    for (index, edge) in net.edges.iter().enumerate() {
+        if let Some(list) = outgoing.get_mut(edge.from)
+            && edge.to < net.states
+        {
+            list.push((index, edge.to));
+        }
+    }
+    let mut parent = vec![WitnessParent::Unseen; net.states];
     let mut queue = VecDeque::new();
     for &state in &net.initial {
         if let Some(slot) = parent.get_mut(state)
-            && slot.is_none()
+            && *slot == WitnessParent::Unseen
         {
-            *slot = Some(None);
+            *slot = WitnessParent::Initial;
             queue.push_back(state);
         }
     }
     while let Some(state) = queue.pop_front() {
         if state == target {
-            let mut run = Vec::new();
-            let mut current = state;
-            while let Some(Some(Some(edge))) = parent.get(current).copied() {
-                run.push(edge);
-                current = net.edges.get(edge)?.from;
-            }
-            run.reverse();
-            return Some(run);
+            return reconstruct_witness(net, &parent, target);
         }
-        for (index, edge) in net.edges.iter().enumerate() {
-            if edge.from == state
-                && let Some(slot) = parent.get_mut(edge.to)
-                && slot.is_none()
+        for &(index, to) in outgoing.get(state).into_iter().flatten() {
+            if let Some(slot) = parent.get_mut(to)
+                && *slot == WitnessParent::Unseen
             {
-                *slot = Some(Some(index));
-                queue.push_back(edge.to);
+                *slot = WitnessParent::Edge(index);
+                queue.push_back(to);
             }
         }
     }
@@ -367,12 +416,92 @@ pub fn witness(net: &Net, target: usize) -> Option<Vec<usize>> {
 #[must_use]
 pub fn input_free_cycles(net: &Net) -> Vec<bool> {
     let timed = adjacency(net, |edge| !edge.input, false);
-    (0..net.states)
-        .map(|state| {
-            adjacent_closure(timed.get(state).into_iter().flatten().copied(), &timed)
-                .get(state)
-                .copied()
-                .unwrap_or(false)
-        })
-        .collect()
+    let n = net.states;
+    let mut on_cycle = vec![false; n];
+    let mut index_of = vec![usize::MAX; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut next_index: usize = 0;
+
+    for start in 0..n {
+        if index_of.get(start).copied().unwrap_or(0) != usize::MAX {
+            continue;
+        }
+        if let Some(slot) = index_of.get_mut(start) {
+            *slot = next_index;
+        }
+        if let Some(slot) = lowlink.get_mut(start) {
+            *slot = next_index;
+        }
+        next_index = next_index.saturating_add(1);
+        tarjan_stack.push(start);
+        if let Some(slot) = on_stack.get_mut(start) {
+            *slot = true;
+        }
+        call_stack.push((start, 0));
+
+        while let Some(&(u, edge_pos)) = call_stack.last() {
+            let next_v = timed.get(u).and_then(|adj| adj.get(edge_pos)).copied();
+            if let Some(v) = next_v {
+                if let Some(top) = call_stack.last_mut() {
+                    top.1 = edge_pos.saturating_add(1);
+                }
+                if v == u
+                    && let Some(slot) = on_cycle.get_mut(u)
+                {
+                    *slot = true;
+                }
+                let v_index = index_of.get(v).copied().unwrap_or(0);
+                if v_index == usize::MAX {
+                    if let Some(slot) = index_of.get_mut(v) {
+                        *slot = next_index;
+                    }
+                    if let Some(slot) = lowlink.get_mut(v) {
+                        *slot = next_index;
+                    }
+                    next_index = next_index.saturating_add(1);
+                    tarjan_stack.push(v);
+                    if let Some(slot) = on_stack.get_mut(v) {
+                        *slot = true;
+                    }
+                    call_stack.push((v, 0));
+                } else if on_stack.get(v).copied().unwrap_or(false)
+                    && let Some(slot) = lowlink.get_mut(u)
+                {
+                    *slot = (*slot).min(v_index);
+                }
+            } else {
+                call_stack.pop();
+                let u_low = lowlink.get(u).copied().unwrap_or(0);
+                if let Some(&(p, _)) = call_stack.last()
+                    && let Some(p_low) = lowlink.get_mut(p)
+                {
+                    *p_low = (*p_low).min(u_low);
+                }
+                let u_index = index_of.get(u).copied().unwrap_or(0);
+                if u_low == u_index {
+                    let mut members = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        if let Some(slot) = on_stack.get_mut(w) {
+                            *slot = false;
+                        }
+                        members.push(w);
+                        if w == u {
+                            break;
+                        }
+                    }
+                    if members.len() >= 2 {
+                        for w in members {
+                            if let Some(slot) = on_cycle.get_mut(w) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    on_cycle
 }

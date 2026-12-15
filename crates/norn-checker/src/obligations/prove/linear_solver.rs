@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use super::super::agreement::Solver;
 use super::super::explicit::expr::{Compare, Node};
 use super::super::explicit::linear;
-use super::super::solver::{Affine, Decision, decide_conjunction, extract_integer_witness};
+use super::super::solver::{Affine, WitnessOutcome, decide_and_extract_integer_witness};
 
 const SOLVER_WORK_BUDGET: u64 = 500_000;
 const MAX_TOKENS: usize = 16_384;
@@ -195,20 +195,12 @@ fn scale_node(node: &Node, factor: i128) -> Result<Node, String> {
             .checked_mul(factor)
             .map(Node::Int)
             .ok_or_else(|| "integer overflow in linear term".into()),
-        Node::Slot(_) => {
-            if factor.unsigned_abs() > 64 {
-                return Err("coefficient magnitude outside repeated-sum node bound".into());
-            }
-            let base = if factor < 0 {
-                Node::Neg(Box::new(node.clone()))
-            } else {
-                node.clone()
-            };
-            let mut acc = base.clone();
-            for _ in 1..factor.unsigned_abs() {
-                acc = Node::Sum(Box::new(acc), Box::new(base.clone()), false);
-            }
-            Ok(acc)
+        Node::Slot(_) => Ok(Node::Scale(factor, Box::new(node.clone()))),
+        Node::Scale(inner_factor, inner) => {
+            let combined = inner_factor
+                .checked_mul(factor)
+                .ok_or_else(|| "integer overflow in linear term".to_owned())?;
+            scale_node(inner, combined)
         }
         Node::Neg(inner) => scale_node(inner, factor.checked_neg().ok_or("overflow")?),
         Node::Sum(left, right, subtract) => Ok(Node::Sum(
@@ -536,18 +528,16 @@ fn solve_smt_script(script: &str) -> Result<String, String> {
             },
         );
     }
-    let dnf = linear::dnf(&root, false, &substitution)?;
+    let dnf = linear::dnf_pruned(&root, false, &substitution)?;
     let mut work = SOLVER_WORK_BUDGET;
     let mut all_infeasible = true;
 
     for disjunct in &dnf {
-        match decide_conjunction(disjunct, &mut work)? {
-            Decision::Infeasible => {}
-            Decision::Open => {
+        match decide_and_extract_integer_witness(disjunct, names.len(), &bounds, &mut work)? {
+            WitnessOutcome::Infeasible => {}
+            WitnessOutcome::Open(witness) => {
                 all_infeasible = false;
-                if let Some(candidate) =
-                    extract_integer_witness(disjunct, names.len(), &bounds, &mut work)
-                {
+                if let Some(candidate) = witness {
                     let env: BTreeMap<String, i128> = names
                         .iter()
                         .enumerate()

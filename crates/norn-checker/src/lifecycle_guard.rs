@@ -286,7 +286,7 @@ pub fn evaluate_admitted_runtime_row(
     )
 }
 
-fn evaluate_admitted_with(
+pub(crate) fn evaluate_admitted_with(
     core: &AdmittedCore,
     mut read: impl FnMut(&str, &CoreType) -> Result<Option<Value>, String>,
     work: &mut u64,

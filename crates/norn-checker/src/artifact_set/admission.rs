@@ -8,7 +8,18 @@ use crate::entity_scopes::AdmissionViews;
 
 use super::parallel::{join, workers};
 use super::timing::{CheckPhase, Observe};
-use super::{Ring0ArtifactSetPhases, normalize_artifacts, resolve_artifact_set, scope_findings};
+use super::{Ring0ArtifactSetPhases, resolve_artifact_set_with_scopes};
+
+pub(super) fn check_findings_only(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
+    observe: Observe<'_>,
+) -> (Vec<Vec<Diagnostic>>, Vec<Diagnostic>, Vec<Diagnostic>) {
+    let (_resolved_ok, per_artifact, pre_ux_set, post_ux_set, ()) =
+        run_phases_borrowed(artifacts, context, local, observe, |_, _, _, _| ());
+    (per_artifact, pre_ux_set, post_ux_set)
+}
 
 pub(super) fn check_phases<T: Default>(
     artifacts: &[ArtifactEnvelope],
@@ -22,38 +33,57 @@ pub(super) fn check_phases<T: Default>(
         bool,
     ) -> T,
 ) -> (Ring0ArtifactSetPhases, T) {
-    let mut layout = Vec::new();
-    let norm = observe.run(CheckPhase::NormalizeCandidates, || {
-        normalize_artifacts(artifacts, &mut layout)
+    let (resolved_ok, per_artifact, pre_ux_set, post_ux_set, after) =
+        run_phases_borrowed(artifacts, context, local, observe, after_ring0);
+    (
+        Ring0ArtifactSetPhases {
+            resolved_ok,
+            normalized_artifacts: artifacts.to_vec(),
+            normalized_base: context.base.to_vec(),
+            per_artifact,
+            pre_ux_set,
+            post_ux_set,
+        },
+        after,
+    )
+}
+
+fn run_phases_borrowed<T: Default>(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
+    observe: Observe<'_>,
+    after_ring0: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (bool, Vec<Vec<Diagnostic>>, Vec<Diagnostic>, Vec<Diagnostic>, T) {
+    let base = context.base;
+    let resolution = observe.run(CheckPhase::Resolve, || {
+        resolve_artifact_set_with_scopes(artifacts, base)
     });
-    let base = observe.run(CheckPhase::NormalizeBase, || {
-        normalize_artifacts(context.base, &mut layout)
-    });
-    let ctx = EntityArtifactSetContext {
-        base: &base,
-        ..*context
-    };
-    let resolution = observe.run(CheckPhase::Resolve, || resolve_artifact_set(&norm, &base));
-    let kinds: BTreeSet<_> = norm.iter().map(ArtifactEnvelope::kind).collect();
+    let kinds: BTreeSet<_> = artifacts.iter().map(ArtifactEnvelope::kind).collect();
     let set = SetPasses {
-        artifacts: &norm,
-        context: &ctx,
+        artifacts,
+        context,
         kinds: &kinds,
         observe,
     };
-    let views = AdmissionViews::new(&norm, &base, ctx.registry);
-    let raw_pins = (context.base, artifacts);
-    let lanes = if norm.len() >= 24 { workers(4) } else { 1 };
+    let views = AdmissionViews::new(artifacts, base, context.registry);
+    let raw_pins = (base, artifacts);
+    let lanes = if artifacts.len() >= 24 { workers(4) } else { 1 };
     let (per_artifact, (resolved_ok, pre_ux_set, mut post_ux_set, units)) = join(
         lanes > 1,
         || {
             observe.run(CheckPhase::PerArtifact, || {
-                norm.iter().map(local).collect::<Vec<_>>()
+                artifacts.iter().map(local).collect::<Vec<_>>()
             })
         },
         || match &resolution {
-            Ok(_) => {
-                let (pre, post, units) = set.resolved(raw_pins, lanes, &views);
+            Ok((_, scope_diags)) => {
+                let (pre, post, units) = set.resolved(raw_pins, lanes, &views, scope_diags);
                 (true, pre, post, units)
             }
             Err(resolution) => {
@@ -63,7 +93,6 @@ pub(super) fn check_phases<T: Default>(
             }
         },
     );
-    post_ux_set.extend(layout);
     post_ux_set.extend(units);
     let red_team_eligible = resolved_ok
         && !per_artifact.iter().flatten().any(Diagnostic::is_error)
@@ -75,7 +104,7 @@ pub(super) fn check_phases<T: Default>(
         .iter()
         .any(|kind| kinds.contains(kind));
     post_ux_set.extend(observe.when(red_team_eligible, CheckPhase::RedTeam, || {
-        crate::red_team::check_admission(&norm, views.registered())
+        crate::red_team::check_admission(artifacts, views.registered())
     }));
     let after = if resolved_ok {
         let clean = !per_artifact
@@ -84,21 +113,11 @@ pub(super) fn check_phases<T: Default>(
             .chain(&pre_ux_set)
             .chain(&post_ux_set)
             .any(Diagnostic::is_error);
-        after_ring0(&norm, &ctx, views.registered(), clean)
+        after_ring0(artifacts, context, views.registered(), clean)
     } else {
         T::default()
     };
-    (
-        Ring0ArtifactSetPhases {
-            resolved_ok,
-            normalized_artifacts: norm,
-            normalized_base: base,
-            per_artifact,
-            pre_ux_set,
-            post_ux_set,
-        },
-        after,
-    )
+    (resolved_ok, per_artifact, pre_ux_set, post_ux_set, after)
 }
 
 struct SetPasses<'a> {
@@ -123,6 +142,7 @@ impl<'a> SetPasses<'a> {
         raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
         lanes: usize,
         views: &AdmissionViews<'a>,
+        scope_diags: &[Diagnostic],
     ) -> (Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>) {
         let (
             Independent {
@@ -136,7 +156,7 @@ impl<'a> SetPasses<'a> {
             later,
         ) = join(
             lanes > 2,
-            || self.independent(views.registered()),
+            || self.independent(views.registered(), scope_diags),
             || self.later(raw_pins, views),
         );
         (
@@ -163,7 +183,11 @@ impl<'a> SetPasses<'a> {
         })
     }
 
-    fn independent(&self, views: &crate::entity_scopes::ScopedViews<'a>) -> Independent {
+    fn independent(
+        &self,
+        views: &crate::entity_scopes::ScopedViews<'a>,
+        scope_diags: &[Diagnostic],
+    ) -> Independent {
         let artifacts = self.artifacts;
         let base = self.context.base;
         let observe = self.observe;
@@ -171,9 +195,7 @@ impl<'a> SetPasses<'a> {
         let mut early = observe.run(CheckPhase::EntityModel, || {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
-        early.extend(observe.run(CheckPhase::ReferenceScopes, || {
-            scope_findings(artifacts, base)
-        }));
+        early.extend(observe.run(CheckPhase::ReferenceScopes, || scope_diags.to_vec()));
         early.extend(observe.run(CheckPhase::V2Programs, || {
             crate::v2_ext::check(artifacts, base)
         }));

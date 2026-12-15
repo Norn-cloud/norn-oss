@@ -62,23 +62,6 @@ impl BitSet {
         }
     }
 
-    pub(crate) fn remove(&mut self, bit: usize) {
-        let Some((word, mask)) = bit_pos(bit) else {
-            return;
-        };
-        match self {
-            Self::Inline(inline) if word == 0 => {
-                *inline &= !mask;
-            }
-            Self::Inline(_) => {}
-            Self::Heap(words) => {
-                if let Some(slot) = words.get_mut(word) {
-                    *slot &= !mask;
-                }
-            }
-        }
-    }
-
     pub(crate) fn has(&self, bit: usize) -> bool {
         let Some((word, mask)) = bit_pos(bit) else {
             return false;
@@ -158,36 +141,5 @@ impl BitSet {
                 Self::Heap(diff)
             }
         }
-    }
-
-    pub(crate) fn iter_ones(&self) -> BitIter<'_> {
-        let words = self.as_slice();
-        let current = words.first().copied().unwrap_or(0);
-        BitIter {
-            words,
-            word_idx: 0,
-            current,
-        }
-    }
-}
-
-/// Ascending iterator over set bit indices in a [`BitSet`].
-pub(crate) struct BitIter<'a> {
-    words: &'a [u64],
-    word_idx: usize,
-    current: u64,
-}
-
-impl Iterator for BitIter<'_> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.current == 0 {
-            self.word_idx = self.word_idx.saturating_add(1);
-            self.current = *self.words.get(self.word_idx)?;
-        }
-        let tz = usize::try_from(self.current.trailing_zeros()).ok()?;
-        self.current &= self.current.wrapping_sub(1);
-        Some(self.word_idx.saturating_mul(64).saturating_add(tz))
     }
 }

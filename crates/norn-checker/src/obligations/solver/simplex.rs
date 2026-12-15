@@ -314,6 +314,7 @@ fn simplex_pivot(
     let Some(pivot_line) = tab.get_mut(pivot_row) else {
         return false;
     };
+    let mut nonzero_pivot: Vec<(usize, BigRat)> = Vec::new();
     for (c, cell) in pivot_line.iter_mut().enumerate() {
         if c == pivot_col {
             *cell = inv;
@@ -322,9 +323,9 @@ fn simplex_pivot(
                 return false;
             };
             *cell = scaled;
+            nonzero_pivot.push((c, scaled));
         }
     }
-    let updated_pivot = pivot_line.clone();
     for (r, row) in tab.iter_mut().enumerate() {
         if r == pivot_row {
             continue;
@@ -335,21 +336,23 @@ fn simplex_pivot(
         if factor.num == 0 {
             continue;
         }
-        for (c, (cell, &piv)) in row.iter_mut().zip(&updated_pivot).enumerate() {
-            if c == pivot_col {
-                let Some(prod) = factor.mul(inv) else {
-                    return false;
-                };
-                *cell = prod;
-            } else if piv.num != 0 {
-                let Some(prod) = factor.mul(piv) else {
-                    return false;
-                };
-                let Some(sum) = cell.add(prod) else {
-                    return false;
-                };
-                *cell = sum;
-            }
+        let Some(new_piv_cell) = factor.mul(inv) else {
+            return false;
+        };
+        if let Some(cell) = row.get_mut(pivot_col) {
+            *cell = new_piv_cell;
+        }
+        for &(c, piv) in &nonzero_pivot {
+            let Some(cell) = row.get_mut(c) else {
+                return false;
+            };
+            let Some(prod) = factor.mul(piv) else {
+                return false;
+            };
+            let Some(sum) = cell.add(prod) else {
+                return false;
+            };
+            *cell = sum;
         }
     }
     if let Some(slot) = basic.get_mut(pivot_row) {
@@ -365,30 +368,40 @@ fn simplex_pivot(
 struct ProvenanceRow {
     coefficients: Vec<i128>,
     constant: i128,
-    provenance: Vec<i128>,
+    /// Sparse sorted `(row_index, multiplier)` entries instead of dense `O(m)` vectors.
+    provenance: Vec<(usize, i128)>,
 }
 
 fn is_zero_contradiction(row: &ProvenanceRow) -> bool {
     row.constant < 0 && row.coefficients.iter().all(|v| *v == 0)
 }
 
+fn expand_sparse_provenance(sparse: &[(usize, i128)], num_rows: usize) -> Option<Certificate> {
+    let mut dense = vec![0_i128; num_rows];
+    for &(idx, val) in sparse {
+        if let Some(slot) = dense.get_mut(idx) {
+            *slot = val;
+        }
+    }
+    format_integer_multipliers(&dense)
+}
+
 pub(super) fn fm_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certificate> {
+    let num_rows = rows.len();
     let mut current: Vec<ProvenanceRow> = rows
         .iter()
         .enumerate()
         .map(|(index, row)| ProvenanceRow {
             coefficients: row.coefficients.iter().copied().map(i128::from).collect(),
             constant: i128::from(row.constant),
-            provenance: (0..rows.len())
-                .map(|other| i128::from(other == index))
-                .collect(),
+            provenance: vec![(index, 1_i128)],
         })
         .collect();
     let mut remaining: Vec<usize> = (0..variables).collect();
     while !remaining.is_empty() {
         for row in &current {
             if is_zero_contradiction(row) {
-                return format_integer_multipliers(&row.provenance);
+                return expand_sparse_provenance(&row.provenance, num_rows);
             }
         }
         let mut best_pos = 0_usize;
@@ -413,14 +426,16 @@ pub(super) fn fm_farkas(variables: usize, rows: &[LinearInequality]) -> Option<C
     }
     for row in &current {
         if is_zero_contradiction(row) {
-            return format_integer_multipliers(&row.provenance);
+            return expand_sparse_provenance(&row.provenance, num_rows);
         }
     }
     None
 }
 
+type DerivedMap = BTreeMap<(Vec<i128>, i128), Vec<(usize, i128)>>;
+
 fn fm_eliminate(rows: &[ProvenanceRow], column: usize) -> Option<Vec<ProvenanceRow>> {
-    let mut derived: BTreeMap<(Vec<i128>, i128), Vec<i128>> = BTreeMap::new();
+    let mut derived: DerivedMap = BTreeMap::new();
     let mut positive = Vec::new();
     let mut negative = Vec::new();
     for row in rows {
@@ -459,35 +474,92 @@ fn fm_eliminate(rows: &[ProvenanceRow], column: usize) -> Option<Vec<ProvenanceR
     )
 }
 
+fn mix_sparse_provenance(
+    left: &[(usize, i128)],
+    left_scale: i128,
+    right: &[(usize, i128)],
+    right_scale: i128,
+) -> Option<Vec<(usize, i128)>> {
+    let mut out = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let (mut i, mut j) = (0usize, 0usize);
+    while let (Some(&(li, lv)), Some(&(ri, rv))) = (left.get(i), right.get(j)) {
+        match li.cmp(&ri) {
+            Ordering::Less => {
+                let v = lv.checked_mul(left_scale)?;
+                if v != 0 {
+                    out.push((li, v));
+                }
+                i = i.saturating_add(1);
+            }
+            Ordering::Greater => {
+                let v = rv.checked_mul(right_scale)?;
+                if v != 0 {
+                    out.push((ri, v));
+                }
+                j = j.saturating_add(1);
+            }
+            Ordering::Equal => {
+                let v = lv
+                    .checked_mul(left_scale)?
+                    .checked_add(rv.checked_mul(right_scale)?)?;
+                if v != 0 {
+                    out.push((li, v));
+                }
+                i = i.saturating_add(1);
+                j = j.saturating_add(1);
+            }
+        }
+    }
+    for &(li, lv) in left.get(i..).unwrap_or(&[]) {
+        let v = lv.checked_mul(left_scale)?;
+        if v != 0 {
+            out.push((li, v));
+        }
+    }
+    for &(ri, rv) in right.get(j..).unwrap_or(&[]) {
+        let v = rv.checked_mul(right_scale)?;
+        if v != 0 {
+            out.push((ri, v));
+        }
+    }
+    Some(out)
+}
+
 fn fm_combine(
     left: &ProvenanceRow,
     left_scale: i128,
     right: &ProvenanceRow,
     right_scale: i128,
 ) -> Option<ProvenanceRow> {
-    let mix = |a: &[i128], b: &[i128]| -> Option<Vec<i128>> {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| {
-                x.checked_mul(left_scale)?
-                    .checked_add(y.checked_mul(right_scale)?)
-            })
-            .collect()
-    };
+    let coefficients: Vec<i128> = left
+        .coefficients
+        .iter()
+        .zip(&right.coefficients)
+        .map(|(x, y)| {
+            x.checked_mul(left_scale)?
+                .checked_add(y.checked_mul(right_scale)?)
+        })
+        .collect::<Option<_>>()?;
     let constant = left
         .constant
         .checked_mul(left_scale)?
         .checked_add(right.constant.checked_mul(right_scale)?)?;
     let mut row = ProvenanceRow {
-        coefficients: mix(&left.coefficients, &right.coefficients)?,
+        coefficients,
         constant,
-        provenance: mix(&left.provenance, &right.provenance)?,
+        provenance: mix_sparse_provenance(
+            &left.provenance,
+            left_scale,
+            &right.provenance,
+            right_scale,
+        )?,
     };
     let divisor = row
         .coefficients
         .iter()
-        .chain(&row.provenance)
-        .chain(std::iter::once(&row.constant))
+        .copied()
+        .chain(row.provenance.iter().map(|&(_, v)| v))
+        .chain(std::iter::once(row.constant))
         .try_fold(0_i128, |acc, value| {
             Some(gcd_i128(acc, value.checked_abs()?))
         })?;
@@ -495,7 +567,7 @@ fn fm_combine(
         for value in row
             .coefficients
             .iter_mut()
-            .chain(row.provenance.iter_mut())
+            .chain(row.provenance.iter_mut().map(|(_, v)| v))
             .chain(std::iter::once(&mut row.constant))
         {
             *value = value.checked_div(divisor)?;

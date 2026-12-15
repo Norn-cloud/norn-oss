@@ -63,9 +63,6 @@ const MAX_INITIAL: usize = 16;
 /// Timer transitions round to whole minutes; a trace through one is never
 /// reported.
 const MILLIS_PER_TICK: u64 = 60_000;
-/// The always-enabled step that stands for nobody acting, so that only
-/// safety ends a run.
-const IDLE: &str = "idle";
 
 /// One v2 object type.
 struct Kind {
@@ -147,8 +144,7 @@ pub(crate) fn check(
     if !involved && !candidates.contains(finding.artifact.as_str()) {
         return None;
     }
-    let severity = crate::codes::lookup(finding.code)
-        .map_or(DiagnosticSeverity::Error, |entry| entry.severity.clone());
+    let severity = crate::codes::severity_of(finding.code).unwrap_or(DiagnosticSeverity::Error);
     Some(Diagnostic {
         code: DiagnosticCode::new(finding.code),
         severity,

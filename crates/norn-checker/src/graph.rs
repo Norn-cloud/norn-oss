@@ -56,59 +56,132 @@ pub fn topological_order<K: Ord>(
 
 /// The cycles among `blocked` (the leftovers of [`topological_order`]): each
 /// strongly connected group of two or more vertices, or one vertex with an
-/// edge to itself, found by mutual reachability within `blocked`. Groups are
+/// edge to itself, found by Tarjan's SCC algorithm within `blocked`. Groups are
 /// returned in the order of their smallest vertex; vertices that are only
 /// behind a cycle belong to no group.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "iterative Tarjan SCC over blocked subgraph without recursion"
+)]
 pub fn cycle_groups(
     edges: &BTreeMap<usize, BTreeSet<usize>>,
     blocked: &BTreeSet<usize>,
 ) -> Vec<BTreeSet<usize>> {
-    let reach: BTreeMap<usize, BTreeSet<usize>> = blocked
+    let nodes: Vec<usize> = blocked.iter().copied().collect();
+    let n = nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let id_map: BTreeMap<usize, usize> = nodes
         .iter()
-        .map(|&start| (start, reachable(start, edges, blocked)))
+        .enumerate()
+        .map(|(idx, &v)| (v, idx))
         .collect();
-    let mut grouped: BTreeSet<usize> = BTreeSet::new();
-    let mut groups = Vec::new();
-    for &start in blocked {
-        if grouped.contains(&start) {
-            continue;
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut has_self_loop = vec![false; n];
+    for (u_idx, &u) in nodes.iter().enumerate() {
+        if let Some(targets) = edges.get(&u) {
+            for &v in targets {
+                if let Some(&v_idx) = id_map.get(&v) {
+                    if v_idx == u_idx
+                        && let Some(slot) = has_self_loop.get_mut(u_idx)
+                    {
+                        *slot = true;
+                    }
+                    if let Some(list) = adj.get_mut(u_idx) {
+                        list.push(v_idx);
+                    }
+                }
+            }
         }
-        let Some(from_start) = reach.get(&start) else {
-            continue;
-        };
-        let group: BTreeSet<usize> = from_start
-            .iter()
-            .copied()
-            .filter(|&other| {
-                reach
-                    .get(&other)
-                    .is_some_and(|from_other| from_other.contains(&start))
-            })
-            .collect();
-        if group.is_empty() {
-            continue;
-        }
-        grouped.extend(group.iter().copied());
-        groups.push(group);
     }
-    groups
-}
 
-/// The vertices reachable from `start` in one or more steps, within `within`.
-pub(crate) fn reachable(
-    start: usize,
-    edges: &BTreeMap<usize, BTreeSet<usize>>,
-    within: &BTreeSet<usize>,
-) -> BTreeSet<usize> {
-    let mut seen = BTreeSet::new();
-    let mut stack: Vec<usize> = edges.get(&start).into_iter().flatten().copied().collect();
-    while let Some(next) = stack.pop() {
-        if within.contains(&next) && seen.insert(next) {
-            stack.extend(edges.get(&next).into_iter().flatten().copied());
+    let mut index_of = vec![usize::MAX; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut next_index: usize = 0;
+    let mut groups_by_min: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+
+    for start in 0..n {
+        if index_of.get(start).copied().unwrap_or(0) != usize::MAX {
+            continue;
+        }
+        if let Some(slot) = index_of.get_mut(start) {
+            *slot = next_index;
+        }
+        if let Some(slot) = lowlink.get_mut(start) {
+            *slot = next_index;
+        }
+        next_index = next_index.saturating_add(1);
+        tarjan_stack.push(start);
+        if let Some(slot) = on_stack.get_mut(start) {
+            *slot = true;
+        }
+        call_stack.push((start, 0));
+
+        while let Some(&(u, edge_pos)) = call_stack.last() {
+            let next_v = adj.get(u).and_then(|list| list.get(edge_pos)).copied();
+            if let Some(v) = next_v {
+                if let Some(top) = call_stack.last_mut() {
+                    top.1 = edge_pos.saturating_add(1);
+                }
+                let v_index = index_of.get(v).copied().unwrap_or(0);
+                if v_index == usize::MAX {
+                    if let Some(slot) = index_of.get_mut(v) {
+                        *slot = next_index;
+                    }
+                    if let Some(slot) = lowlink.get_mut(v) {
+                        *slot = next_index;
+                    }
+                    next_index = next_index.saturating_add(1);
+                    tarjan_stack.push(v);
+                    if let Some(slot) = on_stack.get_mut(v) {
+                        *slot = true;
+                    }
+                    call_stack.push((v, 0));
+                } else if on_stack.get(v).copied().unwrap_or(false)
+                    && let Some(slot) = lowlink.get_mut(u)
+                {
+                    *slot = (*slot).min(v_index);
+                }
+            } else {
+                call_stack.pop();
+                let u_low = lowlink.get(u).copied().unwrap_or(0);
+                if let Some(&(p, _)) = call_stack.last()
+                    && let Some(p_low) = lowlink.get_mut(p)
+                {
+                    *p_low = (*p_low).min(u_low);
+                }
+                let u_index = index_of.get(u).copied().unwrap_or(0);
+                if u_low == u_index {
+                    let mut group = BTreeSet::new();
+                    let mut min_idx = usize::MAX;
+                    while let Some(w) = tarjan_stack.pop() {
+                        if let Some(slot) = on_stack.get_mut(w) {
+                            *slot = false;
+                        }
+                        min_idx = min_idx.min(w);
+                        if let Some(&orig) = nodes.get(w) {
+                            group.insert(orig);
+                        }
+                        if w == u {
+                            break;
+                        }
+                    }
+                    if group.len() >= 2
+                        || (group.len() == 1 && has_self_loop.get(u).copied().unwrap_or(false))
+                    {
+                        groups_by_min.insert(min_idx, group);
+                    }
+                }
+            }
         }
     }
-    seen
+
+    groups_by_min.into_values().collect()
 }
 
 #[cfg(test)]
