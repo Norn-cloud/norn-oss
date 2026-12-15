@@ -455,7 +455,7 @@ fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
         .as_object_mut()
         .and_then(|schema| schema.remove("$defs"))
         .and_then(|definitions| definitions.as_object().cloned())
-        .expect("the canonical artifact envelope schema has nested definitions");
+        .unwrap_or_default();
     if let Some(root) = root.as_object_mut() {
         root.remove("$schema");
     }
@@ -465,54 +465,74 @@ fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
     let root_object = root
         .as_object_mut()
         .expect("the canonical artifact envelope schema is an object");
-    let variants = root_object
+    let mut schemas = Vec::with_capacity(definitions.len().saturating_add(4));
+    if let Some(variants) = root_object
         .remove("oneOf")
         .and_then(|variants| variants.as_array().cloned())
-        .expect("the canonical artifact envelope schema has kind variants");
-    let common_schema = Value::Object(root_object.clone());
-    let common_name = "NornArtifactEnvelopeCommon";
-    let mut schemas = Vec::with_capacity(
-        definitions
-            .len()
-            .saturating_add(variants.len())
-            .saturating_add(2),
-    );
-    schemas.push((common_name.to_owned(), parse_openapi_schema(common_schema)));
+    {
+        let common_schema = Value::Object(root_object.clone());
+        let common_name = "NornArtifactEnvelopeCommon";
+        schemas.push((common_name.to_owned(), parse_openapi_schema(common_schema)));
 
-    let mut one_of = Vec::with_capacity(variants.len());
-    let mut mapping = serde_json::Map::new();
-    for mut variant in variants {
-        adapt_schemars_schema(&mut variant, "NornIr", &definitions);
-        let kind = variant
-            .pointer("/properties/kind/enum/0")
-            .or_else(|| variant.pointer("/properties/kind/const"))
-            .and_then(Value::as_str)
-            .expect("each artifact envelope branch has one literal kind");
-        let variant_name = format!("NornArtifactEnvelope{}", pascal_case(kind));
-        let component_ref = format!("#/components/schemas/{variant_name}");
+        let mut one_of = Vec::with_capacity(variants.len());
+        let mut mapping = serde_json::Map::new();
+        for mut variant in variants {
+            adapt_schemars_schema(&mut variant, "NornIr", &definitions);
+            let kind = variant
+                .pointer("/properties/kind/enum/0")
+                .or_else(|| variant.pointer("/properties/kind/const"))
+                .and_then(Value::as_str)
+                .expect("each artifact envelope branch has one literal kind");
+            let variant_name = format!("NornArtifactEnvelope{}", pascal_case(kind));
+            let component_ref = format!("#/components/schemas/{variant_name}");
+            schemas.push((
+                variant_name.clone(),
+                parse_openapi_schema(json!({
+                    "title": variant_name,
+                    "allOf": [
+                        { "$ref": format!("#/components/schemas/{common_name}") },
+                        variant
+                    ]
+                })),
+            ));
+            one_of.push(json!({ "$ref": component_ref }));
+            mapping.insert(kind.to_owned(), Value::String(component_ref));
+        }
+
         schemas.push((
-            variant_name.clone(),
+            "NornArtifactEnvelope".to_owned(),
             parse_openapi_schema(json!({
-                "title": variant_name,
-                "allOf": [
-                    { "$ref": format!("#/components/schemas/{common_name}") },
-                    variant
-                ]
+                "title": "NornArtifactEnvelope",
+                "description": "A canonical Norn IR artifact. Each branch pairs the envelope kind with its matching closed payload schema.",
+                "oneOf": one_of,
+                "discriminator": { "propertyName": "kind", "mapping": mapping }
             })),
         ));
-        one_of.push(json!({ "$ref": component_ref }));
-        mapping.insert(kind.to_owned(), Value::String(component_ref));
+    } else {
+        root_object.insert(
+            "title".to_owned(),
+            Value::String("NornArtifactEnvelope".to_owned()),
+        );
+        root_object.insert(
+            "description".to_owned(),
+            Value::String(
+                "A Norn artifact submission. See norn-ir.schemas.json for the full compiler schema."
+                    .to_owned(),
+            ),
+        );
+        let mut envelope = Value::Object(root_object.clone());
+        let mut hoisted = Vec::new();
+        hoist_inline_objects(&mut envelope, "NornArtifactEnvelope", false, &mut hoisted);
+        schemas.push((
+            "NornArtifactEnvelope".to_owned(),
+            parse_component_schema(envelope),
+        ));
+        schemas.extend(
+            hoisted
+                .into_iter()
+                .map(|(name, schema)| (name, parse_component_schema(schema))),
+        );
     }
-
-    schemas.push((
-        "NornArtifactEnvelope".to_owned(),
-        parse_openapi_schema(json!({
-            "title": "NornArtifactEnvelope",
-            "description": "A canonical Norn IR artifact. Each branch pairs the envelope kind with its matching closed payload schema.",
-            "oneOf": one_of,
-            "discriminator": { "propertyName": "kind", "mapping": mapping }
-        })),
-    ));
     for (name, definition) in &definitions {
         let mut definition = definition.clone();
         adapt_schemars_schema(&mut definition, "NornIr", &definitions);
