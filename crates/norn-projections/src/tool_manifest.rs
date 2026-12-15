@@ -90,15 +90,9 @@ impl Domain {
 
     fn schema(self, values: &[String]) -> JsonValue {
         let string = |text: &str| JsonValue::String(text.to_owned());
-        let (open, closed) = match self {
-            Self::ObjectType => (
-                "An object type from norn_catalog.",
-                "An object type this workspace declares.",
-            ),
-            Self::Question => (
-                "An admitted question name from norn_question_catalog.",
-                "An admitted question of this workspace.",
-            ),
+        let open = match self {
+            Self::ObjectType => "Object type from norn_catalog.",
+            Self::Question => "Question from norn_question_catalog.",
         };
         let mut schema = JsonObject::from([("type".to_owned(), string("string"))]);
         if values.is_empty() {
@@ -108,7 +102,6 @@ impl Domain {
                 "enum".to_owned(),
                 JsonValue::Array(values.iter().map(|value| string(value)).collect()),
             );
-            schema.insert("description".to_owned(), string(closed));
         }
         JsonValue::Object(schema)
     }
@@ -517,7 +510,7 @@ fn bind_domains(schema: &mut JsonValue, domains: &Domains<'_>, depth: usize) {
 pub fn route_tool(tool: &RouteTool, domains: &Domains<'_>) -> McpTool {
     let mut input_schema = JsonValue::Object(tool.input_schema.clone());
     bind_domains(&mut input_schema, domains, 0);
-    let input_schema = match input_schema {
+    let mut input_schema = match input_schema {
         JsonValue::Object(schema) => schema,
         JsonValue::Null
         | JsonValue::Bool(_)
@@ -525,6 +518,11 @@ pub fn route_tool(tool: &RouteTool, domains: &Domains<'_>) -> McpTool {
         | JsonValue::String(_)
         | JsonValue::Array(_) => tool.input_schema.clone(),
     };
+    crate::mcp::compact_schema_object(&mut input_schema, false, 0);
+    let mut annotations = tool.annotations.clone();
+    if annotations.title.as_deref() == Some(tool.title.as_str()) {
+        annotations.title = None;
+    }
     McpTool {
         name: tool.name.clone(),
         display: norn_ir::action::ToolDisplay {
@@ -533,7 +531,7 @@ pub fn route_tool(tool: &RouteTool, domains: &Domains<'_>) -> McpTool {
         },
         input_schema,
         output_schema: None,
-        annotations: Some(tool.annotations.clone()),
+        annotations: Some(annotations),
         meta: None,
     }
 }
