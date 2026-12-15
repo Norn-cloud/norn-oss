@@ -213,11 +213,9 @@ fn attach_scope_checks(
     }
     for scope in verification {
         for name in ["structural", "anchoring", "ontologyLint"] {
-            let report = scope
-                .get("checks")
-                .and_then(|checks| checks.get(name))
-                .ok_or_else(|| format!("missing scoped {name} analysis"))?;
-            merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+            if let Some(report) = scope.get("checks").and_then(|checks| checks.get(name)) {
+                merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+            }
         }
     }
     Ok(())

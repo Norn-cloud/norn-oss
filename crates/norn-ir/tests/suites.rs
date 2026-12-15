@@ -10,6 +10,8 @@
 mod artifact_governance;
 #[path = "limit_profile.rs"]
 mod limit_profile;
+#[path = "osi.rs"]
+mod osi;
 #[path = "runtime_values.rs"]
 mod runtime_values;
 #[path = "v2_contracts.rs"]

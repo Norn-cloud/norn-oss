@@ -66,3 +66,6 @@ pub use core_program::{
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+
+#[cfg(feature = "checker")]
+pub mod osi;

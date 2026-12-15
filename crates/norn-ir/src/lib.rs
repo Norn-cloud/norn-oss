@@ -45,6 +45,7 @@ pub mod mapping;
 pub mod marking;
 pub mod members;
 pub mod metric;
+pub mod osi;
 #[allow(
     missing_docs,
     reason = "exact posting wire contract moved unchanged from accounting"
@@ -137,7 +138,7 @@ pub use lineage::{
 };
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
 pub use members::{IrVersion01, WholeNumber};
-pub use metric::MetricDefinition;
+pub use metric::{MetricDefinition, metric_definition_schema, metric_ir_schema};
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
     UTC_TIMESTAMP_PATTERN, UtcTimestamp, instance_provenance_schema,

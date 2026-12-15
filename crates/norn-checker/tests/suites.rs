@@ -14,6 +14,7 @@ mod core_units;
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
+mod osi_interchange;
 mod quantity_ledger;
 mod quantity_ledger_properties;
 mod sod_typed_paths;

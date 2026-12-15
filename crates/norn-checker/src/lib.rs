@@ -39,6 +39,7 @@ pub mod lifecycle_soundness;
 pub mod lifecycle_writes;
 pub mod lifecycles;
 mod markings;
+pub mod metric_interchange;
 pub mod naming_series;
 pub mod object_types;
 pub mod obligations;
@@ -111,6 +112,10 @@ pub use join_graph::{
 };
 pub use lifecycles::{DeclaredLifecycle, declared_lifecycles};
 pub use markings::{marking_catalog_from_artifacts, path_markings};
+pub use metric_interchange::{
+    OntologyBinding, admit_metric_ir, export_osi, export_ossie_v020, generate_metric_ir,
+    import_metricflow, import_osi, ontology_projection,
+};
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
 pub use property_types::{check_property_type_defs, resolved_property_type};
