@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 
 const SCHEMA: &str = "v2";
 const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
-const PROFILE_SHA256: &str = include_str!(concat!(env!("OUT_DIR"), "/profile_sha256.txt"));
+const PROFILE_TAG: &str = "norn-v2";
 const HASH_HEX_LEN: usize = 64;
 const CMD_RECORD_HEADER_LEN: usize = 1 + 4 + HASH_HEX_LEN;
 
@@ -306,7 +306,7 @@ fn binary_fingerprint() -> Option<String> {
         key.push_bytes(&identity.2.to_le_bytes());
         key.push_bytes(&identity.3.to_le_bytes());
     }
-    key.push_str(PROFILE_SHA256);
+    key.push_str(PROFILE_TAG);
     Some(sha256_hex(key.as_bytes()))
 }
 

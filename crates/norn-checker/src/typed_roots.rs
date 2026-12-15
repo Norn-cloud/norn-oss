@@ -209,9 +209,7 @@ pub(crate) fn check_typed_root(
         ArtifactPayload::Labels(_) => {
             check_decode!(LabelCatalogRoot, "labels.validation.invalid_payload");
         }
-        ArtifactPayload::Model(_) => {
-            crate::model::check_local(payload, diagnostics, artifact_id);
-        }
+        ArtifactPayload::Model(_) => {}
         ArtifactPayload::Relation(rel) => {
             if rel.unknown_fields().contains("entityVersion") {
                 diagnostics.push(invalid_diagnostic(

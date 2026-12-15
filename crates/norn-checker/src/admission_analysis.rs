@@ -44,7 +44,11 @@ pub fn scope_reports(
             let view = views.known(artifact);
             let candidates: Vec<_> = view.candidates().iter().map(|a| (**a).clone()).collect();
             let installed: Vec<_> = view.installed().iter().map(|a| (**a).clone()).collect();
-            let pool: Vec<_> = view.pool().iter().map(|artifact| (**artifact).clone()).collect();
+            let pool: Vec<_> = view
+                .pool()
+                .iter()
+                .map(|artifact| (**artifact).clone())
+                .collect();
             json!({"scope": artifact.scope, "checks": analyze(&candidates, &installed, &pool)})
         })
         .collect()

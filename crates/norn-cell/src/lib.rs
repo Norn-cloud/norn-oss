@@ -92,7 +92,6 @@ pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
-pub use norn_projections::optimization;
 pub use observation_quality::AuthoritativePage;
 pub use read::{
     HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
