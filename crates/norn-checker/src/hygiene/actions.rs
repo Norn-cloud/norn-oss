@@ -42,15 +42,17 @@ pub(super) fn v2_rule_enum_literal(rule: &JsonValue) -> Option<&str> {
 
 fn v2_primary_target(v2: &JsonValue) -> Option<&str> {
     if let Some(contract) = get(v2, "contract") {
-        let bindings = items(contract, "bindings");
-        for mode in ["consume", "pin", "produce"] {
-            if let Some(ty) = bindings
-                .iter()
-                .find(|b| string(b, "mode") == Some(mode))
-                .and_then(|b| string(b, "objectType"))
-            {
-                return Some(ty);
+        let (mut consume, mut pin, mut produce) = (None, None, None);
+        for binding in items(contract, "bindings") {
+            match string(binding, "mode") {
+                Some("consume") if consume.is_none() => consume = string(binding, "objectType"),
+                Some("pin") if pin.is_none() => pin = string(binding, "objectType"),
+                Some("produce") if produce.is_none() => produce = string(binding, "objectType"),
+                _ => {}
             }
+        }
+        if let Some(ty) = consume.or(pin).or(produce) {
+            return Some(ty);
         }
     }
     items(v2, "writes")
