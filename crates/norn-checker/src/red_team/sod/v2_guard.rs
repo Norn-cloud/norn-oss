@@ -216,7 +216,7 @@ fn mark_unaligned_transitions(
     }
 }
 
-fn matching_lifecycle_transitions(
+pub(super) fn matching_lifecycle_transitions(
     set: &ExtractedSet,
     object_type: &str,
     property: &str,

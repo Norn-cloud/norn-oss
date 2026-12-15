@@ -13,19 +13,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::access::SeparationOfDutiesDecl;
+use norn_ir::access::{AccessCondition, ResourceOperand, SeparationOfDutiesDecl};
 use norn_ir::{ActionEffectProgram, ActionRoot, Lifecycle};
 
 use super::super::{
     ExtractedSet, SodClassification, effective_object_key_props, effective_object_lifecycles,
     effective_object_properties, effective_protected_props,
 };
+use super::cycle_binding::{
+    ApprovalGraph, action_transitions_for_binding, action_transitions_on, approval_is_single_use,
+    build_approval_graph, lifecycle_has_cycle, verify_cycle_field_monotonicity,
+};
 use super::emergency_stop::SodRejection;
 use super::term_immutability::{
-    ApprovalGraph, TermContext, TermTarget, action_transitions_on, all_reopens_increment_cycle,
-    approval_is_single_use, build_approval_graph, check_immutable_terms,
-    check_prop_immutable_post_approval, is_immutable_after_produce, lifecycle_has_cycle,
-    link_is_mutable, slice_link_binds,
+    TermContext, TermTarget, check_immutable_terms, check_prop_immutable_post_approval,
+    is_immutable_after_produce, link_is_mutable, slice_link_binds,
 };
 use super::v2_creators::{
     V2BindingMode, V2CreatorAnalysis, is_pure_v2_action, parse_v2_bindings, related_object_types,
@@ -274,19 +276,30 @@ fn verify_prior_approval(
             spec.resource_type, spec.lifecycle
         )));
     };
-    let cont_transitions =
-        action_transitions_on(ctx.set, action, spec.resource_type, spec.lifecycle);
+    let target_binding = resolve_single_binding(action, spec.resource_type, spec.binding)?;
+    let Some(cont_transitions) = action_transitions_for_binding(
+        ctx.set,
+        action,
+        spec.resource_type,
+        spec.lifecycle,
+        &target_binding,
+    ) else {
+        return Err(violation(format!(
+            "multi-binding transition mismatch: priorApproval continuation `{}` transitions a binding other than `{target_binding}` on `{}.{}`",
+            spec.action, spec.resource_type, spec.lifecycle
+        )));
+    };
     if cont_transitions.is_empty() {
         return Err(unproven(format!(
-            "priorApproval continuation `{}` fires no transition on `{}.{}`",
-            spec.action, spec.resource_type, spec.lifecycle
+            "priorApproval continuation `{}` fires no transition on `{target_binding}.{}`",
+            spec.action, spec.lifecycle
         )));
     }
     let app_type = spec.approval.resource_type.unwrap_or(spec.resource_type);
     if app_type == spec.resource_type {
-        verify_single_object(ctx, spec, action, ty, lc, &cont_transitions)?;
+        verify_single_object(ctx, spec, ty, lc, &cont_transitions)?;
     } else {
-        verify_two_object(ctx, spec, action, ty, lc, app_type)?;
+        verify_two_object(ctx, spec, action, ty, lc, &target_binding, app_type)?;
     }
     Ok(cont_transitions)
 }
@@ -294,7 +307,6 @@ fn verify_prior_approval(
 fn verify_single_object(
     ctx: &PriorApprovalCtx<'_>,
     spec: &PriorDeclSpec<'_>,
-    action: &ActionRoot,
     ty: &norn_ir::ObjectTypeDef,
     lc: &Lifecycle,
     cont_transitions: &[String],
@@ -305,7 +317,6 @@ fn verify_single_object(
             spec.resource_type
         )));
     }
-    resolve_single_binding(action, spec.resource_type, spec.binding)?;
     let valid_approvals = verify_single_object_approvals(ctx, spec)?;
     let graph = build_approval_graph(ctx.set, spec.resource_type, lc, &valid_approvals)?;
 
@@ -379,6 +390,7 @@ fn verify_two_object(
     action: &ActionRoot,
     ty: &norn_ir::ObjectTypeDef,
     lc: &Lifecycle,
+    target_binding: &str,
     app_type: &str,
 ) -> Result<(), SodRejection> {
     if ctx.v2_creators.observed_poisoned_types.contains(app_type) {
@@ -410,7 +422,6 @@ fn verify_two_object(
             "approval resource `{app_type}` has no lifecycle"
         )));
     };
-    let target_binding = resolve_single_binding(action, spec.resource_type, spec.binding)?;
     let approval_binding = resolve_single_binding(action, app_type, spec.approval.binding)?;
 
     let valid_approvals =
@@ -434,19 +445,19 @@ fn verify_two_object(
         spec,
         action,
         app_type,
-        &target_binding,
+        target_binding,
         &approval_binding,
     )?;
     check_two_object_replay_and_cycle(
         ctx,
         spec,
         action,
-        BoundLifecycle {
+        &BoundLifecycle {
             ty,
             lc,
-            binding: &target_binding,
+            binding: target_binding,
         },
-        BoundLifecycle {
+        &BoundLifecycle {
             ty: app_ty_def,
             lc: app_lc,
             binding: &approval_binding,
@@ -556,7 +567,19 @@ fn verify_two_object_approvals(
                 "approval action `{app_id}` is not declared"
             )));
         };
-        let trs = action_transitions_on(ctx.set, app_action, app_type, app_lc_prop);
+        let app_target_binding = resolve_single_binding(app_action, spec.resource_type, None)?;
+        let app_req_binding = resolve_single_binding(app_action, app_type, None)?;
+        let Some(trs) = action_transitions_for_binding(
+            ctx.set,
+            app_action,
+            app_type,
+            app_lc_prop,
+            &app_req_binding,
+        ) else {
+            return Err(violation(format!(
+                "multi-binding transition mismatch: approval action `{app_id}` transitions a binding other than `{app_req_binding}` on `{app_type}.{app_lc_prop}`"
+            )));
+        };
         if trs.is_empty() {
             return Err(unproven(format!(
                 "approval action `{app_id}` fires no transition on `{app_type}.{app_lc_prop}`"
@@ -584,8 +607,6 @@ fn verify_two_object_approvals(
                 spec.resource_type
             )));
         }
-        let app_target_binding = resolve_single_binding(app_action, spec.resource_type, None)?;
-        let app_req_binding = resolve_single_binding(app_action, app_type, None)?;
         check_two_object_subject_binding(
             ctx,
             spec,
@@ -594,6 +615,20 @@ fn verify_two_object_approvals(
             &app_target_binding,
             &app_req_binding,
         )?;
+        if let Some(cycle_prop) = spec.cycle.field {
+            let app_cycle_prop = spec.cycle.approval_field.unwrap_or(cycle_prop);
+            if !v2_refuses_binding_field_ne(
+                app_action,
+                &app_req_binding,
+                app_cycle_prop,
+                &app_target_binding,
+                cycle_prop,
+            ) {
+                return Err(violation(format!(
+                    "approval action `{app_id}` lacks an unconditional guard enforcing `{app_req_binding}.{app_cycle_prop} == {app_target_binding}.{cycle_prop}`"
+                )));
+            }
+        }
         for tr_id in trs {
             valid.insert((app_id.clone(), tr_id));
         }
@@ -620,7 +655,10 @@ fn action_guards_resource_binding(
         .filter(|(_, b)| b.mode != V2BindingMode::Produce && b.object_type == resource_type)
         .map(|(name, _)| name.as_str())
         .collect();
-    !target_bindings.is_empty() && target_bindings.iter().all(|b| guarded.contains(*b))
+    !target_bindings.is_empty()
+        && target_bindings
+            .iter()
+            .all(|b| BTreeSet::contains(&guarded, *b))
 }
 
 fn check_two_object_subject_binding(
@@ -691,8 +729,8 @@ fn check_two_object_replay_and_cycle(
     ctx: &PriorApprovalCtx<'_>,
     spec: &PriorDeclSpec<'_>,
     action: &ActionRoot,
-    target: BoundLifecycle<'_>,
-    approval: BoundLifecycle<'_>,
+    target: &BoundLifecycle<'_>,
+    approval: &BoundLifecycle<'_>,
     required_app_states: &BTreeSet<String>,
 ) -> Result<(), SodRejection> {
     let app_type = approval.ty.name.as_str();
@@ -712,7 +750,8 @@ fn check_two_object_replay_and_cycle(
     let target_has_cycle = lifecycle_has_cycle(target.lc);
     if let Some(cycle_prop) = spec.cycle.field {
         let app_cycle_prop = spec.cycle.approval_field.unwrap_or(cycle_prop);
-        if !is_immutable_after_produce(&ctx.term_ctx(), app_type, app_cycle_prop) {
+        let tctx = ctx.term_ctx();
+        if !is_immutable_after_produce(&tctx, app_type, app_cycle_prop) {
             return Err(violation(format!(
                 "cycle binding `{app_type}.{app_cycle_prop}` is mutable after creation"
             )));
@@ -729,11 +768,11 @@ fn check_two_object_replay_and_cycle(
                 spec.action, approval.binding, target.binding
             )));
         }
-        if target_has_cycle
-            && !all_reopens_increment_cycle(ctx.set, target.ty.name.as_str(), target.lc, cycle_prop)
-        {
+        if target_has_cycle {
+            verify_cycle_field_monotonicity(&tctx, target.ty.name.as_str(), target.lc, cycle_prop)?;
+        } else if !is_immutable_after_produce(&tctx, target.ty.name.as_str(), cycle_prop) {
             return Err(violation(format!(
-                "reopened cycle on `{}` does not strictly increment `{cycle_prop}` on every cycle edge",
+                "cycle binding `{}.{cycle_prop}` is mutable after creation",
                 target.ty.name.as_str()
             )));
         }
@@ -748,10 +787,22 @@ fn check_two_object_replay_and_cycle(
 
 fn has_explicit_execution_grant(set: &ExtractedSet, action_id: &str) -> bool {
     set.policies.iter().any(|p| {
-        p.rules
-            .iter()
-            .any(|r| r.actions.iter().any(|a| a == action_id))
+        p.rules.iter().any(|r| {
+            r.actions.iter().any(|a| a == action_id)
+                && r.all_of.iter().any(is_explicit_authz_condition)
+        })
     })
+}
+
+fn is_explicit_authz_condition(cond: &AccessCondition) -> bool {
+    match cond {
+        AccessCondition::Role(role) => !role.any_of.is_empty(),
+        AccessCondition::Rel(_) | AccessCondition::Entitlement(_) => true,
+        AccessCondition::Resource(res) => {
+            matches!(res.value, ResourceOperand::PrincipalAttribute(_))
+        }
+        AccessCondition::Context(_) | AccessCondition::Marking(_) => false,
+    }
 }
 
 fn has_trusted_creator_stamp(ctx: &PriorApprovalCtx<'_>, ty: &norn_ir::ObjectTypeDef) -> bool {

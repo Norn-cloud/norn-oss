@@ -425,124 +425,48 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{flag, rx};
-    use serde_json::{Value, json};
-
     use super::check_with_red_team;
+    use crate::test_support::{flag, rx};
+    use norn_authoring::{EnvelopeOptions, v2};
+    use serde_json::json;
 
     #[test]
-    fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool() {
+    fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool()
+    -> Result<(), Box<dyn std::error::Error>> {
         crate::test_support::assert_hegel(8, |tc| {
-            let unknown = rx(&tc, "unknown[a-z]{4,10}");
-            let (report_json, admitted) =
-                check_with_red_team(&format!(r#"[{{"{unknown}":true}}]"#), "{}")?;
-            let report: Value = serde_json::from_str(&report_json)?;
-            let omitted = ["redTeam", "obligations"]
-                .iter()
-                .all(|k| report.get(k).is_none());
-            assert!(
-                !admitted && report["admitted"] == false && omitted,
-                "{report}"
-            );
-            let prop = rx(&tc, "owner_[a-z]{3,8}");
-            let type_name = rx(&tc, "[A-Z][a-z]{3,8}");
-            let with_policy = flag(&tc);
-            let full = format!("acme.{type_name}");
-            let entity = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":type_name,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
-            let base_read = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
-            let ctx = if with_policy {
-                json!({"base": [base_read]}).to_string()
-            } else {
-                "{}".to_owned()
-            };
-            let (out, ok) = check_with_red_team(&json!([entity]).to_string(), &ctx)?;
-            let report: Value = serde_json::from_str(&out).unwrap_or_default();
-            let missing = report
-                .pointer("/redTeam/missingReadPolicies")
-                .and_then(Value::as_array);
-            assert_eq!(ok, with_policy, "{out}");
-            let held = if with_policy {
-                missing.map(Vec::len) == Some(0)
-            } else {
-                out.contains("red_team.admission.missing_read_policy")
-            };
-            assert!(held, "{out}");
+            let u = rx(&tc, "unknown[a-z]{4,10}");
+            let (raw, ok0) = check_with_red_team(&format!(r#"[{{"{u}":true}}]"#), "{}")?;
+            let gone = !raw.contains("redTeam") && !raw.contains("obligations");
+            assert!(!ok0 && raw.contains(r#""admitted":false"#) && gone, "{raw}");
+            let (p, t) = (rx(&tc, "owner_[a-z]{3,8}"), rx(&tc, "[A-Z][a-z]{3,8}"));
+            let wp = flag(&tc);
+            let full = format!("acme.{t}");
+            let e = json!({"irVersion":"0.1","artifactId":format!("{full}.entity"),"kind":"entity","namespace":"acme","name":t,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":full,"properties":[{"id":"id","type":{"kind":"text"}},{"id":p,"type":{"kind":"text"},"protected":true}],"identity":[{"name":"primary","properties":["id"]}]}}});
+            let br = json!({"irVersion":"0.1","artifactId":"acme.secret.read.policy","kind":"policy","namespace":"acme","name":"Read","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"acme.secret.read","rules":[{"ruleId":"read_secret","actions":["norn.read"],"resourceType":full,"scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}});
+            let c = wp.then(|| format!(r#"{{"base":[{br}]}}"#));
+            let (out, ok) = check_with_red_team(&format!("[{e}]"), c.as_deref().unwrap_or("{}"))?;
+            let m = wp.then_some(r#""missingReadPolicies":[]"#);
+            assert!(ok == wp && out.contains(m.unwrap_or("missing_read_policy")));
             Ok(())
         });
-    }
-
-    #[test]
-    fn compiled_v2_typed_sod_policies_enforce_independence_prior_approval_and_stops()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let compile_and_check = |sod_block: &str| -> Result<(Value, bool, Vec<Value>), String> {
-            let source = format!(
-                r#"import {{ Norn, T }} from "@norn/authoring/v2"
-export const d = Norn.domain({{ namespace: "ops", version: "1.0.0", scope: ["org", "environment"], access: "ops.desk" }})
-export const Req = Norn.object(d, {{
-  name: "Req", implements: ["finance.CashContainer"],
-  properties: {{ created_by: T.text({{ maxBytes: 64 }}), amount: T.int({{ lo: 1, hi: 1000 }}) }},
-  lifecycle: {{ states: ["pending", "approved", "executed", "paused", "revoked"], initial: "pending", endings: {{ executed: "completed", revoked: "cancelled" }} }},
-}})
-export const badState = Norn.refusal(d, {{ code: "bad_state", status: "precondition" }})
-export const create = Norn.action(d, {{ id: "create", produces: {{ r: Req }}, decide: (ctx) => ({{ refuse: [], write: {{ r: {{ created_by: ctx.actor.id, amount: ctx.input.amount, status: "pending" }} }} }}) }})
-export const approve = Norn.action(d, {{ id: "approve", pins: {{ r: Req }}, refusal: [badState], decide: (ctx) => ({{ refuse: [Norn.refuseIf(ctx.r.status !== "pending", badState)], write: {{ r: {{ status: "approved" }} }} }}) }})
-export const execute = Norn.action(d, {{ id: "execute", pins: {{ r: Req }}, refusal: [badState], decide: (ctx) => ({{ refuse: [Norn.refuseIf(ctx.r.status !== "approved", badState)], write: {{ r: {{ status: "executed" }} }} }}) }})
-export const pause = Norn.action(d, {{ id: "pause", pins: {{ r: Req }}, refusal: [badState], decide: (ctx) => ({{ refuse: [Norn.refuseIf(ctx.r.status !== "pending", badState)], write: {{ r: {{ status: "paused" }} }} }}) }})
-export const resume = Norn.action(d, {{ id: "resume", pins: {{ r: Req }}, refusal: [badState], decide: (ctx) => ({{ refuse: [Norn.refuseIf(ctx.r.status !== "paused", badState)], write: {{ r: {{ status: "pending" }} }} }}) }})
-export const revoke = Norn.action(d, {{ id: "revoke", pins: {{ r: Req }}, refusal: [badState], decide: (ctx) => ({{ refuse: [Norn.refuseIf(ctx.r.status !== "pending" && ctx.r.status !== "paused", badState)], write: {{ r: {{ status: "revoked" }} }} }}) }})
-export const desk = Norn.access(d, {{ id: "desk", roles: ["staff"], separationOfDuties: [{sod_block}] }})"#
-            );
-            let outcome = norn_authoring::v2::compile_source(
-                "sod.ts",
-                &source,
-                &norn_authoring::v2::Options::default(),
-            )
-            .map_err(|e| e.to_string())?;
-            let norn_authoring::v2::Outcome::Ok(output) = outcome else {
-                return Err(format!("v2 compile failed: {outcome:?}"));
+        let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
+        let tmpl = it.next().ok_or("tmpl")?;
+        let mut opts = EnvelopeOptions::default();
+        opts.scope.insert("orgId".into(), "org_demo".into());
+        opts.scope.insert("environmentId".into(), "dev".into());
+        for i in [1usize, 2, 3] {
+            let mut seg = it.next().ok_or("case")?.trim().splitn(3, '|');
+            let (want, msg) = (seg.next() == Some("1"), seg.next().ok_or("m")?);
+            let src = tmpl.replace("__SOD__", seg.next().ok_or("s")?);
+            let res = v2::compile_source("sod.ts", &src, &v2::Options::default())?;
+            let v2::Outcome::Ok(out) = res else {
+                return Err("compile".into());
             };
-            let env_opts = norn_authoring::EnvelopeOptions {
-                scope: std::collections::BTreeMap::from([
-                    ("orgId".to_owned(), "org_demo".to_owned()),
-                    ("environmentId".to_owned(), "dev".to_owned()),
-                ]),
-                ..norn_authoring::EnvelopeOptions::default()
-            };
-            let envelopes = norn_authoring::v2::envelopes(&output, &env_opts)?;
-            let raw = serde_json::to_string(&envelopes).map_err(|e| e.to_string())?;
-            let (out, ok) = check_with_red_team(&raw, "{}")?;
-            let rep: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-            Ok((rep, ok, envelopes))
-        };
-        let full = r#"{ kind: "independentActor", action: approve, actorFields: ["created_by"] },
-            { kind: "independentActor", action: resume, actorFields: ["created_by"] },
-            { kind: "priorApproval", action: execute, approvalActions: [approve], immutableTerms: ["amount"] },
-            { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }"#;
-        let (rep, ok, envs) = compile_and_check(full)?;
-        assert!(ok, "compiled typed SoD domain must admit: {rep}");
-        assert!(envs.iter().any(|e| {
-            e.pointer("/payload/extensions/norn.v2~11.0.0/makerChecker/0/requesterField")
-                .and_then(Value::as_str)
-                == Some("created_by")
-        }));
-
-        let unguarded_restore = r#"{ kind: "independentActor", action: approve, actorFields: ["created_by"] },
-            { kind: "priorApproval", action: execute, approvalActions: [approve], immutableTerms: ["amount"] },
-            { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }"#;
-        let (rep, ok, _) = compile_and_check(unguarded_restore)?;
-        assert!(
-            !ok && rep.to_string().contains("demonstrated_violation"),
-            "{rep}"
-        );
-
-        let missing_prior = r#"{ kind: "independentActor", action: approve, actorFields: ["created_by"] },
-            { kind: "independentActor", action: resume, actorFields: ["created_by"] },
-            { kind: "emergencyStop", action: pause }, { kind: "emergencyStop", action: revoke }"#;
-        let (rep, ok, _) = compile_and_check(missing_prior)?;
-        assert!(
-            !ok && rep.to_string().contains("unspecified_policy"),
-            "{rep}"
-        );
+            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let (rep, ok) = check_with_red_team(&envs, "{}")?;
+            assert!(ok == want && rep.contains(msg), "{i}: {rep}");
+            assert!(!want || envs.contains(r#""requesterField":"created_by""#));
+        }
         Ok(())
     }
 }

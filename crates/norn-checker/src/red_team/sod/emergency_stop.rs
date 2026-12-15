@@ -16,21 +16,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::access::{
-    AccessCondition, AccessLiteral, ResourceCompareOp, ResourceOperand, SeparationOfDutiesDecl,
-};
+use norn_ir::access::{AccessCondition, SeparationOfDutiesDecl};
 use norn_ir::{
     ActionEffectProgram, ActionRoot, Lifecycle, LifecycleOutcome, PropertyType, WriteChange,
 };
 
 use super::super::{
-    ExtractedSet, SodClassification, action_v2_accepts_receipt, action_v2_commands, action_v2_decl,
-    action_v2_ext, effective_object_key_props, effective_object_lifecycles,
-    effective_object_properties, effective_protected_props, v2_action_transitions, v2_json_array,
-    v2_json_get, v2_json_str, v2_written_enum_state,
+    ExtractedSet, SodClassification, action_v2_accepts_receipt, action_v2_commands, action_v2_ext,
+    effective_object_key_props, effective_object_lifecycles, effective_object_properties,
+    effective_protected_props, v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
+    v2_written_enum_state,
+};
+use super::stop_restrictiveness::{
+    StopKind, check_target_state_restrictive, verify_non_stop_actions_monotonic,
+    verify_non_terminal_stop,
 };
 use super::v2_creators::{
     V2CreatorAnalysis, is_exact_host_audit_stamp_rule, is_pure_v2_action, parse_v2_bindings,
+    related_object_types,
 };
 
 pub(super) struct SodRejection {
@@ -52,13 +55,13 @@ pub(super) struct EmergencyStopAnalysis {
     pub(super) rejections: BTreeMap<(String, String), SodRejection>,
 }
 
-struct PureStopCandidate {
-    action_id: String,
-    object_type: String,
-    lifecycle: String,
-    transition_id: String,
-    from_states: BTreeSet<String>,
-    target_state: String,
+pub(super) struct PureStopCandidate {
+    pub(super) action_id: String,
+    pub(super) object_type: String,
+    pub(super) lifecycle: String,
+    pub(super) transition_id: String,
+    pub(super) from_states: BTreeSet<String>,
+    pub(super) target_state: String,
 }
 
 pub(super) fn analyze_emergency_stops(
@@ -109,22 +112,52 @@ pub(super) fn analyze_emergency_stops(
 
     finish_emergency_stops(
         set,
-        terminal_candidates,
-        non_terminal_candidates,
+        ambiguous,
+        &terminal_candidates,
+        &non_terminal_candidates,
         rejections,
     )
 }
 
 fn finish_emergency_stops(
     set: &ExtractedSet,
-    terminal_candidates: Vec<PureStopCandidate>,
-    non_terminal_candidates: Vec<PureStopCandidate>,
+    ambiguous: &BTreeSet<&str>,
+    terminal_candidates: &[PureStopCandidate],
+    non_terminal_candidates: &[PureStopCandidate],
     mut rejections: BTreeMap<(String, String), SodRejection>,
 ) -> EmergencyStopAnalysis {
+    let related = related_object_types(set);
+    let pure_stop_actions: BTreeSet<(String, String, String, String)> = terminal_candidates
+        .iter()
+        .chain(non_terminal_candidates)
+        .map(|c| {
+            (
+                c.action_id.clone(),
+                c.object_type.clone(),
+                c.lifecycle.clone(),
+                c.transition_id.clone(),
+            )
+        })
+        .collect();
+
     let mut credited = BTreeSet::new();
     let mut verified_stop_states = BTreeSet::new();
     let mut terminal_stop_states = BTreeSet::new();
-    for cand in &terminal_candidates {
+    for cand in terminal_candidates {
+        if let Err(rejection) = verify_non_stop_actions_monotonic(
+            set,
+            ambiguous,
+            &related,
+            cand,
+            &credited,
+            &BTreeSet::new(),
+            StopKind::Terminal,
+        ) {
+            rejections
+                .entry((cand.action_id.clone(), cand.object_type.clone()))
+                .or_insert(rejection);
+            continue;
+        }
         credited.insert((
             cand.action_id.clone(),
             cand.object_type.clone(),
@@ -140,22 +173,21 @@ fn finish_emergency_stops(
         terminal_stop_states.insert(st);
     }
 
-    let pure_stop_actions: BTreeSet<(String, String, String, String)> = terminal_candidates
-        .iter()
-        .chain(&non_terminal_candidates)
-        .map(|c| {
-            (
-                c.action_id.clone(),
-                c.object_type.clone(),
-                c.lifecycle.clone(),
-                c.transition_id.clone(),
-            )
-        })
-        .collect();
-
-    for cand in &non_terminal_candidates {
+    for cand in non_terminal_candidates {
         if let Err(rejection) =
-            verify_non_terminal_stop(set, cand, &pure_stop_actions, &terminal_stop_states)
+            verify_non_terminal_stop(set, cand, &pure_stop_actions, &terminal_stop_states).and_then(
+                |()| {
+                    verify_non_stop_actions_monotonic(
+                        set,
+                        ambiguous,
+                        &related,
+                        cand,
+                        &credited,
+                        &terminal_stop_states,
+                        StopKind::NonTerminal,
+                    )
+                },
+            )
         {
             rejections
                 .entry((cand.action_id.clone(), cand.object_type.clone()))
@@ -369,7 +401,7 @@ fn check_v2_stop_purity(
     let target_binding = resolve_stop_binding(&parsed, ty.name.as_str(), explicit_binding)?;
     check_v2_stop_writes(
         set,
-        StopWriteTarget {
+        &StopWriteTarget {
             action,
             v2_action,
             parsed: &parsed,
@@ -393,7 +425,7 @@ struct StopWriteTarget<'a> {
 fn resolve_stop_binding<'a>(
     parsed: &'a super::v2_creators::ParsedBindings,
     object_type: &str,
-    explicit_binding: Option<&str>,
+    explicit_binding: Option<&'a str>,
 ) -> Result<&'a str, SodRejection> {
     if let Some(name) = explicit_binding {
         let Some(binding) = parsed.by_name.get(name) else {
@@ -428,7 +460,7 @@ fn resolve_stop_binding<'a>(
 
 fn check_v2_stop_writes(
     set: &ExtractedSet,
-    target: StopWriteTarget<'_>,
+    target: &StopWriteTarget<'_>,
     v2_creators: &V2CreatorAnalysis,
 ) -> Result<(), SodRejection> {
     let key_props = effective_object_key_props(set, target.ty);
@@ -477,7 +509,9 @@ fn check_v2_stop_writes(
         }
         let audit_type_ok = matches!(
             prop_types.get(prop),
-            Some(PropertyType::Text { .. } | PropertyType::Timestamp { .. } | PropertyType::Date)
+            Some(
+                PropertyType::Text { .. } | PropertyType::Timestamp { .. } | PropertyType::Date {}
+            )
         );
         let audit_safe = audit_type_ok
             && !BTreeSet::contains(&key_props, prop)
@@ -566,147 +600,7 @@ fn extract_single_stop_transition(
     Ok((tr_id.clone(), from_states, tr.to.clone()))
 }
 
-fn check_target_state_restrictive(
-    set: &ExtractedSet,
-    action_id: &str,
-    object_type: &str,
-    lc: &Lifecycle,
-    from_states: &BTreeSet<String>,
-    target_state: &str,
-) -> Result<(), SodRejection> {
-    if lc.initial.iter().any(|s| s == target_state) {
-        return Err(violation(format!(
-            "emergencyStop `{action_id}` targets initial state `{target_state}` (restores authority rather than restricting it)"
-        )));
-    }
-    if lc.immutable.iter().any(|s| s == target_state) {
-        return Err(violation(format!(
-            "emergencyStop `{action_id}` targets immutable state `{target_state}`"
-        )));
-    }
-    if lc
-        .endings
-        .iter()
-        .any(|e| e.state == target_state && matches!(e.outcome, LifecycleOutcome::Completed))
-    {
-        return Err(violation(format!(
-            "emergencyStop `{action_id}` targets a `completed` ending `{target_state}` (completion cannot hide behind a stop declaration)"
-        )));
-    }
-    for policy in &set.policies {
-        for rule in &policy.rules {
-            if rule.resource_type.as_str() != object_type {
-                continue;
-            }
-            if rule_grants_stop_target(
-                rule,
-                action_id,
-                lc.property.as_str(),
-                from_states,
-                target_state,
-            ) {
-                return Err(violation(format!(
-                    "emergencyStop `{action_id}` target state `{target_state}` is explicitly granted operational actions by policy rule `{}`",
-                    rule.rule_id
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn rule_grants_stop_target(
-    rule: &norn_ir::access::AccessRule,
-    action_id: &str,
-    lc_prop: &str,
-    from_states: &BTreeSet<String>,
-    target_state: &str,
-) -> bool {
-    let grants_target_only = rule.all_of.iter().any(|cond| {
-        matches!(
-            cond,
-            AccessCondition::Resource(res)
-                if res.name == lc_prop
-                    && matches!(res.op, ResourceCompareOp::Eq)
-                    && matches!(&res.value, ResourceOperand::Literal(AccessLiteral::String(val)) if val == target_state)
-        )
-    });
-    grants_target_only
-        && !BTreeSet::contains(from_states, target_state)
-        && rule.actions.iter().any(|a| a != action_id)
-}
-
-fn verify_non_terminal_stop(
-    set: &ExtractedSet,
-    cand: &PureStopCandidate,
-    pure_stop_actions: &BTreeSet<(String, String, String, String)>,
-    terminal_stop_states: &BTreeSet<(String, String, String)>,
-) -> Result<(), SodRejection> {
-    let Some(ty) = set.object_types.get(&cand.object_type) else {
-        return Err(unproven("object type missing".to_owned()));
-    };
-    let Some(lc) = effective_object_lifecycles(set, ty)
-        .into_iter()
-        .find(|l| l.property.as_str() == cand.lifecycle)
-    else {
-        return Err(unproven("lifecycle missing".to_owned()));
-    };
-    let action_edges = collect_lifecycle_action_edges(set, &cand.object_type, &cand.lifecycle);
-    for tr in &lc.transitions {
-        if tr.to == cand.target_state {
-            let actors = action_edges.get(tr.id.as_str());
-            let all_stops = actors.is_some_and(|acts| {
-                !acts.is_empty()
-                    && acts.iter().all(|act| {
-                        BTreeSet::contains(
-                            pure_stop_actions,
-                            &(
-                                act.clone(),
-                                cand.object_type.clone(),
-                                cand.lifecycle.clone(),
-                                tr.id.as_str().to_owned(),
-                            ),
-                        )
-                    })
-            });
-            if !all_stops {
-                return Err(violation(format!(
-                    "emergencyStop `{}` target `{}` is also entered by non-stop transition `{}` (cannot prove state is strictly restrictive)",
-                    cand.action_id,
-                    cand.target_state,
-                    tr.id.as_str()
-                )));
-            }
-        }
-        if transition_has_source(tr, &cand.target_state) {
-            let to_terminal_stop = BTreeSet::contains(
-                terminal_stop_states,
-                &(
-                    cand.object_type.clone(),
-                    cand.lifecycle.clone(),
-                    tr.to.clone(),
-                ),
-            );
-            let returns_to_source = BTreeSet::contains(&cand.from_states, &tr.to);
-            if !to_terminal_stop && !returns_to_source {
-                return Err(violation(format!(
-                    "emergencyStop `{}` target `{}` enables forward transition `{}` -> `{}` (not strictly authority-reducing)",
-                    cand.action_id,
-                    cand.target_state,
-                    tr.id.as_str(),
-                    tr.to
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn transition_has_source(tr: &norn_ir::Transition, state: &str) -> bool {
-    tr.from.iter().any(|s| s == state)
-}
-
-fn collect_lifecycle_action_edges(
+pub(super) fn collect_lifecycle_action_edges(
     set: &ExtractedSet,
     object_type: &str,
     lc_prop: &str,

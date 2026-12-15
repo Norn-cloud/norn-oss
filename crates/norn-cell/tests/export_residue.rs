@@ -1,4 +1,5 @@
 #![cfg(feature = "native")]
+#![allow(clippy::expect_used, reason = "test fixture")]
 
 use super::builders::{add_link, put_row};
 use crate::hegel_support::{assert_hegel, draw};
@@ -18,24 +19,10 @@ const SCOPE: &str = "org_demo/dev";
 const RESIDUE: &str = "norn.cell.export-residue/1:";
 const PACKED: &str = "norn.cell.payload-storage/1:";
 
-#[allow(clippy::expect_used, reason = "test fixture")]
 fn item_type() -> ObjectTypeDef {
-    serde_json::from_value(json!({
-        "name": "residue.Item",
-        "properties": [
-            {"id": "qty", "type": {"kind": "integer"}},
-            {"id": "label", "type": {"kind": "text"}, "default": "item"}
-        ],
-        "links": [{
-            "id": "related",
-            "target": "residue.Item",
-            "cardinality": { "to": "many", "from": "many" }
-        }]
-    }))
-    .expect("object type")
+    serde_json::from_str(r#"{"name":"residue.Item","properties":[{"id":"qty","type":{"kind":"integer"}},{"id":"label","type":{"kind":"text"},"default":"item"}],"links":[{"id":"related","target":"residue.Item","cardinality":{"to":"many","from":"many"}}]}"#).expect("object type")
 }
 
-#[allow(clippy::expect_used, reason = "test fixture")]
 fn model() -> Model {
     Model::from_definitions(&[item_type()], &[]).expect("model")
 }
@@ -74,7 +61,6 @@ fn event(kind: &str) -> RuntimeValue {
     norn_ir::runtime_object! { "type" => kind }
 }
 
-#[allow(clippy::expect_used, reason = "test fixture")]
 fn steady_store(width: usize) -> HostStore {
     let mut store = HostStore::open_in_memory(model()).expect("store");
     store.bind("scope", SCOPE).expect("scope");
@@ -94,7 +80,6 @@ fn steady_store(width: usize) -> HostStore {
     store
 }
 
-#[allow(clippy::expect_used, reason = "test helper")]
 fn journal_row(store: &HostStore, seq: u64) -> (String, String) {
     store
         .conn
@@ -108,7 +93,6 @@ fn journal_row(store: &HostStore, seq: u64) -> (String, String) {
         .expect("journal row")
 }
 
-#[allow(clippy::expect_used, reason = "test helper")]
 fn count(store: &HostStore, table: &str) -> i64 {
     store
         .conn
@@ -118,7 +102,6 @@ fn count(store: &HostStore, table: &str) -> i64 {
         .expect("count")
 }
 
-#[allow(clippy::expect_used, reason = "test assertion helper")]
 fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
     let (hash, raw) = journal_row(store, seq);
     assert_eq!(raw.starts_with(RESIDUE), residue, "commit {seq}: {raw:.80}");
@@ -154,7 +137,6 @@ fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn steady_main_commits_store_residues_that_rebuild_their_hashed_records() {
     assert_hegel(5, |tc| {
         let width = draw(&tc, 2_000usize..4_000);
@@ -188,7 +170,6 @@ fn steady_main_commits_store_residues_that_rebuild_their_hashed_records() {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn a_batch_command_result_and_another_world_keep_the_packed_encoding() {
     assert_hegel(5, |tc| {
         let width = draw(&tc, 4000usize..6000);
@@ -224,7 +205,6 @@ fn a_batch_command_result_and_another_world_keep_the_packed_encoding() {
     });
 }
 
-#[allow(clippy::expect_used, reason = "test fixture")]
 fn install_input() -> (Model, InstalledDefinitionInput) {
     let definition = json!({ "name": "install.Item", "properties": [{ "id": "code", "type": { "kind": "text" } }] });
     let typed: ObjectTypeDef = serde_json::from_value(definition.clone()).expect("typed");
@@ -249,7 +229,6 @@ fn install_input() -> (Model, InstalledDefinitionInput) {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn records_before_and_after_an_install_rebuild_their_own_model() {
     assert_hegel(5, |tc| {
         let at = draw(&tc, 101u64..200);
@@ -293,7 +272,6 @@ fn refuses(store: &HostStore, seq: u64, what: &str) {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn a_changed_row_beneath_a_residue_refuses_its_record() {
     assert_hegel(5, |tc| {
         let width = draw(&tc, 2_000usize..4_000);
@@ -338,7 +316,6 @@ fn a_changed_row_beneath_a_residue_refuses_its_record() {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn a_changed_context_row_refuses_the_next_commit_that_names_it() {
     assert_hegel(5, |tc| {
         let width = draw(&tc, 2_000usize..4_000);
@@ -365,7 +342,6 @@ fn a_changed_context_row_refuses_the_next_commit_that_names_it() {
 }
 
 #[test]
-#[allow(clippy::expect_used, reason = "test")]
 fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from() {
     assert_hegel(5, |tc| {
         use crate::payload_storage::ExportDecodeCursor;

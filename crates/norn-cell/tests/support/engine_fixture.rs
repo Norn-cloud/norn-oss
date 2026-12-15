@@ -89,36 +89,8 @@ fn text_value(value: &str) -> RuntimeValue {
 }
 
 fn approval_payload() -> JsonObject {
-    let approval: JsonObject = BTreeMap::from([
-        ("definition".to_owned(), text_value("fixture.approval")),
-        ("action".to_owned(), text_value("fixture.adjust")),
-        ("actionDigest".to_owned(), text_value("")),
-        (
-            "input".to_owned(),
-            RuntimeValue::Object(BTreeMap::from([(
-                "qty".to_owned(),
-                RuntimeValue::from(3_i64),
-            )])),
-        ),
-        ("idempotencyKey".to_owned(), text_value("fixture-call")),
-        (
-            "requester".to_owned(),
-            RuntimeValue::Object(BTreeMap::from([(
-                "subject".to_owned(),
-                text_value("requester"),
-            )])),
-        ),
-    ]);
-    BTreeMap::from([
-        ("kind".to_owned(), text_value("perform")),
-        ("function".to_owned(), text_value("norn.decision")),
-        ("functionVersion".to_owned(), text_value("1")),
-        ("runId".to_owned(), text_value(APPROVAL_COMMAND)),
-        ("step".to_owned(), text_value("approval")),
-        ("attempt".to_owned(), RuntimeValue::from(1_i64)),
-        ("idempotencyKey".to_owned(), text_value(APPROVAL_COMMAND)),
-        ("approval".to_owned(), RuntimeValue::Object(approval)),
-    ])
+    serde_json::from_str(include_str!("../fixtures/engine_fixture_approval.json"))
+        .expect("approval payload")
 }
 
 fn park_and_approve(store: HostStore<NativeEngine>) -> HostStore<NativeEngine> {
@@ -193,13 +165,9 @@ pub fn checkpoint_fixture_options() -> StoreOptions {
 }
 
 pub fn v7_marked_model() -> Result<Model, norn_cell::CellError> {
-    let marked: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "fixture.MarkedItem",
-        "properties": [
-            {"id": "secret", "type": {"kind": "text"}, "markings": ["pii.contact"]},
-            {"id": "label", "type": {"kind": "text"}, "default": "public"}
-        ]
-    }))?;
+    let marked: ObjectTypeDef = serde_json::from_str(
+        r#"{"name":"fixture.MarkedItem","properties":[{"id":"secret","type":{"kind":"text"},"markings":["pii.contact"]},{"id":"label","type":{"kind":"text"},"default":"public"}]}"#,
+    )?;
     Model::from_definitions(&[object_type(), marked], &[])
 }
 
@@ -215,40 +183,25 @@ pub fn write_v7_marked_cell(path: &Path) -> Result<(), norn_cell::CellError> {
     for batch in batches() {
         store.commit(&batch)?;
     }
+    let marked = |k: &str, s: &str, l: &str| FactWriteRow::Put {
+        object_type: "fixture.MarkedItem".to_owned(),
+        key: k.to_owned(),
+        values: BTreeMap::from([
+            ("secret".to_owned(), text_value(s)),
+            ("label".to_owned(), text_value(l)),
+        ]),
+    };
     store.commit(&CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: SCOPE.to_owned(),
         logical_time: 4_000,
         idempotency_key: Some("marked-create".to_owned()),
-        writes: vec![
-            FactWriteRow::Put {
-                object_type: "fixture.MarkedItem".to_owned(),
-                key: "m1".to_owned(),
-                values: BTreeMap::from([
-                    ("secret".to_owned(), text_value("s1")),
-                    ("label".to_owned(), text_value("one")),
-                ]),
-            },
-            FactWriteRow::Put {
-                object_type: "fixture.MarkedItem".to_owned(),
-                key: "m2".to_owned(),
-                values: BTreeMap::from([
-                    ("secret".to_owned(), text_value("s2")),
-                    ("label".to_owned(), text_value("two")),
-                ]),
-            },
-        ],
+        writes: vec![marked("m1", "s1", "one"), marked("m2", "s2", "two")],
         ..CommitBatch::default()
     })?;
-    let change = norn_cell::MarkingDeclassification {
-        object_type: "fixture.MarkedItem".to_owned(),
-        key: "m1".to_owned(),
-        property: "secret".to_owned(),
-        expected_version: 1,
-        markings: vec!["pii.contact".to_owned()],
-        actor: "officer".to_owned(),
-        reason: "fixture declassification".to_owned(),
-    };
+    let change: norn_cell::MarkingDeclassification = serde_json::from_str(
+        r#"{"objectType":"fixture.MarkedItem","key":"m1","property":"secret","expectedVersion":1,"markings":["pii.contact"],"actor":"officer","reason":"fixture declassification"}"#,
+    )?;
     store.commit(&CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: SCOPE.to_owned(),

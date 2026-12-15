@@ -1,8 +1,10 @@
 //! Recursive lifecycle separation-of-duties (`SoD`) Datalog check for `RED-TEAM-1`.
 
 mod classify;
+mod cycle_binding;
 mod emergency_stop;
 mod prior_approval;
+mod stop_restrictiveness;
 mod term_immutability;
 mod v2_creators;
 mod v2_guard;
@@ -96,7 +98,7 @@ fn rule_has_sod(
             cond,
             AccessCondition::Resource(res)
                 if matches!(res.op, ResourceCompareOp::Ne)
-                    && protected_props.contains(res.name.as_str())
+                    && BTreeSet::contains(protected_props, res.name.as_str())
                     && matches!(
                         &res.value,
                         ResourceOperand::PrincipalAttribute(pa)
@@ -194,6 +196,13 @@ fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
     let v2_creators = v2_creators::analyze_v2_creators(set, &ambiguous);
     let emergency_stops = analyze_emergency_stops(set, &ambiguous, &v2_creators);
     let mut facts = Facts::new();
+    collect_sod_entity_facts(
+        set,
+        &v2_creators.immutable_creator_props,
+        &v2_creators.actor_tracked_types,
+        &emergency_stops.verified_terminal_stops,
+        &mut facts,
+    );
     let mut acc = SodActionAccumulators {
         subjects: BTreeMap::new(),
         create_actions: BTreeMap::new(),
@@ -238,7 +247,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
 }
 
 struct SodActionAccumulators<'a> {
-    subjects: BTreeMap<&'a str, &'a str>,
+    subjects: BTreeMap<&'a str, String>,
     create_actions: BTreeMap<String, Vec<String>>,
     transition_actions: BTreeMap<String, Vec<(String, String, String)>>,
     direct: DirectSodFacts,
@@ -710,6 +719,7 @@ pub(super) fn run_sod_reachability(
         }
         let unguarded_prefix = paths.approach(object_type, lc_prop, tr_id);
         let (classification, reason) = classify_finding(
+            set,
             &collected,
             actions_by_id.get(action_id).copied(),
             (action_id, object_type, lc_prop, tr_id),

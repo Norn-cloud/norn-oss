@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{ActionRoot, LifecycleOutcome};
 
-use super::super::{ExtractedSet, SodClassification, as_str, effective_object_lifecycles};
+use super::super::{
+    ExtractedSet, SodClassification, as_str, effective_object_lifecycles, effective_protected_props,
+};
 use super::emergency_stop::EmergencyStopAnalysis;
 use super::{SodCollection, v2_guard};
 
@@ -30,6 +32,7 @@ pub(super) fn sensitive_states(
 }
 
 pub(super) fn classify_finding(
+    set: &ExtractedSet,
     collected: &SodCollection,
     action: Option<&ActionRoot>,
     target: (&str, &str, &str, &str),
@@ -87,6 +90,7 @@ pub(super) fn classify_finding(
         );
     }
     classify_guarded_or_fallback(
+        set,
         collected,
         action,
         (action_id, object_type, tr_id),
@@ -96,6 +100,7 @@ pub(super) fn classify_finding(
 }
 
 fn classify_guarded_or_fallback(
+    set: &ExtractedSet,
     collected: &SodCollection,
     action: Option<&ActionRoot>,
     (action_id, object_type, tr_id): (&str, &str, &str),
@@ -106,11 +111,15 @@ fn classify_guarded_or_fallback(
     let attempted_guard = BTreeSet::contains(&collected.independent_decls, &key)
         || action.is_some_and(|act| v2_guard::v2_attempted_actor_guard(act, object_type));
     if attempted_guard {
-        let has_trusted_creator = collected
-            .v2_creators
-            .immutable_creator_props
+        let has_trusted_creator = set
+            .object_types
             .get(object_type)
-            .is_some_and(|p| !p.is_empty());
+            .is_some_and(|ty| !effective_protected_props(set, ty).is_empty())
+            || collected
+                .v2_creators
+                .immutable_creator_props
+                .get(object_type)
+                .is_some_and(|p| !p.is_empty());
         if !has_trusted_creator {
             return (
                 SodClassification::DemonstratedViolation,

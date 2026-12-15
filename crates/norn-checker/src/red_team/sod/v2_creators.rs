@@ -65,9 +65,6 @@ pub(super) struct V2CreatorAnalysis {
     pub(super) actor_tracked_types: BTreeSet<String>,
     /// Object types whose immutability is unproven due to observed/source mappings.
     pub(super) observed_poisoned_types: BTreeSet<String>,
-    /// `(object_type, property)` pairs poisoned by non-produce writes or
-    /// caller-supplied / non-host-actor produce writes.
-    pub(super) poisoned_props: BTreeSet<(String, String)>,
 }
 
 struct CreatorAccumulator<'a> {
@@ -438,7 +435,6 @@ impl<'a> CreatorAccumulator<'a> {
             immutable_creator_props,
             actor_tracked_types: self.actor_tracked_types,
             observed_poisoned_types: self.observed_poisoned_types,
-            poisoned_props: self.poisoned_props,
         }
     }
 }
