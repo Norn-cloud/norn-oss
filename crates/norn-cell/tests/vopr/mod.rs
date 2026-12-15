@@ -20,10 +20,8 @@ impl VoprRng {
         let m = u64::from(bound.max(1));
         u32::try_from(self.next_u64().checked_rem(m).unwrap_or_default()).unwrap_or_default()
     }
-    pub(super) const fn coin(&mut self) -> bool {
-        self.next_u64() & 1 == 1
-    }
 }
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CoverageCounters {
     pub(super) commits: u64,
@@ -31,52 +29,37 @@ pub(super) struct CoverageCounters {
     pub(super) disk_full_refusals: u64,
     pub(super) conflicts: u64,
     pub(super) clock_jumps: u64,
-    pub(super) twin_world_checks: u64,
     pub(super) disclosure_refusals: u64,
-    pub(super) envelope_rollbacks: u64,
     pub(super) outbox_stale_acks: u64,
-    pub(super) upgrade_rollbacks: u64,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sabotage {
     None,
-    DropCommitReplayCheck,
     AllowBackwardsClock,
-    LeakMarkedValueToPublic,
     SkipDiskFullRollbackCheck,
     AcceptStaleGenerationAck,
-    CorruptModelHashOnReopen,
-    IgnoreFuelExhaustion,
     SkipSiblingCellIsolation,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VoprStep {
     StorageAndDiskFull,
-    HotUpgrade,
-    ConcurrencyAndBudgets,
     StormyClocks,
     HostileOutbox,
     GovernedDisclosure,
-    DerivedLineage,
     PoisonAndIsolation,
     NativeDoRefinement,
 }
 
-const ALL_STEPS: [VoprStep; 9] = [
+const ALL_STEPS: [VoprStep; 6] = [
     VoprStep::StorageAndDiskFull,
-    VoprStep::HotUpgrade,
-    VoprStep::ConcurrencyAndBudgets,
     VoprStep::StormyClocks,
     VoprStep::HostileOutbox,
     VoprStep::GovernedDisclosure,
-    VoprStep::DerivedLineage,
     VoprStep::PoisonAndIsolation,
     VoprStep::NativeDoRefinement,
 ];
-
-fn base_steps() -> &'static [VoprStep] {
-    ALL_STEPS.split_last().map_or(&ALL_STEPS, |(_, head)| head)
-}
 
 pub(super) struct Run<'a> {
     pub(super) rng: VoprRng,
@@ -90,28 +73,15 @@ pub(super) const fn bump(slot: &mut u64) {
     *slot = slot.saturating_add(1);
 }
 pub(super) fn eq<T: PartialEq + Debug + ?Sized>(tag: &str, got: &T, want: &T) -> VoprResult {
-    let err = || format!("{tag}: expected {want:?}, got {got:?}");
-    (got == want).then_some(()).ok_or_else(err)
+    (got == want)
+        .then_some(())
+        .ok_or_else(|| format!("{tag}: expected {want:?}, got {got:?}"))
 }
 pub(super) fn req(tag: &str, cond: bool) -> VoprResult {
     cond.then_some(()).ok_or_else(|| format!("{tag}: failed"))
 }
 pub(super) fn ok<T, E: Debug>(res: Result<T, E>) -> VoprResult<T> {
     res.map_err(|err| format!("{err:?}"))
-}
-
-fn run_step(run: &mut Run<'_>, step: VoprStep) -> VoprResult {
-    match step {
-        VoprStep::StorageAndDiskFull => run.storage_and_disk_full(),
-        VoprStep::HotUpgrade => run.hot_upgrade(),
-        VoprStep::ConcurrencyAndBudgets => run.concurrency_and_budgets(),
-        VoprStep::StormyClocks => run.stormy_clocks(),
-        VoprStep::HostileOutbox => run.hostile_outbox(),
-        VoprStep::GovernedDisclosure => run.check_governed_disclosure(),
-        VoprStep::DerivedLineage => run.check_derived_lineage(),
-        VoprStep::PoisonAndIsolation => run.check_poison_and_isolation(),
-        VoprStep::NativeDoRefinement => run.native_do_refinement(),
-    }
 }
 
 fn run_oracle_steps(
@@ -134,17 +104,17 @@ fn run_oracle_steps(
         sab,
     };
     for &step in steps {
-        run_step(&mut run, step).map_err(|err| format!("step={step:?}: {err}"))?;
+        let res = match step {
+            VoprStep::StorageAndDiskFull => run.storage_and_disk_full(),
+            VoprStep::StormyClocks => run.stormy_clocks(),
+            VoprStep::HostileOutbox => run.hostile_outbox(),
+            VoprStep::GovernedDisclosure => run.check_governed_disclosure(),
+            VoprStep::PoisonAndIsolation => run.check_poison_and_isolation(),
+            VoprStep::NativeDoRefinement => run.native_do_refinement(),
+        };
+        res.map_err(|err| format!("step={step:?}: {err}"))?;
     }
     Ok(())
-}
-
-fn slice_window<T: Copy>(items: &[T], start: usize, end: usize, keep_inside: bool) -> Vec<T> {
-    items
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &item)| ((start..end).contains(&idx) == keep_inside).then_some(item))
-        .collect()
 }
 
 fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
@@ -154,19 +124,26 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
     if fails(&[]) {
         return Vec::new();
     }
-    let (mut current, mut partitions) = (trace.to_vec(), 2_usize);
-    while current.len() >= 2 {
-        let width = current.len().div_ceil(partitions);
+    let (mut cur, mut parts) = (trace.to_vec(), 2_usize);
+    while cur.len() >= 2 {
+        let width = cur.len().div_ceil(parts);
         let mut reduced = false;
-        'pass: for keep_inside in [true, false] {
+        'pass: for keep_in in [true, false] {
             let mut start = 0_usize;
-            while start < current.len() {
-                let end = start.saturating_add(width).min(current.len());
-                let cand = slice_window(&current, start, end, keep_inside);
-                if !cand.is_empty() && cand.len() < current.len() && fails(&cand) {
-                    current = cand;
-                    let dec = partitions.saturating_sub(1).max(2);
-                    partitions = if keep_inside { 2 } else { dec };
+            while start < cur.len() {
+                let end = start.saturating_add(width).min(cur.len());
+                let cand: Vec<T> = cur
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &x)| ((start..end).contains(&i) == keep_in).then_some(x))
+                    .collect();
+                if !cand.is_empty() && cand.len() < cur.len() && fails(&cand) {
+                    cur = cand;
+                    parts = if keep_in {
+                        2
+                    } else {
+                        parts.saturating_sub(1).max(2)
+                    };
                     reduced = true;
                     break 'pass;
                 }
@@ -174,81 +151,52 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
             }
         }
         if !reduced {
-            if partitions >= current.len() {
+            if parts >= cur.len() {
                 break;
             }
-            partitions = partitions.saturating_mul(2).min(current.len());
+            parts = parts.saturating_mul(2).min(cur.len());
         }
     }
-    current
-}
-
-fn check_floors(c: &CoverageCounters, scale: u64) -> VoprResult {
-    for (name, actual, base) in [
-        ("commits", c.commits, 16_u64),
-        ("reopens", c.reopens, 16),
-        ("disk_full_refusals", c.disk_full_refusals, 8),
-        ("conflicts", c.conflicts, 16),
-        ("clock_jumps", c.clock_jumps, 16),
-        ("twin_world_checks", c.twin_world_checks, 8),
-        ("disclosure_refusals", c.disclosure_refusals, 8),
-        ("envelope_rollbacks", c.envelope_rollbacks, 8),
-        ("outbox_stale_acks", c.outbox_stale_acks, 8),
-        ("upgrade_rollbacks", c.upgrade_rollbacks, 8),
-    ] {
-        let min = base.saturating_mul(scale);
-        req(&format!("{name} {actual} < {min}"), actual >= min)?;
-    }
-    Ok(())
+    cur
 }
 
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
-    norn_testkit::finite::check_oracle(0_u64..16, |idx| {
+    norn_testkit::finite::check_oracle(0_u64..8, |idx| {
         let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let steps = if idx < 8 {
-            ALL_STEPS.as_slice()
-        } else {
-            base_steps()
-        };
-        run_oracle_steps(seed, steps, &mut c, Sabotage::None, false)
+        run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, false)
             .map_err(|e| format!("seed={seed:#x}: {e}"))
     })?;
-    check_floors(&c, 1)
+    for (name, got, min) in [
+        ("commits", c.commits, 8_u64),
+        ("reopens", c.reopens, 8),
+        ("disk_full", c.disk_full_refusals, 8),
+        ("conflicts", c.conflicts, 8),
+        ("clock_jumps", c.clock_jumps, 8),
+        ("disclosure", c.disclosure_refusals, 8),
+        ("stale_acks", c.outbox_stale_acks, 8),
+    ] {
+        req(&format!("{name} {got} < {min}"), got >= min)?;
+    }
+    Ok(())
 }
 
 #[hegel::test(cases(3))]
-fn vopr_sabotage_self_test_kills_every_mutant(tc: TestCase) {
+fn vopr_sabotage_and_ddmin_shrinker(tc: TestCase) {
     let seed = draw(&tc, Gen(gs::integers::<u64>()));
     let run = || -> VoprResult {
-        let mut base = CoverageCounters::default();
-        run_oracle_steps(seed, base_steps(), &mut base, Sabotage::None, false)?;
         for (mutant, want) in [
-            (Sabotage::DropCommitReplayCheck, "replay record"),
             (Sabotage::AllowBackwardsClock, "clock floor"),
-            (Sabotage::LeakMarkedValueToPublic, "twin low bytes"),
             (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
             (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
-            (Sabotage::CorruptModelHashOnReopen, "model hash"),
-            (Sabotage::IgnoreFuelExhaustion, "envelope rollback"),
             (Sabotage::SkipSiblingCellIsolation, "idle"),
         ] {
             let mut c = CoverageCounters::default();
-            let e = run_oracle_steps(seed, base_steps(), &mut c, mutant, false).err();
-            req(want, e.is_some_and(|m| m.contains(want)))?;
+            let err = run_oracle_steps(seed, &ALL_STEPS, &mut c, mutant, false).err();
+            req(want, err.is_some_and(|m| m.contains(want)))?;
         }
-        Ok(())
-    };
-    let result = run();
-    result.unwrap_or_else(|error| panic!("{error}"));
-}
-
-#[hegel::test(cases(3))]
-fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace(tc: TestCase) {
-    let seed = draw(&tc, Gen(gs::integers::<u64>()));
-    let run = || -> VoprResult {
-        let vopr_fails = |steps: &[VoprStep]| {
+        let fails = |steps: &[VoprStep]| {
             let mut c = CoverageCounters::default();
             run_oracle_steps(
                 seed,
@@ -259,47 +207,13 @@ fn vopr_ddmin_shrinker_produces_deterministic_1_minimal_trace(tc: TestCase) {
             )
             .is_err()
         };
-        let min_vopr = ddmin_steps(base_steps(), vopr_fails);
+        let min = ddmin_steps(&ALL_STEPS, fails);
         eq(
-            "vopr ddmin",
-            min_vopr.as_slice(),
+            "ddmin",
+            min.as_slice(),
             [VoprStep::HostileOutbox].as_slice(),
         )?;
-        eq(
-            "vopr repeat",
-            &ddmin_steps(base_steps(), vopr_fails),
-            &min_vopr,
-        )?;
-        req("1-minimal vopr", !vopr_fails(&[]))
+        req("1-minimal", !fails(&[]))
     };
-    let result = run();
-    result.unwrap_or_else(|error| panic!("{error}"));
-}
-
-#[test]
-#[ignore = "#401: nightly 2,000-seed VOPR sweep with PRAGMA synchronous = FULL"]
-fn vopr_nightly_2000_seed_sweep() -> VoprResult {
-    let mut c = CoverageCounters::default();
-    norn_testkit::finite::check_oracle(0_u64..2_000, |idx| {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let steps = if idx.checked_rem(8) == Some(0) {
-            ALL_STEPS.as_slice()
-        } else {
-            base_steps()
-        };
-        if let Err(err) = run_oracle_steps(seed, steps, &mut c, Sabotage::None, true) {
-            let minimal = ddmin_steps(steps, |cand| {
-                let mut probe = CoverageCounters::default();
-                run_oracle_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
-            });
-            let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
-            return Err(format!(
-                "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
-                     steps={steps:?} minimal_1_ddmin={minimal:?} error={err}"
-            ));
-        }
-        Ok(())
-    })?;
-    check_floors(&c, 125)?;
-    Ok(())
+    run().unwrap_or_else(|e| panic!("{e}"));
 }

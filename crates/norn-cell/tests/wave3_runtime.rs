@@ -1,13 +1,13 @@
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
+use crate::common::action_call_type as action_call_object_type;
 use norn_cell::{HostStore, Model, SqliteCell};
 use norn_ir::{ActionInputDerivation, ActionRoot, ArtifactEnvelope, ObjectTypeDef, RuntimeObject};
 use norn_kernel::{
     ActionOutcome, CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation,
     FactVersion, FactWrite, LogicalTime, TypeCatalog, commit_action,
 };
-use norn_testkit::pack_mbt::action_call_object_type;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 
