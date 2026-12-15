@@ -21,6 +21,7 @@ mod dataset_cell;
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::items_after_statements,
     clippy::panic,
     clippy::redundant_clone,
     clippy::type_complexity,
@@ -40,14 +41,3 @@ mod analytics_engine_datafusion;
 )]
 #[path = "dataset_laws_datafusion.rs"]
 mod dataset_laws_datafusion;
-
-#[cfg(feature = "native")]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "shared integration test suites"
-)]
-#[path = "duckdb_transform_datafusion.rs"]
-mod duckdb_transform_datafusion;

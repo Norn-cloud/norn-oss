@@ -1,88 +1,203 @@
-//! Records pages and exports projected, filtered and ordered by `DataFusion`.
-
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use datafusion::arrow::array::{ArrayRef, StringArray, UInt64Array};
-use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
 use datafusion::logical_expr::{Cast, Expr, Like, SortExpr, lit};
+use datafusion::prelude::{DataFrame, SessionContext};
 use futures::StreamExt as _;
 
-use super::columnar::{self, Sink};
-use super::page_source::Input;
-use super::scan::{self, col};
+use super::catalog;
+use super::ingest;
+use super::query::mirror_snapshot;
+use super::storage::{self, Sink, Tenant, col};
 use super::values::{Cell, Dec};
 use super::{
-    EXHAUSTED, EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, Tenant, UNSUPPORTED, catalog, df,
+    EXHAUSTED, EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, STALE, UNSUPPORTED, df,
     engine_error, refusal,
 };
 use norn_cell::analytics::{
     Column, ColumnKind, ExportFormat, ExportRequest, PageClause, PageOp, PageOperand, PageRequest,
-    PageResponse, PageRow, TableSchema,
+    PageResponse, PageRow, Source, TableSchema,
 };
 
-fn column<'a>(table: &'a TableSchema, name: &str) -> Outcome<&'a Column> {
+const MIRROR_INTERVALS: &str = r#"
+WITH positions AS (
+    SELECT r.*, LEAD(":from") OVER (PARTITION BY ":id", ":seg" ORDER BY ":v", ":ord") AS ":next_row"
+    FROM mirror_rows r
+), starts AS (
+    SELECT ":id", ":seg", MIN(":from") AS ":first" FROM mirror_rows GROUP BY ":id", ":seg"
+), bounds AS (
+    SELECT ":id", ":seg", LEAD(":first") OVER (PARTITION BY ":id" ORDER BY ":seg") AS ":next_seg" FROM starts
+)
+SELECT p.*, COALESCE(CASE WHEN p.":resolved" THEN p.":to" ELSE p.":next_row" END, b.":next_seg") AS ":end"
+FROM positions p JOIN bounds b ON p.":id" = b.":id" AND p.":seg" = b.":seg"
+"#;
+
+enum InputFiles {
+    Mirror {
+        files: Vec<PathBuf>,
+        frontier: u64,
+        scope: String,
+        model: Option<String>,
+        excluded: Vec<String>,
+    },
+    Dataset(ingest::Files),
+}
+
+struct Input {
+    table: TableSchema,
+    source: InputFiles,
+}
+
+impl Input {
+    fn open(tenant: &mut Tenant, source: &Source, pin: Option<&str>) -> Outcome<Self> {
+        match source {
+            Source::Mirror {
+                world,
+                table,
+                frontier,
+                scope,
+                model,
+                excluded,
+            } => {
+                let snap = mirror_snapshot(tenant, world, table, *frontier, pin)?;
+                let files = snap
+                    .segments
+                    .iter()
+                    .map(|s| {
+                        let path = catalog::confined(&s.path, &tenant.dir)?;
+                        tenant.verify(&path, &s.sha256)?;
+                        Ok(path)
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(Self {
+                    table: snap.schema,
+                    source: InputFiles::Mirror {
+                        files,
+                        frontier: *frontier,
+                        scope: scope.clone(),
+                        model: model.clone(),
+                        excluded: excluded.clone(),
+                    },
+                })
+            }
+            Source::Dataset { table, load } => {
+                let (table, mut files) = ingest::open_files(tenant, table, load)?;
+                files.data = catalog::confined(&files.data, &tenant.dir)?;
+                files.held = catalog::confined(&files.held, &tenant.dir)?;
+                Ok(Self {
+                    table,
+                    source: InputFiles::Dataset(files),
+                })
+            }
+        }
+    }
+
+    async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
+        match &self.source {
+            InputFiles::Dataset(files) => {
+                let data = storage::read_parquet(ctx, std::slice::from_ref(&files.data)).await?;
+                let held = storage::read_parquet(ctx, std::slice::from_ref(&files.held)).await?;
+                df(ctx.register_table("dataset_rows", data.into_view()))?;
+                df(ctx.register_table("dataset_held", held.into_view()))?;
+                df(ctx.sql(r#"SELECT d.*, CAST(d.":row" AS VARCHAR) AS ":id", CAST(1 AS BIGINT UNSIGNED) AS ":v" FROM dataset_rows d LEFT ANTI JOIN dataset_held h ON d.":row" = h.":row" AND h.":holds" AND h.":rule" IS NOT NULL"#).await)
+            }
+            InputFiles::Mirror {
+                files,
+                frontier,
+                scope,
+                model,
+                excluded,
+            } => {
+                if files.is_empty() {
+                    df(ctx.register_batch(
+                        "mirror_rows",
+                        RecordBatch::new_empty(storage::segment_schema(&self.table)),
+                    ))?;
+                    return df(ctx.table("mirror_rows").await);
+                }
+                let rows = storage::read_parquet(ctx, files).await?;
+                df(ctx.register_table("mirror_rows", rows.into_view()))?;
+                let pop = df(df(ctx.sql(MIRROR_INTERVALS).await)?.filter(
+                    col(":tomb")
+                        .eq(lit(false))
+                        .and(col(":from").lt_eq(lit(*frontier)))
+                        .and(col(":end").is_null().or(col(":end").gt(lit(*frontier)))),
+                ))?;
+                if df(df(pop
+                    .clone()
+                    .filter(col(":scope").not_eq(lit(scope.as_str()))))?
+                .count()
+                .await)?
+                    != 0
+                {
+                    return Err(refusal(STALE, "a row of another scope"));
+                }
+                if let Some(model) = model
+                    && df(df(pop
+                        .clone()
+                        .filter(col(":model").not_eq(lit(model.as_str()))))?
+                    .count()
+                    .await)?
+                        != 0
+                {
+                    return Err(refusal(UNSUPPORTED, "a version of another model"));
+                }
+                if excluded.is_empty() {
+                    Ok(pop)
+                } else {
+                    df(pop.filter(
+                        col(":id")
+                            .in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+fn find_col<'a>(table: &'a TableSchema, name: &str) -> Outcome<&'a Column> {
     table
         .columns
         .iter()
-        .find(|column| column.id == name)
+        .find(|c| c.id == name)
         .ok_or_else(|| refusal(UNSUPPORTED, format!("no column {name}")))
 }
 
-fn invalid(column: &Column) -> norn_cell::analytics::EngineRefusal {
-    refusal(
-        "analytics.invalid",
-        format!("{} does not compare as asked", column.id),
-    )
-}
-
-fn ordering_columns(column: &Column) -> Vec<Expr> {
-    if matches!(column.kind, ColumnKind::Timestamp | ColumnKind::Date) {
-        vec![
-            col(&format!("{}:t", column.id)),
-            col(&format!("{}:n", column.id)),
-        ]
+fn ordering_cols(c: &Column) -> Vec<Expr> {
+    if matches!(c.kind, ColumnKind::Timestamp | ColumnKind::Date) {
+        vec![col(&format!("{}:t", c.id)), col(&format!("{}:n", c.id))]
     } else {
-        vec![col(&column.id)]
+        vec![col(&c.id)]
     }
 }
 
-/// Comparisons against a typed literal, using both components of an instant.
-struct Comparison {
-    eq: Expr,
-    lt: Expr,
-    gt: Expr,
-}
-
-fn scalar_comparison(column: Expr, value: Expr) -> Comparison {
-    Comparison {
-        eq: column.clone().eq(value.clone()),
-        lt: column.clone().lt(value.clone()),
-        gt: column.gt(value),
-    }
-}
-
-fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
-    let value = col(&column.id);
-    Ok(match (column.kind, operand) {
-        (ColumnKind::Text | ColumnKind::Opaque, PageOperand::Text(text)) => {
-            scalar_comparison(value, lit(text.as_str()))
-        }
-        (ColumnKind::Boolean, PageOperand::Bool(flag)) => scalar_comparison(value, lit(*flag)),
-        (ColumnKind::Integer | ColumnKind::Decimal { .. }, PageOperand::Number(text)) => {
-            let text = norn_ir::Decimal::parse(text)
-                .map_err(|_unrepresentable| invalid(column))?
-                .canonical();
-            let scale = text
-                .split_once('.')
-                .map_or(0, |(_, fraction)| fraction.len());
-            let scale = u32::try_from(scale).map_err(|_unrepresentable| invalid(column))?;
-            let literal =
-                Dec::parse_at(&text, scale).map_err(|_unrepresentable| invalid(column))?;
-            let storage_scale = match column.kind {
+fn comparison(c: &Column, op: &PageOperand) -> Outcome<(Expr, Expr, Expr)> {
+    let bad = || {
+        refusal(
+            "analytics.invalid",
+            format!("{} does not compare as asked", c.id),
+        )
+    };
+    let sc = |lhs: Expr, rhs: Expr| {
+        (
+            lhs.clone().eq(rhs.clone()),
+            lhs.clone().lt(rhs.clone()),
+            lhs.gt(rhs),
+        )
+    };
+    let val = col(&c.id);
+    Ok(match (c.kind, op) {
+        (ColumnKind::Text | ColumnKind::Opaque, PageOperand::Text(t)) => sc(val, lit(t.as_str())),
+        (ColumnKind::Boolean, PageOperand::Bool(b)) => sc(val, lit(*b)),
+        (ColumnKind::Integer | ColumnKind::Decimal { .. }, PageOperand::Number(t)) => {
+            let text = norn_ir::Decimal::parse(t).map_err(|_e| bad())?.canonical();
+            let scale = u32::try_from(text.split_once('.').map_or(0, |(_, f)| f.len()))
+                .map_err(|_e| bad())?;
+            let lit_dec = Dec::parse_at(&text, scale).map_err(|_e| bad())?;
+            let col_scale = match c.kind {
                 ColumnKind::Decimal { scale } => scale,
                 ColumnKind::Integer
                 | ColumnKind::Boolean
@@ -91,35 +206,29 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
                 | ColumnKind::Date
                 | ColumnKind::Timestamp => 0,
             };
-            let literal_scale =
-                i8::try_from(literal.s).map_err(|_unrepresentable| invalid(column))?;
             let exact = DataType::Decimal256(
                 76,
-                i8::try_from(storage_scale.max(literal.s))
-                    .map_err(|_unrepresentable| invalid(column))?,
+                i8::try_from(col_scale.max(lit_dec.s)).map_err(|_e| bad())?,
             );
-            let cast = |expr| Expr::Cast(Cast::new(Box::new(expr), exact.clone()));
-            scalar_comparison(
-                cast(value),
-                cast(lit(ScalarValue::Decimal128(
-                    Some(literal.m),
-                    38,
-                    literal_scale,
-                ))),
+            let cast = |e| Expr::Cast(Cast::new(Box::new(e), exact.clone()));
+            let ls = i8::try_from(lit_dec.s).map_err(|_e| bad())?;
+            sc(
+                cast(val),
+                cast(lit(ScalarValue::Decimal128(Some(lit_dec.m), 38, ls))),
             )
         }
         (ColumnKind::Timestamp | ColumnKind::Date, PageOperand::Instant { secs, nanos }) => {
-            let time = scalar_comparison(col(&format!("{}:t", column.id)), lit(*secs));
-            let column_nanos = Expr::Cast(Cast::new(
-                Box::new(col(&format!("{}:n", column.id))),
+            let (teq, tlt, tgt) = sc(col(&format!("{}:t", c.id)), lit(*secs));
+            let cn = Expr::Cast(Cast::new(
+                Box::new(col(&format!("{}:n", c.id))),
                 DataType::Int64,
             ));
-            let nanos = scalar_comparison(column_nanos, lit(i64::from(*nanos)));
-            Comparison {
-                eq: time.eq.clone().and(nanos.eq),
-                lt: time.lt.or(time.eq.clone().and(nanos.lt)),
-                gt: time.gt.or(time.eq.and(nanos.gt)),
-            }
+            let (neq, nlt, ngt) = sc(cn, lit(i64::from(*nanos)));
+            (
+                teq.clone().and(neq),
+                tlt.or(teq.clone().and(nlt)),
+                tgt.or(teq.and(ngt)),
+            )
         }
         (
             ColumnKind::Text
@@ -130,81 +239,77 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
             | ColumnKind::Date
             | ColumnKind::Opaque,
             _,
-        ) => return Err(invalid(column)),
+        ) => return Err(bad()),
     })
 }
 
-fn text_match(column: &Column, needle: &str, contains: bool) -> Expr {
-    let mut pattern = String::new();
-    if contains {
-        pattern.push('%');
-    }
-    for ch in needle.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    Expr::Like(Like::new(
-        false,
-        Box::new(col(&column.id)),
-        Box::new(lit(pattern)),
-        None,
-        false,
-    ))
-}
-
-fn filter(table: &TableSchema, clause: &PageClause) -> Outcome<Expr> {
-    let column = column(table, &clause.column)?;
-    let op = clause.op;
-    let present = ordering_columns(column)
+fn filter_expr(table: &TableSchema, clause: &PageClause) -> Outcome<Expr> {
+    let col_meta = find_col(table, &clause.column)?;
+    let bad = || {
+        refusal(
+            "analytics.invalid",
+            format!("{} does not compare as asked", col_meta.id),
+        )
+    };
+    let present = ordering_cols(col_meta)
         .into_iter()
         .map(Expr::is_not_null)
         .reduce(Expr::and)
         .unwrap_or_else(|| lit(false));
-    let operands = clause.operands.as_slice();
-    let result = match (op, operands) {
+    let res = match (clause.op, clause.operands.as_slice()) {
         (PageOp::Empty, _) => return Ok(!present),
         (PageOp::Present, _) => return Ok(present),
-        (PageOp::Contains | PageOp::Prefix, [PageOperand::Text(text)])
-            if column.kind == ColumnKind::Text =>
+        (PageOp::Contains | PageOp::Prefix, [PageOperand::Text(needle)])
+            if col_meta.kind == ColumnKind::Text =>
         {
-            text_match(column, text, op == PageOp::Contains)
+            let mut pat = String::from(if clause.op == PageOp::Contains {
+                "%"
+            } else {
+                ""
+            });
+            for ch in needle.chars() {
+                if matches!(ch, '%' | '_' | '\\') {
+                    pat.push('\\');
+                }
+                pat.push(ch);
+            }
+            pat.push('%');
+            Expr::Like(Like::new(
+                false,
+                Box::new(col(&col_meta.id)),
+                Box::new(lit(pat)),
+                None,
+                false,
+            ))
         }
-        (PageOp::Between, [low, high]) => {
-            let low = comparison(column, low)?;
-            let high = comparison(column, high)?;
-            low.eq.or(low.gt).and(high.eq.or(high.lt))
+        (PageOp::Between, [lo, hi]) => {
+            let ((leq, _, lgt), (heq, hlt, _)) =
+                (comparison(col_meta, lo)?, comparison(col_meta, hi)?);
+            leq.or(lgt).and(heq.or(hlt))
         }
-        (PageOp::In, [_, ..]) => {
-            let options = operands
-                .iter()
-                .map(|operand| comparison(column, operand).map(|test| test.eq))
-                .collect::<Outcome<Vec<_>>>()?;
-            options
-                .into_iter()
-                .reduce(Expr::or)
-                .unwrap_or_else(|| lit(false))
-        }
-        (
-            PageOp::Eq | PageOp::Ne | PageOp::Lt | PageOp::Lte | PageOp::Gt | PageOp::Gte,
-            [operand],
-        ) => {
-            let test = comparison(column, operand)?;
-            match op {
-                PageOp::Eq => test.eq,
-                PageOp::Ne => !test.eq,
-                PageOp::Lt => test.lt,
-                PageOp::Lte => test.lt.or(test.eq),
-                PageOp::Gt => test.gt,
-                PageOp::Gte => test.gt.or(test.eq),
+        (PageOp::In, [_, ..]) => clause
+            .operands
+            .iter()
+            .map(|o| comparison(col_meta, o).map(|(eq, _, _)| eq))
+            .collect::<Outcome<Vec<_>>>()?
+            .into_iter()
+            .reduce(Expr::or)
+            .unwrap_or_else(|| lit(false)),
+        (PageOp::Eq | PageOp::Ne | PageOp::Lt | PageOp::Lte | PageOp::Gt | PageOp::Gte, [op]) => {
+            let (eq, lt, gt) = comparison(col_meta, op)?;
+            match clause.op {
+                PageOp::Eq => eq,
+                PageOp::Ne => !eq,
+                PageOp::Lt => lt,
+                PageOp::Lte => lt.or(eq),
+                PageOp::Gt => gt,
+                PageOp::Gte => gt.or(eq),
                 PageOp::Between
                 | PageOp::In
                 | PageOp::Contains
                 | PageOp::Prefix
                 | PageOp::Empty
-                | PageOp::Present => return Err(invalid(column)),
+                | PageOp::Present => return Err(bad()),
             }
         }
         (
@@ -219,114 +324,104 @@ fn filter(table: &TableSchema, clause: &PageClause) -> Outcome<Expr> {
             | PageOp::Gt
             | PageOp::Gte,
             _,
-        ) => return Err(invalid(column)),
+        ) => return Err(bad()),
     };
-    Ok(present.and(result))
-}
-
-fn order(table: &TableSchema, request: &PageRequest) -> Outcome<Vec<SortExpr>> {
-    let mut sort = Vec::new();
-    for key in &request.sort {
-        let column = column(table, &key.column)?;
-        if column.kind == ColumnKind::Opaque {
-            return Err(refusal(UNSUPPORTED, format!("{} has no order", column.id)));
-        }
-        sort.extend(
-            ordering_columns(column)
-                .into_iter()
-                // norn-guard: allow-perf-antipattern — DataFusion Expr::sort builder, not Vec::sort
-                .map(|expr| expr.sort(!key.descending, false)),
-        );
-    }
-    sort.push(col(":id").sort(true, false));
-    Ok(sort)
+    Ok(present.and(res))
 }
 
 fn projection(columns: &[Column]) -> Vec<Expr> {
-    let mut selected = vec![col(":id"), col(":v")];
-    selected.extend(
+    let mut out = vec![col(":id"), col(":v")];
+    out.extend(
         columns
             .iter()
-            .flat_map(columnar::column_fields)
-            .map(|field| col(field.name())),
+            .flat_map(storage::column_fields)
+            .map(|f| col(f.name())),
     );
-    selected
+    out
 }
 
 fn decode(batch: &RecordBatch, columns: &[Column]) -> Outcome<Vec<(String, u64, Vec<Cell>)>> {
-    let ids = columnar::system(batch, ":id", columnar::text_at)?;
-    let versions = columnar::system(batch, ":v", columnar::u64_at)?;
-    let mut values = columns
+    let (ids, vers) = (storage::named(batch, ":id")?, storage::named(batch, ":v")?);
+    let cols = columns
         .iter()
-        .map(|column| columnar::column_cells(batch, column).map(Vec::into_iter))
+        .map(|c| storage::column_cells(batch, c))
         .collect::<Outcome<Vec<_>>>()?;
-    let missing = || engine_error("a record is missing its identity or version");
-    ids.into_iter()
-        .zip(versions)
-        .map(|(id, version)| {
-            let cells = values
-                .iter_mut()
-                .map(|column| column.next().ok_or_else(missing))
-                .collect::<Outcome<Vec<_>>>()?;
-            Ok((id.ok_or_else(missing)?, version.ok_or_else(missing)?, cells))
+    let miss = || engine_error("a record is missing its identity or version");
+    (0..batch.num_rows())
+        .map(|r| {
+            Ok((
+                storage::text_at(ids.as_ref(), r).ok_or_else(miss)?,
+                storage::u64_at(vers.as_ref(), r).ok_or_else(miss)?,
+                cols.iter()
+                    .map(|c| c.get(r).cloned().unwrap_or(Cell::Null))
+                    .collect(),
+            ))
         })
         .collect()
 }
 
-/// Return one bounded page and the count before its offset and limit.
 pub(super) fn page(
     engine: &Engine,
     tenant: &mut Tenant,
-    request: &PageRequest,
+    req: &PageRequest,
 ) -> Outcome<PageResponse> {
-    let input = Input::open(tenant, &request.source, request.model_pin.as_deref())?;
-    let ctx = scan::context(
+    let input = Input::open(tenant, &req.source, req.model_pin.as_deref())?;
+    let ctx = storage::context(
         tenant,
         usize::try_from(engine.settings.threads).unwrap_or(1),
     );
     let columns = &input.table.columns;
-    let clauses = request
+    let clauses = req
         .filters
         .iter()
-        .map(|clause| filter(&input.table, clause))
+        .map(|c| filter_expr(&input.table, c))
         .collect::<Outcome<Vec<_>>>()?;
-    let ordering = order(&input.table, request)?;
-    scan::run(async {
-        let mut frame = input.frame(&ctx, engine.memory).await?;
-        if !request.ids.is_empty() {
-            frame = df(frame.filter(col(":id").in_list(
-                request.ids.iter().map(|id| lit(id.as_str())).collect(),
-                false,
-            )))?;
+    let mut ordering: Vec<SortExpr> = Vec::new();
+    for key in &req.sort {
+        let c = find_col(&input.table, &key.column)?;
+        if c.kind == ColumnKind::Opaque {
+            return Err(refusal(UNSUPPORTED, format!("{} has no order", c.id)));
         }
-        if let Some(predicate) = clauses.into_iter().reduce(Expr::and) {
-            frame = df(frame.filter(predicate))?;
+        ordering.extend(
+            ordering_cols(c)
+                .into_iter()
+                // norn-guard: allow-perf-antipattern — DataFusion Expr::sort builder, not Vec::sort
+                .map(|e| e.sort(!key.descending, false)),
+        );
+    }
+    ordering.push(col(":id").sort(true, false));
+    storage::run(async {
+        let mut frame = input.frame(&ctx).await?;
+        if !req.ids.is_empty() {
+            frame = df(frame.filter(
+                col(":id").in_list(req.ids.iter().map(|id| lit(id.as_str())).collect(), false),
+            ))?;
+        }
+        if let Some(pred) = clauses.into_iter().reduce(Expr::and) {
+            frame = df(frame.filter(pred))?;
         }
         let total = u64::try_from(df(frame.clone().count().await)?).unwrap_or(u64::MAX);
         let mut rows = Vec::new();
-        if total > request.offset && request.limit > 0 {
-            let offset = usize::try_from(request.offset).unwrap_or(usize::MAX);
-            let limit = usize::try_from(request.limit.min(MAX_PAGE_ROWS)).unwrap_or(0);
-            let frame = df(frame.sort(ordering))?;
-            let frame = df(frame.limit(offset, Some(limit)))?;
-            let frame = df(frame.select(projection(columns)))?;
+        if total > req.offset && req.limit > 0 {
+            let (offset, limit) = (
+                usize::try_from(req.offset).unwrap_or(usize::MAX),
+                usize::try_from(req.limit.min(MAX_PAGE_ROWS)).unwrap_or(0),
+            );
+            let frame = df(df(df(frame.sort(ordering))?.limit(offset, Some(limit)))?
+                .select(projection(columns)))?;
             let mut stream = df(frame.execute_stream().await)?;
             let mut retained = 0_usize;
-            while let Some(batch) = stream.next().await {
-                let batch = df(batch)?;
-                retained = retained.saturating_add(batch.get_array_memory_size());
+            while let Some(rec) = stream.next().await {
+                let rec = df(rec)?;
+                retained = retained.saturating_add(rec.get_array_memory_size());
                 if retained > engine.memory {
                     return Err(refusal(EXHAUSTED, "a page exceeds the memory bound"));
                 }
-                for (id, version, values) in decode(&batch, columns)? {
+                for (id, version, values) in decode(&rec, columns)? {
                     let values = columns
                         .iter()
                         .zip(values)
-                        .filter_map(|(column, value)| {
-                            value
-                                .present(column.kind)
-                                .map(|value| (column.id.clone(), value))
-                        })
+                        .filter_map(|(c, v)| v.present(c.kind).map(|p| (c.id.clone(), p)))
                         .collect();
                     rows.push(PageRow {
                         id,
@@ -340,15 +435,14 @@ pub(super) fn page(
     })
 }
 
-/// Export columns in identity order, writing each resulting Arrow batch.
 pub(super) fn export(
     engine: &Engine,
     tenant: &mut Tenant,
-    request: &ExportRequest,
+    req: &ExportRequest,
     scratch: &Path,
 ) -> Outcome<PathBuf> {
-    let input = Input::open(tenant, &request.source, request.model_pin.as_deref())?;
-    let columns = request
+    let input = Input::open(tenant, &req.source, req.model_pin.as_deref())?;
+    let columns = req
         .columns
         .iter()
         .map(|id| {
@@ -359,192 +453,81 @@ pub(super) fn export(
                     format!("{id} names the row's own column"),
                 ));
             }
-            column(&input.table, id).cloned()
+            find_col(&input.table, id).cloned()
         })
         .collect::<Outcome<Vec<_>>>()?;
-    let extension = match request.format {
+    let ext = match req.format {
         ExportFormat::Parquet => "parquet",
-        ExportFormat::Vortex => "vortex",
         ExportFormat::Jsonl => "jsonl",
+        ExportFormat::Vortex => return Err(refusal(UNSUPPORTED, "vortex export is not supported")),
     };
-    let path = scratch.join(format!("export-{}.{extension}", catalog::unique_suffix()));
-    let ctx = scan::context(
+    let path = scratch.join(format!("export-{}.{ext}", catalog::unique_suffix()));
+    let ctx = storage::context(
         tenant,
         usize::try_from(engine.settings.threads).unwrap_or(1),
     );
-    let written = scan::run(async {
-        let frame = df(input
-            .frame(&ctx, engine.memory)
+    let written = storage::run(async {
+        let sorted = df(input
+            .frame(&ctx)
             .await?
-            .select(projection(&columns)))?;
-        let frame = df(frame.sort(vec![col(":id").sort(true, false)]))?;
-        let mut stream = df(frame.execute_stream().await)?;
-        let mut writer =
-            ExportWriter::new(&path, request.format, &input.table, &columns, engine.memory)?;
-        while let Some(batch) = stream.next().await {
-            let batch = df(batch)?;
-            if batch.get_array_memory_size() > engine.memory {
-                return Err(refusal(
-                    EXHAUSTED,
-                    "an export batch exceeds the memory bound",
-                ));
+            .sort(vec![col(":id").sort(true, false)]))?;
+        match req.format {
+            ExportFormat::Parquet => {
+                let mut exprs = vec![col(":id").alias("id"), col(":v").alias("version")];
+                exprs.extend(columns.iter().map(|c| col(&c.id)));
+                let frame = df(sorted.select(exprs))?;
+                let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
+                let mut stream = df(frame.execute_stream().await)?;
+                let mut sink = Sink::bounded(&path, &schema, engine.memory.saturating_div(4))?;
+                while let Some(rec) = stream.next().await {
+                    sink.write(&df(rec)?)?;
+                }
+                let _rows = sink.finish()?;
+                Ok(())
             }
-            writer.write(&decode(&batch, &columns)?, &columns)?;
+            ExportFormat::Jsonl => {
+                write_jsonl(&path, df(sorted.select(projection(&columns)))?, &columns).await
+            }
+            ExportFormat::Vortex => Err(refusal(UNSUPPORTED, "vortex export is not supported")),
         }
-        writer.finish()
     });
-    if let Err(error) = written {
-        let _removed = std::fs::remove_file(&path);
-        return Err(error);
+    if let Err(err) = written {
+        let _rm = std::fs::remove_file(&path);
+        return Err(err);
     }
     Ok(path)
 }
 
-type Row = (String, u64, Vec<Cell>);
-
-enum ExportWriter {
-    Jsonl(std::io::BufWriter<std::fs::File>),
-    Parquet {
-        sink: Box<Sink>,
-        schema: SchemaRef,
-    },
-    Vortex {
-        path: PathBuf,
-        table: norn_cell::analytics::TableSchema,
-        schema: SchemaRef,
-        batches: Vec<datafusion::arrow::record_batch::RecordBatch>,
-        buffered_bytes: usize,
-        memory_limit: usize,
-    },
-}
-
-fn export_arrow_schema(columns: &[Column]) -> SchemaRef {
-    let mut fields = vec![
-        Field::new("id", DataType::Utf8, false),
-        Field::new("version", DataType::UInt64, false),
-    ];
-    fields.extend(
-        columns
-            .iter()
-            .filter_map(|column| columnar::column_fields(column).into_iter().next()),
-    );
-    Arc::new(Schema::new(fields))
-}
-
-fn export_batch(
-    schema: &SchemaRef,
-    rows: &[Row],
-    columns: &[Column],
-) -> Outcome<datafusion::arrow::record_batch::RecordBatch> {
-    let ids = StringArray::from_iter_values(rows.iter().map(|(id, _, _)| id.as_str()));
-    let versions = UInt64Array::from_iter_values(rows.iter().map(|(_, version, _)| *version));
-    let mut arrays: Vec<ArrayRef> = vec![Arc::new(ids), Arc::new(versions)];
-    for (index, column) in columns.iter().enumerate() {
-        let cells = rows
-            .iter()
-            .map(|(_, _, cells)| cells.get(index).unwrap_or(&Cell::Null))
-            .collect::<Vec<_>>();
-        arrays.extend(columnar::column_arrays(column, &cells)?.into_iter().take(1));
-    }
-    columnar::batch(schema, arrays)
-}
-
-impl ExportWriter {
-    fn new(
-        path: &Path,
-        format: ExportFormat,
-        table: &norn_cell::analytics::TableSchema,
-        columns: &[Column],
-        memory: usize,
-    ) -> Outcome<Self> {
-        match format {
-            ExportFormat::Jsonl => Ok(Self::Jsonl(std::io::BufWriter::new(catalog::create_new(
-                path,
-            )?))),
-            ExportFormat::Parquet => {
-                let schema = export_arrow_schema(columns);
-                Ok(Self::Parquet {
-                    sink: Box::new(Sink::bounded(path, &schema, memory.saturating_div(4))?),
-                    schema,
-                })
+async fn write_jsonl(path: &Path, frame: DataFrame, columns: &[Column]) -> Outcome<()> {
+    let mut stream = df(frame.execute_stream().await)?;
+    let mut out = std::io::BufWriter::new(catalog::create_new(path)?);
+    while let Some(rec) = stream.next().await {
+        for (id, version, values) in decode(&df(rec)?, columns)? {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".to_owned(), serde_json::Value::String(id));
+            obj.insert("version".to_owned(), serde_json::Value::from(version));
+            for (c, cell) in columns.iter().zip(values) {
+                obj.insert(
+                    c.id.clone(),
+                    match cell {
+                        Cell::Null => serde_json::Value::Null,
+                        Cell::Bool(b) => serde_json::Value::Bool(b),
+                        Cell::Dec(_) | Cell::Text(_) | Cell::Instant { .. } => {
+                            serde_json::Value::String(cell.text().unwrap_or_default())
+                        }
+                    },
+                );
             }
-            ExportFormat::Vortex => {
-                let schema = export_arrow_schema(columns);
-                let mut exported_table = table.clone();
-                exported_table.columns = columns.to_vec();
-                Ok(Self::Vortex {
-                    path: path.to_path_buf(),
-                    table: exported_table,
-                    schema,
-                    batches: Vec::new(),
-                    buffered_bytes: 0,
-                    memory_limit: memory,
-                })
-            }
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string(&obj).map_err(|e| engine_error(e.to_string()))?
+            )
+            .map_err(|e| engine_error(e.to_string()))?;
         }
     }
-
-    fn write(&mut self, rows: &[Row], columns: &[Column]) -> Outcome<()> {
-        match self {
-            Self::Jsonl(out) => {
-                for (id, version, values) in rows {
-                    let mut object = serde_json::Map::new();
-                    object.insert("id".to_owned(), serde_json::Value::String(id.clone()));
-                    object.insert("version".to_owned(), serde_json::Value::from(*version));
-                    for (column, cell) in columns.iter().zip(values) {
-                        let value = match cell {
-                            Cell::Null => serde_json::Value::Null,
-                            Cell::Bool(flag) => serde_json::Value::Bool(*flag),
-                            Cell::Dec(_) | Cell::Text(_) | Cell::Instant { .. } => {
-                                serde_json::Value::String(cell.text().unwrap_or_default())
-                            }
-                        };
-                        object.insert(column.id.clone(), value);
-                    }
-                    let line = serde_json::to_string(&object)
-                        .map_err(|error| engine_error(error.to_string()))?;
-                    writeln!(out, "{line}").map_err(|error| engine_error(error.to_string()))?;
-                }
-                Ok(())
-            }
-            Self::Parquet { sink, schema } => sink.write(&export_batch(schema, rows, columns)?),
-            Self::Vortex {
-                schema,
-                batches,
-                buffered_bytes,
-                memory_limit,
-                ..
-            } => {
-                let batch = export_batch(schema, rows, columns)?;
-                *buffered_bytes = buffered_bytes.saturating_add(batch.get_array_memory_size());
-                if *buffered_bytes > *memory_limit {
-                    return Err(refusal(
-                        EXHAUSTED,
-                        "the vortex export exceeds the memory bound",
-                    ));
-                }
-                batches.push(batch);
-                Ok(())
-            }
-        }
-    }
-
-    fn finish(self) -> Outcome<()> {
-        match self {
-            Self::Jsonl(out) => out
-                .into_inner()
-                .map_err(|error| engine_error(error.to_string()))?
-                .sync_all()
-                .map_err(|error| engine_error(error.to_string())),
-            Self::Parquet { sink, .. } => sink.finish().map(|_| ()),
-            Self::Vortex {
-                path,
-                table,
-                batches,
-                ..
-            } => crate::vortex::table::write_vortex_batches(&path, &table, &batches)
-                .map(|_| ())
-                .map_err(|error| engine_error(error.to_string())),
-        }
-    }
+    out.into_inner()
+        .map_err(|e| engine_error(e.to_string()))?
+        .sync_all()
+        .map_err(|e| engine_error(e.to_string()))
 }

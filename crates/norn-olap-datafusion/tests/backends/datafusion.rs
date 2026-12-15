@@ -1,33 +1,23 @@
 //! Parity suites on `DataFusion`: the engine under test and the hooks a
-//! suite uses to inject a fault into, or read back, the engine's catalog and
-//! objects. Every answer a suite checks must name `datafusion`, so `DuckDB`
-//! can never satisfy these suites.
+//! suite uses to inject a fault into, or read back, the engine's JSON catalog
+//! and objects.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use norn_cell::analytics::TenantId;
 #[allow(unused_imports, reason = "each suite uses some of these")]
 pub(crate) use norn_olap_datafusion::datafusion::{
     ATTEMPT_BUSY, ATTEMPT_UNKNOWN, DATASET_COLD, ENGINE_ID, Engine, Settings,
 };
-use redb::{Database, ReadableDatabase as _, ReadableTable as _, TableDefinition};
 
-const META: TableDefinition<'static, &str, &str> = TableDefinition::new("meta");
-type SegmentKey<'a> = (&'a str, &'a str, u64);
-type SegmentValue<'a> = (&'a str, &'a str);
-const SEGMENTS: TableDefinition<'static, SegmentKey<'_>, SegmentValue<'_>> =
-    TableDefinition::new("segment");
-
-fn catalog_path(root: &Path, tenant: &TenantId) -> std::path::PathBuf {
-    root.join("t").join(tenant.as_str()).join("catalog.redb")
+fn catalog_path(root: &Path, tenant: &TenantId) -> PathBuf {
+    root.join("t").join(tenant.as_str()).join("catalog.json")
 }
 
 #[allow(clippy::expect_used, reason = "test support")]
-fn open(root: &Path, tenant: &TenantId) -> (tempfile::NamedTempFile, Database) {
-    let copy = tempfile::NamedTempFile::new().expect("temp catalog copy");
-    std::fs::copy(catalog_path(root, tenant), copy.path()).expect("copy catalog");
-    let db = Database::open(copy.path()).expect("the tenant's catalog");
-    (copy, db)
+fn read_catalog(root: &Path, tenant: &TenantId) -> serde_json::Value {
+    let text = std::fs::read_to_string(catalog_path(root, tenant)).expect("catalog.json");
+    serde_json::from_str(&text).expect("valid catalog JSON")
 }
 
 #[allow(clippy::expect_used, reason = "test support")]
@@ -40,24 +30,26 @@ fn rows_of(path: &str) -> u64 {
     u64::try_from(rows).expect("rows")
 }
 
-/// Rows of the mirror table `table` a reader could see: every version in
-/// the segments the catalog publishes.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn mirror_rows(root: &Path, tenant: &TenantId, table: &str) -> u64 {
-    let (_guard, db) = open(root, tenant);
-    let tx = db.begin_read().expect("read tx");
-    let segs = tx.open_table(SEGMENTS).expect("segments");
+    let cat = read_catalog(root, tenant);
     let mut total = 0_u64;
-    for row in segs.iter().expect("iter") {
-        let (key, val) = row.expect("row");
-        if key.value().0 == table {
-            total = total.saturating_add(rows_of(val.value().0));
+    if let Some(worlds) = cat
+        .get("segments")
+        .and_then(|s| s.get(table))
+        .and_then(|v| v.as_object())
+    {
+        for segs in worlds.values().filter_map(|v| v.as_array()) {
+            for seg in segs {
+                if let Some(path) = seg.get("path").and_then(|p| p.as_str()) {
+                    total = total.saturating_add(rows_of(path));
+                }
+            }
         }
     }
     total
 }
 
-/// Make the tenant's catalog refuse to record `key`.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn refuse_meta_key(root: &Path, tenant: &TenantId, key: &str) {
     let dir = root.join("t").join(tenant.as_str());
@@ -65,16 +57,13 @@ pub(crate) fn refuse_meta_key(root: &Path, tenant: &TenantId, key: &str) {
     std::fs::write(dir.join(".refuse-meta"), format!("{key}\n")).expect("refuse marker");
 }
 
-/// One catalog record.
-#[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
+#[allow(dead_code, reason = "a hook only some suites use")]
 pub(crate) fn meta(root: &Path, tenant: &TenantId, key: &str) -> Option<String> {
-    let (_guard, db) = open(root, tenant);
-    let tx = db.begin_read().expect("read tx");
-    let table = tx.open_table(META).expect("meta");
-    table.get(key).expect("meta").map(|v| v.value().to_owned())
+    let text = std::fs::read_to_string(catalog_path(root, tenant)).ok()?;
+    let cat: serde_json::Value = serde_json::from_str(&text).ok()?;
+    cat.get("meta")?.get(key)?.as_str().map(str::to_owned)
 }
 
-/// Rows of the current dataset `table`: its published data file's rows.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn dataset_rows(root: &Path, tenant: &TenantId, table: &str) -> u64 {
     let files: serde_json::Value = serde_json::from_str(
@@ -84,46 +73,43 @@ pub(crate) fn dataset_rows(root: &Path, tenant: &TenantId, table: &str) -> u64 {
     rows_of(
         files
             .get("data")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|v| v.as_str())
             .expect("data path"),
     )
 }
 
-/// Every `lineage:` record key, in order.
-#[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
+#[allow(dead_code, reason = "a hook only some suites use")]
 pub(crate) fn lineage_keys(root: &Path, tenant: &TenantId) -> Vec<String> {
-    if !catalog_path(root, tenant).exists() {
+    let Ok(text) = std::fs::read_to_string(catalog_path(root, tenant)) else {
         return Vec::new();
-    }
-    let (_guard, db) = open(root, tenant);
-    let tx = db.begin_read().expect("read tx");
-    let table = tx.open_table(META).expect("meta");
-    let mut keys = Vec::new();
-    for row in table.range("lineage:"..).expect("lineage") {
-        let (k, _) = row.expect("key");
-        let key = k.value();
-        if !key.starts_with("lineage:") {
-            break;
-        }
-        keys.push(key.to_owned());
-    }
+    };
+    let Ok(cat) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = cat
+        .get("meta")
+        .and_then(|m| m.as_object())
+        .map_or_default(|map| {
+            map.keys()
+                .filter(|k| k.starts_with("lineage:"))
+                .cloned()
+                .collect()
+        });
+    keys.sort();
     keys
 }
 
-/// The segments the catalog publishes for the mirror table `table`.
 #[allow(dead_code, reason = "a hook only some suites use")]
 pub(crate) fn mirror_segments(root: &Path, tenant: &TenantId, table: &str) -> Option<u64> {
-    let copy = tempfile::NamedTempFile::new().ok()?;
-    std::fs::copy(catalog_path(root, tenant), copy.path()).ok()?;
-    let db = Database::open(copy.path()).ok()?;
-    let tx = db.begin_read().ok()?;
-    let segs = tx.open_table(SEGMENTS).ok()?;
-    let mut count = 0_u64;
-    for row in segs.iter().ok()? {
-        let (key, _) = row.ok()?;
-        if key.value().0 == table {
-            count = count.saturating_add(1);
-        }
-    }
-    Some(count)
+    let text = std::fs::read_to_string(catalog_path(root, tenant)).ok()?;
+    let cat: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let count: usize = cat
+        .get("segments")?
+        .get(table)?
+        .as_object()?
+        .values()
+        .filter_map(|v| v.as_array())
+        .map(Vec::len)
+        .sum();
+    u64::try_from(count).ok()
 }
