@@ -348,24 +348,10 @@ fn float_bits_eq(left: Option<f64>, right: Option<f64>) -> bool {
 }
 
 fn column_values_eq(left: &ColumnValues, right: &ColumnValues) -> bool {
-    match (left, right) {
-        (ColumnValues::Float(a), ColumnValues::Float(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(lhs, rhs)| float_bits_eq(*lhs, *rhs))
-        }
-        (
-            ColumnValues::Decimal { .. }
-            | ColumnValues::Text(_)
-            | ColumnValues::Int(_)
-            | ColumnValues::Float(_)
-            | ColumnValues::Bool(_)
-            | ColumnValues::TimestampMs(_),
-            ColumnValues::Decimal { .. }
-            | ColumnValues::Text(_)
-            | ColumnValues::Int(_)
-            | ColumnValues::Float(_)
-            | ColumnValues::Bool(_)
-            | ColumnValues::TimestampMs(_),
-        ) => left == right,
+    if let (ColumnValues::Float(a), ColumnValues::Float(b)) = (left, right) {
+        a.len() == b.len() && a.iter().zip(b).all(|(lhs, rhs)| float_bits_eq(*lhs, *rhs))
+    } else {
+        left == right
     }
 }
 

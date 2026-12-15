@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use crate::ScopeRef;
 use crate::mapping::InterpretationEndpoint;
-use crate::members::{IrVersion01, WholeNumber, one_of_forms, present_non_null};
+use crate::members::{IrVersion01, WholeNumber, one_of_forms};
 use crate::rule::JsonObject;
 
 /// Typed payload of a `business_pack` artifact.
@@ -148,55 +148,35 @@ pub enum OntologyPackKind {
     Ontology,
 }
 
-/// A composition pack: the exact artifact versions that ship together.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompositionPackRoot {
-    pub pack_id: String,
-    pub pack_version: String,
-    /// Pack kind and provided capabilities.
-    #[serde(flatten)]
-    pub classification: CompositionPackClassification,
-    /// Non-empty list of the pack's artifacts.
-    pub artifacts: Vec<PackArtifactRef>,
-    /// Declarations in the retained scoped graph; omitted when there are none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<PackInstance>")]
-    pub instances: Option<Vec<PackInstance>>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// A composition pack: the exact artifact versions that ship together.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct CompositionPackRoot {
+        pub pack_id: String,
+        pub pack_version: String,
+        /// Pack kind and provided capabilities.
+        #[serde(flatten)]
+        pub classification: CompositionPackClassification,
+        /// Non-empty list of the pack's artifacts.
+        pub artifacts: Vec<PackArtifactRef>,
+        /// Declarations in the retained scoped graph; omitted when there are none.
+        #[schemars(with = "Vec<PackInstance>")]
+        opt pub instances: Vec<PackInstance>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// Pack kind and provided capabilities.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CompositionPackClassification {
-    /// Omitted by IR `0.1` composition packs; newly authored packs emit it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CompositionPackKind")]
-    pub pack_kind: Option<CompositionPackKind>,
-    /// Capabilities the pack provides.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub provides: Option<Vec<String>>,
+    /// Pack kind and provided capabilities.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CompositionPackClassification {
+        /// Omitted by IR `0.1` composition packs; newly authored packs emit it.
+        opt pub pack_kind: CompositionPackKind,
+        /// Capabilities the pack provides.
+        #[schemars(with = "Vec<String>")]
+        opt pub provides: Vec<String>,
+    }
 }
 
 impl CompositionPackRoot {
@@ -412,69 +392,54 @@ pub enum PackArtifactKind {
     Derived,
 }
 
-/// An ontology pack: a closed-world, semantic-only ontology profile.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologyPackRoot {
-    /// In the opaque `norn.ontology-pack.*` namespace (checker rule).
-    pub pack_id: String,
-    pub pack_version: IrVersion01,
-    pub pack_kind: OntologyPackKind,
-    /// Non-empty; pinned upstream source releases.
-    pub sources: Vec<OntologySource>,
-    /// Non-empty; Norn-owned terms.
-    pub terms: Vec<OntologyTerm>,
-    /// Non-empty; reviewed mappings from terms to external IRIs.
-    pub mappings: Vec<OntologyMapping>,
-    /// Non-empty; one closed promotion shape per active shaped term.
-    pub shapes: Vec<OntologyShape>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// An ontology pack: a closed-world, semantic-only ontology profile.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologyPackRoot {
+        /// In the opaque `norn.ontology-pack.*` namespace (checker rule).
+        pub pack_id: String,
+        pub pack_version: IrVersion01,
+        pub pack_kind: OntologyPackKind,
+        /// Non-empty; pinned upstream source releases.
+        pub sources: Vec<OntologySource>,
+        /// Non-empty; Norn-owned terms.
+        pub terms: Vec<OntologyTerm>,
+        /// Non-empty; reviewed mappings from terms to external IRIs.
+        pub mappings: Vec<OntologyMapping>,
+        /// Non-empty; one closed promotion shape per active shaped term.
+        pub shapes: Vec<OntologyShape>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// A pinned upstream source release of an ontology pack.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologySource {
-    /// In the lowercase `source.*` namespace, unique within the pack.
-    pub source_id: String,
-    /// A strict immutable version, dated-standard release, or content pin.
-    pub release_id: String,
-    /// `YYYY-MM-DD`.
-    pub released_at: String,
-    /// `YYYY-MM-DD`.
-    pub retrieved_at: String,
-    /// Absolute HTTPS URL.
-    pub canonical_url: String,
-    pub license: String,
-    pub redistribution: SourceRedistribution,
-    /// How the pack uses the source (norn#56 source manifest).
-    pub import_mode: SourceImportMode,
-    /// The importer that read the source. Required for `import` (checker
-    /// rule); a reviewed hand mapping has none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "SourceImporter")]
-    pub importer: Option<SourceImporter>,
-    /// Required (non-empty) for vendored sources. A source the pack imports
-    /// or maps from is content-pinned: by these hashes or by a commit or
-    /// hash in `releaseId` (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<OntologySourceFile>")]
-    pub files: Option<Vec<OntologySourceFile>>,
+    /// A pinned upstream source release of an ontology pack.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologySource {
+        /// In the lowercase `source.*` namespace, unique within the pack.
+        pub source_id: String,
+        /// A strict immutable version, dated-standard release, or content pin.
+        pub release_id: String,
+        /// `YYYY-MM-DD`.
+        pub released_at: String,
+        /// `YYYY-MM-DD`.
+        pub retrieved_at: String,
+        /// Absolute HTTPS URL.
+        pub canonical_url: String,
+        pub license: String,
+        pub redistribution: SourceRedistribution,
+        /// How the pack uses the source (norn#56 source manifest).
+        pub import_mode: SourceImportMode,
+        /// The importer that read the source. Required for `import` (checker
+        /// rule); a reviewed hand mapping has none.
+        opt pub importer: SourceImporter,
+        /// Required (non-empty) for vendored sources. A source the pack imports
+        /// or maps from is content-pinned: by these hashes or by a commit or
+        /// hash in `releaseId` (checker rule).
+        #[schemars(with = "Vec<OntologySourceFile>")]
+        opt pub files: Vec<OntologySourceFile>,
+    }
 }
 
 /// Whether a source is only referenced or vendored into the repository.
@@ -519,43 +484,27 @@ pub struct OntologySourceFile {
     pub sha256: String,
 }
 
-/// A Norn-owned ontology term.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologyTerm {
-    /// An opaque lowercase `norn.*` identifier, unique within the pack.
-    pub term_id: String,
-    pub label: String,
-    pub definition: String,
-    pub term_kind: OntologyTermKind,
-    pub status: OntologyTermStatus,
-    pub semantic_authority: SemanticAuthority,
-    /// Resolves within the pack to a compatible, acyclic parent.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub parent_term_id: Option<String>,
-    /// Required exactly on `superseded` terms; names an active term.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub superseded_by: Option<String>,
-    /// The active class term a `property` or `action` term belongs to
-    /// (required on those, optional on `predicate`, absent on shaped kinds;
-    /// checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub domain_term_id: Option<String>,
+crate::members::ir_types! {
+    /// A Norn-owned ontology term.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologyTerm {
+        /// An opaque lowercase `norn.*` identifier, unique within the pack.
+        pub term_id: String,
+        pub label: String,
+        pub definition: String,
+        pub term_kind: OntologyTermKind,
+        pub status: OntologyTermStatus,
+        pub semantic_authority: SemanticAuthority,
+        /// Resolves within the pack to a compatible, acyclic parent.
+        opt pub parent_term_id: String,
+        /// Required exactly on `superseded` terms; names an active term.
+        opt pub superseded_by: String,
+        /// The active class term a `property` or `action` term belongs to
+        /// (required on those, optional on `predicate`, absent on shaped kinds;
+        /// checker rule).
+        opt pub domain_term_id: String,
+    }
 }
 
 /// What an ontology term denotes. `class`, `value_object` and
@@ -590,53 +539,37 @@ pub enum SemanticAuthority {
     SemanticOnly,
 }
 
-/// A reviewed mapping from a Norn term to an external IRI of a pinned source.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologyMapping {
-    /// Unique within the pack.
-    pub mapping_id: String,
-    pub term_id: String,
-    pub source_id: String,
-    /// Absolute HTTPS IRI.
-    pub external_iri: String,
-    pub relation: MappingRelation,
-    pub justification: String,
-    /// Non-empty.
-    pub evidence_refs: Vec<String>,
-    /// 0 through 10000 (checker rule).
-    pub confidence_basis_points: WholeNumber,
-    pub reviewed_by: String,
-    /// UTC RFC 3339.
-    pub reviewed_at: String,
-    /// Names a mapping of the same term and source in the pack.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub superseded_by_mapping_id: Option<String>,
-    /// Who ratified the mapping: a non-empty string, required on
-    /// `exact_match` mappings and optional on the other relations (checker
-    /// rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub ratified_by: Option<String>,
-    /// When the mapping was ratified: a UTC RFC 3339 string, required on
-    /// `exact_match` mappings and optional on the other relations (checker
-    /// rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub ratified_at: Option<String>,
+crate::members::ir_types! {
+    /// A reviewed mapping from a Norn term to an external IRI of a pinned source.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologyMapping {
+        /// Unique within the pack.
+        pub mapping_id: String,
+        pub term_id: String,
+        pub source_id: String,
+        /// Absolute HTTPS IRI.
+        pub external_iri: String,
+        pub relation: MappingRelation,
+        pub justification: String,
+        /// Non-empty.
+        pub evidence_refs: Vec<String>,
+        /// 0 through 10000 (checker rule).
+        pub confidence_basis_points: WholeNumber,
+        pub reviewed_by: String,
+        /// UTC RFC 3339.
+        pub reviewed_at: String,
+        /// Names a mapping of the same term and source in the pack.
+        opt pub superseded_by_mapping_id: String,
+        /// Who ratified the mapping: a non-empty string, required on
+        /// `exact_match` mappings and optional on the other relations (checker
+        /// rule).
+        opt pub ratified_by: String,
+        /// When the mapping was ratified: a UTC RFC 3339 string, required on
+        /// `exact_match` mappings and optional on the other relations (checker
+        /// rule).
+        opt pub ratified_at: String,
+    }
 }
 
 /// SKOS-style mapping relations.
@@ -663,24 +596,20 @@ pub struct OntologyShape {
     pub fields: Vec<OntologyShapeField>,
 }
 
-/// One field of an ontology shape.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologyShapeField {
-    /// Unique within the shape.
-    pub field_id: String,
-    pub value_type: ShapeValueType,
-    /// Required exactly on `term_ref` fields.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub target_term_id: Option<String>,
-    pub min_count: WholeNumber,
-    /// At least `minCount` (checker rule).
-    pub max_count: WholeNumber,
+crate::members::ir_types! {
+    /// One field of an ontology shape.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologyShapeField {
+        /// Unique within the shape.
+        pub field_id: String,
+        pub value_type: ShapeValueType,
+        /// Required exactly on `term_ref` fields.
+        opt pub target_term_id: String,
+        pub min_count: WholeNumber,
+        /// At least `minCount` (checker rule).
+        pub max_count: WholeNumber,
+    }
 }
 
 /// Value types of an ontology shape field.
@@ -706,34 +635,30 @@ pub enum OntologyLinkKind {
     Link,
 }
 
-/// A link pack: checked correspondences from the terms of one ontology pack
-/// (`fromPack`) to the terms of another (`toPack`). Every active term of the
-/// source pack is accounted for, by a correspondence or a residual
-/// (registry rule).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OntologyLinkRoot {
-    /// In the opaque `norn.link.*` namespace (checker rule).
-    pub pack_id: String,
-    pub pack_version: IrVersion01,
-    pub pack_kind: OntologyLinkKind,
-    /// The pack whose terms are mapped.
-    pub from_pack: LinkedPack,
-    /// The pack the terms map into.
-    pub to_pack: LinkedPack,
-    /// Non-empty.
-    pub correspondences: Vec<TermCorrespondence>,
-    /// Source terms with no correspondence, and why.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub residuals: Vec<LinkResidual>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// A link pack: checked correspondences from the terms of one ontology pack
+    /// (`fromPack`) to the terms of another (`toPack`). Every active term of the
+    /// source pack is accounted for, by a correspondence or a residual
+    /// (registry rule).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct OntologyLinkRoot {
+        /// In the opaque `norn.link.*` namespace (checker rule).
+        pub pack_id: String,
+        pub pack_version: IrVersion01,
+        pub pack_kind: OntologyLinkKind,
+        /// The pack whose terms are mapped.
+        pub from_pack: LinkedPack,
+        /// The pack the terms map into.
+        pub to_pack: LinkedPack,
+        /// Non-empty.
+        pub correspondences: Vec<TermCorrespondence>,
+        /// Source terms with no correspondence, and why.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub residuals: Vec<LinkResidual>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// One linked pack, pinned by its artifact id and exact artifact version.
@@ -744,43 +669,33 @@ pub struct LinkedPack {
     pub version: String,
 }
 
-/// One checked correspondence from a source-pack term to target-pack terms.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TermCorrespondence {
-    /// Unique within the link.
-    pub correspondence_id: String,
-    /// An active term of `fromPack`.
-    pub from_term_id: String,
-    pub relation: CorrespondenceRelation,
-    /// Active terms of `toPack`: exactly one, or one or more for `derived`.
-    pub to_term_ids: Vec<String>,
-    pub justification: String,
-    /// Non-empty; at least one names a mapped source of `fromPack`'s
-    /// manifest (`source.*`), the others are absolute HTTPS IRIs.
-    pub evidence_refs: Vec<String>,
-    /// 0 through 10000 (checker rule).
-    pub confidence_basis_points: WholeNumber,
-    pub reviewed_by: String,
-    /// UTC RFC 3339.
-    pub reviewed_at: String,
-    /// The `mapping` artifact that executes a `derived` correspondence, when
-    /// one exists. The correspondence is semantic either way.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub transform_ref: Option<String>,
-    /// The ruling that settled a divergence this correspondence resolves.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub ruling_ref: Option<String>,
+crate::members::ir_types! {
+    /// One checked correspondence from a source-pack term to target-pack terms.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct TermCorrespondence {
+        /// Unique within the link.
+        pub correspondence_id: String,
+        /// An active term of `fromPack`.
+        pub from_term_id: String,
+        pub relation: CorrespondenceRelation,
+        /// Active terms of `toPack`: exactly one, or one or more for `derived`.
+        pub to_term_ids: Vec<String>,
+        pub justification: String,
+        /// Non-empty; at least one names a mapped source of `fromPack`'s
+        /// manifest (`source.*`), the others are absolute HTTPS IRIs.
+        pub evidence_refs: Vec<String>,
+        /// 0 through 10000 (checker rule).
+        pub confidence_basis_points: WholeNumber,
+        pub reviewed_by: String,
+        /// UTC RFC 3339.
+        pub reviewed_at: String,
+        /// The `mapping` artifact that executes a `derived` correspondence, when
+        /// one exists. The correspondence is semantic either way.
+        opt pub transform_ref: String,
+        /// The ruling that settled a divergence this correspondence resolves.
+        opt pub ruling_ref: String,
+    }
 }
 
 /// How a source term relates to its target terms.

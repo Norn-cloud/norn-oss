@@ -114,13 +114,7 @@ fn write_typed(sink: &mut Sink, table: &TableSchema, rows: &[TypedRow]) -> Outco
             u64::try_from(value_bytes(table, r)).unwrap_or(u64::MAX)
         }))),
     ];
-    for (index, column) in table.columns.iter().enumerate() {
-        let cells: Vec<&Cell> = rows
-            .iter()
-            .map(|row| row.cells.get(index).unwrap_or(&Cell::Null))
-            .collect();
-        arrays.extend(columnar::column_arrays(column, &cells)?);
-    }
+    columnar::extend_table_arrays(&mut arrays, table, rows, |r| &r.cells)?;
     sink.write(&columnar::batch(&schema, arrays)?)
 }
 

@@ -71,17 +71,72 @@ fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
     }
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from top-level
-/// `TypeScript` `import` and `export ... from` declarations using `tsrs_parser`.
-///
-/// Parses `source` with the `ScriptKind` inferred from `file_name` (such as
-/// `.ts` versus `.tsx`), walks top-level `ImportDeclaration` and
-/// `ExportDeclaration` statements, skips missing, unterminated, or malformed
-/// string literals, and returns the AST-decoded `UTF-8` specifiers (with
-/// `ECMA-262` escapes such as `\x..`, `\uXXXX`, and `\u{...}` decoded) in
-/// source order.
+/// Top-level static module import metadata extracted from one `TypeScript` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleImports {
+    /// Relative (`./` and `../`) module specifiers in source order.
+    pub relative: Vec<String>,
+    /// `true` when any `import`/`export ... from` targets an `effect` subpath or
+    /// root export not covered by the embedded offline `effect` stub.
+    pub needs_full_effect: bool,
+}
+
+fn stmt_needs_full_effect(stmt: P<Node>, specifier: &str) -> bool {
+    if specifier == "effect" {
+        if stmt.kind() == Kind::ImportDeclaration {
+            let Some(clause) = stmt.as_import_declaration().import_clause else {
+                return false;
+            };
+            let clause = clause.as_import_clause();
+            if clause.name().is_some() {
+                return true;
+            }
+            let Some(bindings) = clause.named_bindings() else {
+                return false;
+            };
+            if bindings.kind() != Kind::NamedImports {
+                return true;
+            }
+            return bindings
+                .as_named_imports()
+                .elements
+                .nodes()
+                .iter()
+                .any(|&spec| {
+                    let spec = spec.as_import_specifier();
+                    let imported = spec
+                        .property_name()
+                        .map_or_else(|| spec.name().text(), |name| name.text());
+                    !crate::effect_stub::STUBBED_EFFECT_ROOT_EXPORTS.contains(&imported)
+                });
+        }
+        let Some(clause) = stmt.as_export_declaration().export_clause else {
+            return true;
+        };
+        if clause.kind() != Kind::NamedExports {
+            return true;
+        }
+        return clause
+            .as_named_exports()
+            .elements
+            .nodes()
+            .iter()
+            .any(|&spec| {
+                let spec = spec.as_export_specifier();
+                let imported = spec
+                    .property_name()
+                    .map_or_else(|| spec.name().text(), |name| name.text());
+                !crate::effect_stub::STUBBED_EFFECT_ROOT_EXPORTS.contains(&imported)
+            });
+    }
+    specifier.starts_with("effect/")
+        && !crate::effect_stub::STUBBED_EFFECT_SPECIFIERS.contains(&specifier)
+}
+
+/// Extracts static relative (`./` and `../`) module specifiers and whether the
+/// file imports any `effect` symbol or subpath outside the embedded offline stub.
 #[must_use]
-pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<String> {
+pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
     let effective_name = synthetic_virtual_file_name(file_name);
     let region = Region::new_scratch(64_usize.saturating_mul(1_024));
     {
@@ -95,7 +150,8 @@ pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<
         let script_kind = ensure_script_kind_from_file_name(effective_name);
         let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
 
-        let mut specifiers = Vec::new();
+        let mut relative = Vec::new();
+        let mut needs_full_effect = false;
         for &stmt in source_file.statements.nodes() {
             let Some(specifier) = statement_module_specifier(stmt) else {
                 continue;
@@ -114,11 +170,30 @@ pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<
             }
             let decoded = specifier.text();
             if decoded.starts_with("./") || decoded.starts_with("../") {
-                specifiers.push(decoded.to_owned());
+                relative.push(decoded.to_owned());
+            } else if !needs_full_effect && stmt_needs_full_effect(stmt, decoded) {
+                needs_full_effect = true;
             }
         }
-        specifiers
+        ModuleImports {
+            relative,
+            needs_full_effect,
+        }
     }
+}
+
+/// Extracts static relative (`./` and `../`) module specifiers from top-level
+/// `TypeScript` `import` and `export ... from` declarations using `tsrs_parser`.
+///
+/// Parses `source` with the `ScriptKind` inferred from `file_name` (such as
+/// `.ts` versus `.tsx`), walks top-level `ImportDeclaration` and
+/// `ExportDeclaration` statements, skips missing, unterminated, or malformed
+/// string literals, and returns the AST-decoded `UTF-8` specifiers (with
+/// `ECMA-262` escapes such as `\x..`, `\uXXXX`, and `\u{...}` decoded) in
+/// source order.
+#[must_use]
+pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<String> {
+    extract_module_imports(source, file_name).relative
 }
 
 /// A scanned `<T>` UI string call site from `.tsx` / `.ts` source.

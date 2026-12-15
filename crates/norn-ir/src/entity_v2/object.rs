@@ -45,7 +45,7 @@ use super::link::{Link, LinkId};
 use super::naming_series::NamingSeriesIR;
 use super::property::{PROPERTY_TYPE_NAME_PATTERN, PropertyConstraints, PropertyType, is_false};
 use super::status::ResourceStatus;
-use crate::members::{WholeNumber, present_non_null};
+use crate::members::WholeNumber;
 use crate::posting::AccountingLegDeclaration;
 use crate::v2::core::CoreProgram;
 use crate::{JsonValue, MarkingId};
@@ -126,102 +126,86 @@ impl KeyName {
     }
 }
 
-/// An object type: its resource status, supertype, interfaces, properties,
-/// links, identity, invariants, and declared lifecycles.
-///
-/// The name's namespace is the type's domain namespace
-/// ([`ObjectTypeName::domain`]); there is no separate `domain` member.
-/// Properties, links, and the inverse roles of links that target the type
-/// share one member name space.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ObjectTypeDef {
-    /// FA-IMM-1: existing instances are append-only; subtypes inherit this flag.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub immutable: bool,
-    /// Unique name, across object types and interfaces, within the artifact
-    /// set and against every installed base type.
-    pub name: ObjectTypeName,
-    /// Declared concept role; omission inherits, then defaults to `thing`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "crate::ConceptRole")]
-    pub role: Option<crate::ConceptRole>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The definition's resource status. Omitted means `active` (the
-    /// canonical form omits it).
-    #[serde(default, skip_serializing_if = "ResourceStatus::is_active")]
-    pub status: ResourceStatus<ObjectTypeName>,
-    /// The single supertype. The subtype inherits every property, key, and
-    /// implemented interface, and may only narrow inherited properties.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ObjectTypeName")]
-    pub extends: Option<ObjectTypeName>,
-    /// Interfaces the type implements, in addition to those its supertypes
-    /// implement. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub implements: Vec<InterfaceName>,
-    /// Declared properties, in presentation order: new properties, and
-    /// narrowing overrides of inherited ones (same id). Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub properties: Vec<Property>,
-    /// Declared links, in presentation order: new links, and narrowing
-    /// overrides of inherited ones (same id). Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<Link>,
-    /// Declared owned child collections. Each collection is backed by a
-    /// declared many/from-one link and keeps membership and order as part of
-    /// the parent's transactional write boundary. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub owned_collections: Vec<OwnedChildCollection>,
-    /// Declared keys. Each is unique among the type's live objects within one
-    /// tenant scope and world, enforced at commit. Omitted when empty: every
-    /// object always has its kernel-assigned object id, and a type need not
-    /// declare a business key.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identity: Vec<KeySpec>,
-    /// Declared invariants, in addition to every supertype's. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invariants: Vec<Invariant>,
-    /// Declared lifecycles: the allowed transitions of `enum` properties, at
-    /// most one per property. New lifecycles, and narrowing redeclarations of
-    /// inherited ones (same property). Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lifecycles: Vec<Lifecycle>,
-    /// Classification markings inherited by the type and its properties.
-    /// Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markings: Vec<MarkingId>,
-    /// Marks this type's facts as GL legs for runtime balanced-posting checks.
-    /// Inherited by subtypes. Omitted for object types that are not GL legs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accounting_leg: Option<AccountingLegDeclaration>,
-    /// Auditable waivers declaring intentional structural distinction from
-    /// named object types (`STRUCT-FP-1`). Omitted when empty.
-    #[serde(
-        default,
-        rename = "distinctFrom",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub distinct_from: Vec<DistinctFromWaiver>,
-    /// Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).
-    /// Omitted on the wire when `unrestricted`.
-    #[serde(default, skip_serializing_if = "ConsumptionMode::is_unrestricted")]
-    pub consumption: ConsumptionMode,
+crate::members::ir_types! {
+    /// An object type: its resource status, supertype, interfaces, properties,
+    /// links, identity, invariants, and declared lifecycles.
+    ///
+    /// The name's namespace is the type's domain namespace
+    /// ([`ObjectTypeName::domain`]); there is no separate `domain` member.
+    /// Properties, links, and the inverse roles of links that target the type
+    /// share one member name space.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ObjectTypeDef {
+        /// FA-IMM-1: existing instances are append-only; subtypes inherit this flag.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub immutable: bool,
+        /// Unique name, across object types and interfaces, within the artifact
+        /// set and against every installed base type.
+        pub name: ObjectTypeName,
+        /// Declared concept role; omission inherits, then defaults to `thing`.
+        opt pub role: crate::ConceptRole,
+        opt pub description: String,
+        /// The definition's resource status. Omitted means `active` (the
+        /// canonical form omits it).
+        #[serde(default, skip_serializing_if = "ResourceStatus::is_active")]
+        pub status: ResourceStatus<ObjectTypeName>,
+        /// The single supertype. The subtype inherits every property, key, and
+        /// implemented interface, and may only narrow inherited properties.
+        opt pub extends: ObjectTypeName,
+        /// Interfaces the type implements, in addition to those its supertypes
+        /// implement. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub implements: Vec<InterfaceName>,
+        /// Declared properties, in presentation order: new properties, and
+        /// narrowing overrides of inherited ones (same id). Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub properties: Vec<Property>,
+        /// Declared links, in presentation order: new links, and narrowing
+        /// overrides of inherited ones (same id). Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub links: Vec<Link>,
+        /// Declared owned child collections. Each collection is backed by a
+        /// declared many/from-one link and keeps membership and order as part of
+        /// the parent's transactional write boundary. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub owned_collections: Vec<OwnedChildCollection>,
+        /// Declared keys. Each is unique among the type's live objects within one
+        /// tenant scope and world, enforced at commit. Omitted when empty: every
+        /// object always has its kernel-assigned object id, and a type need not
+        /// declare a business key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub identity: Vec<KeySpec>,
+        /// Declared invariants, in addition to every supertype's. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub invariants: Vec<Invariant>,
+        /// Declared lifecycles: the allowed transitions of `enum` properties, at
+        /// most one per property. New lifecycles, and narrowing redeclarations of
+        /// inherited ones (same property). Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub lifecycles: Vec<Lifecycle>,
+        /// Classification markings inherited by the type and its properties.
+        /// Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub markings: Vec<MarkingId>,
+        /// Marks this type's facts as GL legs for runtime balanced-posting checks.
+        /// Inherited by subtypes. Omitted for object types that are not GL legs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub accounting_leg: Option<AccountingLegDeclaration>,
+        /// Auditable waivers declaring intentional structural distinction from
+        /// named object types (`STRUCT-FP-1`). Omitted when empty.
+        #[serde(
+            default,
+            rename = "distinctFrom",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        pub distinct_from: Vec<DistinctFromWaiver>,
+        /// Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).
+        /// Omitted on the wire when `unrestricted`.
+        #[serde(default, skip_serializing_if = "ConsumptionMode::is_unrestricted")]
+        pub consumption: ConsumptionMode,
+    }
 }
 
 /// Substructural instance consumption discipline (`unrestricted < affine < linear`).
@@ -320,83 +304,49 @@ pub enum PropertyOrigin {
     Default,
 }
 
-/// One property of an object type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Property {
-    /// FA-PROTECT-1: only sealed rule outputs may write this inherited field.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub protected: bool,
-    /// ORIGIN-DATAFLOW-1: declared write-origin constraint for this property.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "PropertyOrigin")]
-    pub origin: Option<PropertyOrigin>,
-    /// ORIGIN-DATAFLOW-1: once created, no update, patch, or transition may overwrite this property.
-    #[serde(default, skip_serializing_if = "PropertyUpdatePolicy::is_disabled")]
-    #[schemars(with = "bool")]
-    pub immutable_after_create: PropertyUpdatePolicy,
-    /// Unique id within the object type.
-    pub id: PropertyId,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The value kind: inline, or a shared property type through `ref`.
-    #[serde(rename = "type")]
-    pub property_type: PropertyType,
-    /// Constraints on this property's values, in addition to those of a
-    /// `ref`'d shared type. Omitted when empty.
-    #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
-    pub constraints: PropertyConstraints,
-    /// The value a new object takes when its creator supplies none.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "DefaultValue")]
-    pub default: Option<DefaultValue>,
-    /// Classification markings declared on this property. Markings from
-    /// property types, interfaces, supertypes, and computed inputs are unioned
-    /// by the checker and cannot be removed by narrowing. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markings: Vec<MarkingId>,
-    /// A total Core program over direct properties of the current snapshot.
-    /// Its result must fit the declared type. Actions cannot write it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub computed: Option<CoreProgram>,
-    /// Optional sibling property name carrying the ISO 4217 currency code for
-    /// this monetary amount property.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none",
-        rename = "currencyField"
-    )]
-    #[schemars(with = "String")]
-    pub currency_field: Option<String>,
-    /// Optional semantic unit identifier (e.g. UCUM unit code) for measure
-    /// display and ontology-anchored UI enforcement.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none",
-        rename = "semanticUnit"
-    )]
-    #[schemars(with = "String")]
-    pub semantic_unit: Option<String>,
+crate::members::ir_types! {
+    /// One property of an object type.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Property {
+        /// FA-PROTECT-1: only sealed rule outputs may write this inherited field.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub protected: bool,
+        /// ORIGIN-DATAFLOW-1: declared write-origin constraint for this property.
+        opt pub origin: PropertyOrigin,
+        /// ORIGIN-DATAFLOW-1: once created, no update, patch, or transition may overwrite this property.
+        #[serde(default, skip_serializing_if = "PropertyUpdatePolicy::is_disabled")]
+        #[schemars(with = "bool")]
+        pub immutable_after_create: PropertyUpdatePolicy,
+        /// Unique id within the object type.
+        pub id: PropertyId,
+        opt pub description: String,
+        /// The value kind: inline, or a shared property type through `ref`.
+        #[serde(rename = "type")]
+        pub property_type: PropertyType,
+        /// Constraints on this property's values, in addition to those of a
+        /// `ref`'d shared type. Omitted when empty.
+        #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
+        pub constraints: PropertyConstraints,
+        /// The value a new object takes when its creator supplies none.
+        opt pub default: DefaultValue,
+        /// Classification markings declared on this property. Markings from
+        /// property types, interfaces, supertypes, and computed inputs are unioned
+        /// by the checker and cannot be removed by narrowing. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub markings: Vec<MarkingId>,
+        /// A total Core program over direct properties of the current snapshot.
+        /// Its result must fit the declared type. Actions cannot write it.
+        opt pub computed: CoreProgram,
+        /// Optional sibling property name carrying the ISO 4217 currency code for
+        /// this monetary amount property.
+        #[serde(rename = "currencyField")]
+        opt pub currency_field: String,
+        /// Optional semantic unit identifier (e.g. UCUM unit code) for measure
+        /// display and ontology-anchored UI enforcement.
+        #[serde(rename = "semanticUnit")]
+        opt pub semantic_unit: String,
+    }
 }
 
 /// Whether a property can be updated after creation.
@@ -472,55 +422,39 @@ impl<'de> Deserialize<'de> for DefaultValue {
     }
 }
 
-/// One declared key: an ordered list of property ids.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct KeySpec {
-    /// Unique name within the object type.
-    pub name: KeyName,
-    /// The key's components, in tuple order: one id for a single key, several
-    /// for a composite key. Each names a stored, non-nullable property of an
-    /// admissible kind.
-    pub properties: Vec<PropertyId>,
-    /// Generates one stored text component of this key inside the atomic
-    /// create commit. Omitted for caller-supplied keys.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "NamingSeriesIR")]
-    pub naming_series: Option<NamingSeriesIR>,
-    /// How key values are normalized and matched. Omitted: components compare
-    /// exactly as stored.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "IdentityRule")]
-    pub rule: Option<IdentityRule>,
-}
+crate::members::ir_types! {
+    /// One declared key: an ordered list of property ids.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct KeySpec {
+        /// Unique name within the object type.
+        pub name: KeyName,
+        /// The key's components, in tuple order: one id for a single key, several
+        /// for a composite key. Each names a stored, non-nullable property of an
+        /// admissible kind.
+        pub properties: Vec<PropertyId>,
+        /// Generates one stored text component of this key inside the atomic
+        /// create commit. Omitted for caller-supplied keys.
+        opt pub naming_series: NamingSeriesIR,
+        /// How key values are normalized and matched. Omitted: components compare
+        /// exactly as stored.
+        opt pub rule: IdentityRule,
+    }
 
-/// A declared identity rule: normalization applied to key components before
-/// comparison, and the entity-resolution policy that matches incoming records
-/// to existing objects (resolves the reference and runs the policy).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct IdentityRule {
-    /// Per-component normalization, applied in step order. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub normalize: Vec<ComponentNormalization>,
-    /// Name of the entity-resolution policy artifact. Omitted:
-    /// records match only on equal normalized key values.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ResolutionPolicyName")]
-    pub match_policy: Option<ResolutionPolicyName>,
+    /// A declared identity rule: normalization applied to key components before
+    /// comparison, and the entity-resolution policy that matches incoming records
+    /// to existing objects (resolves the reference and runs the policy).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct IdentityRule {
+        /// Per-component normalization, applied in step order. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub normalize: Vec<ComponentNormalization>,
+        /// Name of the entity-resolution policy artifact. Omitted:
+        /// records match only on equal normalized key values.
+        opt pub match_policy: ResolutionPolicyName,
+    }
 }
 
 /// Dotted, lower-case name of an entity-resolution policy artifact

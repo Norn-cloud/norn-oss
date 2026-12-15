@@ -1,13 +1,5 @@
-//! The OWL 2 structural view of an RDF graph (OWL 2 Mapping to RDF Graphs,
-//! the subset ontologies such as FIBO use), and the partition of every
+//! The OWL 2 structural view of an RDF graph and the partition of every
 //! statement into exactly one accounted [`Item`].
-//!
-//! Every statement whose subject is an IRI belongs to one item: a
-//! declaration, an axiom, an annotation facet, an individual, or (when none
-//! of those fits) a plain statement. Blank-node structure (restrictions,
-//! lists, class expressions) belongs to the item that references it; a
-//! blank node nothing references is an item of its own. The partition is the
-//! loss report's inventory, so a statement cannot fall out of the count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,33 +46,36 @@ const OWL_INTERSECTION_OF: &str = "http://www.w3.org/2002/07/owl#intersectionOf"
 const OWL_COMPLEMENT_OF: &str = "http://www.w3.org/2002/07/owl#complementOf";
 const OWL_ONE_OF: &str = "http://www.w3.org/2002/07/owl#oneOf";
 
-/// The deepest class expression rendered; deeper (or cyclic) blank-node
-/// structure is refused.
 const MAX_EXPRESSION_DEPTH: usize = 32;
-/// Most members in one RDF list.
 const MAX_LIST_MEMBERS: usize = 4096;
-/// Most expression nodes expanded for a single axiom (prevents DAG blowup).
 const MAX_EXPRESSION_NODES: usize = 4096;
-/// Most bytes rendered for one blank-node structure (prevents DAG blowup).
 const MAX_RENDER_BYTES: usize = 65_536;
 
-fn is_restriction_constructor(predicate: &str) -> bool {
-    matches!(
-        predicate,
-        OWL_SOME_VALUES_FROM
-            | OWL_ALL_VALUES_FROM
-            | OWL_HAS_VALUE
-            | OWL_HAS_SELF
-            | OWL_CARDINALITY
-            | OWL_MIN_CARDINALITY
-            | OWL_MAX_CARDINALITY
-            | OWL_QUALIFIED_CARDINALITY
-            | OWL_MIN_QUALIFIED_CARDINALITY
-            | OWL_MAX_QUALIFIED_CARDINALITY
-            | OWL_ON_CLASS
-            | OWL_ON_DATA_RANGE
-    )
-}
+const RESTRICTION_CONSTRUCTORS: [&str; 12] = [
+    OWL_SOME_VALUES_FROM,
+    OWL_ALL_VALUES_FROM,
+    OWL_HAS_VALUE,
+    OWL_HAS_SELF,
+    OWL_CARDINALITY,
+    OWL_MIN_CARDINALITY,
+    OWL_MAX_CARDINALITY,
+    OWL_QUALIFIED_CARDINALITY,
+    OWL_MIN_QUALIFIED_CARDINALITY,
+    OWL_MAX_QUALIFIED_CARDINALITY,
+    OWL_ON_CLASS,
+    OWL_ON_DATA_RANGE,
+];
+
+type CardinalityRule = (&'static str, bool, fn(u64) -> Restriction);
+
+const CARDINALITIES: [CardinalityRule; 6] = [
+    (OWL_QUALIFIED_CARDINALITY, true, Restriction::Exact),
+    (OWL_CARDINALITY, false, Restriction::Exact),
+    (OWL_MIN_QUALIFIED_CARDINALITY, true, Restriction::Min),
+    (OWL_MIN_CARDINALITY, false, Restriction::Min),
+    (OWL_MAX_QUALIFIED_CARDINALITY, true, Restriction::Max),
+    (OWL_MAX_CARDINALITY, false, Restriction::Max),
+];
 
 /// What an IRI is declared as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,20 +88,16 @@ pub(crate) enum PropertyKind {
 /// A class expression (or data range), structurally.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Expr {
-    /// A named class or datatype.
     Named(String),
-    /// An `owl:Restriction`.
     Restriction {
         property: String,
         kind: Restriction,
-        /// The qualifying class or data range (`someValuesFrom`, `onClass`, …).
         filler: Option<Box<Expr>>,
     },
     Union(Vec<Expr>),
     Intersection(Vec<Expr>),
     Complement(Box<Expr>),
     OneOf(Vec<Term>),
-    /// Any other structure, kept as its rendering.
     Other(String),
 }
 
@@ -146,19 +137,15 @@ pub(crate) enum Axiom {
         property: String,
         range: Expr,
     },
-    /// `owl:FunctionalProperty`, `owl:TransitiveProperty`, … by local name.
     Characteristic {
         property: String,
         characteristic: String,
     },
-    /// `rdfs:subPropertyOf`, `owl:inverseOf`, `owl:equivalentProperty`,
-    /// `owl:propertyDisjointWith`, `owl:propertyChainAxiom`.
     PropertyRelation {
         property: String,
         relation: String,
         other: Expr,
     },
-    /// An IRI typed by a class while also declared as something else (punning).
     ClassAssertion {
         class: Expr,
         individual: String,
@@ -169,23 +156,14 @@ pub(crate) enum Axiom {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Item {
     Ontology(String),
-    /// A class declared in an owned namespace.
     Class(String),
-    /// A class declared outside every owned namespace.
     ExternalClass(String),
     Property(String, PropertyKind),
     Datatype(String),
-    /// A named individual and the number of statements about it.
     Individual(String, usize),
     Axiom(Axiom),
-    /// One annotation predicate on a declared IRI (all its values).
-    Annotation {
-        subject: String,
-        predicate: String,
-    },
-    /// An annotated-axiom or `owl:AllDifferent` blank node, by its rendering.
+    Annotation { subject: String, predicate: String },
     AxiomAnnotation(String),
-    /// A statement nothing else accounts for, by its rendering.
     Statement(String),
 }
 
@@ -205,7 +183,6 @@ pub(crate) struct Model {
     pub datatypes: BTreeSet<String>,
     ontologies: BTreeSet<String>,
     pub items: Vec<Item>,
-    /// Labels and definitions per IRI (`rdfs:label`, `skos:definition`).
     pub labels: BTreeMap<String, String>,
     pub definitions: BTreeMap<String, String>,
 }
@@ -242,25 +219,29 @@ impl Model {
     pub(crate) fn split<'a>(&'a self, iri: &'a str) -> Option<(&'a Namespace, &'a str)> {
         self.namespaces
             .iter()
-            .filter_map(|namespace| {
-                iri.strip_prefix(namespace.iri.as_str())
+            .filter_map(|ns| {
+                iri.strip_prefix(ns.iri.as_str())
                     .filter(|local| !local.is_empty() && !local.contains(['/', '#']))
-                    .map(|local| (namespace, local))
+                    .map(|local| (ns, local))
             })
-            .max_by_key(|(namespace, _)| namespace.iri.len())
+            .max_by_key(|(ns, _)| ns.iri.len())
     }
 
     /// `prefix:Local` for an owned IRI, `<iri>` otherwise.
     pub(crate) fn compact(&self, iri: &str) -> String {
-        if let Some((namespace, local)) = self.split(iri) {
-            return format!("{}:{local}", namespace.prefix);
+        if let Some((ns, local)) = self.split(iri) {
+            return format!("{}:{local}", ns.prefix);
         }
-        for (vocabulary, prefix) in [(RDF, "rdf"), (RDFS, "rdfs"), (OWL, "owl"), (XSD, "xsd")] {
-            if let Some(local) = iri.strip_prefix(vocabulary) {
+        for (vocab, prefix) in [(RDF, "rdf"), (RDFS, "rdfs"), (OWL, "owl"), (XSD, "xsd")] {
+            if let Some(local) = iri.strip_prefix(vocab) {
                 return format!("{prefix}:{local}");
             }
         }
         format!("<{iri}>")
+    }
+
+    fn statements(&self, subject: &Term) -> &[(String, Term)] {
+        self.subjects.get(subject).map_or(&[], Vec::as_slice)
     }
 
     fn objects<'a, 'p>(
@@ -268,12 +249,23 @@ impl Model {
         subject: &Term,
         predicate: &'p str,
     ) -> impl Iterator<Item = &'a Term> + use<'a, 'p> {
-        self.subjects
-            .get(subject)
-            .into_iter()
-            .flatten()
+        self.statements(subject)
+            .iter()
             .filter(move |(p, _)| p.as_str() == predicate)
             .map(|(_, object)| object)
+    }
+
+    fn one(&self, subject: &Term, predicate: &str) -> Option<&Term> {
+        self.objects(subject, predicate).next()
+    }
+
+    fn one_u64(&self, subject: &Term, predicate: &str) -> Option<Result<u64, String>> {
+        self.one(subject, predicate).map(|value| match value {
+            Term::Literal { value, .. } => value
+                .parse::<u64>()
+                .map_err(|_parse| format!("cardinality {value:?} is not a whole number")),
+            Term::Iri(_) | Term::Blank(_) => Err("a cardinality is a literal".into()),
+        })
     }
 
     fn types(&self, subject: &Term) -> BTreeSet<&str> {
@@ -282,7 +274,13 @@ impl Model {
             .collect()
     }
 
-    /// Record what every IRI subject is declared as.
+    fn render_term(&self, term: &Term) -> String {
+        match term {
+            Term::Iri(iri) => self.compact(iri),
+            Term::Blank(_) | Term::Literal { .. } => term.to_string(),
+        }
+    }
+
     fn declare(&mut self) {
         let mut classes = BTreeSet::new();
         let mut properties = BTreeMap::new();
@@ -300,17 +298,15 @@ impl Model {
             if types.contains(OWL_ONTOLOGY) {
                 ontologies.insert(iri.clone());
             }
-            let kind = if types.contains(OWL_OBJECT_PROPERTY) {
-                Some(PropertyKind::Object)
-            } else if types.contains(OWL_DATATYPE_PROPERTY) {
-                Some(PropertyKind::Datatype)
-            } else if types.contains(OWL_ANNOTATION_PROPERTY) {
-                Some(PropertyKind::Annotation)
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
-                properties.insert(iri.clone(), kind);
+            for (marker, kind) in [
+                (OWL_OBJECT_PROPERTY, PropertyKind::Object),
+                (OWL_DATATYPE_PROPERTY, PropertyKind::Datatype),
+                (OWL_ANNOTATION_PROPERTY, PropertyKind::Annotation),
+            ] {
+                if types.contains(marker) {
+                    properties.insert(iri.clone(), kind);
+                    break;
+                }
             }
         }
         self.classes = classes;
@@ -346,15 +342,10 @@ impl Model {
         let blank_objects: BTreeSet<&Term> = self
             .subjects
             .iter()
-            .filter(|(subject, _)| subject.is_blank())
-            .flat_map(|(_, statements)| {
-                statements
-                    .iter()
-                    .map(|(_, object)| object)
-                    .filter(|object| object.is_blank())
-            })
+            .filter(|(s, _)| s.is_blank())
+            .flat_map(|(_, stmts)| stmts.iter().map(|(_, o)| o).filter(|o| o.is_blank()))
             .collect();
-        let mut top_level_emitted = BTreeSet::new();
+        let mut emitted = BTreeSet::new();
         for (subject, statements) in &self.subjects {
             if subject.is_blank()
                 && !referenced.contains(subject)
@@ -364,44 +355,35 @@ impl Model {
                     self.reach(object, &mut referenced, 0)?;
                 }
                 items.push(self.top_level_blank(subject)?);
-                top_level_emitted.insert(subject.clone());
+                emitted.insert(subject.clone());
             }
         }
         for subject in self.subjects.keys() {
-            if subject.is_blank()
-                && !referenced.contains(subject)
-                && !top_level_emitted.contains(subject)
-            {
+            if subject.is_blank() && !referenced.contains(subject) && !emitted.contains(subject) {
                 items.push(self.top_level_blank(subject)?);
             }
         }
         self.items = items;
-        let mut labels = BTreeMap::new();
-        let mut definitions = BTreeMap::new();
         for subject in self.subjects.keys() {
             let Term::Iri(iri) = subject else { continue };
             if let Some(text) = self.preferred_text(subject, RDFS_LABEL) {
-                labels.insert(iri.clone(), text);
+                self.labels.insert(iri.clone(), text);
             }
             if let Some(text) = self.preferred_text(subject, SKOS_DEFINITION) {
-                definitions.insert(iri.clone(), text);
+                self.definitions.insert(iri.clone(), text);
             }
         }
-        self.labels = labels;
-        self.definitions = definitions;
         Ok(())
     }
 
-    /// The English (or untagged) text value of `predicate`, smallest first.
     fn preferred_text(&self, subject: &Term, predicate: &str) -> Option<String> {
-        let mut candidates: Vec<(u8, &str)> = self
-            .objects(subject, predicate)
+        self.objects(subject, predicate)
             .filter_map(|object| match object {
                 Term::Literal {
                     value, language, ..
                 } => {
                     let rank = match language.as_deref() {
-                        Some("en") => 0,
+                        Some("en") => 0_u8,
                         None => 1,
                         Some(_) => 2,
                     };
@@ -409,12 +391,10 @@ impl Model {
                 }
                 Term::Iri(_) | Term::Blank(_) => None,
             })
-            .collect();
-        candidates.sort_unstable();
-        candidates.first().map(|(_, text)| (*text).to_owned())
+            .min()
+            .map(|(_, text)| text.to_owned())
     }
 
-    /// Mark every blank node reachable from `term` as referenced.
     fn reach(
         &self,
         term: &Term,
@@ -434,7 +414,7 @@ impl Model {
                 return Ok(());
             }
             let mut next_rest = None;
-            for (predicate, object) in self.subjects.get(current).into_iter().flatten() {
+            for (predicate, object) in self.statements(current) {
                 if predicate == RDF_REST && object.is_blank() && next_rest.is_none() {
                     next_rest = Some(object);
                 } else {
@@ -453,12 +433,10 @@ impl Model {
     }
 
     fn classify(&self, iri: &str, predicate: &str, object: &Term) -> Result<Item, String> {
-        let named = || Expr::Named(iri.to_owned());
-        let property = || iri.to_owned();
-        let item = match predicate
+        let local = predicate
             .strip_prefix(RDFS)
-            .or_else(|| predicate.strip_prefix(OWL))
-        {
+            .or_else(|| predicate.strip_prefix(OWL));
+        let item = match local {
             Some("subClassOf") => Item::Axiom(Axiom::SubClassOf {
                 sub: iri.to_owned(),
                 sup: self.expr(object, 0)?,
@@ -471,7 +449,7 @@ impl Model {
                 other: self.expr(object, 0)?,
             }),
             Some("disjointWith") => {
-                let mut members = vec![named(), self.expr(object, 0)?];
+                let mut members = vec![Expr::Named(iri.to_owned()), self.expr(object, 0)?];
                 members.sort();
                 Item::Axiom(Axiom::DisjointClasses(members))
             }
@@ -480,11 +458,11 @@ impl Model {
                 members: self.list(object, 0)?,
             }),
             Some("domain") => Item::Axiom(Axiom::Domain {
-                property: property(),
+                property: iri.to_owned(),
                 domain: self.expr(object, 0)?,
             }),
             Some("range") => Item::Axiom(Axiom::Range {
-                property: property(),
+                property: iri.to_owned(),
                 range: self.expr(object, 0)?,
             }),
             Some(
@@ -493,12 +471,12 @@ impl Model {
                 | "equivalentProperty"
                 | "propertyDisjointWith"),
             ) => Item::Axiom(Axiom::PropertyRelation {
-                property: property(),
+                property: iri.to_owned(),
                 relation: relation.to_owned(),
                 other: self.expr(object, 0)?,
             }),
             Some("propertyChainAxiom") => Item::Axiom(Axiom::PropertyRelation {
-                property: property(),
+                property: iri.to_owned(),
                 relation: "propertyChainAxiom".to_owned(),
                 other: Expr::Intersection(self.list(object, 0)?),
             }),
@@ -550,8 +528,7 @@ impl Model {
         let types = self.types(subject);
         if types.contains(OWL_ALL_DISJOINT_CLASSES) {
             let members = self
-                .objects(subject, OWL_MEMBERS)
-                .next()
+                .one(subject, OWL_MEMBERS)
                 .map(|list| self.list(list, 0))
                 .transpose()?
                 .unwrap_or_default();
@@ -565,7 +542,6 @@ impl Model {
         }
     }
 
-    /// The members of an RDF list, in list order.
     fn list(&self, head: &Term, depth: usize) -> Result<Vec<Expr>, String> {
         let mut budget = MAX_EXPRESSION_NODES;
         self.list_bounded(head, depth, &mut budget)
@@ -586,13 +562,11 @@ impl Model {
                 return Err("an RDF list longer than 4,096 members, or cyclic".into());
             }
             let first = self
-                .objects(node, RDF_FIRST)
-                .next()
+                .one(node, RDF_FIRST)
                 .ok_or("an RDF list node without rdf:first")?;
             members.push(self.expr_bounded(first, depth.saturating_add(1), budget)?);
             node = self
-                .objects(node, RDF_REST)
-                .next()
+                .one(node, RDF_REST)
                 .ok_or("an RDF list node without rdf:rest")?;
         }
         Ok(members)
@@ -603,11 +577,63 @@ impl Model {
         self.expr_bounded(term, depth, &mut budget)
     }
 
-    /// The class expression (or data range) `term` denotes.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per OWL class-expression form"
-    )]
+    fn parse_restriction(
+        &self,
+        blank: &Term,
+        property: &str,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<Expr, String> {
+        let qualifier = self
+            .one(blank, OWL_ON_CLASS)
+            .or_else(|| self.one(blank, OWL_ON_DATA_RANGE));
+        let parsed = if let Some(term) = self.one(blank, OWL_SOME_VALUES_FROM) {
+            Some((Restriction::Some, false, Some(term)))
+        } else if let Some(term) = self.one(blank, OWL_ALL_VALUES_FROM) {
+            Some((Restriction::All, false, Some(term)))
+        } else if let Some(value) = self.one(blank, OWL_HAS_VALUE) {
+            Some((Restriction::HasValue(value.clone()), false, None))
+        } else if self.one(blank, OWL_HAS_SELF).is_some() {
+            Some((Restriction::HasSelf, false, None))
+        } else {
+            let mut found = None;
+            for (pred, qualified, build) in CARDINALITIES {
+                if let Some(n) = self.one_u64(blank, pred) {
+                    found = Some((
+                        build(n?),
+                        qualified,
+                        qualified.then_some(qualifier).flatten(),
+                    ));
+                    break;
+                }
+            }
+            found
+        };
+        let Some((kind, is_qualified, filler_term)) = parsed else {
+            return Ok(Expr::Other(self.render_blank(blank, depth)?));
+        };
+        let constructors = self
+            .statements(blank)
+            .iter()
+            .filter(|(p, _)| RESTRICTION_CONSTRUCTORS.contains(&p.as_str()))
+            .count();
+        let expected = if is_qualified { 2 } else { 1 };
+        if constructors != expected || is_qualified != qualifier.is_some() {
+            return Ok(Expr::Other(self.render_blank(blank, depth)?));
+        }
+        let filler = filler_term
+            .map(|f| {
+                self.expr_bounded(f, depth.saturating_add(1), budget)
+                    .map(Box::new)
+            })
+            .transpose()?;
+        Ok(Expr::Restriction {
+            property: property.to_owned(),
+            kind,
+            filler,
+        })
+    }
+
     fn expr_bounded(&self, term: &Term, depth: usize, budget: &mut usize) -> Result<Expr, String> {
         if depth > MAX_EXPRESSION_DEPTH {
             return Err("a class expression deeper than 32 levels, or cyclic".into());
@@ -622,84 +648,21 @@ impl Model {
             Term::Blank(_) => term,
         };
         let next = depth.saturating_add(1);
-        let one = |predicate: &str| self.objects(blank, predicate).next();
-        if let Some(property) = one(OWL_ON_PROPERTY).and_then(Term::iri) {
-            let number = |predicate: &str| -> Option<Result<u64, String>> {
-                one(predicate).map(|value| match value {
-                    Term::Literal { value, .. } => value
-                        .parse::<u64>()
-                        .map_err(|_parse| format!("cardinality {value:?} is not a whole number")),
-                    Term::Iri(_) | Term::Blank(_) => Err("a cardinality is a literal".into()),
-                })
-            };
-            let (kind, qualified, filler_term) = if let Some(term) = one(OWL_SOME_VALUES_FROM) {
-                (Restriction::Some, false, Some(term))
-            } else if let Some(term) = one(OWL_ALL_VALUES_FROM) {
-                (Restriction::All, false, Some(term))
-            } else if let Some(value) = one(OWL_HAS_VALUE) {
-                (Restriction::HasValue(value.clone()), false, None)
-            } else if one(OWL_HAS_SELF).is_some() {
-                (Restriction::HasSelf, false, None)
-            } else if let Some(n) = number(OWL_QUALIFIED_CARDINALITY) {
-                (
-                    Restriction::Exact(n?),
-                    true,
-                    one(OWL_ON_CLASS).or_else(|| one(OWL_ON_DATA_RANGE)),
-                )
-            } else if let Some(n) = number(OWL_CARDINALITY) {
-                (Restriction::Exact(n?), false, None)
-            } else if let Some(n) = number(OWL_MIN_QUALIFIED_CARDINALITY) {
-                (
-                    Restriction::Min(n?),
-                    true,
-                    one(OWL_ON_CLASS).or_else(|| one(OWL_ON_DATA_RANGE)),
-                )
-            } else if let Some(n) = number(OWL_MIN_CARDINALITY) {
-                (Restriction::Min(n?), false, None)
-            } else if let Some(n) = number(OWL_MAX_QUALIFIED_CARDINALITY) {
-                (
-                    Restriction::Max(n?),
-                    true,
-                    one(OWL_ON_CLASS).or_else(|| one(OWL_ON_DATA_RANGE)),
-                )
-            } else if let Some(n) = number(OWL_MAX_CARDINALITY) {
-                (Restriction::Max(n?), false, None)
-            } else {
-                return Ok(Expr::Other(self.render_blank(blank, depth)?));
-            };
-            let has_qualifier = one(OWL_ON_CLASS).is_some() || one(OWL_ON_DATA_RANGE).is_some();
-            let constructors = self
-                .subjects
-                .get(blank)
-                .into_iter()
-                .flatten()
-                .filter(|(p, _)| is_restriction_constructor(p.as_str()))
-                .count();
-            let expected = if qualified { 2 } else { 1 };
-            if constructors != expected || qualified != has_qualifier {
-                return Ok(Expr::Other(self.render_blank(blank, depth)?));
-            }
-            let filler = filler_term
-                .map(|filler| self.expr_bounded(filler, next, budget).map(Box::new))
-                .transpose()?;
-            return Ok(Expr::Restriction {
-                property: property.to_owned(),
-                kind,
-                filler,
-            });
+        if let Some(property) = self.one(blank, OWL_ON_PROPERTY).and_then(Term::iri) {
+            return self.parse_restriction(blank, property, depth, budget);
         }
-        if let Some(list) = one(OWL_UNION_OF) {
+        if let Some(list) = self.one(blank, OWL_UNION_OF) {
             return Ok(Expr::Union(self.list_bounded(list, next, budget)?));
         }
-        if let Some(list) = one(OWL_INTERSECTION_OF) {
+        if let Some(list) = self.one(blank, OWL_INTERSECTION_OF) {
             return Ok(Expr::Intersection(self.list_bounded(list, next, budget)?));
         }
-        if let Some(inner) = one(OWL_COMPLEMENT_OF) {
+        if let Some(inner) = self.one(blank, OWL_COMPLEMENT_OF) {
             return Ok(Expr::Complement(Box::new(
                 self.expr_bounded(inner, next, budget)?,
             )));
         }
-        if let Some(list) = one(OWL_ONE_OF) {
+        if let Some(list) = self.one(blank, OWL_ONE_OF) {
             let members = self
                 .list_bounded(list, next, budget)?
                 .into_iter()
@@ -725,9 +688,6 @@ impl Model {
         Ok(Expr::Other(self.render_blank(blank, depth)?))
     }
 
-    /// A blank node's statements, rendered with its blank children inline:
-    /// `[p o; p2 [..]]`. Labels never appear, so the rendering depends only
-    /// on the graph's structure.
     fn render_blank(&self, blank: &Term, depth: usize) -> Result<String, String> {
         let mut active = BTreeSet::new();
         let mut memo = BTreeMap::new();
@@ -758,7 +718,7 @@ impl Model {
         }
         let mut parts = Vec::new();
         let mut own_bytes = 2_usize;
-        for (predicate, object) in self.subjects.get(blank).into_iter().flatten() {
+        for (predicate, object) in self.statements(blank) {
             let object = match object {
                 Term::Blank(_) => self.render_blank_bounded(
                     object,
@@ -767,8 +727,7 @@ impl Model {
                     memo,
                     total_bytes,
                 )?,
-                Term::Iri(iri) => self.compact(iri),
-                Term::Literal { .. } => object.to_string(),
+                Term::Iri(_) | Term::Literal { .. } => self.render_term(object),
             };
             let part = format!("{} {object}", self.compact(predicate));
             own_bytes = own_bytes.saturating_add(part.len()).saturating_add(2);
@@ -806,21 +765,20 @@ impl Model {
                 kind,
                 filler,
             } => {
-                let data = self.properties.get(property) == Some(&PropertyKind::Datatype);
-                let family = if data { "Data" } else { "Object" };
+                let family = if self.properties.get(property) == Some(&PropertyKind::Datatype) {
+                    "Data"
+                } else {
+                    "Object"
+                };
                 let property = self.compact(property);
                 let filler = filler
                     .as_deref()
-                    .map_or_default(|filler| format!(" {}", self.render(filler)));
+                    .map_or_default(|f| format!(" {}", self.render(f)));
                 match kind {
                     Restriction::Some => format!("{family}SomeValuesFrom({property}{filler})"),
                     Restriction::All => format!("{family}AllValuesFrom({property}{filler})"),
                     Restriction::HasValue(value) => {
-                        let value = match value {
-                            Term::Iri(iri) => self.compact(iri),
-                            Term::Blank(_) | Term::Literal { .. } => value.to_string(),
-                        };
-                        format!("{family}HasValue({property} {value})")
+                        format!("{family}HasValue({property} {})", self.render_term(value))
                     }
                     Restriction::HasSelf => format!("ObjectHasSelf({property})"),
                     Restriction::Min(n) => {
@@ -843,10 +801,7 @@ impl Model {
                 "ObjectOneOf({})",
                 terms
                     .iter()
-                    .map(|term| match term {
-                        Term::Iri(iri) => self.compact(iri),
-                        Term::Blank(_) | Term::Literal { .. } => term.to_string(),
-                    })
+                    .map(|t| self.render_term(t))
                     .collect::<Vec<_>>()
                     .join(" ")
             ),
@@ -860,11 +815,13 @@ impl Model {
             Axiom::SubClassOf { sub, sup } => {
                 format!("SubClassOf({} {})", self.compact(sub), self.render(sup))
             }
-            Axiom::EquivalentClasses { class, other } => format!(
-                "EquivalentClasses({} {})",
-                self.compact(class),
-                self.render(other)
-            ),
+            Axiom::EquivalentClasses { class, other } => {
+                format!(
+                    "EquivalentClasses({} {})",
+                    self.compact(class),
+                    self.render(other)
+                )
+            }
             Axiom::DisjointClasses(members) => {
                 format!("DisjointClasses({})", self.render_all(members))
             }
@@ -875,16 +832,20 @@ impl Model {
                     self.render_all(members)
                 )
             }
-            Axiom::Domain { property, domain } => format!(
-                "PropertyDomain({} {})",
-                self.compact(property),
-                self.render(domain)
-            ),
-            Axiom::Range { property, range } => format!(
-                "PropertyRange({} {})",
-                self.compact(property),
-                self.render(range)
-            ),
+            Axiom::Domain { property, domain } => {
+                format!(
+                    "PropertyDomain({} {})",
+                    self.compact(property),
+                    self.render(domain)
+                )
+            }
+            Axiom::Range { property, range } => {
+                format!(
+                    "PropertyRange({} {})",
+                    self.compact(property),
+                    self.render(range)
+                )
+            }
             Axiom::Characteristic {
                 property,
                 characteristic,
@@ -898,11 +859,13 @@ impl Model {
                 self.compact(property),
                 self.render(other)
             ),
-            Axiom::ClassAssertion { class, individual } => format!(
-                "ClassAssertion({} {})",
-                self.render(class),
-                self.compact(individual)
-            ),
+            Axiom::ClassAssertion { class, individual } => {
+                format!(
+                    "ClassAssertion({} {})",
+                    self.render(class),
+                    self.compact(individual)
+                )
+            }
         }
     }
 }
