@@ -179,7 +179,7 @@ mod declassify {
                 let ok = rev || (raw == 0 && (whole || (band && !export)));
                 match norn_api::view_routes::query_view(&host, (&q, Some(actor)), "hr.v", None, m) {
                     Err(e) if !ok => {
-                        assert_eq!((e.status, e.code.as_str()), (403, "view.withheld"))
+                        assert_eq!((e.status, e.code.as_str()), (403, "view.withheld"));
                     }
                     Err(e) => assert!(raw == 3 && e.code != "view.withheld", "{e:?}"),
                     Ok(ans) => {
@@ -299,18 +299,20 @@ mod confidential_outcome {
             .expect("seed");
         dev_host(s, demo_scope(), TreasuryAuthz).expect("host")
     }
+    fn disburse_input(amount: i64) -> RuntimeValue {
+        serde_json::from_value(
+            json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}}),
+        )
+        .expect("i")
+    }
     fn disburse(h: &H, actor: &str, key: &str, amount: i64) -> Result<ActionReceipt, Refusal> {
         let q = ActionQuery {
             org_id: Some("org_demo".into()),
             environment_id: Some("dev".into()),
             version: None,
         };
-        let input = serde_json::from_value(
-            json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}}),
-        )
-        .expect("i");
         let req = ActionRequest {
-            input,
+            input: disburse_input(amount),
             idempotency_key: key.into(),
             trace: None,
         };

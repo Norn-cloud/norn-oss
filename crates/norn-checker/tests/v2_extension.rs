@@ -31,45 +31,44 @@ fn patch_hi(v: &mut Value, hi: i64) {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
-fn ptr_str<'a>(op: &'a Value, p: &str) -> &'a str {
-    op.pointer(p).and_then(Value::as_str).expect(p)
+fn ptr_str<'a>(op: &'a Value, p: &str) -> Result<&'a str, &'static str> {
+    op.pointer(p).and_then(Value::as_str).ok_or("str")
 }
-fn apply_case(spec: &Value, case: &Value, hi: i64) -> Vec<norn_ir::ArtifactEnvelope> {
-    let (mut doc, arr) = (spec.get("base").expect("b").clone(), |k| {
-        case.get(k).and_then(Value::as_array)
-    });
+fn apply_case(
+    spec: &Value,
+    case: &Value,
+    hi: i64,
+) -> Result<Vec<norn_ir::ArtifactEnvelope>, Box<dyn std::error::Error>> {
+    let mut doc = spec.get("base").ok_or("base")?.clone();
+    let arr = |k| case.get(k).and_then(Value::as_array);
+    let obj = |d: &mut Value, op: &Value| -> Result<_, &'static str> {
+        d.pointer_mut(ptr_str(op, "/0")?)
+            .and_then(Value::as_object_mut)
+            .ok_or("obj")
+    };
     for op in arr("remove").into_iter().flatten() {
-        doc.pointer_mut(ptr_str(op, "/0"))
-            .expect("p")
-            .as_object_mut()
-            .expect("o")
-            .remove(ptr_str(op, "/1"));
+        obj(&mut doc, op)?.remove(ptr_str(op, "/1")?);
     }
     for op in arr("insert").into_iter().flatten() {
-        let v = op.pointer("/2").expect("v").clone();
-        doc.pointer_mut(ptr_str(op, "/0"))
-            .expect("p")
-            .as_object_mut()
-            .expect("o")
-            .insert(ptr_str(op, "/1").into(), v);
+        let v = op.pointer("/2").ok_or("val")?.clone();
+        obj(&mut doc, op)?.insert(ptr_str(op, "/1")?.into(), v);
     }
     for op in arr("set").into_iter().flatten() {
-        *doc.pointer_mut(ptr_str(op, "/0")).expect("p") = op.pointer("/1").expect("v").clone();
+        *doc.pointer_mut(ptr_str(op, "/0")?).ok_or("set")? = op.pointer("/1").ok_or("v")?.clone();
     }
     if let Some(w) = case.get("pushWrite").and_then(Value::as_str) {
         let e = spec
             .get("writes")
             .and_then(|m| m.get(w))
-            .expect("w")
+            .ok_or("w")?
             .clone();
         doc.pointer_mut("/2/payload/extensions/norn.v2~11.0.0/action/writes")
-            .expect("w")
-            .as_array_mut()
-            .expect("a")
+            .and_then(Value::as_array_mut)
+            .ok_or("writes")?
             .push(e);
     }
     patch_hi(&mut doc, hi);
-    serde_json::from_value(doc).expect("confidential vault fixture")
+    Ok(serde_json::from_value(doc)?)
 }
 #[test]
 fn confidential_outcome_admits_marked_exact_arithmetic_and_refuses_public_or_untrusted_leaks() {
@@ -85,7 +84,8 @@ fn confidential_outcome_admits_marked_exact_arithmetic_and_refuses_public_or_unt
                     .and_then(Value::as_bool)
                     .expect("w"),
             );
-            let diags = norn_checker::v2_ext::check(&apply_case(&spec, case, hi), &[]);
+            let arts = apply_case(&spec, case, hi).expect("confidential vault fixture");
+            let diags = norn_checker::v2_ext::check(&arts, &[]);
             let flows: Vec<_> = diags
                 .iter()
                 .filter(|d| d.code.as_str() == "v2.ifc.flow")
