@@ -17,7 +17,7 @@ doctest = false
 # skeleton guard asserts it. It therefore never reaches a ring-0 build, the
 # wasm32 target, or any shipped binary.
 [dependencies]
-insta = { version = "1", features = ["json", "redactions", "glob"] }
+insta = { version = "1", default-features = false }
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 norn-kernel = { path = "../norn-kernel" }
 

@@ -6,7 +6,6 @@ project:
     - norn-authz
     - norn-cell
     - norn-checker
-    - norn-core
     - norn-intake-gateway
     - norn-ir
     - norn-kernel

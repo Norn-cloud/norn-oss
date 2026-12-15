@@ -166,6 +166,13 @@ missing_panics_doc = "allow"
 [profile.dev]
 debug = "line-tables-only"
 
+# Optimize proc-macros (serde_derive, schemars_derive, thiserror-impl, syn,
+# utoipa-gen, clap_derive) and build scripts so macro expansion and codegen
+# run much faster in dev/check/clippy builds without emitting debuginfo.
+[profile.dev.build-override]
+opt-level = 2
+debug = false
+
 [profile.dev.package."*"]
 debug = false
 
@@ -186,6 +193,10 @@ opt-level = 1
 # debug-assertions and overflow-checks stay enabled everywhere.
 [profile.test]
 debug = "line-tables-only"
+
+[profile.test.build-override]
+opt-level = 2
+debug = false
 
 [profile.test.package.norn-canonical]
 opt-level = 3
