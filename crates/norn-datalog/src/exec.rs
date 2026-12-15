@@ -431,7 +431,11 @@ fn load(
         for atom in rule
             .positive
             .iter_mut()
-            .chain(rule.delta_plans.iter_mut().flat_map(|(_, atoms)| atoms.iter_mut()))
+            .chain(
+                rule.delta_plans
+                    .iter_mut()
+                    .flat_map(|(_, atoms)| atoms.iter_mut()),
+            )
             .filter(|a| !a.lookup.is_empty())
         {
             atom.index_id = Some(

@@ -289,10 +289,8 @@ impl<'m> PreparedModel<'m> {
         safety_before_stuck: bool,
     ) -> Result<McReport, McError> {
         if !self.compiled.layout.contains_all(initial_overrides.keys()) {
-            let compiled = Compiled::with_extra_universe(
-                self.compiled.model,
-                initial_overrides.keys(),
-            )?;
+            let compiled =
+                Compiled::with_extra_universe(self.compiled.model, initial_overrides.keys())?;
             let initial = compiled.materialize_initial(initial_overrides)?;
             return run_compiled(&compiled, initial, config, safety_before_stuck);
         }
@@ -610,12 +608,9 @@ impl Search<'_, '_> {
         let mut words = vec![0_u64; self.compiled.layout.words_per_state()];
         self.compiled.layout.encode(&next, &mut words);
         let hash = hash_words(&words);
-        let existing = self.index.get(
-            &self.graph.arena,
-            self.graph.words_per_state,
-            &words,
-            hash,
-        );
+        let existing = self
+            .index
+            .get(&self.graph.arena, self.graph.words_per_state, &words, hash);
         Ok(Successor {
             step,
             state: next,
@@ -764,8 +759,12 @@ impl Search<'_, '_> {
                     .map_or(&[][..], Vec::as_slice);
                 let law = law_violation_subset(&self.compiled.laws, affected_laws, &succ.state);
                 self.index.insert(succ.hash, hop.to);
-                self.graph
-                    .push(&succ.words, Some(hop), depth.saturating_add(1), track_enabled);
+                self.graph.push(
+                    &succ.words,
+                    Some(hop),
+                    depth.saturating_add(1),
+                    track_enabled,
+                );
                 if let Some(property) = law {
                     return Some(build_violation(
                         self.compiled,

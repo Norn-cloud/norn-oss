@@ -97,11 +97,10 @@ impl ProofReport {
             }
             return;
         }
-        if let Some((idx, existing)) = self
-            .evidence
-            .iter_mut()
-            .enumerate()
-            .find(|(_, item)| item.artifact_id == next.artifact_id && item.member == next.member)
+        if let Some((idx, existing)) =
+            self.evidence.iter_mut().enumerate().find(|(_, item)| {
+                item.artifact_id == next.artifact_id && item.member == next.member
+            })
         {
             self.evidence_index.insert(key, idx);
             if proof_rank(next.proof) > proof_rank(existing.proof) {

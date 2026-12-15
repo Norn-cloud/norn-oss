@@ -114,12 +114,7 @@ impl ExecutedMask {
         }
         let mut out = Footprint::default();
         collect_mask_paths(self.reads_lo, &self.reads_hi, read_paths, &mut out.reads);
-        collect_mask_paths(
-            self.exists_lo,
-            &self.exists_hi,
-            read_paths,
-            &mut out.exists,
-        );
+        collect_mask_paths(self.exists_lo, &self.exists_hi, read_paths, &mut out.exists);
         out
     }
 }
@@ -135,12 +130,7 @@ fn mark_hi(words: &mut Vec<u64>, offset: usize) {
     }
 }
 
-fn collect_mask_paths(
-    lo: u64,
-    hi: &[u64],
-    read_paths: &[ReadPath],
-    dest: &mut BTreeSet<ReadPath>,
-) {
+fn collect_mask_paths(lo: u64, hi: &[u64], read_paths: &[ReadPath], dest: &mut BTreeSet<ReadPath>) {
     let mut mask = lo;
     while mask != 0 {
         let bit = usize::try_from(mask.trailing_zeros()).unwrap_or(usize::MAX);
@@ -151,9 +141,7 @@ fn collect_mask_paths(
     }
     for (word_idx, &word) in hi.iter().enumerate() {
         let mut mask = word;
-        let base = word_idx
-            .saturating_add(1)
-            .saturating_mul(64);
+        let base = word_idx.saturating_add(1).saturating_mul(64);
         while mask != 0 {
             let bit = base.saturating_add(usize::try_from(mask.trailing_zeros()).unwrap_or(0));
             if let Some(path) = read_paths.get(bit) {
@@ -172,7 +160,14 @@ fn collect_mask_paths(
 /// another program, or [`ContractError::Internal`] when an admission
 /// invariant fails.
 pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport, ContractError> {
-    run(core, inputs, ElideMode::None, core.budget(), &LazyDefaultTzdb, None)
+    run(
+        core,
+        inputs,
+        ElideMode::None,
+        core.budget(),
+        &LazyDefaultTzdb,
+        None,
+    )
 }
 
 /// Evaluate `core` on `inputs`, reusing `scratch` to avoid per-call frame
@@ -661,11 +656,7 @@ impl<'a> Machine<'a> {
                 .consts
                 .get(usize::try_from(idx).ok()?)
                 .cloned(),
-            FrameSlot::Param(idx) => self
-                .inputs
-                .params
-                .get(usize::try_from(idx).ok()?)
-                .cloned(),
+            FrameSlot::Param(idx) => self.inputs.params.get(usize::try_from(idx).ok()?).cloned(),
             FrameSlot::Read(idx) => self
                 .inputs
                 .dense_reads
@@ -695,8 +686,12 @@ impl<'a> Machine<'a> {
 
     #[inline]
     fn get_slot(&self, slot: usize) -> Result<&Value, Stop> {
-        let cell = self.slots.get(slot).ok_or(Stop::Internal("unbound value"))?;
-        self.slot_as_ref(cell).ok_or(Stop::Internal("unbound value"))
+        let cell = self
+            .slots
+            .get(slot)
+            .ok_or(Stop::Internal("unbound value"))?;
+        self.slot_as_ref(cell)
+            .ok_or(Stop::Internal("unbound value"))
     }
 
     #[inline]
@@ -707,9 +702,9 @@ impl<'a> Machine<'a> {
 
     #[inline]
     fn take_slot(&mut self, slot: usize) -> FrameSlot {
-        self.slots
-            .get_mut(slot)
-            .map_or(FrameSlot::Empty, |cell| std::mem::replace(cell, FrameSlot::Empty))
+        self.slots.get_mut(slot).map_or(FrameSlot::Empty, |cell| {
+            std::mem::replace(cell, FrameSlot::Empty)
+        })
     }
 
     #[inline]
@@ -733,9 +728,7 @@ impl<'a> Machine<'a> {
             FrameSlot::Param(idx) => Ok(FrameSlot::Param(*idx)),
             FrameSlot::Read(idx) => Ok(FrameSlot::Read(*idx)),
             FrameSlot::FoldBorrow(idx) => Ok(FrameSlot::FoldBorrow(*idx)),
-            FrameSlot::Owned(_)
-            | FrameSlot::OwnedList { .. }
-            | FrameSlot::TupleRecord { .. }
+            FrameSlot::Owned(_) | FrameSlot::OwnedList { .. } | FrameSlot::TupleRecord { .. }
                 if block.result_is_local =>
             {
                 Ok(std::mem::replace(cell, FrameSlot::Empty))
@@ -795,7 +788,9 @@ impl<'a> Machine<'a> {
                     .get(*read_id)
                     .and_then(Option::as_ref);
                 match (found, *optional) {
-                    (Some(value), true) => Ok(FrameSlot::Owned(Value::Some(Box::new(value.clone())))),
+                    (Some(value), true) => {
+                        Ok(FrameSlot::Owned(Value::Some(Box::new(value.clone()))))
+                    }
                     (Some(_), false) => {
                         let idx =
                             u32::try_from(*read_id).map_err(|_err| Stop::Internal("read id"))?;
@@ -1265,8 +1260,7 @@ impl<'a> Machine<'a> {
                 return Err(Stop::Internal("list concat operands"));
             };
             for raw in right {
-                let item =
-                    conform(raw.clone(), elem).map_err(|error| fault(binding.id, error))?;
+                let item = conform(raw.clone(), elem).map_err(|error| fault(binding.id, error))?;
                 remaining = consume_list_item_bytes(remaining, &item);
                 if remaining.is_some() {
                     out.push(item);

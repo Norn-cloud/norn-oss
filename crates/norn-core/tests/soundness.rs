@@ -99,12 +99,20 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let mut cert = core.elision_certificate();
     assert_eq!(elided(&cert), Ok(report.clone()));
     let bound_elision = core.bind_elision(&cert).unwrap();
-    assert_eq!(eval_bound(&core, &inputs, &bound_elision), Ok(report.clone()));
+    assert_eq!(
+        eval_bound(&core, &inputs, &bound_elision),
+        Ok(report.clone())
+    );
     assert_eq!(
         eval_bound_with_scratch(&core, &inputs, &bound_elision, &mut scratch),
         Ok(report.clone())
     );
-    let batch_rows = [inputs.clone(), inputs.clone(), inputs.clone(), inputs.clone()];
+    let batch_rows = [
+        inputs.clone(),
+        inputs.clone(),
+        inputs.clone(),
+        inputs.clone(),
+    ];
     assert_eq!(
         eval_batch(&core, &batch_rows).unwrap(),
         vec![report.clone(); 4],

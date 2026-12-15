@@ -66,9 +66,9 @@ impl Settings {
                 let mut intervals: Vec<(Date, Option<Date>)> =
                     versions.iter().map(|v| (v.from, v.to)).collect();
                 intervals.sort_unstable_by_key(|&(from, _)| from);
-                intervals.windows(2).any(|pair| {
-                    matches!(pair, [prev, next] if prev.1.is_none_or(|to| to > next.0))
-                })
+                intervals
+                    .windows(2)
+                    .any(|pair| matches!(pair, [prev, next] if prev.1.is_none_or(|to| to > next.0)))
             };
             overlap.then_some(key.as_str())
         })

@@ -55,7 +55,10 @@ pub(super) struct CachedViewResults {
 impl CachedViewResults {
     #[cfg_attr(
         not(all(feature = "datafusion", not(target_arch = "wasm32"))),
-        allow(clippy::unused_self, reason = "entries are compiled only with datafusion")
+        allow(
+            clippy::unused_self,
+            reason = "entries are compiled only with datafusion"
+        )
     )]
     pub(super) fn clear(&mut self) {
         #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -109,7 +112,11 @@ fn estimate_value_bytes(value: &serde_json::Value) -> usize {
             .fold(24_usize, usize::saturating_add),
         serde_json::Value::Object(map) => map
             .iter()
-            .map(|(k, v)| k.len().saturating_add(24).saturating_add(estimate_value_bytes(v)))
+            .map(|(k, v)| {
+                k.len()
+                    .saturating_add(24)
+                    .saturating_add(estimate_value_bytes(v))
+            })
             .fold(48_usize, usize::saturating_add),
     }
 }

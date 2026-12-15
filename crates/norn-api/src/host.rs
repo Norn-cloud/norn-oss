@@ -242,10 +242,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// Attach a shared content-addressed [`CompiledPack`](crate::pack_registry::CompiledPack)
     /// for the cell's active definitions revision.
     #[must_use]
-    pub(crate) fn with_compiled_pack(
-        self,
-        pack: Arc<crate::pack_registry::CompiledPack>,
-    ) -> Self {
+    pub(crate) fn with_compiled_pack(self, pack: Arc<crate::pack_registry::CompiledPack>) -> Self {
         self.set_compiled_pack(Some(pack));
         self
     }

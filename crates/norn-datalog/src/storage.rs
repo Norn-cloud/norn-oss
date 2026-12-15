@@ -536,10 +536,9 @@ impl SingleColCsr {
                 let Ok(key) = usize::try_from(id) else {
                     return &[];
                 };
-                let (Some(&start), Some(&end)) = (
-                    offsets.get(key),
-                    offsets.get(key.saturating_add(1)),
-                ) else {
+                let (Some(&start), Some(&end)) =
+                    (offsets.get(key), offsets.get(key.saturating_add(1)))
+                else {
                     return &[];
                 };
                 let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
@@ -555,10 +554,9 @@ impl SingleColCsr {
                 let Ok(pos) = keys.binary_search(&id) else {
                     return &[];
                 };
-                let (Some(&start), Some(&end)) = (
-                    offsets.get(pos),
-                    offsets.get(pos.saturating_add(1)),
-                ) else {
+                let (Some(&start), Some(&end)) =
+                    (offsets.get(pos), offsets.get(pos.saturating_add(1)))
+                else {
                     return &[];
                 };
                 let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {

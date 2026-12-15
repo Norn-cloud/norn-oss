@@ -250,7 +250,11 @@ struct DefinitionsTemplate {
 }
 
 impl DefinitionsTemplate {
-    fn render_json(&self, verifying_key_hex: &str, scope: &BTreeMap<String, String>) -> Option<String> {
+    fn render_json(
+        &self,
+        verifying_key_hex: &str,
+        scope: &BTreeMap<String, String>,
+    ) -> Option<String> {
         let key_json = serde_json::to_string(verifying_key_hex).ok()?;
         let scope_json = serde_json::to_string(scope).ok()?;
         let mut out = String::with_capacity(
@@ -341,11 +345,11 @@ impl SharedV2Pack {
                 .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
         );
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
-        let authoring_json =
-            serde_json::to_string(&json!({ "definitions": definitions })).map_err(|e| e.to_string())?;
+        let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))
+            .map_err(|e| e.to_string())?;
         let markings_json = serde_json::to_string(&markings).map_err(|e| e.to_string())?;
-        let declassify_json =
-            serde_json::to_string(&json!({ "ledgerCategory": ledger })).map_err(|e| e.to_string())?;
+        let declassify_json = serde_json::to_string(&json!({ "ledgerCategory": ledger }))
+            .map_err(|e| e.to_string())?;
         let receipt_json = serde_json::to_string(receipt_sha256).map_err(|e| e.to_string())?;
         let parse_wire = format!(
             "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
@@ -508,7 +512,8 @@ impl HostedCell {
         key: SigningKey,
         ttl_ms: u64,
     ) -> Result<Option<Self>, String> {
-        let Some(shared) = SharedV2Pack::from_canonical_set(&set.canonical_set, &set.receipt_sha256)?
+        let Some(shared) =
+            SharedV2Pack::from_canonical_set(&set.canonical_set, &set.receipt_sha256)?
         else {
             return Ok(None);
         };

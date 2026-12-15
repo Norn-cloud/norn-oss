@@ -59,7 +59,13 @@ fn run_phases_borrowed<T: Default>(
         &crate::entity_scopes::ScopedViews<'a>,
         bool,
     ) -> T,
-) -> (bool, Vec<Vec<Diagnostic>>, Vec<Diagnostic>, Vec<Diagnostic>, T) {
+) -> (
+    bool,
+    Vec<Vec<Diagnostic>>,
+    Vec<Diagnostic>,
+    Vec<Diagnostic>,
+    T,
+) {
     let base = context.base;
     let resolution = observe.run(CheckPhase::Resolve, || {
         resolve_artifact_set_with_scopes(artifacts, base)

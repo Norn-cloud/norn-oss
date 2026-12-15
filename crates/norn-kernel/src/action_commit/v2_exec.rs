@@ -413,8 +413,7 @@ where
         aliases,
         budget: FUEL_BUDGET,
     };
-    let admitted_rules =
-        cached_admitted_rules(&call.action.action_id, raw, ext, &env, &alias_key)?;
+    let admitted_rules = cached_admitted_rules(&call.action.action_id, raw, ext, &env, &alias_key)?;
     let writes: &[Rule] = &admitted_rules.writes;
     let guards: &[rules::Guard] = &admitted_rules.guards;
     let admitted_clauses = clauses.admit(&env)?;

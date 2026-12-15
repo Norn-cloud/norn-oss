@@ -209,7 +209,14 @@ impl RouteScratch {
         self.member_gen.get(node).copied() == Some(tag)
     }
 
-    fn route(&mut self, graph: &Graph, tag: u32, from: usize, to: usize, nonempty: bool) -> Option<Vec<Hop>> {
+    fn route(
+        &mut self,
+        graph: &Graph,
+        tag: u32,
+        from: usize,
+        to: usize,
+        nonempty: bool,
+    ) -> Option<Vec<Hop>> {
         if from == to && !nonempty {
             return Some(Vec::new());
         }
@@ -223,7 +230,8 @@ impl RouteScratch {
         self.queue.push_back(from);
         while let Some(node) = self.queue.pop_front() {
             for &(step, target) in graph.edges(node) {
-                if !self.has_member(target, tag) || self.seen_gen.get(target).copied() == Some(seen) {
+                if !self.has_member(target, tag) || self.seen_gen.get(target).copied() == Some(seen)
+                {
                     continue;
                 }
                 if let Some(slot) = self.seen_gen.get_mut(target) {
@@ -454,10 +462,7 @@ pub(crate) fn starvation(
     for (obj_id, claim) in &compiled.linear_obj_ids {
         let mut nodes = Vec::new();
         for node in 0..graph.len() {
-            if compiled
-                .layout
-                .is_undischarged(graph.words(node), *obj_id)
-            {
+            if compiled.layout.is_undischarged(graph.words(node), *obj_id) {
                 nodes.push(node);
             }
         }

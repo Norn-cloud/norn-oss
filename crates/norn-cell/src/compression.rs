@@ -192,10 +192,7 @@ pub(crate) fn persist_pack_dictionary<E: SqlEngine>(
     )
 }
 
-fn load_pack_dictionary<E: SqlEngine>(
-    conn: &E,
-    dict_id: i64,
-) -> Result<Arc<[u8]>, CellError> {
+fn load_pack_dictionary<E: SqlEngine>(conn: &E, dict_id: i64) -> Result<Arc<[u8]>, CellError> {
     if let Some(cached) = cache_get(dict_id) {
         return Ok(cached);
     }
@@ -571,7 +568,9 @@ mod tests {
             r#"{"commitSeq":1,"world":"main","objectType":"Order","snapshotSha256":"abcdef"}"#
                 .repeat(24),
             (0..200)
-                .map(|i| format!(r#"{{"commitSeq":{i},"world":"main","objectType":"Order","v":"x"}}"#))
+                .map(|i| {
+                    format!(r#"{{"commitSeq":{i},"world":"main","objectType":"Order","v":"x"}}"#)
+                })
                 .collect::<Vec<_>>()
                 .join(","),
         ];

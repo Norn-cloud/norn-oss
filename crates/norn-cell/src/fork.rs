@@ -386,7 +386,7 @@ pub(crate) fn copied_head<E: SqlEngine>(
         .first()
         .filter(|r| r.body.commit_seq == commits)
         .map(|r| r.body.ledger_head.clone())
-        .ok_or(CellError::LedgerCorrupt {
+        .ok_or_else(|| CellError::LedgerCorrupt {
             seq: commits,
             reason: "the fork copy has no newest receipt".to_owned(),
         })?;

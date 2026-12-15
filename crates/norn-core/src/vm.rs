@@ -648,7 +648,10 @@ impl Lowerer<'_> {
 
         match &binding.op {
             CompiledOp::Const(const_idx) => {
-                let val = self.compiled.consts.get(usize::try_from(*const_idx).ok()?)?;
+                let val = self
+                    .compiled
+                    .consts
+                    .get(usize::try_from(*const_idx).ok()?)?;
                 let dst = self.alloc_reg(dst_bank)?;
                 if skip {
                     match (dst_bank, val) {
@@ -881,11 +884,20 @@ impl Lowerer<'_> {
                             0,
                         )?;
                     }
-                    (UnOp::Neg | UnOp::Abs, RegBank::Int, RegBank::Int, CompiledType::Int { lo, hi }) => {
+                    (
+                        UnOp::Neg | UnOp::Abs,
+                        RegBank::Int,
+                        RegBank::Int,
+                        CompiledType::Int { lo, hi },
+                    ) => {
                         let r_idx = self.intern_range_i64(*lo, *hi)?;
                         self.emit(
                             Instr {
-                                op: if *fun == UnOp::Neg { OP_NEG_I64 } else { OP_ABS_I64 },
+                                op: if *fun == UnOp::Neg {
+                                    OP_NEG_I64
+                                } else {
+                                    OP_ABS_I64
+                                },
                                 flags: elide_flag,
                                 dst,
                                 a: src.1,
@@ -915,7 +927,11 @@ impl Lowerer<'_> {
                         })?;
                         self.emit(
                             Instr {
-                                op: if *fun == UnOp::Neg { OP_NEG_DEC } else { OP_ABS_DEC },
+                                op: if *fun == UnOp::Neg {
+                                    OP_NEG_DEC
+                                } else {
+                                    OP_ABS_DEC
+                                },
                                 flags: 0,
                                 dst,
                                 a: src.1,
@@ -1842,7 +1858,10 @@ fn run_flat_regs(
                        kind: TrapKind,
                        executed: ExecutedMask|
      -> Result<EvalReport, ContractError> {
-        let at = flat.meta.get(pc).map_or_else(|| ValueId::from_raw(0), |m| m.id);
+        let at = flat
+            .meta
+            .get(pc)
+            .map_or_else(|| ValueId::from_raw(0), |m| m.id);
         Ok(EvalReport {
             exit: EvalExit::Trap(TrapSite { at, kind }),
             executed_reads: executed.into_footprint(&compiled.read_paths),
@@ -1915,17 +1934,24 @@ fn run_flat_regs(
         let idx = usize::from(reg);
         match (bank, value) {
             (RegBank::Bool, Value::Bool(b)) => {
-                *r_bool.get_mut(idx).ok_or(ContractError::Internal("bool reg"))? = b;
+                *r_bool
+                    .get_mut(idx)
+                    .ok_or(ContractError::Internal("bool reg"))? = b;
             }
             (RegBank::Int, Value::Int(n)) => {
-                *r_i64.get_mut(idx).ok_or(ContractError::Internal("i64 reg"))? = n;
+                *r_i64
+                    .get_mut(idx)
+                    .ok_or(ContractError::Internal("i64 reg"))? = n;
             }
             (RegBank::Dec, Value::Dec(d)) => {
-                *r_dec.get_mut(idx).ok_or(ContractError::Internal("dec reg"))? = d;
+                *r_dec
+                    .get_mut(idx)
+                    .ok_or(ContractError::Internal("dec reg"))? = d;
             }
             (RegBank::Val, v) => {
-                *r_val.get_mut(idx).ok_or(ContractError::Internal("val reg"))? =
-                    FrameSlot::Owned(v);
+                *r_val
+                    .get_mut(idx)
+                    .ok_or(ContractError::Internal("val reg"))? = FrameSlot::Owned(v);
             }
             _ => return Err(ContractError::Internal("value shape")),
         }
@@ -1955,7 +1981,11 @@ fn run_flat_regs(
             OP_BLOCK_FUEL => {
                 if fast_fuel {
                     block_start_fuel = fuel;
-                    let bf = flat.block_fuels.get(usize::from(instr.a)).copied().unwrap_or(0);
+                    let bf = flat
+                        .block_fuels
+                        .get(usize::from(instr.a))
+                        .copied()
+                        .unwrap_or(0);
                     fuel = fuel.saturating_add(bf);
                 }
             }
@@ -2065,7 +2095,9 @@ fn run_flat_regs(
                             Err(Fault::Trap(kind)) => {
                                 return trap_report(pc, block_start_fuel, fuel, kind, executed);
                             }
-                            Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
+                            Err(Fault::Shape) => {
+                                return Err(ContractError::Internal("value shape"));
+                            }
                         }
                     }
                 }
@@ -2075,10 +2107,7 @@ fn run_flat_regs(
                 executed.mark_read(read_id);
                 let bank = RegBank::from_tag(instr.flags >> 4);
                 let optional = (instr.flags & FLAG_OPTIONAL) != 0;
-                let found = inputs
-                    .dense_reads
-                    .get(read_id)
-                    .and_then(Option::as_ref);
+                let found = inputs.dense_reads.get(read_id).and_then(Option::as_ref);
                 match (found, optional) {
                     (Some(val), true) => {
                         *r_val
@@ -2122,10 +2151,7 @@ fn run_flat_regs(
             OP_EXISTS => {
                 let read_id = usize::from(instr.a);
                 executed.mark_exists(read_id);
-                let present = inputs
-                    .dense_reads
-                    .get(read_id)
-                    .is_some_and(Option::is_some);
+                let present = inputs.dense_reads.get(read_id).is_some_and(Option::is_some);
                 *r_bool
                     .get_mut(usize::from(instr.dst))
                     .ok_or(ContractError::Internal("bool reg"))? = present;
@@ -2242,7 +2268,13 @@ fn run_flat_regs(
                     .dec_specs
                     .get(usize::from(instr.b))
                     .ok_or(ContractError::Internal("dec spec"))?;
-                match conform_dec_value(Num { m: i128::from(n), s: 0 }, spec) {
+                match conform_dec_value(
+                    Num {
+                        m: i128::from(n),
+                        s: 0,
+                    },
+                    spec,
+                ) {
                     Ok(out) => {
                         *r_dec
                             .get_mut(usize::from(instr.dst))
@@ -2319,8 +2351,11 @@ fn run_flat_regs(
                     .ok_or(ContractError::Internal("bool reg"))?;
                 *r_bool
                     .get_mut(usize::from(instr.dst))
-                    .ok_or(ContractError::Internal("bool reg"))? =
-                    if instr.flags == CMP_EQ { a == b } else { a != b };
+                    .ok_or(ContractError::Internal("bool reg"))? = if instr.flags == CMP_EQ {
+                    a == b
+                } else {
+                    a != b
+                };
             }
             OP_NEG_I64 | OP_ABS_I64 => {
                 let a = *r_i64
@@ -2476,8 +2511,8 @@ fn run_flat_regs(
                 let b = *r_dec
                     .get(usize::from(instr.b))
                     .ok_or(ContractError::Internal("dec reg"))?;
-                let ord = num::compare(a.num(), b.num())
-                    .ok_or(ContractError::Internal("dec compare"))?;
+                let ord =
+                    num::compare(a.num(), b.num()).ok_or(ContractError::Internal("dec compare"))?;
                 *r_bool
                     .get_mut(usize::from(instr.dst))
                     .ok_or(ContractError::Internal("bool reg"))? = eval_cmp_ord(instr.flags, ord);
@@ -2502,7 +2537,13 @@ fn run_flat_regs(
                     Ok(m) => m,
                     Err(kind) => return trap_report(pc, block_start_fuel, fuel, kind, executed),
                 };
-                match conform_dec_value(Num { m: q, s: div_spec.scale }, dec_spec) {
+                match conform_dec_value(
+                    Num {
+                        m: q,
+                        s: div_spec.scale,
+                    },
+                    dec_spec,
+                ) {
                     Ok(out) => {
                         *r_dec
                             .get_mut(usize::from(instr.dst))
@@ -2648,7 +2689,9 @@ fn run_flat_regs(
                             .get_mut(usize::from(instr.dst))
                             .ok_or(ContractError::Internal("bool reg"))? = b;
                     }
-                    Ok(_) | Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
+                    Ok(_) | Err(Fault::Shape) => {
+                        return Err(ContractError::Internal("value shape"));
+                    }
                     Err(Fault::Trap(kind)) => {
                         return trap_report(pc, block_start_fuel, fuel, kind, executed);
                     }
@@ -2747,7 +2790,9 @@ fn run_flat_regs(
                             Err(Fault::Trap(kind)) => {
                                 return trap_report(pc, block_start_fuel, fuel, kind, executed);
                             }
-                            Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
+                            Err(Fault::Shape) => {
+                                return Err(ContractError::Internal("value shape"));
+                            }
                         }
                     } else {
                         raw
@@ -2979,7 +3024,10 @@ fn run_flat_regs(
                     });
                 }
                 let Some(arm_idx) = matched else {
-                    let at = flat.meta.get(pc).map_or_else(|| ValueId::from_raw(0), |m| m.id);
+                    let at = flat
+                        .meta
+                        .get(pc)
+                        .map_or_else(|| ValueId::from_raw(0), |m| m.id);
                     return Ok(EvalReport {
                         exit: EvalExit::Trap(TrapSite {
                             at,
@@ -3010,7 +3058,10 @@ fn run_flat_regs(
                     .dag
                     .as_ref()
                     .ok_or(ContractError::Internal("match dag"))?;
-                let at = flat.meta.get(pc).map_or_else(|| ValueId::from_raw(0), |m| m.id);
+                let at = flat
+                    .meta
+                    .get(pc)
+                    .map_or_else(|| ValueId::from_raw(0), |m| m.id);
                 let mut owned_scruts = Vec::with_capacity(plan.scrutinees.len());
                 for &(bank, reg) in &plan.scrutinees {
                     let val = read_any_val(bank, reg, r_bool, r_i64, r_dec, r_val)

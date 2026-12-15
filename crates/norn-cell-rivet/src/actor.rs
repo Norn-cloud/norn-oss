@@ -251,7 +251,11 @@ impl CellActor {
         let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
             None
         } else {
-            match self.resolver.resolve_async(&http_req, &scope, now_secs).await {
+            match self
+                .resolver
+                .resolve_async(&http_req, &scope, now_secs)
+                .await
+            {
                 Ok(actor) => actor,
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
@@ -259,7 +263,9 @@ impl CellActor {
         let scope_for_alarm = scope.clone();
         let (response, next_due) = match self
             .cell
-            .call(move |slot| dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, is_mutating))
+            .call(move |slot| {
+                dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, is_mutating)
+            })
             .await
         {
             Ok(outcome) => outcome,

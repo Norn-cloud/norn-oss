@@ -328,7 +328,12 @@ pub(crate) fn validate_commit<E: SqlEngine>(
         .writes
         .iter()
         .map(crate::store::FactWriteRow::target)
-        .chain(batch.facts.iter().map(crate::write::Writer::<E>::fact_target))
+        .chain(
+            batch
+                .facts
+                .iter()
+                .map(crate::write::Writer::<E>::fact_target),
+        )
     {
         if let Ok(root) = reader.root_type(ty) {
             touched_roots.insert((root.to_owned(), key.to_owned()));
@@ -449,7 +454,8 @@ fn check_key_and_index<E: SqlEngine>(
         .map(quote_identifier)
         .collect();
     let count = scan_count(engine, &table, &names, rows_left, bytes_left)?;
-    let count_sql = i64::try_from(count).map_err(|_err| CellError::OutOfRange("identity row count"))?;
+    let count_sql =
+        i64::try_from(count).map_err(|_err| CellError::OutOfRange("identity row count"))?;
     let proj = read_projection(
         &[
             (WORLD_COLUMN, false),
@@ -536,7 +542,8 @@ fn scan_count<E: SqlEngine>(
     let bound = rows_left
         .checked_add(1)
         .ok_or(CellError::OutOfRange("identity scan limit"))?;
-    let bound_sql = i64::try_from(bound).map_err(|_err| CellError::OutOfRange("identity scan limit"))?;
+    let bound_sql =
+        i64::try_from(bound).map_err(|_err| CellError::OutOfRange("identity scan limit"))?;
     let (count, bytes) = engine
         .query_optional_ref(
             &format!("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT {size} AS n FROM {table} LIMIT ?1)"),

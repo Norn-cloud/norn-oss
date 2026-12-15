@@ -126,9 +126,9 @@ fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
     let mut properties = BTreeMap::new();
     if let Some(map) = obj.get("properties").and_then(Value::as_object) {
         for (name, prop) in map {
-            let ty = prop
-                .get("type")
-                .and_then(|raw| serde_json::from_value::<norn_ir::v2::ty::CoreType>(raw.clone()).ok());
+            let ty = prop.get("type").and_then(|raw| {
+                serde_json::from_value::<norn_ir::v2::ty::CoreType>(raw.clone()).ok()
+            });
             properties.insert(
                 name.clone(),
                 ViewPropertyDescriptor {
@@ -613,10 +613,7 @@ type ColumnLabels = BTreeMap<String, Vec<String>>;
 /// property it reads) and the purposes its program declassifies under;
 /// columns with none are left out.
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn column_metadata(
-    view: &ViewIrV2,
-    object: &ViewObjectDescriptor,
-) -> (ColumnLabels, ColumnLabels) {
+fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLabels, ColumnLabels) {
     let mut markings = BTreeMap::new();
     let mut purposes = BTreeMap::new();
     for column in &view.select {

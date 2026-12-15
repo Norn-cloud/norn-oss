@@ -114,15 +114,13 @@ impl CompactLayout {
             let claim_bit_offset = cursor;
             cursor = cursor.saturating_add(2);
 
-            let max_timer = model
-                .lifecycle_of(claim)
-                .map_or(0_u32, |lc| {
-                    lc.transitions
-                        .iter()
-                        .filter_map(|t| t.timer_ticks)
-                        .max()
-                        .unwrap_or(0)
-                });
+            let max_timer = model.lifecycle_of(claim).map_or(0_u32, |lc| {
+                lc.transitions
+                    .iter()
+                    .filter_map(|t| t.timer_ticks)
+                    .max()
+                    .unwrap_or(0)
+            });
             let clock_bit_width = bits_for_span(u64::from(max_timer));
             let clock_bit_offset = cursor;
             cursor = cursor.saturating_add(usize::try_from(clock_bit_width).unwrap_or(0));
@@ -148,7 +146,10 @@ impl CompactLayout {
                                 }
                             }
                             let span = u64::try_from(vals.len().saturating_sub(1)).unwrap_or(0);
-                            (bits_for_span(span), PackedFieldDomain::Enum { values: vals })
+                            (
+                                bits_for_span(span),
+                                PackedFieldDomain::Enum { values: vals },
+                            )
                         }
                     };
                     let bit_offset = cursor;

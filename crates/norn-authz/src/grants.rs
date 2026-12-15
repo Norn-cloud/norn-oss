@@ -160,9 +160,7 @@ impl CompiledGrants {
                     .is_some_and(|grant| grant.matches(query, scope))
             })
         } else {
-            self.grants
-                .iter()
-                .any(|grant| grant.matches(query, scope))
+            self.grants.iter().any(|grant| grant.matches(query, scope))
         }
     }
 }
@@ -242,10 +240,7 @@ pub(crate) fn scope_record(scope: &ScopeKey) -> Option<RestrictedExpression> {
 
 fn grant_is_valid(grant: &CapabilityGrant) -> bool {
     is_exact_value(&grant.subject_id)
-        && grant
-            .agent_session_id
-            .as_deref()
-            .is_none_or(is_exact_value)
+        && grant.agent_session_id.as_deref().is_none_or(is_exact_value)
         && grant.scope.as_ref().is_none_or(ScopeKey::is_exact)
         && !grant.capabilities.is_empty()
         && grant
@@ -341,8 +336,8 @@ mod differential_tests {
     fn cedar_schema() -> &'static Schema {
         static SCHEMA: OnceLock<Schema> = OnceLock::new();
         SCHEMA.get_or_init(|| {
-            let (schema, warnings) =
-                Schema::from_cedarschema_str(CAPABILITY_SCHEMA).unwrap_or_else(|e| {
+            let (schema, warnings) = Schema::from_cedarschema_str(CAPABILITY_SCHEMA)
+                .unwrap_or_else(|e| {
                     unreachable!("capability schema must parse: {e}");
                 });
             assert_eq!(warnings.count(), 0);
@@ -629,7 +624,8 @@ mod differential_tests {
         let tenant_scope = make_scope("org_a", Some("prod"), Some("t1"));
         let bound_a = make_binding(None);
         let bound_b = make_binding(Some("v1"));
-        let grant_sets = test_grant_sets(&base_scope, &alt_scope, &tenant_scope, &bound_a, &bound_b);
+        let grant_sets =
+            test_grant_sets(&base_scope, &alt_scope, &tenant_scope, &bound_a, &bound_b);
 
         let queries = [
             (

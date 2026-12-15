@@ -250,7 +250,9 @@ impl Builder<'_> {
             .iter()
             .enumerate()
             .filter(|(_, count)| **count > 0)
-            .max_by(|(col_a, count_a), (col_b, count_b)| count_a.cmp(count_b).then(col_b.cmp(col_a)))
+            .max_by(|(col_a, count_a), (col_b, count_b)| {
+                count_a.cmp(count_b).then(col_b.cmp(col_a))
+            })
             .map(|(col, _)| col);
         if let Some(column) = best_col {
             self.split(&live, context, column)

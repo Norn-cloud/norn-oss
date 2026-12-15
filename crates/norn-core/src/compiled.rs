@@ -870,7 +870,9 @@ impl Compiler<'_> {
             Op::ListConcat { lhs, rhs } => {
                 let lhs_same_elem = match (self.value_types.get(lhs), ty) {
                     (
-                        Some(CompiledType::List { elem: left_elem, .. }),
+                        Some(CompiledType::List {
+                            elem: left_elem, ..
+                        }),
                         CompiledType::List { elem: out_elem, .. },
                     ) => left_elem == out_elem,
                     _ => false,

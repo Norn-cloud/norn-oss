@@ -880,7 +880,10 @@ impl JoinGraph {
         let mut dist: BTreeMap<&'a str, usize> = BTreeMap::new();
         let mut preds: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
         let mut queue: VecDeque<(&'a str, usize)> = VecDeque::new();
-        let start_key = self.nodes.get_key_value(start).map_or(start, |(k, _)| k.as_str());
+        let start_key = self
+            .nodes
+            .get_key_value(start)
+            .map_or(start, |(k, _)| k.as_str());
         dist.insert(start_key, 0usize);
         queue.push_back((start_key, 0usize));
 

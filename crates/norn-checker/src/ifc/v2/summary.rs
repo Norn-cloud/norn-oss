@@ -381,12 +381,7 @@ impl Sym {
         }
     }
 
-    fn join_expr(
-        &mut self,
-        expr: &LabelExpr,
-        catalog: &LabelCatalog,
-        interner: &mut PathInterner,
-    ) {
+    fn join_expr(&mut self, expr: &LabelExpr, catalog: &LabelCatalog, interner: &mut PathInterner) {
         match expr {
             LabelExpr::Static { label } => self.fixed = catalog.join(&self.fixed, label),
             LabelExpr::RowMarkings { path } => {
@@ -912,10 +907,7 @@ impl Walk<'_> {
                 && let Some(own) = own
                 && !self.catalog.flows_to(&self.lower_bound(own), sink)
             {
-                return (
-                    own.expr(&self.interner),
-                    chain.into_iter().rev().collect(),
-                );
+                return (own.expr(&self.interner), chain.into_iter().rev().collect());
             }
             for dep in deps {
                 let mut next = chain.clone();

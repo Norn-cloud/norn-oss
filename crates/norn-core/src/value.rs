@@ -41,24 +41,7 @@ impl Dec {
         }
         let negative = mantissa < 0;
         let mag = mantissa.unsigned_abs();
-        let [
-            b0,
-            b1,
-            b2,
-            b3,
-            b4,
-            b5,
-            b6,
-            b7,
-            b8,
-            b9,
-            b10,
-            b11,
-            _,
-            _,
-            _,
-            _,
-        ] = mag.to_le_bytes();
+        let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, _, _, _, _] = mag.to_le_bytes();
         let lo = u32::from_le_bytes([b0, b1, b2, b3]);
         let mid = u32::from_le_bytes([b4, b5, b6, b7]);
         let hi = u32::from_le_bytes([b8, b9, b10, b11]);
@@ -85,9 +68,8 @@ impl Dec {
         let [b0, b1, b2, b3] = lo.to_le_bytes();
         let [b4, b5, b6, b7] = mid.to_le_bytes();
         let [b8, b9, b10, b11] = hi.to_le_bytes();
-        let mag = i128::from_le_bytes([
-            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, 0, 0, 0, 0,
-        ]);
+        let mag =
+            i128::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, 0, 0, 0, 0]);
         if (flags & 0x8000_0000) != 0 {
             mag.wrapping_neg()
         } else {

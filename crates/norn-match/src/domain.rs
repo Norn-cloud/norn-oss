@@ -295,7 +295,15 @@ impl Dom {
                 let at = ends.partition_point(|end| *end < *int);
                 (at < ends.len()).then(|| count(at))
             }
-            (Self::Num { scale, lo, hi, ends }, Value::Decimal(literal)) => {
+            (
+                Self::Num {
+                    scale,
+                    lo,
+                    hi,
+                    ends,
+                },
+                Value::Decimal(literal),
+            ) => {
                 let units = to_units_exact(literal.as_str(), *scale)?;
                 if units < *lo || units > *hi || ends.is_empty() {
                     return None;

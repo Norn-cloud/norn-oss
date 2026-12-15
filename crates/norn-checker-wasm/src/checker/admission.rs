@@ -41,21 +41,21 @@ pub fn check_artifact_set_json(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, AbiError> {
-    let (sources, preflight_base, context) =
-        if let Some(fast) = fast_request(artifacts_json, context_json) {
-            let sources =
-                ReceiptSources::from_decoded(fast.artifacts, fast.base, fast.source_spans)
-                    .map_err(receipt_error)?;
-            (sources, None, fast.context)
-        } else {
-            let request = match legacy_request(artifacts_json, context_json)? {
-                Ok(request) => request,
-                Err(findings) => return Ok(refused(&findings)),
-            };
-            let sources =
-                ReceiptSources::new(&request.artifacts, &request.base).map_err(receipt_error)?;
-            (sources, request.preflight_base, request.context)
+    let (sources, preflight_base, context) = if let Some(fast) =
+        fast_request(artifacts_json, context_json)
+    {
+        let sources = ReceiptSources::from_decoded(fast.artifacts, fast.base, fast.source_spans)
+            .map_err(receipt_error)?;
+        (sources, None, fast.context)
+    } else {
+        let request = match legacy_request(artifacts_json, context_json)? {
+            Ok(request) => request,
+            Err(findings) => return Ok(refused(&findings)),
         };
+        let sources =
+            ReceiptSources::new(&request.artifacts, &request.base).map_err(receipt_error)?;
+        (sources, request.preflight_base, request.context)
+    };
     let limits = context
         .limits
         .unwrap_or_else(ResourceLimitProfile::norn_limits_v1);

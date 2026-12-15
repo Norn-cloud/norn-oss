@@ -240,8 +240,8 @@ impl<'a> Machine<'a> {
             for &(arm_id, has_guard) in candidates {
                 let arm_idx = usize::try_from(arm_id.raw()).unwrap_or(usize::MAX);
                 let target_charged = arm_idx.saturating_add(1);
-                let delta = u64::try_from(target_charged.saturating_sub(charged_arms))
-                    .unwrap_or(u64::MAX);
+                let delta =
+                    u64::try_from(target_charged.saturating_sub(charged_arms)).unwrap_or(u64::MAX);
                 self.charge_steps(delta, table.width)?;
                 charged_arms = target_charged;
                 let arm = table.arms.get(arm_idx).ok_or(Stop::Internal("arm"))?;
@@ -257,8 +257,8 @@ impl<'a> Machine<'a> {
                     .ok_or(Stop::Internal("unbound value"))?;
                 hits.push(owned);
             }
-            let trailing = u64::try_from(table.arms.len().saturating_sub(charged_arms))
-                .unwrap_or(u64::MAX);
+            let trailing =
+                u64::try_from(table.arms.len().saturating_sub(charged_arms)).unwrap_or(u64::MAX);
             self.charge_steps(trailing, table.width)?;
             return Ok(FrameSlot::Owned(Value::List(hits)));
         }
@@ -295,7 +295,8 @@ impl<'a> Machine<'a> {
         let mut charged_arms = 0_usize;
         let mut answer = None;
         loop {
-            match step_match(&mut cursor, answer).map_err(|_err| Stop::Internal("match dag step"))?
+            match step_match(&mut cursor, answer)
+                .map_err(|_err| Stop::Internal("match dag step"))?
             {
                 EvalStep::Guard(arm_id) => {
                     let arm_idx = usize::try_from(arm_id.raw()).unwrap_or(usize::MAX);

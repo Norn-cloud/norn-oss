@@ -332,7 +332,14 @@ pub(super) fn page<E: SqlEngine>(
         })
         .transpose()?;
     let mut visibility_cache = RowVisibilityCache::new(access);
-    let mut position = resume(host, access, context, (query, &plan, id), &mut start, &mut visibility_cache)?;
+    let mut position = resume(
+        host,
+        access,
+        context,
+        (query, &plan, id),
+        &mut start,
+        &mut visibility_cache,
+    )?;
     let want = query.limit.saturating_add(1);
     let mut page = Vec::with_capacity(want);
     let quarantine = quarantine_count(host, access, context, &mut start)?;
@@ -345,7 +352,14 @@ pub(super) fn page<E: SqlEngine>(
         if let Some((last, _)) = candidates.last() {
             position.advance(&plan, last).map_err(Refusal::host)?;
         }
-        let disclosed = disclose(host, access, actor, candidates, &mut start, &mut visibility_cache)?;
+        let disclosed = disclose(
+            host,
+            access,
+            actor,
+            candidates,
+            &mut start,
+            &mut visibility_cache,
+        )?;
         let before = page.len();
         page.extend(
             disclosed
@@ -373,6 +387,27 @@ pub(super) fn page<E: SqlEngine>(
         }
     }
     locked(host, access, &mut start, |_| Ok(()))?;
+    Ok(Some(finish_page(
+        host,
+        context,
+        (query, digest, cursor, start),
+        page,
+        quarantine,
+    )))
+}
+
+fn finish_page<E: SqlEngine>(
+    host: &DevHost<E>,
+    (actor, object_type): (&str, &str),
+    (query, digest, cursor, start): (
+        &ObjectQuery,
+        &str,
+        Option<&Cursor>,
+        Option<(u64, Option<(u64, u64)>)>,
+    ),
+    mut page: Vec<DisclosedListed>,
+    quarantine: u64,
+) -> DisclosedObjectQueryPage {
     let more = page.len() > query.limit;
     let counted = page.len().saturating_add(usize::from(cursor.is_some()));
     let total = Some(NornQueryTotal {
@@ -393,7 +428,7 @@ pub(super) fn page<E: SqlEngine>(
         }
         .encode()
     });
-    Ok(Some(project_object_query_page(
+    project_object_query_page(
         object_type.to_owned(),
         page.iter().map(DisclosedListed::to_queried).collect(),
         quarantine,
@@ -403,5 +438,5 @@ pub(super) fn page<E: SqlEngine>(
         },
         next,
         total,
-    )))
+    )
 }

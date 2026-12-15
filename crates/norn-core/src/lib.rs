@@ -83,9 +83,7 @@ mod vm;
 
 pub use abs::Abs;
 pub use batch::{eval_batch, eval_batch_bound};
-pub use check::{
-    AdmittedCore, BoundElision, CheckError, CoreEnv, ErrorCode, Totality, admit_core,
-};
+pub use check::{AdmittedCore, BoundElision, CheckError, CoreEnv, ErrorCode, Totality, admit_core};
 pub use eval::{
     ContractError, EvalExit, EvalReport, EvalScratch, ValidatedInputs, eval, eval_bound,
     eval_bound_with_scratch, eval_elided, eval_reference, eval_with_budget, eval_with_budget_in,

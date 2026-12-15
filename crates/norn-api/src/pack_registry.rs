@@ -186,7 +186,10 @@ impl CompiledPack {
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub(crate) fn v2_pack(&self) -> Option<Arc<crate::actions::v2::SharedV2Pack>> {
-        self.v2_pack.as_ref().ok().and_then(|opt| opt.as_ref().map(Arc::clone))
+        self.v2_pack
+            .as_ref()
+            .ok()
+            .and_then(|opt| opt.as_ref().map(Arc::clone))
     }
 
     /// Look up cached resolved labels for canonical `locale`.
@@ -225,7 +228,11 @@ fn build_marking_catalog(artifacts: &[ArtifactEnvelope]) -> MarkingCatalog {
             .map(|(id, marking)| (id.0, marking))
             .collect();
     if !catalog.is_empty() {
-        catalog.extend(crate::privacy::built_in_catalog().iter().map(|(k, v)| (k.clone(), v.clone())));
+        catalog.extend(
+            crate::privacy::built_in_catalog()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
     }
     Arc::new(catalog)
 }

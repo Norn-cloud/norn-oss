@@ -246,9 +246,17 @@ fn run_columnar_chunk(
 
         match instr.op {
             OP_BLOCK_FUEL => {
-                let bf = flat.block_fuels.get(usize::from(instr.a)).copied().unwrap_or(0);
+                let bf = flat
+                    .block_fuels
+                    .get(usize::from(instr.a))
+                    .copied()
+                    .unwrap_or(0);
                 if active == full {
-                    for (f, bs) in fuels.iter_mut().zip(block_starts.iter_mut()).take(chunk_len) {
+                    for (f, bs) in fuels
+                        .iter_mut()
+                        .zip(block_starts.iter_mut())
+                        .take(chunk_len)
+                    {
                         *bs = *f;
                         *f = f.saturating_add(bf);
                     }
@@ -322,11 +330,7 @@ fn run_columnar_chunk(
                     .and_then(|j| flat.instrs.get(j))
                     .map(|j| usize::from(j.b))
                     .ok_or(ContractError::Internal("if jump"))?;
-                let cond_bits = state
-                    .r_bool
-                    .get(usize::from(instr.a))
-                    .copied()
-                    .unwrap_or(0);
+                let cond_bits = state.r_bool.get(usize::from(instr.a)).copied().unwrap_or(0);
                 let then_mask = active & cond_bits;
                 let else_mask = active & !cond_bits;
                 if then_mask == 0 && else_mask == 0 {
@@ -562,11 +566,7 @@ fn run_columnar_chunk(
                 }
             }
             OP_MOV_BOOL => {
-                let src = state
-                    .r_bool
-                    .get(usize::from(instr.a))
-                    .copied()
-                    .unwrap_or(0);
+                let src = state.r_bool.get(usize::from(instr.a)).copied().unwrap_or(0);
                 let dst = state
                     .r_bool
                     .get_mut(usize::from(instr.dst))
@@ -622,18 +622,13 @@ fn run_columnar_chunk(
                 while m != 0 {
                     let lane = usize::try_from(m.trailing_zeros()).unwrap_or(0);
                     if let (Some(d), Some(&s)) = (dst.get_mut(lane), src.get(lane)) {
-                        *d = Dec::new(i128::from(s), 0)
-                            .ok_or(ContractError::Internal("dec"))?;
+                        *d = Dec::new(i128::from(s), 0).ok_or(ContractError::Internal("dec"))?;
                     }
                     m &= m.wrapping_sub(1);
                 }
             }
             OP_NOT_BOOL => {
-                let src = state
-                    .r_bool
-                    .get(usize::from(instr.a))
-                    .copied()
-                    .unwrap_or(0);
+                let src = state.r_bool.get(usize::from(instr.a)).copied().unwrap_or(0);
                 let dst = state
                     .r_bool
                     .get_mut(usize::from(instr.dst))
@@ -745,7 +740,13 @@ fn run_columnar_chunk(
                 while m != 0 {
                     let lane = usize::try_from(m.trailing_zeros()).unwrap_or(0);
                     let v = src.get(lane).copied().unwrap_or(0);
-                    match conform_dec_value(Num { m: i128::from(v), s: 0 }, spec) {
+                    match conform_dec_value(
+                        Num {
+                            m: i128::from(v),
+                            s: 0,
+                        },
+                        spec,
+                    ) {
                         Ok(out) => {
                             if let Some(slot) = dst.get_mut(lane) {
                                 *slot = out;
@@ -923,7 +924,13 @@ fn run_columnar_chunk(
                     } else {
                         d.mantissa().saturating_abs()
                     };
-                    match conform_dec_value(Num { m: mant, s: d.scale() }, spec) {
+                    match conform_dec_value(
+                        Num {
+                            m: mant,
+                            s: d.scale(),
+                        },
+                        spec,
+                    ) {
                         Ok(out) => {
                             if let Some(slot) = dst.get_mut(lane) {
                                 *slot = out;

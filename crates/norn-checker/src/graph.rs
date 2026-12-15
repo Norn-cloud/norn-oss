@@ -73,11 +73,8 @@ pub fn cycle_groups(
     if n == 0 {
         return Vec::new();
     }
-    let id_map: BTreeMap<usize, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(idx, &v)| (v, idx))
-        .collect();
+    let id_map: BTreeMap<usize, usize> =
+        nodes.iter().enumerate().map(|(idx, &v)| (v, idx)).collect();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut has_self_loop = vec![false; n];
     for (u_idx, &u) in nodes.iter().enumerate() {

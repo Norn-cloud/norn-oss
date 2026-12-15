@@ -257,12 +257,16 @@ fn lower_core_op_dag(
                         | BinOp::And
                         | BinOp::Or => None,
                     }) else {
-                        return Err("unsupported binary op in linear CoreProgram fragment".to_owned());
+                        return Err(
+                            "unsupported binary op in linear CoreProgram fragment".to_owned()
+                        );
                     };
                     match (left, right) {
                         (LinearVal::Num(l), LinearVal::Num(r)) => {
                             let diff = l.add_scaled(r, -1)?;
-                            Ok(LinearVal::Bool(dag.push(BoolExpr::NumCmp { op: cmp, diff })))
+                            Ok(LinearVal::Bool(
+                                dag.push(BoolExpr::NumCmp { op: cmp, diff }),
+                            ))
                         }
                         (LinearVal::Bool(l), LinearVal::Bool(r)) => match cmp {
                             Compare::Eq | Compare::Ne => {

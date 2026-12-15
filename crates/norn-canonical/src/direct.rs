@@ -998,11 +998,7 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap> {
         Err(Declined)
     }
-    fn serialize_struct(
-        self,
-        _name: &'static str,
-        _len: usize,
-    ) -> Result<Self::SerializeStruct> {
+    fn serialize_struct(self, _name: &'static str, _len: usize) -> Result<Self::SerializeStruct> {
         Err(Declined)
     }
     fn serialize_struct_variant(
@@ -1144,11 +1140,7 @@ impl ser::Serializer for StreamKeySerializer<'_> {
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap> {
         Err(Declined)
     }
-    fn serialize_struct(
-        self,
-        _name: &'static str,
-        _len: usize,
-    ) -> Result<Self::SerializeStruct> {
+    fn serialize_struct(self, _name: &'static str, _len: usize) -> Result<Self::SerializeStruct> {
         Err(Declined)
     }
     fn serialize_struct_variant(

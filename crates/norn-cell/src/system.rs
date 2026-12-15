@@ -67,8 +67,10 @@ pub(crate) fn classify_ledger_event(event: &norn_ir::RuntimeValue) -> LedgerEven
             .and_then(|r| r.get("ledgerId"))
             .and_then(norn_ir::RuntimeValue::as_str);
         let op = req.and_then(|r| r.get("operation"));
-        let is_reverse =
-            op.and_then(|o| o.get("kind")).and_then(norn_ir::RuntimeValue::as_str) == Some("reverse");
+        let is_reverse = op
+            .and_then(|o| o.get("kind"))
+            .and_then(norn_ir::RuntimeValue::as_str)
+            == Some("reverse");
         let original_id = if is_reverse {
             op.and_then(|o| o.get("original_id"))
                 .and_then(norn_ir::RuntimeValue::as_str)
@@ -436,11 +438,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,
 ];
 
-fn table_has_column<E: SqlEngine>(
-    conn: &E,
-    table: &str,
-    column: &str,
-) -> Result<bool, CellError> {
+fn table_has_column<E: SqlEngine>(conn: &E, table: &str, column: &str) -> Result<bool, CellError> {
     let rows = conn.query(&format!("PRAGMA table_info(\"{table}\")"), params![])?;
     for raw in rows {
         if SqlRow(raw).get::<String>(1)? == column {
@@ -493,7 +491,9 @@ fn upgrade_typed_index_columns<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
             conn.execute_batch(col)?;
         }
         for raw in conn.query(
-            &format!("SELECT \"commit_seq\", \"receipt\" FROM \"{RECEIPT}\" ORDER BY \"commit_seq\""),
+            &format!(
+                "SELECT \"commit_seq\", \"receipt\" FROM \"{RECEIPT}\" ORDER BY \"commit_seq\""
+            ),
             params![],
         )? {
             let row = SqlRow(raw);

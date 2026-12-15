@@ -786,7 +786,11 @@ impl Site<'_> {
     }
 
     /// Decode once, derive its slice environment from the decoded payload, and admit.
-    fn admit_self_env(&mut self, pointer: &str, rule: &Value) -> Option<(RulePayloadV3, ProgramFacts)> {
+    fn admit_self_env(
+        &mut self,
+        pointer: &str,
+        rule: &Value,
+    ) -> Option<(RulePayloadV3, ProgramFacts)> {
         let payload = match decode(rule) {
             Ok(payload) => payload,
             Err(error) => {

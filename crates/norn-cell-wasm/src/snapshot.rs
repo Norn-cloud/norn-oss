@@ -105,7 +105,8 @@ impl Snapshot {
             &FactKey,
             FactVersion,
             &[&str],
-        ) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, H::Error>,
+        )
+            -> Result<Option<BTreeMap<String, BTreeSet<String>>>, H::Error>,
     ) -> Result<Self, H::Error> {
         let mut rows = Vec::with_capacity(keys.len());
         let clearance: BTreeSet<String> = principal.clearance.iter().map(|m| m.0.clone()).collect();
@@ -425,10 +426,12 @@ impl CellHost for SnapshotHost {
     type Error = ReadOnly;
 
     fn load(&self, key: &FactKey) -> Result<FactState, ReadOnly> {
-        Ok(self.get(key).map_or_else(FactState::default, |row| FactState {
-            version: FactVersion(row.version),
-            values: row.values.clone(),
-        }))
+        Ok(self
+            .get(key)
+            .map_or_else(FactState::default, |row| FactState {
+                version: FactVersion(row.version),
+                values: row.values.clone(),
+            }))
     }
 
     fn fact_property_markings(

@@ -97,6 +97,7 @@ pub use entity_model::{
     check_object_type_extension_local, check_object_type_local, effective_object_types,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
+pub use expression_diagnostics::json_source_span_entry;
 pub use formal::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, LawLockReport,
     LawLockVerdict, LawSetEntryStatus, LawSetLockEntry, LawSetLockReport, LockEvidence,
@@ -139,7 +140,6 @@ pub use tool_effect::{
     EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal,
     TOOL_EFFECT_EXTENSION, check_effect, check_reconcile,
 };
-pub use expression_diagnostics::json_source_span_entry;
 pub use typed_roots::{decode_artifact_json, decode_artifact_json_owned};
 
 /// Check one artifact envelope and return every finding in the checker [`Diagnostic`] model.

@@ -71,9 +71,11 @@ impl TypeKey {
             CoreType::Bool => Self::Bool,
             CoreType::Int(r) => Self::Int(r.lo, r.hi),
             CoreType::Decimal(d) => Self::Decimal(DecimalKey::of(d)),
-            CoreType::Quantity(q) => {
-                Self::Quantity(DecimalKey::of(&q.amount), q.unit.system, q.unit.code.clone())
-            }
+            CoreType::Quantity(q) => Self::Quantity(
+                DecimalKey::of(&q.amount),
+                q.unit.system,
+                q.unit.code.clone(),
+            ),
             CoreType::Currency => Self::Currency,
             CoreType::Text { max_bytes } => Self::Text(*max_bytes),
             CoreType::Enum { values } => Self::Enum(values.clone()),

@@ -503,13 +503,7 @@ impl JoinRead<'_> {
                 keys_yz_y.get(iy_b),
             ) {
                 if y_a < y_b {
-                    iy_a = gallop_col(
-                        table_xy,
-                        rows_xy,
-                        tri.xy_col_y,
-                        iy_a.saturating_add(1),
-                        y_b,
-                    );
+                    iy_a = gallop_col(table_xy, rows_xy, tri.xy_col_y, iy_a.saturating_add(1), y_b);
                     continue;
                 }
                 if y_b < y_a {
@@ -818,7 +812,11 @@ impl JoinRead<'_> {
         plan: &JoinPlan,
         write: &mut JoinWrite<'_>,
     ) -> SurfaceResult<()> {
-        self.finish_body_with(rule, Some((&plan.tail_filters, &plan.tail_negatives)), write)
+        self.finish_body_with(
+            rule,
+            Some((&plan.tail_filters, &plan.tail_negatives)),
+            write,
+        )
     }
 
     fn finish_body_all(&self, rule: &CompiledRule, write: &mut JoinWrite<'_>) -> SurfaceResult<()> {

@@ -80,7 +80,9 @@ impl Router {
         let query = request.uri().query().unwrap_or_default().to_owned();
         let scope = match resolve_scope(&query) {
             Ok(scope) => scope,
-            Err(message) => return json_refusal(StatusCode::BAD_REQUEST, "request.invalid", message),
+            Err(message) => {
+                return json_refusal(StatusCode::BAD_REQUEST, "request.invalid", message);
+            }
         };
         let limit = norn_api::route_table::max_body_bytes(request.method().as_str(), &path);
         let (parts, body) = request.into_parts();

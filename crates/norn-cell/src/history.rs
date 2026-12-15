@@ -79,7 +79,12 @@ fn estimate_receipt_bytes(receipt: &Receipt) -> usize {
     let written_bytes = body
         .written
         .iter()
-        .map(|w| w.object_type.len().saturating_add(w.key.len()).saturating_add(96))
+        .map(|w| {
+            w.object_type
+                .len()
+                .saturating_add(w.key.len())
+                .saturating_add(96)
+        })
         .fold(0_usize, usize::saturating_add);
     let linked_bytes = body.linked.len().saturating_mul(128);
     let effect_bytes = body
@@ -183,8 +188,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 }
                 g.tick = g.tick.wrapping_add(1);
                 let tick = g.tick;
-                if let Some((_, prev_bytes, _)) =
-                    g.receipts.insert(commit, (Arc::clone(&receipt), entry_bytes, tick))
+                if let Some((_, prev_bytes, _)) = g
+                    .receipts
+                    .insert(commit, (Arc::clone(&receipt), entry_bytes, tick))
                 {
                     g.bytes = g.bytes.saturating_sub(prev_bytes);
                 }

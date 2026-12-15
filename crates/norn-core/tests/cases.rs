@@ -167,8 +167,16 @@ fn assert_conformance(name: &str) {
             "{label}: bound elision"
         );
         assert_eq!(
-            eval_batch(&core, &[inputs.clone(), inputs.clone(), inputs.clone(), inputs.clone()])
-                .unwrap(),
+            eval_batch(
+                &core,
+                &[
+                    inputs.clone(),
+                    inputs.clone(),
+                    inputs.clone(),
+                    inputs.clone()
+                ]
+            )
+            .unwrap(),
             vec![report.clone(); 4],
             "{label}: batch"
         );

@@ -562,10 +562,7 @@ fn format_decimal_parts(mantissa: i128, scale: u32, buf: &mut [u8; 40]) -> &str 
 
     let mut dend = digits.len();
     let mut scale = usize::try_from(scale).unwrap_or(0);
-    while scale > 0
-        && dend > dstart
-        && digits.get(dend.saturating_sub(1)) == Some(&b'0')
-    {
+    while scale > 0 && dend > dstart && digits.get(dend.saturating_sub(1)) == Some(&b'0') {
         dend = dend.saturating_sub(1);
         scale = scale.saturating_sub(1);
     }
@@ -646,7 +643,9 @@ impl RuntimeValue {
         Ok(match value {
             CanonicalJson::Null => Self::Null,
             CanonicalJson::Bool(flag) => Self::Bool(flag),
-            CanonicalJson::Number(text) => Self::Number(Decimal::from_canonical_text(&text, &text)?),
+            CanonicalJson::Number(text) => {
+                Self::Number(Decimal::from_canonical_text(&text, &text)?)
+            }
             CanonicalJson::String(text) => Self::String(text),
             CanonicalJson::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -754,13 +753,14 @@ impl RuntimeValue {
                     if idx != 0 {
                         sink.push_char(',');
                     }
-                    let child_depth = depth
-                        .checked_add(1)
-                        .ok_or(CanonicalJsonError::NestingTooDeep {
-                            depth,
-                            limit: MAX_JSON_NESTING_DEPTH,
-                            offset: 0,
-                        })?;
+                    let child_depth =
+                        depth
+                            .checked_add(1)
+                            .ok_or(CanonicalJsonError::NestingTooDeep {
+                                depth,
+                                limit: MAX_JSON_NESTING_DEPTH,
+                                offset: 0,
+                            })?;
                     if child_depth > MAX_JSON_NESTING_DEPTH {
                         return Err(CanonicalJsonError::NestingTooDeep {
                             depth: child_depth,
@@ -823,13 +823,14 @@ impl RuntimeValue {
                     }
                     write_canonical_str_raw(&key, sink);
                     sink.push_char(':');
-                    let child_depth = depth
-                        .checked_add(1)
-                        .ok_or(CanonicalJsonError::NestingTooDeep {
-                            depth,
-                            limit: MAX_JSON_NESTING_DEPTH,
-                            offset: 0,
-                        })?;
+                    let child_depth =
+                        depth
+                            .checked_add(1)
+                            .ok_or(CanonicalJsonError::NestingTooDeep {
+                                depth,
+                                limit: MAX_JSON_NESTING_DEPTH,
+                                offset: 0,
+                            })?;
                     if child_depth > MAX_JSON_NESTING_DEPTH {
                         return Err(CanonicalJsonError::NestingTooDeep {
                             depth: child_depth,

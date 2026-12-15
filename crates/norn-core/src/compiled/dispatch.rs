@@ -341,7 +341,11 @@ pub(super) fn block_uses_slot(
             .any(|binding| op_uses_slot(&binding.op, target, tables))
 }
 
-pub(super) fn op_uses_slot(op: &CompiledOp, target: usize, tables: &[Option<CompiledTable>]) -> bool {
+pub(super) fn op_uses_slot(
+    op: &CompiledOp,
+    target: usize,
+    tables: &[Option<CompiledTable>],
+) -> bool {
     match op {
         CompiledOp::Const(_)
         | CompiledOp::Param(_)

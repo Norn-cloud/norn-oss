@@ -303,7 +303,10 @@ impl Default for PolicySnapshot {
 impl PolicySnapshot {
     /// Compile a policy snapshot from a prepared `model` and decoded `artifacts`.
     #[must_use]
-    pub(crate) fn from_artifacts(model: &norn_cell::Model, artifacts: &[norn_ir::ArtifactEnvelope]) -> Self {
+    pub(crate) fn from_artifacts(
+        model: &norn_cell::Model,
+        artifacts: &[norn_ir::ArtifactEnvelope],
+    ) -> Self {
         let Ok(declared_reads) = DeclaredReads::compile_model(model, artifacts) else {
             return Self::failed();
         };

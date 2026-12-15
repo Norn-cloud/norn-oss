@@ -15,9 +15,7 @@ use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-use crate::config::{
-    DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR,
-};
+use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
 
 /// Per-actor state serialized by the actor's async FIFO mutex.
@@ -73,7 +71,9 @@ impl IngressBudget {
     pub fn try_acquire(&self, bytes: usize) -> Option<IngressPermit> {
         let want = bytes.clamp(1, self.capacity);
         let count = u32::try_from(want).ok()?;
-        let permit = Arc::clone(&self.permits).try_acquire_many_owned(count).ok()?;
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_many_owned(count)
+            .ok()?;
         Some(IngressPermit { _permit: permit })
     }
 }

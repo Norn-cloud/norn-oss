@@ -384,10 +384,7 @@ impl ValueLimits {
                             reason: error.to_string(),
                         }
                     })?;
-                    self.check_collection_bytes(
-                        u64::try_from(byte_len).unwrap_or(u64::MAX),
-                        None,
-                    )?;
+                    self.check_collection_bytes(u64::try_from(byte_len).unwrap_or(u64::MAX), None)?;
                 }
                 Ok(())
             }
@@ -403,10 +400,7 @@ impl ValueLimits {
                             reason: error.to_string(),
                         }
                     })?;
-                    self.check_collection_bytes(
-                        u64::try_from(byte_len).unwrap_or(u64::MAX),
-                        None,
-                    )?;
+                    self.check_collection_bytes(u64::try_from(byte_len).unwrap_or(u64::MAX), None)?;
                 }
                 Ok(())
             }

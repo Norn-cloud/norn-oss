@@ -216,11 +216,7 @@ impl ReceiptLog {
     }
 }
 
-fn read_node<E: SqlEngine>(
-    conn: &E,
-    level: u8,
-    idx: u64,
-) -> Result<Option<[u8; 32]>, CellError> {
+fn read_node<E: SqlEngine>(conn: &E, level: u8, idx: u64) -> Result<Option<[u8; 32]>, CellError> {
     let idx_sql = to_i64(idx, "merkle node index")?;
     conn.query_optional_ref(
         &format!("SELECT \"hash\" FROM \"{MERKLE_NODE}\" WHERE \"level\"=?1 AND \"idx\"=?2"),
@@ -331,14 +327,18 @@ fn range_hash_from_nodes<E: SqlEngine>(
     let mut cur = start;
     while cur < end {
         let rem = end.saturating_sub(cur);
-        let max_by_align = if cur == 0 { 62_u32 } else { cur.trailing_zeros().min(62) };
+        let max_by_align = if cur == 0 {
+            62_u32
+        } else {
+            cur.trailing_zeros().min(62)
+        };
         let max_by_rem = 63_u32.saturating_sub(rem.leading_zeros());
         let h_u32 = max_by_align.min(max_by_rem);
         let level = u8::try_from(h_u32).map_err(|_err| CellError::OutOfRange("merkle height"))?;
         let span = 1_u64 << h_u32;
         let idx = cur >> h_u32;
-        let digest = read_node(conn, level, idx)?
-            .ok_or(CellError::OutOfRange("merkle node missing"))?;
+        let digest =
+            read_node(conn, level, idx)?.ok_or(CellError::OutOfRange("merkle node missing"))?;
         blocks.push(digest);
         cur = cur.saturating_add(span);
     }
@@ -361,7 +361,11 @@ fn rfc6962_path_from_nodes<E: SqlEngine>(
     if let Some(c) = complete {
         if m == n {
             if !c {
-                out.extend_from_slice(&range_hash_from_nodes(conn, offset, offset.saturating_add(n))?);
+                out.extend_from_slice(&range_hash_from_nodes(
+                    conn,
+                    offset,
+                    offset.saturating_add(n),
+                )?);
             }
             return Ok(());
         }
@@ -386,7 +390,11 @@ fn rfc6962_path_from_nodes<E: SqlEngine>(
             complete.map(|_| false),
             out,
         )?;
-        out.extend_from_slice(&range_hash_from_nodes(conn, offset, offset.saturating_add(k))?);
+        out.extend_from_slice(&range_hash_from_nodes(
+            conn,
+            offset,
+            offset.saturating_add(k),
+        )?);
     }
     Ok(())
 }
@@ -541,7 +549,10 @@ mod tests {
             assert!(frontier.peaks().len() <= 64);
             assert_eq!(frontier.root_digest(), expected);
             let round_trip = ReceiptLog::from_peaks(frontier.len(), frontier.peaks().to_vec());
-            assert_eq!(round_trip.as_ref().map(ReceiptLog::root_digest), Some(expected));
+            assert_eq!(
+                round_trip.as_ref().map(ReceiptLog::root_digest),
+                Some(expected)
+            );
         }
         // Invalid peak heights are rejected.
         assert!(ReceiptLog::from_peaks(2, vec![(0, [0; 32]), (0, [0; 32])]).is_none());

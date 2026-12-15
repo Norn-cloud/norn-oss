@@ -283,7 +283,8 @@ impl PackedTable {
         if arity == 0 {
             return Ok(());
         }
-        let mut merged = Vec::with_capacity(self.rows.data.len().saturating_add(incoming.data.len()));
+        let mut merged =
+            Vec::with_capacity(self.rows.data.len().saturating_add(incoming.data.len()));
         let mut count = 0_usize;
         let (mut i, mut j) = (0_usize, 0_usize);
         while i < self.rows.count && j < incoming.count {

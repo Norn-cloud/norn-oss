@@ -700,9 +700,7 @@ fn build_join_plan(
     let mut tail_filters = Vec::new();
     for (idx, filter) in filters.iter().enumerate() {
         let needed = collect_filter_vars(filter);
-        if let Some(pos) = bound_after
-            .iter()
-            .position(|bound| needed.is_subset(bound))
+        if let Some(pos) = bound_after.iter().position(|bound| needed.is_subset(bound))
             && let Some(bucket) = step_filters.get_mut(pos)
         {
             bucket.push(idx);
@@ -715,9 +713,7 @@ fn build_join_plan(
     let mut tail_negatives = Vec::new();
     for (idx, neg) in negative.iter().enumerate() {
         let needed = collect_atom_vars(neg);
-        if let Some(pos) = bound_after
-            .iter()
-            .position(|bound| needed.is_subset(bound))
+        if let Some(pos) = bound_after.iter().position(|bound| needed.is_subset(bound))
             && let Some(bucket) = step_negatives.get_mut(pos)
         {
             bucket.push(idx);

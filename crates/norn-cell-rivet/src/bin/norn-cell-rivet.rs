@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    let auth_config = RivetAuthConfig::from_env()
+    let auth_config = RivetAuthConfig::from_lookup(|key| std::env::var(key).ok())
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let principal_resolver = auth_config
         .build_resolver()

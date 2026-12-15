@@ -18,7 +18,9 @@ use crate::export::{
     EXPORT_FORMAT, ExportInitialModel, ExportInitialModelRef, ExportRecord, ExportStorageVersion,
 };
 use crate::model::{Model, ModelDefinitionSnapshot};
-use crate::read::{HostReader, LedgerEntry, decode_receipts, definition_by_version, to_i64, to_u64};
+use crate::read::{
+    HostReader, LedgerEntry, decode_receipts, definition_by_version, to_i64, to_u64,
+};
 use crate::store::{
     CommitBatch, Consumption, DefinitionInstallRecord, DefinitionReadmission, EffectRow,
     FactWriteRow, HostStore, InstalledDefinitionSet, LinkChange, MarkingDeclassification, Receipt,
@@ -129,7 +131,10 @@ struct NormalizedEnvelope {
     definition_install: Option<CompactDefinitionInstall>,
     #[serde(default, skip_serializing_if = "ExportInitialModel::is_none")]
     initial_model: ExportInitialModel,
-    #[serde(default, skip_serializing_if = "crate::export::is_legacy_storage_version")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::export::is_legacy_storage_version"
+    )]
     storage_version: ExportStorageVersion,
 }
 
@@ -207,10 +212,7 @@ fn intern_context(
         .ok_or_else(|| CellError::Engine("export context was not retained".to_owned()))
 }
 
-fn load_commit_receipt(
-    engine: &impl SqlEngine,
-    commit_seq: u64,
-) -> Result<Receipt, CellError> {
+fn load_commit_receipt(engine: &impl SqlEngine, commit_seq: u64) -> Result<Receipt, CellError> {
     let seq_sql = to_i64(commit_seq, "commit_seq")?;
     let rows = engine.query_ref(
         &format!(

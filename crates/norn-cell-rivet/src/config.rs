@@ -80,33 +80,42 @@ impl Default for RivetAuthConfig {
 }
 
 impl RivetAuthConfig {
-    /// Read authentication configuration from runner environment variables.
+    /// Read authentication configuration using a caller-supplied environment lookup.
     ///
     /// # Errors
     /// Returns an error if `NORN_TOKEN_SCOPE` is malformed.
-    pub fn from_env() -> Result<Self, String> {
-        let env_opt = |key: &str| {
-            std::env::var(key)
-                .ok()
+    pub fn from_lookup<F>(mut lookup: F) -> Result<Self, String>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let mut env_opt = |key: &str| {
+            lookup(key)
                 .map(|val| val.trim().to_owned())
                 .filter(|val| !val.is_empty())
-        };
-        let env_flag = |key: &str| {
-            env_opt(key).is_some_and(|val| matches!(val.as_str(), "1" | "true" | "TRUE" | "yes"))
         };
         let token_scope = env_opt("NORN_TOKEN_SCOPE")
             .map(|raw| parse_scope_pair(&raw))
             .transpose()?;
+        let oidc_issuer = env_opt("NORN_OIDC_ISSUER");
+        let jwks_url = env_opt("NORN_JWKS_URL");
+        let jwt_issuer = env_opt("NORN_JWT_ISSUER");
+        let jwt_audience = env_opt("NORN_JWT_AUDIENCE").unwrap_or_else(|| HOST_AUDIENCE.to_owned());
+        let require_environment_scope = !env_opt("NORN_ALLOW_UNSCOPED_ENV_JWT")
+            .is_some_and(|val| matches!(val.as_str(), "1" | "true" | "TRUE" | "yes"));
+        let token_file = env_opt("NORN_TOKEN_FILE").map(PathBuf::from);
+        let allow_unscoped_static_token = env_opt("NORN_ALLOW_UNSCOPED_STATIC_TOKEN")
+            .is_some_and(|val| matches!(val.as_str(), "1" | "true" | "TRUE" | "yes"));
+        let dev_token = env_opt("NORN_DEV_TOKEN");
         Ok(Self {
-            oidc_issuer: env_opt("NORN_OIDC_ISSUER"),
-            jwks_url: env_opt("NORN_JWKS_URL"),
-            jwt_issuer: env_opt("NORN_JWT_ISSUER"),
-            jwt_audience: env_opt("NORN_JWT_AUDIENCE").unwrap_or_else(|| HOST_AUDIENCE.to_owned()),
-            require_environment_scope: !env_flag("NORN_ALLOW_UNSCOPED_ENV_JWT"),
-            token_file: env_opt("NORN_TOKEN_FILE").map(PathBuf::from),
+            oidc_issuer,
+            jwks_url,
+            jwt_issuer,
+            jwt_audience,
+            require_environment_scope,
+            token_file,
             token_scope,
-            allow_unscoped_static_token: env_flag("NORN_ALLOW_UNSCOPED_STATIC_TOKEN"),
-            dev_token: env_opt("NORN_DEV_TOKEN"),
+            allow_unscoped_static_token,
+            dev_token,
         })
     }
 

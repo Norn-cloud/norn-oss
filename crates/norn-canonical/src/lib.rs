@@ -750,9 +750,10 @@ pub fn digest_of<T: Serialize + ?Sized>(
 ) -> Result<[u8; 32], CanonicalJsonError> {
     match profile {
         HashProfile::Legacy0 => {
-            let bytes = serde_json::to_vec(value).map_err(|error| CanonicalJsonError::Serialize {
-                message: error.to_string(),
-            })?;
+            let bytes =
+                serde_json::to_vec(value).map_err(|error| CanonicalJsonError::Serialize {
+                    message: error.to_string(),
+                })?;
             profile.digest_json(bytes)
         }
         HashProfile::Norn1 => {

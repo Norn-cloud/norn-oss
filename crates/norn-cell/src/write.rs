@@ -249,8 +249,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             let created = matches!(write, FactWriteRow::Put { .. })
                 && self.reader().version(self.world, ty, key)? == 0;
             let mut row = self.write_with_effective(write, precomputed_eff.as_ref())?;
-            let cached_snapshot = precomputed_materialized
-                .map(|vals| (self.batch.scope.clone(), vals));
+            let cached_snapshot =
+                precomputed_materialized.map(|vals| (self.batch.scope.clone(), vals));
             self.finalize_written_row(
                 &mut row,
                 created,
@@ -511,7 +511,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     .map(|c| (c.object_type.as_str(), c.key.as_str())),
             )
         {
-            let scope = if let Some((concrete, s, _)) = self.reader().root_row(self.world, ty, key)?
+            let scope = if let Some((concrete, s, _)) =
+                self.reader().root_row(self.world, ty, key)?
                 && self.model.is_a(&concrete, ty)
             {
                 Some(s)
