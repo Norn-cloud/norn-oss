@@ -21,7 +21,7 @@ pub mod conservation;
 /// Exact result identity for generated goals; not proof checking.
 pub mod evidence;
 pub mod explicit;
-/// Bounded declaration-to-Quint lowering, without solver execution.
+/// Bounded finite-relation lowering, without solver execution.
 pub mod finite;
 mod frame_core;
 mod induction;
@@ -32,9 +32,8 @@ pub mod layers;
 pub mod lifecycle;
 
 pub mod prove;
+/// Retired legacy Quint compatibility shim; use Spock (`norn-mc`) or Ring-0 Rust provers.
 pub mod quint;
-#[cfg(test)]
-mod quint_tests;
 /// Conjunctive and projected-safety specialisation evidence provenance.
 pub mod specialisation;
 /// Exact symbolic projections of the shared declaration relation.
