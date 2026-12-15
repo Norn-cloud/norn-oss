@@ -1,7 +1,7 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
   "quint": "0.35.0",
-  "backend": "spock-0.17.0",
+  "backend": "spock-0.18.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -73,7 +73,7 @@
     },
     {
       "path": "models/projection-trust.spock",
-      "backend": "spock-0.17.0",
+      "backend": "spock-0.18.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": "projection_trust_quint_traces",
@@ -108,7 +108,7 @@
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
-      "formal/spock/reconciliation.mjs": "dd2087eeeae57a08974b63912cf0910bf253547b9d2302ae62bf101dbbdd7393",
+      "formal/spock/reconciliation.mjs": "336943b1c2d4ba0e574d52d0d535bf99e6e9439b431ed480c8f4deacde518e81",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "feb8f42e39ddd8143139d560ec6f400b27b3e38b5fa5e90e82b2f0b535e95c3a",
@@ -121,7 +121,7 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "037184e28b4c032a34b3dfe3354c4da4f2f6bbcf41bbb199921bab3e8e458d76",
+      "verification/kernel-v2/conformance.mjs": "a14621e26d47dc9679d7ff2617aab5d4c92a49c5b273c3fbc637f789fd6d2441",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
@@ -193,8 +193,8 @@
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
-      "formal/spock/native.mjs": "96139a210bd4824c1fe0a0e42594e3153653b7992e30427bea152a62fce50da5",
-      "formal/spock/validate_traces.mjs": "7e58fe149b61a3daf4e18d3bf2de22766ee52be0e3b17bde908913668f179f1a",
+      "formal/spock/native.mjs": "f2f28eb103ed17d696e49fb3297aa2ec9805a06f1ec26dc762a663be6bedff59",
+      "formal/spock/validate_traces.mjs": "08ebb18d7b6e539b84bccce742cd046b22a6a49185cc110247e096e91d5ac51f",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },

@@ -11,10 +11,10 @@ use crate::production_ast::normalize;
 pub(crate) const VERUS_VERSION: &str = "0.2026.11.22.1ce6a59";
 pub(crate) const VERUS_DIGEST: &str =
     "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db";
-pub(crate) const SPOCK_RELEASE: &str = "v0.17.0";
+pub(crate) const SPOCK_RELEASE: &str = "v0.18.0";
 pub(crate) const SPOCK_DIGEST: &str =
-    "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf";
-const SPOCK_VERSION: &str = "spock 0.17.0";
+    "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee";
+const SPOCK_VERSION: &str = "spock 0.18.0";
 const VERUS_FLAGS: [&str; 6] = [
     "--crate-type=lib",
     "--edition=2024",

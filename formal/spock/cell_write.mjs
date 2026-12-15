@@ -5,7 +5,17 @@ import { fileURLToPath } from "node:url";
 export function runWrites(spock, driver, archive = () => {}) {
   const spec = fileURLToPath(new URL("cell_write.spock", import.meta.url));
   const run = (bin, args, input) => execFileSync(bin, args, { encoding: "utf8", input });
-  const generated = JSON.parse(run(spock, ["generate", spec, "--search", "--json"]));
+  const generated = JSON.parse(run(spock, ["trace", "gen", spec, "--strategy", "bfs", "--count", "32", "--json"]));
+  assert.equal(generated.covered_actions.length + 1, generated.total_leaf_actions);
+  const replays = [
+    ...generated.traces.map(({ events }) => ({
+      expected: "allowed",
+      prefix: events.slice(1, -1).map(({ action, args }) => ({ action, args: args ?? [] })),
+      trigger: { action: events.at(-1).action, args: events.at(-1).args ?? [] },
+    })),
+    { expected: "refused", prefix: [], trigger: { action: "State::reject", args: [0, 1] } },
+    { expected: "refused", prefix: [], trigger: { action: "State::write", args: [1, 1] } },
+  ];
   let index = 0;
   const covered = new Set();
   const check = (steps, replay) => {
@@ -33,11 +43,11 @@ export function runWrites(spock, driver, archive = () => {}) {
     for (const action of report.coverage.actions) covered.add(action);
   };
 
-  for (const { replay } of generated.opportunities) {
+  for (const replay of replays) {
     assert.ok(replay);
     check([...replay.prefix, replay.trigger].map((step) => step.args), replay);
   }
-  assert.deepEqual(covered, new Set(generated.actions.map((entry) => entry.action)));
+  assert.deepEqual(covered, new Set(generated.covered_actions));
   const word = (x) => BigInt.asUintN(64, x);
   const stride = 0x9e3779b97f4a7c15n;
   for (let index = 0n; index < 16n; index++) {
@@ -51,7 +61,7 @@ export function runWrites(spock, driver, archive = () => {}) {
     });
     check(steps);
   }
-  return { replays: generated.opportunities.length, seeds: 16, actions: [...covered] };
+  return { replays: replays.length, seeds: 16, actions: [...covered] };
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {

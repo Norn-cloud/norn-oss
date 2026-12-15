@@ -15,7 +15,7 @@ function run(bin, args, input, cwd = root, env = process.env) {
   assert.equal(result.status, 0, [bin, ...args, result.stderr, result.stdout.slice(-3000)].join(" "));
   return result.stdout.trim();
 }
-assert.equal(run(spock, ["--version"]), "spock 0.17.0");
+assert.equal(run(spock, ["--version"]), "spock 0.18.0");
 
 const binaries = new Map();
 function driver(pkg, target, test, input) {
@@ -36,16 +36,16 @@ function driver(pkg, target, test, input) {
   };
 }
 
-function generate(spec, args) {
-  return JSON.parse(run(spock, ["generate", spec, ...args, "--criteria", "actions", "--search", "--max-distinct", "128"]));
+function generate(spec, args, maxStates = "10000") {
+  return JSON.parse(run(spock, ["trace", "gen", spec, ...args, "--strategy", "bfs", "--count", "32", "--max-states", maxStates]));
 }
 
 function admissionCases(replay) {
   const spec = "verification/kernel-v2/models/commit-admission.spock";
   const args = ["--model", "admission", "--json"];
-  const [opportunity] = generate(spec, args).opportunities;
-  assert.equal(opportunity.status, "reached");
-  const submit = opportunity.replay.trigger;
+  const [trace] = generate(spec, args, "128").traces;
+  assert.ok(trace && trace.events.length >= 2);
+  const submit = trace.events[1];
   const calls = [submit.args, submit.args, [0, 0, 0, 2, 0], [0, 0, 1, 2, 0],
     ...[1, 2, 3, 4, 5, 6].map(seam => [1, 0, 1, 2, seam])];
   const lines = [{ state: {} }, ...calls.map(args => ({ action: submit.action, args, state: {} }))];
@@ -139,10 +139,10 @@ for (const [model, extra] of Object.entries(paths)) {
   const spec = "verification/kernel-v2/models/" + model + ".spock";
   const args = ["--model", model, "--json"];
   const generated = generate(spec, args);
-  const tests = generated.opportunities.map(({ status, replay }) => {
-    assert.equal(status, "reached");
-    assert.equal(replay.expected, "allowed");
-    return [...replay.prefix, replay.trigger].map(s => step(s.action.split("::").at(-1), ...s.args));
+  assert.equal(generated.covered_actions.length + 1, generated.total_leaf_actions);
+  const tests = generated.traces.map(({ events }) => {
+    assert.ok(events.length >= 2);
+    return events.slice(1).map(s => step(s.action.split("::").at(-1), ...(s.args ?? [])));
   });
   const seen = new Set();
   let elapsed = 0;
@@ -182,8 +182,8 @@ for (const [model, extra] of Object.entries(paths)) {
     assert.equal(report.outcome.kind, "matches");
     assert.equal(report.matched, lines.length);
     for (const action of report.coverage.actions) seen.add(action);
-    assert.deepEqual(new Set(report.coverage.leaf_actions), new Set(generated.actions.map(a => a.action)));
+    assert.deepEqual(new Set(report.coverage.leaf_actions), new Set(generated.covered_actions));
   }
-  assert.deepEqual(seen, new Set(generated.actions.map(a => a.action)));
+  assert.deepEqual(seen, new Set(generated.covered_actions));
   console.log(model, seen.size, "actions", Math.round(elapsed), "ms");
 }
