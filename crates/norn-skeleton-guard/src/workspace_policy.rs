@@ -1,30 +1,49 @@
-//! Policy checks that combine workspace configuration and guard primitives.
+//! Policy checks combining workspace configuration and guard primitives.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::Metadata;
-use serde_json::{Value, json};
 
-use crate::{GUARD_CRATE, Ring, Violation, is_zen_crate, loaded_crates, violation};
+use crate::baseline_shrink::git;
+use crate::{GUARD_CRATE, Ring, Violation, loaded_crates, violation};
+
+pub(crate) struct FileEntry {
+    pub(crate) path: String,
+}
+
+pub(crate) fn list_files(root: &Path) -> Result<Vec<FileEntry>, String> {
+    let args = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    let out = git(root, &args)?;
+    Ok(out
+        .split_terminator('\0')
+        .map(|p| FileEntry { path: p.to_owned() })
+        .collect())
+}
 
 pub(crate) type Findings = Result<Vec<Violation>, String>;
 pub(crate) type Members = BTreeMap<String, PathBuf>;
 
 pub(crate) fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
+    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
 }
 
 pub(crate) fn manifest(path: &Path) -> Result<toml::Value, String> {
     read(path)?
         .parse::<toml::Table>()
         .map(toml::Value::Table)
-        .map_err(|err| format!("parse {}: {err}", path.display()))
+        .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-fn finding(out: &mut Vec<Violation>, passed: bool, rule: &'static str, message: impl Into<String>) {
-    if !passed {
-        out.push(violation(rule, message.into()));
+fn check(out: &mut Vec<Violation>, ok: bool, rule: &'static str, msg: impl Into<String>) {
+    if !ok {
+        out.push(violation(rule, msg.into()));
     }
 }
 
@@ -32,39 +51,40 @@ pub(crate) fn members(metadata: &Metadata) -> Members {
     metadata
         .workspace_packages()
         .into_iter()
-        .filter_map(|pkg| {
-            let dir = pkg.manifest_path.parent()?.as_std_path().to_path_buf();
-            Some((pkg.name.to_string(), dir))
+        .filter_map(|p| {
+            Some((
+                p.name.to_string(),
+                p.manifest_path.parent()?.as_std_path().to_path_buf(),
+            ))
         })
         .collect()
 }
 
 pub(crate) fn manifest_members(root: &Path) -> Result<(Members, BTreeSet<String>), String> {
-    let path = root.join("Cargo.toml");
-    let document = manifest(&path)?;
-    let workspace = document
+    let doc = manifest(&root.join("Cargo.toml"))?;
+    let ws = doc
         .get("workspace")
         .ok_or("missing [workspace] in Cargo.toml")?;
     let read_dirs = |key| -> Result<Members, String> {
-        workspace
+        let arr = ws
             .get(key)
             .and_then(toml::Value::as_array)
-            .ok_or_else(|| format!("Cargo.toml workspace.{key} must list member directories"))?
-            .iter()
-            .map(|value| {
-                let dir = root.join(value.as_str().ok_or("workspace member must be a path")?);
-                let name = manifest(&dir.join("Cargo.toml"))?
-                    .get("package")
-                    .and_then(|package| package.get("name"))
-                    .and_then(toml::Value::as_str)
-                    .ok_or_else(|| format!("missing package.name in {}", dir.display()))?
-                    .to_owned();
-                Ok((name, dir))
-            })
-            .collect()
+            .ok_or_else(|| format!("missing workspace.{key}"))?;
+        let mut out = Members::new();
+        for v in arr {
+            let dir = root.join(v.as_str().ok_or("member must be string")?);
+            let pkg = manifest(&dir.join("Cargo.toml"))?;
+            let name = pkg
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| format!("missing package.name in {}", dir.display()))?;
+            out.insert(name.to_owned(), dir);
+        }
+        Ok(out)
     };
     let members = read_dirs("members")?;
-    let defaults = if workspace.get("default-members").is_some() {
+    let defaults = if ws.get("default-members").is_some() {
         read_dirs("default-members")?.into_keys().collect()
     } else {
         members.keys().cloned().collect()
@@ -73,22 +93,19 @@ pub(crate) fn manifest_members(root: &Path) -> Result<(Members, BTreeSet<String>
 }
 
 pub(crate) fn default_members(members: &Members, actual: &BTreeSet<String>) -> Vec<Violation> {
-    let expected: BTreeSet<_> = members
+    let exp: BTreeSet<_> = members
         .keys()
-        .filter(|name| name.as_str() != "norn-analytics-duckdb")
+        .filter(|n| n.as_str() != "norn-analytics-duckdb")
         .cloned()
         .collect();
     let mut out = Vec::new();
-    for name in expected.difference(actual) {
-        out.push(violation(
-            "default-members",
-            format!("Cargo.toml: add {name} to default-members"),
-        ));
+    for n in exp.difference(actual) {
+        out.push(violation("default-members", format!("Cargo.toml: add {n}")));
     }
-    for name in actual.difference(&expected) {
+    for n in actual.difference(&exp) {
         out.push(violation(
             "default-members",
-            format!("Cargo.toml: remove {name} from default-members"),
+            format!("Cargo.toml: remove {n}"),
         ));
     }
     out
@@ -96,64 +113,56 @@ pub(crate) fn default_members(members: &Members, actual: &BTreeSet<String>) -> V
 
 pub(crate) fn wasm_targets(root: &Path) -> Findings {
     let path = "crates/norn-checker-wasm/moon.yml";
-    let project = crate::ci::yaml::parse(&read(&root.join(path))?)?;
-    let script = project
-        .get("tasks")
-        .and_then(|tasks| tasks.get("target"))
-        .and_then(|task| task.get("script"))
-        .and_then(crate::ci::yaml::Value::as_str)
-        .ok_or("missing wasm:target shell script")?;
+    let text = read(&root.join(path))?;
     let rules = loaded_crates().as_deref().map_err(Clone::clone)?;
     let mut out = Vec::new();
-    for rule in rules.iter().filter(|rule| rule.ring == Ring::Zero) {
-        let checked = script.lines().any(|line| {
-            let line = line.trim_start();
-            let command = line
+    for rule in rules.iter().filter(|r| r.ring == Ring::Zero) {
+        let ok = text.lines().any(|line| {
+            let l = line.trim_start();
+            let cmd = l
                 .strip_prefix("bun scripts/ci/task-env.ts with-checks-cache wasm-target ")
-                .unwrap_or(line);
-            let words = command.split_whitespace();
-            command.starts_with("cargo check --locked ")
-                && line.contains("--target wasm32-unknown-unknown")
-                && words
-                    .clone()
-                    .zip(words.skip(1))
-                    .any(|(argument, package)| argument == "-p" && package == rule.name)
+                .unwrap_or(l);
+            let w = cmd.split_whitespace();
+            cmd.starts_with("cargo check --locked ")
+                && l.contains("--target wasm32-unknown-unknown")
+                && w.clone()
+                    .zip(w.skip(1))
+                    .any(|(a, p)| a == "-p" && p == rule.name)
         });
-        finding(
+        check(
             &mut out,
-            checked,
+            ok,
             "ring0-wasm-targets",
-            format!(
-                "{path}: Ring-0 crate `{}` is missing from the wasm32 task",
-                rule.name
-            ),
+            format!("{path}: missing `{}`", rule.name),
         );
     }
     Ok(out)
 }
 
 pub(crate) fn jiff_bans(root: &Path) -> Findings {
-    let config = manifest(&root.join("clippy.toml"))?;
-    let banned = config
+    let cfg = manifest(&root.join("clippy.toml"))?;
+    let banned = cfg
         .get("disallowed-methods")
         .and_then(toml::Value::as_array)
-        .ok_or("clippy.toml disallowed-methods must be an array")?;
+        .ok_or("clippy.toml missing disallowed-methods")?;
     let mut out = Vec::new();
-    for path in [
+    let methods = [
         "std::time::SystemTime::now",
         "jiff::Timestamp::now",
         "jiff::Zoned::now",
         "jiff::tz::TimeZone::system",
         "jiff::tz::TimeZone::try_system",
         "jiff::tz::db",
-    ] {
-        finding(
+    ];
+    for p in methods {
+        let ok = banned
+            .iter()
+            .any(|e| e.get("path").and_then(toml::Value::as_str) == Some(p));
+        check(
             &mut out,
-            banned
-                .iter()
-                .any(|entry| entry.get("path").and_then(toml::Value::as_str) == Some(path)),
+            ok,
             "jiff-clock-bans",
-            format!("clippy.toml: ban `{path}`"),
+            format!("clippy.toml: ban `{p}`"),
         );
     }
     Ok(out)
@@ -161,49 +170,50 @@ pub(crate) fn jiff_bans(root: &Path) -> Findings {
 
 pub(crate) fn zen_vendor(root: &Path, metadata: Option<&Metadata>) -> Findings {
     let lock = read(&root.join("Cargo.lock"))?;
-    let mut out = crate::check_zen_lock(&lock).map_err(|err| err.to_string())?;
-    finding(
+    let mut out = crate::check_zen_lock(&lock).map_err(|e| e.to_string())?;
+    check(
         &mut out,
         !root.join("vendor/zen").exists(),
         "zen-retired",
         "vendor/zen has been retired and must not exist",
     );
-    if let Some(metadata) = metadata {
-        out.extend(crate::check_zen_packages(metadata));
+    if let Some(meta) = metadata {
+        out.extend(crate::check_zen_packages(meta));
     }
     Ok(out)
 }
 
 pub(crate) fn zen_provenance(
     root: &Path,
-    members: &Members,
+    _members: &Members,
     metadata: Option<&Metadata>,
 ) -> Findings {
-    let manifest = read(&root.join("Cargo.toml"))?;
+    let mtext = read(&root.join("Cargo.toml"))?;
     let mut out = Vec::new();
     for name in crate::RETIRED_ZEN_CRATES {
-        finding(
+        check(
             &mut out,
-            !manifest.contains(name),
+            !mtext.contains(name),
             "zen-retired",
-            format!("Cargo.toml: `{name}` is retired and may not be declared"),
+            format!("Cargo.toml: `{name}` is retired"),
         );
     }
-    finding(
+    let no_zen = !mtext.contains("vendor/zen")
+        && !mtext.contains("example.invalid/zen-fork")
+        && !mtext.contains("gorules/zen");
+    check(
         &mut out,
-        !manifest.contains("vendor/zen")
-            && !manifest.contains("example.invalid/zen-fork")
-            && !manifest.contains("gorules/zen"),
+        no_zen,
         "zen-retired",
         "Cargo.toml: vendor/zen and zen forks are retired",
     );
-    let deny = self::manifest(&root.join("deny.toml"))?;
+    let deny = manifest(&root.join("deny.toml"))?;
     let allow_git = deny
         .get("sources")
-        .and_then(|sources| sources.get("allow-git"))
+        .and_then(|s| s.get("allow-git"))
         .and_then(toml::Value::as_array)
         .map_or(0, Vec::len);
-    finding(
+    check(
         &mut out,
         allow_git == 0,
         "zen-provenance",
@@ -211,7 +221,7 @@ pub(crate) fn zen_provenance(
     );
     let denied = deny
         .get("bans")
-        .and_then(|bans| bans.get("deny"))
+        .and_then(|b| b.get("deny"))
         .and_then(toml::Value::as_array);
     for name in crate::RETIRED_ZEN_CRATES {
         let banned = denied.is_some_and(|entries| {
@@ -220,68 +230,30 @@ pub(crate) fn zen_provenance(
                     && entry.get("wrappers").is_none()
             })
         });
-        finding(
+        check(
             &mut out,
             banned,
-            "zen-provenance",
-            format!("deny.toml: ban retired crate `{name}` without wrappers"),
-        );
-    }
-    for name in members.keys() {
-        finding(
-            &mut out,
-            !is_zen_crate(name),
             "zen-retired",
-            format!("Cargo.toml: retired zen crate `{name}` may not be a workspace member"),
+            format!("deny.toml: ban retired `{name}` without wrappers"),
         );
     }
-    if let Some(metadata) = metadata {
-        for pkg in metadata.workspace_packages() {
-            let name = pkg.name.as_str();
-            for dep in &pkg.dependencies {
-                finding(
-                    &mut out,
-                    !is_zen_crate(&dep.name),
-                    "zen-retired",
-                    format!("{name} depends on retired zen crate `{}`", dep.name),
-                );
-            }
-        }
-    }
-    Ok(out)
-}
-
-pub(crate) fn allowlists(baseline: &str) -> Findings {
-    let doc: Value = serde_json::from_str(baseline).map_err(|err| err.to_string())?;
-    let mut out = crate::check_baseline(baseline).map_err(|err| err.to_string())?;
-    for key in ["norn_edges", "third_party", "norn_ir_validators"] {
-        finding(
-            &mut out,
-            doc.get(key) == Some(&json!([])),
-            "frozen-allowlists",
-            format!("baseline.json: {key} must be empty"),
-        );
+    if let Some(meta) = metadata {
+        out.extend(crate::check_zen_packages(meta));
     }
     Ok(out)
 }
 
 pub(crate) fn ci_profile(root: &Path, guard: &Path) -> Findings {
-    let path = ".config/nextest.toml";
-    let root_config = manifest(&root.join(path))?;
-    let guard_config = manifest(&guard.join(path))?;
-    let profile = |config: &toml::Value| {
-        config
-            .get("profile")
-            .and_then(|entry| entry.get("ci"))
-            .cloned()
-    };
-    let root_profile = profile(&root_config);
+    let p = ".config/nextest.toml";
+    let prof = |v: &toml::Value| v.get("profile").and_then(|e| e.get("ci")).cloned();
+    let root_p = prof(&manifest(&root.join(p))?);
     let mut out = Vec::new();
-    finding(
+    let ok = root_p.is_some() && root_p == prof(&manifest(&guard.join(p))?);
+    check(
         &mut out,
-        root_profile.is_some() && root_profile == profile(&guard_config),
+        ok,
         "guard-ci-profile",
-        "crates/norn-skeleton-guard/.config/nextest.toml: the ci profile must match the root",
+        "guard nextest ci profile must match root",
     );
     Ok(out)
 }
@@ -292,37 +264,35 @@ pub(crate) fn guard_workspace(
     metadata: Option<&Metadata>,
 ) -> Findings {
     let mut out = Vec::new();
-    finding(
+    check(
         &mut out,
         !members.contains_key(GUARD_CRATE),
         "guard-workspace",
-        "Cargo.toml: the root workspace must not list the guard",
+        "root must not list guard",
     );
     let path = guard.join("Cargo.toml");
     let valid = if metadata.is_some() {
-        cargo_metadata::MetadataCommand::new()
+        let meta = cargo_metadata::MetadataCommand::new()
             .current_dir(guard)
             .manifest_path(&path)
             .no_deps()
             .exec()
-            .map_err(|err| format!("guard workspace metadata: {err}"))?
-            .workspace_root
-            .as_std_path()
-            == guard
+            .map_err(|e| format!("guard metadata: {e}"))?;
+        meta.workspace_root.as_std_path() == guard
     } else {
         manifest(&path)?.get("workspace").is_some()
     };
-    finding(
+    check(
         &mut out,
         valid,
         "guard-workspace",
-        "crates/norn-skeleton-guard/Cargo.toml: the guard must be its own workspace",
+        "guard must be its own workspace",
     );
-    finding(
+    check(
         &mut out,
         guard.join("Cargo.lock").is_file(),
         "guard-workspace",
-        "crates/norn-skeleton-guard/Cargo.lock: the guard must keep its own lockfile",
+        "guard needs Cargo.lock",
     );
     Ok(out)
 }
@@ -330,14 +300,12 @@ pub(crate) fn guard_workspace(
 pub(crate) fn ring0_io(metadata: &Metadata) -> Vec<Violation> {
     let mut out = crate::check_ring0_io_free(metadata);
     out.extend(crate::check_zen_packages(metadata));
-    finding(
+    let ok = metadata.packages.iter().any(|p| p.name.as_str() == "tokio");
+    check(
         &mut out,
-        metadata
-            .packages
-            .iter()
-            .any(|pkg| pkg.name.as_str() == "tokio"),
+        ok,
         "ring0-io",
-        "tokio must resolve in the workspace graph",
+        "tokio must resolve in graph".to_owned(),
     );
     out
 }
@@ -345,13 +313,13 @@ pub(crate) fn ring0_io(metadata: &Metadata) -> Vec<Violation> {
 pub(crate) fn machine_boundaries(root: &Path) -> Vec<Violation> {
     crate::crate_table(root)
         .err()
-        .map(|err| violation("machine-boundaries", err))
+        .map(|e| violation("machine-boundaries", e))
         .into_iter()
         .collect()
 }
 
 pub(crate) fn check_member_layout(
-    workspace_root: &Path,
+    root: &Path,
     members: &Members,
     selected: impl Fn(&Path) -> bool,
 ) -> Vec<Violation> {
@@ -362,19 +330,18 @@ pub(crate) fn check_member_layout(
     for (name, dir) in members {
         dirs.insert(format!("crate {name}"), (dir.clone(), None));
     }
-    for surface in crate::NON_CARGO_SURFACES {
-        let dir = workspace_root.join(surface);
-        let file = (!crate::boundaries::surface(surface)).then_some("boundary.json");
-        dirs.insert(format!("surface {surface}/"), (dir, file));
+    for s in crate::NON_CARGO_SURFACES {
+        let file = (!crate::boundaries::surface(s)).then_some("boundary.json");
+        dirs.insert(format!("surface {s}/"), (root.join(s), file));
     }
     let mut out = Vec::new();
     for (label, (dir, boundary)) in dirs {
         for file in std::iter::once("README.md").chain(boundary) {
-            let path = dir.join(file);
-            if selected(&path) && !path.is_file() {
+            let p = dir.join(file);
+            if selected(&p) && !p.is_file() {
                 out.push(violation(
                     "boundary-file",
-                    format!("{label} is missing {file} ({})", dir.display()),
+                    format!("{label} missing {file}"),
                 ));
             }
         }

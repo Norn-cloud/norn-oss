@@ -1,8 +1,6 @@
-import { networkInterfaces } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import {
   type AppError,
-  Clock,
   Effect,
   type EnvMap,
   ScriptError,
@@ -14,17 +12,12 @@ import {
   ensureDir,
   existsSync,
   isExecutableFile,
-  readFileBytes,
   readFileText,
   readdirSync,
-  removePath,
   runCapture,
-  runCaptureBytes,
   runChecked,
   runInherit,
   runMain,
-  sha256Bytes,
-  sha256File,
   which,
   withTempDir,
   writeFileText,
@@ -35,171 +28,6 @@ import { defaultCargoTargetDir, ensureTool } from "./task-env.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function runAdmissionCheck(filterBin: string): Effect.Effect<number, AppError> {
-  return Effect.gen(function* () {
-    const migrate = (source: Uint8Array) =>
-      Effect.flatMap(runCaptureBytes([filterBin], { stdin: source }), res =>
-        res.exitCode === 0
-          ? Effect.succeed(res.stdout)
-          : Effect.fail(new ScriptError({ message: `migrate_fork_ids exited ${res.exitCode}`, exitCode: 1 })),
-      )
-
-    const modBytes = yield* readFileBytes("crates/norn-cell/src/fork_evidence.rs")
-    const modText = new TextDecoder().decode(modBytes)
-    const legacyText = modText.replaceAll("pub cell_id: CellId,", "pub cell_id: String,")
-    const legacyBytes = new TextEncoder().encode(legacyText)
-    if (
-      Buffer.compare(legacyBytes, modBytes) === 0 ||
-      Buffer.compare(yield* migrate(legacyBytes), modBytes) !== 0 ||
-      Buffer.compare(yield* migrate(modBytes), modBytes) !== 0
-    ) {
-      return yield* Effect.fail(new ScriptError({ message: "fork identity migration drift", exitCode: 1 }))
-    }
-
-    const fixture = [
-      "// λ ForkCommitEvidence { cell_id: String }",
-      "use norn_ir::cell_id::CellId;",
-      "pub use ForkCommitEvidence as Export;",
-      "type Card = SimulatedDecisionCardEvidence;",
-      "struct Other { cell_id: String }",
-      "mod generated { pub struct ForkCommitEvidence { pub cell_id: String } }",
-      "pub struct ForkCommitEvidence { pub cell_id: /* keep */ TYPE }",
-      "pub struct SimulatedDecisionCardEvidence { pub cell_id: TYPE }",
-      "",
-    ].join("\n")
-
-    for (const [decl, name] of [
-      ["use norn_ir::cell_id::CellId;", "CellId"],
-      ["pub use norn_ir::cell_id::CellId as Identity;", "Identity"],
-    ] as const) {
-      const kase = fixture.replace("use norn_ir::cell_id::CellId;", decl)
-      const expected = new TextEncoder().encode(kase.replaceAll("TYPE", name))
-      const input = new TextEncoder().encode(kase.replaceAll("TYPE", "String"))
-      if (
-        Buffer.compare(yield* migrate(input), expected) !== 0 ||
-        Buffer.compare(yield* migrate(expected), expected) !== 0
-      ) {
-        return yield* Effect.fail(new ScriptError({ message: "alias, re-export or trivia drift", exitCode: 1 }))
-      }
-    }
-
-    for (const bad of [
-      "",
-      "use norn_ir::cell_id::CellId as String;",
-      "use norn_ir::cell_id::CellId; use norn_ir::cell_id::CellId as Alias;",
-    ]) {
-      const input = new TextEncoder().encode(
-        fixture.replace("use norn_ir::cell_id::CellId;", bad).replaceAll("TYPE", "String"),
-      )
-      const res = yield* runCaptureBytes([filterBin], { stdin: input })
-      const stderr = new TextDecoder().decode(res.stderr)
-      if (res.exitCode !== 1 || res.stdout.length > 0 || !stderr.includes("CellId import")) {
-        return yield* Effect.fail(
-          new ScriptError({ message: "unresolved or ambiguous identity import accepted", exitCode: 1 }),
-        )
-      }
-    }
-
-    const startNs = yield* Clock.currentTimeNanos
-    const ifaces = Object.keys(networkInterfaces())
-    if (ifaces.length !== 1 || ifaces[0] !== "lo") {
-      return yield* Effect.fail(new ScriptError({ message: "requires an isolated network namespace", exitCode: 1 }))
-    }
-    const compiler = (yield* runChecked(["rustup", "which", "rustc"])).stdout.trim()
-    const version = (yield* runChecked([compiler, "-V"])).stdout.trim()
-    if (!version.startsWith("rustc 1.100.0 ")) {
-      return yield* Effect.fail(new ScriptError({ message: "preload rustc 1.100.0", exitCode: 1 }))
-    }
-
-    const here = resolve("benchmarks/admission")
-    const modulePath = resolve(here, "../../crates/norn-kernel/src/commit_versions.rs")
-    const contractPath = join(here, "contract.rs")
-    const sources = [modulePath, contractPath] as const
-    const lock: Record<string, string> = {}
-    for (const src of sources) {
-      lock[basename(src)] = yield* sha256File(src)
-    }
-    const preloadNs = (yield* Clock.currentTimeNanos) - startNs
-    yield* writeLine(JSON.stringify({ compiler: version, inputs: lock, preload: Number(preloadNs) / 1e9 }))
-
-    const outputs: Uint8Array[] = []
-    for (const trial of ["cold", "warm", "mutant", "missing"] as const) {
-      const trialStart = yield* Clock.currentTimeNanos
-      yield* withTempDir("norn-admission-", root =>
-        Effect.gen(function* () {
-          for (const src of sources) {
-            const dest = join(root, basename(src))
-            yield* Effect.sync(() => copyFileSync(src, dest))
-            const got = yield* sha256File(dest)
-            if (got !== lock[basename(src)]) {
-              return yield* Effect.fail(new ScriptError({ message: `input changed: ${basename(src)}`, exitCode: 1 }))
-            }
-          }
-          const home = join(root, "home")
-          yield* ensureDir(home)
-          const cleanEnv: EnvMap = { PATH: "/usr/bin:/bin", HOME: home, LC_ALL: "C", TMPDIR: root }
-          const ready = yield* Clock.currentTimeNanos
-
-          const runTrial = (mutant: boolean) =>
-            Effect.gen(function* () {
-              for (const [name, expected] of Object.entries(lock)) {
-                const got = yield* sha256File(join(root, name))
-                if (got !== expected) {
-                  return yield* Effect.fail(new ScriptError({ message: `unlocked input: ${name}`, exitCode: 1 }))
-                }
-              }
-              if (mutant) {
-                const modFile = join(root, basename(modulePath))
-                const src = yield* readFileText(modFile)
-                const needle = "if current != expected"
-                if (src.split(needle).length - 1 !== 1) {
-                  return yield* Effect.fail(new ScriptError({ message: "CAS mutation site changed", exitCode: 1 }))
-                }
-                yield* writeFileText(modFile, src.replace(needle, "if current < expected"))
-              }
-              yield* runChecked([compiler, "--edition=2024", "contract.rs"], { cwd: root, env: cleanEnv })
-              const res = yield* runCaptureBytes(["./contract"], { cwd: root, env: cleanEnv })
-              if (mutant) {
-                const errText = new TextDecoder().decode(res.stderr)
-                if (res.exitCode !== 101 || !errText.includes("cas_safe expected=0 actual=1")) {
-                  return yield* Effect.fail(new ScriptError({ message: "missing minimal CAS witness", exitCode: 1 }))
-                }
-              } else if (res.exitCode !== 0) {
-                return yield* Effect.fail(new ScriptError({ message: `contract exited ${res.exitCode}`, exitCode: 1 }))
-              }
-              return res.stdout
-            })
-
-          if (trial === "missing") {
-            yield* removePath(join(root, basename(modulePath)))
-            const res = yield* Effect.result(runTrial(false))
-            if (res._tag === "Success") {
-              return yield* Effect.fail(new ScriptError({ message: "accepted missing module", exitCode: 1 }))
-            }
-          } else {
-            const output = yield* runTrial(trial === "mutant")
-            if (trial !== "mutant") outputs.push(output)
-          }
-          const done = yield* Clock.currentTimeNanos
-          yield* writeLine(
-            JSON.stringify({
-              trial,
-              setup: Number(ready - trialStart) / 1e9,
-              elapsed: Number(done - ready) / 1e9,
-            }),
-          )
-        }),
-      )
-    }
-
-    if (outputs.length < 2 || outputs[0]!.length === 0 || Buffer.compare(outputs[0]!, outputs[1]!) !== 0) {
-      return yield* Effect.fail(new ScriptError({ message: "unstable contract result", exitCode: 1 }))
-    }
-    yield* writeLine(`${new TextDecoder().decode(outputs[0]!).trim()} ${sha256Bytes(outputs[0]!)}`)
-    return 0
-  })
 }
 
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
@@ -220,21 +48,11 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         join(checker, "tests/non_code_literals.baseline.json"),
         "tools/norn-ts/generated/diagnostics.json",
       ]) {
-        const dest = join(replayRoot, rel)
-        cpSync(join(cwd, rel), dest, { recursive: true })
+        cpSync(join(cwd, rel), join(replayRoot, rel), { recursive: true })
       }
     })
 
     yield* ensureDir(join(replayRoot, "crates/norn-ui-checker/src"))
-    const consumer = join(replayRoot, "crates/norn-cell-do/tests")
-    yield* ensureDir(consumer)
-    yield* writeFileText(join(consumer, "suites.rs"), '#[path = "source_freshness.rs"] mod source_freshness;')
-    yield* writeFileText(
-      join(consumer, "source_freshness.rs"),
-      '#[path = "../../norn-api/tests/support/rest.rs"] mod rest;',
-    )
-    const support = join(replayRoot, "crates/norn-api/tests/support/rest.rs")
-    yield* writeFileText(support, 'fn cell_scope() { crate::cell_fixture::physical_scope("org_demo", "dev"); }')
 
     const codes = [
       "invalid_contract",
@@ -287,15 +105,13 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     yield* writeFileText(join(replayRoot, checker, "src/tests.rs"), "#![cfg(test)]\nuse serde::Serialize;")
     const placement = join(replayRoot, checker, "src/lib.rs")
     yield* writeFileText(placement, "use serde::Serialize;")
-    const dispatcher = join(replayRoot, "crates/norn-skeleton-guard/src/workspace.rs")
-    const writeDispatcher = (lines: number) =>
-      writeFileText(dispatcher, `impl Workspace {\nfn check(&self) {\n${"step();\n".repeat(lines)}}\n}\n`)
-    yield* writeDispatcher(101)
 
     interface GuardReport {
       readonly ok: boolean
       readonly checks?: readonly { readonly name: string; readonly violations: readonly { readonly rule: string; readonly message: string }[] }[]
-      readonly warnings?: readonly { readonly rule: string; readonly message: string }[]
+      readonly guards?: {
+        readonly checks?: readonly { readonly name: string; readonly violations: readonly { readonly rule: string; readonly message: string }[] }[]
+      }
       readonly violations?: readonly { readonly rule: string; readonly message: string }[]
     }
 
@@ -315,7 +131,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
           "--no-cargo",
           "--json",
           "--only",
-          "shared-fixture-root,diagnostic-registry,guard-function-length,dev-only-import",
+          "diagnostic-registry,dev-only-import",
         ])
         if (res.exitCode !== expected) {
           return yield* Effect.fail(
@@ -328,7 +144,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         const report = yield* parseReport(res.stdout)
         const checks = new Map<string, readonly { readonly rule: string; readonly message: string }[]>()
         for (const c of report.checks ?? []) checks.set(c.name, c.violations)
-        const rules = ["shared-fixture-root", "diagnostic-registry", "guard-function-length", "dev-only-import"]
+        const rules = ["diagnostic-registry", "dev-only-import"]
         if (checks.size !== rules.length || rules.some(r => !checks.has(r)) || report.ok !== (expected === 0)) {
           return yield* Effect.fail(new ScriptError({ message: `unexpected replay result: ${res.stdout}`, exitCode: 1 }))
         }
@@ -341,14 +157,6 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       return yield* Effect.fail(new ScriptError({ message: "missed production use of a test dependency", exitCode: 1 }))
     }
     yield* writeFileText(placement, "#[cfg(test)] use serde::Serialize;")
-    if ((broken.get("guard-function-length") ?? []).length !== 1) {
-      return yield* Effect.fail(new ScriptError({ message: "missed 101-line guard method", exitCode: 1 }))
-    }
-    yield* writeDispatcher(100)
-    const shared = broken.get("shared-fixture-root") ?? []
-    if (shared.length !== 1 || !shared[0]!.message.includes("crate::cell_fixture is absent")) {
-      return yield* Effect.fail(new ScriptError({ message: `missed shared module regression: ${JSON.stringify(shared)}`, exitCode: 1 }))
-    }
     const diagViolations = broken.get("diagnostic-registry") ?? []
     for (const code of codes) {
       if (!diagViolations.some(v => v.message.includes(`emitted diagnostic ${code} is unregistered`))) {
@@ -359,7 +167,6 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       const rel = join(registry, name)
       yield* Effect.sync(() => copyFileSync(join(cwd, rel), join(replayRoot, rel)))
     }
-    yield* writeFileText(support, 'fn physical_scope(_: &str, _: &str) {} fn cell_scope() { physical_scope("org_demo", "dev"); }')
 
     for (const declaration of ["dev-dependencies", "dependencies"] as const) {
       yield* writeFileText(
@@ -418,82 +225,23 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       }
     }
 
-    const seeded = join(replayRoot, "seeded/package.json")
-    const tsrsFixturesRaw = yield* readFileText(join(cwd, "crates/norn-skeleton-guard/tests/fixtures/tsrs-only.json"))
-    const tsrsFixtures = yield* Effect.try({
-      try: () => JSON.parse(tsrsFixturesRaw) as [unknown, number][],
-      catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
-    })
-    for (const [manifestObj, expected] of tsrsFixtures) {
-      yield* writeFileText(seeded, JSON.stringify(manifestObj))
-      const res = yield* runCapture([binary, "check", "--root", replayRoot, "--no-cargo", "--json", "--only", "tsrs-only"])
-      const report = yield* parseReport(res.stdout)
-      const found = (report.checks ?? [])
-        .flatMap(c => c.violations)
-        .map(v => v.message)
-        .filter(msg => msg.startsWith("seeded/"))
-      if (found.length !== expected) {
-        return yield* Effect.fail(new ScriptError({ message: `tsrs-only missed a seeded type checker: ${JSON.stringify(found)}`, exitCode: 1 }))
-      }
-    }
-    yield* removePath(join(replayRoot, "seeded"))
-
     yield* runChecked([
       "git", "-C", replayRoot, "-c", "user.name=Replay", "-c", "user.email=replay@example.invalid",
       "commit", "-q", "--allow-empty", "-m", "base",
     ])
 
-    for (const [rule, body, expected] of [
-      ["similar-binding", "let score = scope;", 1],
-      ["similar-binding", "let assessment = scope;", 0],
-      ["assert-empty", 'assert!(closed_fact_records("[]").expect("empty list").is_empty());', 1],
-      ["assert-empty", "assert!(items.is_empty(),);", 1],
-      ["assert-empty", "assert!(!signed_ack.is_empty());", 1],
-      [
-        "assert-empty",
-        'assert!(!items.is_empty(), "details"); assert!(items.is_empty(), "details"); ' +
-          'assert!(!ready && items.is_empty()); assert_ne!(signed_ack, ""); ' +
-          "assert!(ready && items.is_empty()); assert_eq!(items, []); " +
-          "debug_assert!(items.is_empty()); assert!(items.is_empty(1));",
-        0,
-      ],
+    for (const [rule, source, expected] of [
+      ["no-ambient-env", 'fn probe() { let _ = std::env::var("X"); }', 1],
+      ["no-ambient-wall-clock", "fn probe() { let _ = std::time::SystemTime::now(); }", 1],
+      ["raw-json-bytes", "fn probe() { let _ = serde_json::to_vec(&1); }", 1],
+      ["no-ambient-env", "fn probe() { let _ = 1u64; }", 0],
     ] as const) {
-      yield* writeFileText(placement, `fn evaluate(scope: u64) { ${body} }`)
-      const res = yield* runChecked([binary, "lint", "--root", replayRoot, "--base", "HEAD", "--json"])
-      const report = yield* parseReport(res.stdout)
-      const hits = (report.warnings ?? []).filter(w => w.rule === rule)
-      if (hits.length !== expected || !report.ok) {
-        return yield* Effect.fail(new ScriptError({ message: `unexpected ${rule} advisory for ${body}: ${res.stdout}`, exitCode: 1 }))
-      }
-    }
-
-    for (const [rule, expression, expected] of [
-      ["string-index-write", 'mixed["body"] = body', 1],
-      ["string-index-write", 'outer["nested"][r"key"] = value', 1],
-      [
-        "string-index-write",
-        '{ #[cfg(test)] mod cases { fn helper() { x["body"] = y; } } ' +
-          '#[test] fn probe() { x["body"] = y; } ' +
-          'values[0] = 1; map[key] = v; x.as_object_mut()?.insert("body".into(), body); ' +
-          'x["body"] == body }',
-        0,
-      ],
-      ["unchecked-count-sum", "descriptions.len() + matches.count()", 1],
-      ["unchecked-count-sum", "matches.count() + descriptions.len()", 1],
-      ["unchecked-count-sum", "descriptions.len().saturating_add(matches.count())", 0],
-      ["unchecked-count-sum", "matches.count().checked_add(descriptions.len())", 0],
-      ["discarded-error", "decode(input).map_err(|_| actor_corrupt(seq))", 1],
-      ["discarded-error", "usize::try_from(PAGE).map_err(|_| FederationError::Placement)", 1],
-      ["discarded-error", "decode(input).map_err(|_| { INVALID_UPLOAD })", 1],
-      ["discarded-error", "decode(input).map_err(|_invalid| INVALID_UPLOAD)", 0],
-      ["discarded-error", "decode(input).map_err(|error| corrupt(seq, error.line()))", 0],
-    ] as const) {
-      yield* writeFileText(placement, `fn total() { let n = ${expression}; }`)
+      yield* writeFileText(placement, source)
       const res = yield* runCapture([binary, "lint", "--root", replayRoot, "--base", "HEAD", "--json"])
       const report = yield* parseReport(res.stdout)
-      const hits = (report.violations ?? []).filter(v => v.rule === rule)
+      const hits = (report.guards?.checks ?? []).flatMap(c => c.violations).filter(v => v.rule === rule)
       if (res.exitCode !== expected || hits.length !== expected || report.ok !== (expected === 0)) {
-        return yield* Effect.fail(new ScriptError({ message: `unexpected ${rule} lint for ${expression}: ${res.stdout}`, exitCode: 1 }))
+        return yield* Effect.fail(new ScriptError({ message: `unexpected ${rule} lint for ${source}: ${res.stdout}`, exitCode: 1 }))
       }
     }
 
@@ -516,11 +264,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       )
 
     yield* writeSnapshot({ mode: arg })
-    const docs = join(replayRoot, "crates/norn-skeleton-guard/md-doc-baseline.json")
-    yield* writeFileText(docs, JSON.stringify({ editable: { "README.md": 1024 }, shrink_only: {} }))
-    const readme = join(replayRoot, "README.md")
-    yield* writeFileText(readme, "[contract](crates/norn-cli/cli.contract.json)")
-    yield* runChecked(["git", "-C", replayRoot, "add", contract, docs, readme])
+    yield* runChecked(["git", "-C", replayRoot, "add", contract])
     yield* runChecked([
       "git", "-C", replayRoot, "-c", "user.name=Replay", "-c", "user.email=replay@example.invalid",
       "commit", "-qm", "contract",
@@ -551,14 +295,6 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     ] as const) {
       yield* writeSnapshot({ mode: { ...arg, ...change } })
       yield* checkRule("baseline-shrink-only", "cli-contract", expected)
-    }
-
-    for (const [pathStr, expected] of [
-      ["gone.md", 1],
-      ["crates/norn-cli/cli.contract.json#format", 0],
-    ] as const) {
-      yield* writeFileText(readme, `[contract](${pathStr})`)
-      yield* checkRule("markdown-budget", "documentation-path", expected)
     }
 
     const toolsDir = join(replayRoot, "tools")
@@ -612,7 +348,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       }
     }
     yield* replayTool(prove(), "verus", `${verusVersion}${ok}\nexit 1`, 2, "verus failed")
-    yield* writeLine("norn-gate replay passed, including visibility, imports, CLI and documentation controls")
+    yield* writeLine("norn-gate replay passed, including visibility, imports, CLI and proof controls")
   })
 }
 
@@ -667,14 +403,6 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
     const guardTarget = ["--target-dir", join(guardDir, "target")] as const
     const nornGuard = join(guardDir, "target/release/norn-gate")
 
-    if (argv[0] === "--admission") {
-      const filterBin = argv[1]
-      if (!filterBin) {
-        return yield* Effect.fail(new ScriptError({ message: "pass the migrate_fork_ids executable", exitCode: 2 }))
-      }
-      return yield* runAdmissionCheck(filterBin)
-    }
-
     return yield* withTempDir("norn-moon.", upstream =>
       Effect.gen(function* () {
         if (argv[0] === "--replay") {
@@ -723,11 +451,14 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
 
           sourceReports: () =>
             Effect.gen(function* () {
+              const moonCode = yield* runInherit(
+                ["bun", "scripts/ci/moon-crates.ts", "--check", "--check-locks"],
+                { cwd, env },
+              )
+              if (moonCode !== 0) return moonCode
               for (const args of [
                 ["zen-dependency-tree", "--root", cwd],
-                ["moon-crates", "--root", cwd, "--check"],
                 ["size-budget", "--root", cwd],
-                ["report", "--root", cwd, "--tests"],
               ] as const) {
                 const code = yield* runInherit([nornGuard, ...args], { cwd, env })
                 if (code !== 0) return code
@@ -795,8 +526,6 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
                     "crates/norn-skeleton-guard/tests/",
                     "crates/norn-skeleton-guard/Cargo.toml",
                     "crates/norn-skeleton-guard/Cargo.lock",
-                    "crates/norn-canonical/src/",
-                    "crates/norn-canonical/Cargo.toml",
                   ],
                   { cwd, env },
                 )

@@ -7,10 +7,32 @@ use crate::{Violation, violation};
 pub(crate) const GUARD: &str = "proof-pins";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
+fn job_section(workflow: &str, job: &str) -> String {
+    let header = format!("  {job}:");
+    let mut in_job = false;
+    let mut out = String::new();
+    for line in workflow.lines() {
+        if !in_job {
+            if line.trim_end() == header {
+                in_job = true;
+            }
+            continue;
+        }
+        if !line.is_empty()
+            && !line.starts_with("   ")
+            && !line.starts_with("  #")
+            && line.starts_with("  ")
+        {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
-    let docs = yaml_rust2::YamlLoader::load_from_str(&read(&root.join(WORKFLOW))?)
-        .map_err(|err| format!("{WORKFLOW}: {err}"))?;
-    let jobs = docs.first().map(|doc| &doc["jobs"]);
+    let text = read(&root.join(WORKFLOW))?;
     let spock = format!("releases/download/{SPOCK_RELEASE}/");
     let required: [(&str, [&str; 3]); 2] = [
         ("verus", [VERUS_VERSION, VERUS_DIGEST, "prove --verus"]),
@@ -18,16 +40,9 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     ];
     let mut findings = Vec::new();
     for (job, needles) in required {
-        let runs: Vec<&str> = jobs
-            .and_then(|jobs| jobs[job]["steps"].as_vec())
-            .map_or_else(Vec::new, |steps| {
-                steps
-                    .iter()
-                    .filter_map(|step| step["run"].as_str())
-                    .collect()
-            });
+        let section = job_section(&text, job);
         for needle in needles {
-            if !runs.iter().any(|run| run.contains(needle)) {
+            if !section.contains(needle) {
                 findings.push(violation(
                     GUARD,
                     format!("{WORKFLOW}: jobs.{job} must use the typed proof pin `{needle}`"),

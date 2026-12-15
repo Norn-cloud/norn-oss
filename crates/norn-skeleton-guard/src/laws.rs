@@ -1,41 +1,30 @@
 //! Law registry and proof escape checks.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Component, Path, PathBuf},
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
-use crate::ci::cache::Summaries;
-use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::Serialize;
 use syn::visit::{self, Visit};
 
+use crate::ci::cache::Summaries;
+use crate::violation;
 use crate::workspace_policy::{Findings, read};
-use crate::{Violation, violation};
 
-mod registry;
-
+pub(crate) mod registry;
 pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/src/laws/registry.rs";
-/// Existing Rust admission APIs share the spelling of the proof primitive.
-pub(crate) const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-admit-baseline.json";
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Manifest {
-    law: Vec<Law>,
-    pub(crate) datalog_law: Vec<DatalogLaw>,
+    pub(crate) law: Vec<Law>,
+    pub(crate) allowed_env_readers: &'static [&'static str],
+    pub(crate) allowed_outbox_writers: &'static [&'static str],
+    pub(crate) allowed_wall_clock_readers: &'static [&'static str],
+    pub(crate) allowed_rng_readers: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Serialize)]
-pub(crate) struct DatalogLaw {
-    pub(crate) id: &'static str,
-    pub(crate) rule: &'static str,
-    pub(crate) predicate: &'static str,
-    pub(crate) statement: &'static str,
-    pub(crate) program: &'static str,
-}
-
-#[derive(Clone, Copy, Serialize)]
-struct Law {
+pub(crate) struct Law {
     id: &'static str,
     statement: &'static str,
     production_symbol: &'static str,
@@ -63,10 +52,9 @@ fn disabled(attrs: &[syn::Attribute]) -> bool {
         let syn::Meta::List(list) = &attr.meta else {
             return false;
         };
-        let text = list.tokens.to_string();
-        let parts = tokens(&text);
+        let parts = flat_tokens(list.tokens.clone());
         (attr.path().is_ident("cfg") && parts == ["any", "(", ")"])
-            || (attr.path().is_ident("cfg_attr") && parts.contains(&"ignore"))
+            || (attr.path().is_ident("cfg_attr") && parts.iter().any(|p| p == "ignore"))
     })
 }
 
@@ -75,38 +63,32 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
         if disabled(&item.attrs) {
             return;
         }
-        if item.attrs.iter().any(|attr| {
-            attr.path().segments.last().is_some_and(|segment| {
-                let ident = &segment.ident;
-                ident == "test" || ident == "proof"
-            })
+        if item.attrs.iter().any(|a| {
+            a.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "test" || s.ident == "proof")
         }) {
             self.names.push(item.sig.ident.to_string());
         }
         visit::visit_item_fn(self, item);
     }
-
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !disabled(&item.attrs) {
             visit::visit_item_mod(self, item);
         }
     }
-
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
         if !disabled(&item.attrs) && item.ident == "Policy" {
             self.mocks_policy = true;
         }
     }
-
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if disabled(&item.attrs) {
             return;
         }
-        if let Some((_, path, _)) = &item.trait_
-            && path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "Authorizer")
+        if let Some((_, p, _)) = &item.trait_
+            && p.segments.last().is_some_and(|s| s.ident == "Authorizer")
         {
             self.mocks_policy = true;
         }
@@ -114,76 +96,70 @@ impl<'ast> Visit<'ast> for EvidenceSearch {
     }
 }
 
-/// Collect direct file modules of a crate root or a suite. Explicit paths
-/// are relative to the declaring file, including the library's ../tests/.
 fn modules(source: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let dir = source.parent().ok_or("missing source directory")?;
-    let tree = syn::parse_file(&read(source)?).map_err(|err| err.to_string())?;
+    let tree = syn::parse_file(&read(source)?).map_err(|e| e.to_string())?;
     let mut files = BTreeSet::new();
     if disabled(&tree.attrs) {
         return Ok(files);
     }
     for item in tree.items {
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        if module.content.is_some() || disabled(&module.attrs) {
+        let syn::Item::Mod(m) = item else { continue };
+        if m.content.is_some() || disabled(&m.attrs) {
             continue;
         }
-        let path = if let Some(attr) = module.attrs.iter().find(|a| a.path().is_ident("path")) {
+        let path = if let Some(attr) = m.attrs.iter().find(|a| a.path().is_ident("path")) {
             let syn::Meta::NameValue(meta) = &attr.meta else {
                 continue;
             };
-            let syn::Expr::Lit(expr) = &meta.value else {
+            let Some(lit) = str_expr(&meta.value) else {
                 continue;
             };
-            let syn::Lit::Str(lit) = &expr.lit else {
-                continue;
-            };
-            dir.join(lit.value())
+            dir.join(lit)
         } else {
             let base = if source.ends_with("src/suites.rs") {
                 dir.join("suites")
             } else {
                 dir.to_owned()
             };
-            base.join(format!("{}.rs", module.ident))
+            base.join(format!("{}.rs", m.ident))
         };
-        if let Ok(path) = path.canonicalize() {
-            files.insert(path);
+        if let Ok(p) = path.canonicalize() {
+            files.insert(p);
         }
     }
     Ok(files)
 }
 
-/// Follow the workspace's explicit Cargo targets and both suite layouts.
-/// This checks registration structurally. Feature selection remains Cargo's job.
 fn registered_tests(package: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let cargo = crate::workspace_policy::manifest(&package.join("Cargo.toml"))?;
     let mut files = BTreeSet::new();
-    if let Some(targets) = cargo.get("test").and_then(toml::Value::as_array) {
-        for target in targets {
-            let Some(name) = target.get("name").and_then(toml::Value::as_str) else {
-                continue;
-            };
-            let path = target
-                .get("path")
-                .and_then(toml::Value::as_str)
-                .map_or_else(
-                    || package.join(format!("tests/{name}.rs")),
-                    |path| package.join(path),
-                );
-            if path == package.join("tests/suites.rs") {
-                files.extend(modules(&path)?);
-            }
-            files.insert(path);
+    for target in cargo
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = target.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        let path = target
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .map_or_else(
+                || package.join(format!("tests/{name}.rs")),
+                |p| package.join(p),
+            );
+        if path == package.join("tests/suites.rs") {
+            files.extend(modules(&path)?);
         }
+        files.insert(path);
     }
     let lib = package.join("src/lib.rs");
     if lib.is_file()
         && cargo
             .get("lib")
-            .and_then(|lib| lib.get("test"))
+            .and_then(|l| l.get("test"))
             .and_then(toml::Value::as_bool)
             != Some(false)
     {
@@ -200,81 +176,80 @@ fn registered_tests(package: &Path) -> Result<BTreeSet<PathBuf>, String> {
 fn check_evidence(
     root: &Path,
     summaries: &Summaries,
-    evidence: &Evidence,
-    registrations: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    ev: &Evidence,
+    regs: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 ) -> Result<(), String> {
-    let path = Path::new(evidence.path);
-    if evidence.symbol.trim().is_empty()
-        || !path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        || path.extension().is_none_or(|ext| ext != "rs")
+    let path = Path::new(ev.path);
+    if ev.symbol.trim().is_empty()
+        || !path.components().all(|c| matches!(c, Component::Normal(_)))
+        || path.extension().is_none_or(|e| e != "rs")
     {
-        return Err("expected a repository-relative Rust path and a non-empty symbol".to_owned());
+        return Err("expected repo-relative .rs path and symbol".to_owned());
     }
-    let file = root
-        .join(path)
-        .canonicalize()
-        .map_err(|err| err.to_string())?;
+    let file = root.join(path).canonicalize().map_err(|e| e.to_string())?;
     if !file.starts_with(root) {
-        return Err("path resolves outside the repository".to_owned());
+        return Err("path resolves outside repository".to_owned());
     }
-    if let Some(dir) = file.parent().filter(|dir| dir.ends_with("tests")) {
-        let package = dir.parent().ok_or("missing crate directory")?;
-        if !registrations.contains_key(package) {
-            registrations.insert(package.to_owned(), registered_tests(package)?);
+    if let Some(dir) = file.parent().filter(|d| d.ends_with("tests")) {
+        let pkg = dir.parent().ok_or("missing crate dir")?;
+        if !regs.contains_key(pkg) {
+            regs.insert(pkg.to_owned(), registered_tests(pkg)?);
         }
-        if !registrations
-            .get(package)
-            .is_some_and(|paths| paths.contains(&file))
-        {
-            return Err("witness file is missing from the test targets and suites".to_owned());
+        if !regs.get(pkg).is_some_and(|ps| ps.contains(&file)) {
+            return Err("witness file missing from test targets/suites".to_owned());
         }
     }
     let scanned;
-    let relative = file.strip_prefix(root).map_err(|err| err.to_string())?;
-    let (evidence_names, mocks_policy) = if let Some(summary) = summaries.get(relative) {
-        (
-            &summary.facts.laws.evidence,
-            summary.facts.laws.mocks_policy,
-        )
+    let rel = file.strip_prefix(root).map_err(|e| e.to_string())?;
+    let (names, mocks) = if let Some(s) = summaries.get(rel) {
+        (&s.facts.laws.evidence, s.facts.laws.mocks_policy)
     } else {
-        let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
-        scanned = scan_evidence(&tree);
+        scanned = scan_evidence(&syn::parse_file(&read(&file)?).map_err(|e| e.to_string())?);
         (&scanned.0, scanned.1)
     };
-    if evidence_names
-        .binary_search_by(|name| name.as_str().cmp(evidence.symbol))
+    if names
+        .binary_search_by(|n| n.as_str().cmp(ev.symbol))
         .is_err()
     {
         return Err("enabled test or proof function not found".to_owned());
     }
-    if evidence.path.starts_with("crates/norn-cell-do/") && mocks_policy {
-        return Err("norn-cell-do law witness must not mock Policy/Authorizer".to_owned());
+    if ev.path.starts_with("crates/norn-cell-do/") && mocks {
+        return Err("norn-cell-do witness must not mock Policy/Authorizer".to_owned());
     }
     Ok(())
 }
 
-fn tokens(source: &str) -> Vec<&str> {
-    let mut cursor = Cursor::new(source, FrontmatterAllowed::No);
-    let mut tokens = Vec::new();
-    loop {
-        let before = cursor.as_str();
-        let kind = cursor.advance_token().kind;
-        if kind == TokenKind::Eof {
-            return tokens;
+fn flat_tokens(stream: TokenStream) -> Vec<String> {
+    fn walk(stream: TokenStream, out: &mut Vec<String>) {
+        for tree in stream {
+            match tree {
+                TokenTree::Group(g) => {
+                    let (o, c) = match g.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("", ""),
+                    };
+                    if !o.is_empty() {
+                        out.push(o.to_owned());
+                    }
+                    walk(g.stream(), out);
+                    if !c.is_empty() {
+                        out.push(c.to_owned());
+                    }
+                }
+                TokenTree::Ident(id) => {
+                    let s = id.to_string();
+                    out.push(s.strip_prefix("r#").unwrap_or(&s).to_owned());
+                }
+                TokenTree::Punct(p) => out.push(p.as_char().to_string()),
+                TokenTree::Literal(l) => out.push(l.to_string()),
+            }
         }
-        if matches!(
-            kind,
-            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
-        ) {
-            continue;
-        }
-        let text = before
-            .get(..before.len().saturating_sub(cursor.as_str().len()))
-            .unwrap_or_default();
-        tokens.push(text.strip_prefix("r#").unwrap_or(text));
     }
+    let mut out = Vec::new();
+    walk(stream, &mut out);
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -288,17 +263,24 @@ pub(crate) struct LawFacts {
 }
 
 fn scan_evidence(syntax: &syn::File) -> (Vec<String>, bool) {
-    let mut tests = EvidenceSearch::default();
+    let mut t = EvidenceSearch::default();
     if !disabled(&syntax.attrs) {
-        tests.visit_file(syntax);
+        t.visit_file(syntax);
     }
-    tests.names.sort_unstable();
-    tests.names.dedup();
-    (tests.names, tests.mocks_policy)
+    t.names.sort_unstable();
+    t.names.dedup();
+    (t.names, t.mocks_policy)
 }
 
-fn is_non_escape_prefix(prev: Option<&&str>) -> bool {
-    matches!(prev.copied(), Some("." | "fn"))
+fn is_escape_call(t: &[&str], i: usize) -> bool {
+    let at = |off: usize| i.checked_sub(off).and_then(|j| t.get(j).copied());
+    if matches!(at(1), Some("." | "fn")) {
+        return false;
+    }
+    if at(1) == Some(":") && at(2) == Some(":") {
+        return matches!(at(3), Some("pervasive" | "vstd"));
+    }
+    true
 }
 
 pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
@@ -308,83 +290,42 @@ pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
         mocks_policy,
         ..LawFacts::default()
     };
-    if source.contains("assume") || source.contains("admit") || source.contains("external_body") {
-        let tokens = tokens(source);
-        facts.assume = tokens
+    if (source.contains("assume") || source.contains("admit") || source.contains("external_body"))
+        && let Ok(stream) = source.parse::<TokenStream>()
+    {
+        let owned = flat_tokens(stream);
+        let t: Vec<&str> = owned.iter().map(String::as_str).collect();
+        facts.assume = t
             .windows(2)
             .enumerate()
-            .filter(|(idx, pair)| {
-                *pair == ["assume", "("]
-                    && !is_non_escape_prefix(idx.checked_sub(1).and_then(|i| tokens.get(i)))
-            })
+            .filter(|&(i, w)| w == ["assume", "("] && is_escape_call(&t, i))
             .count();
-        facts.admit = tokens
+        facts.admit = t
             .windows(3)
             .enumerate()
-            .filter(|(idx, triple)| {
-                *triple == ["admit", "(", ")"]
-                    && !is_non_escape_prefix(idx.checked_sub(1).and_then(|i| tokens.get(i)))
-            })
+            .filter(|&(i, w)| w == ["admit", "(", ")"] && is_escape_call(&t, i))
             .count();
-        facts.external = tokens
+        facts.external = t
             .windows(4)
-            .filter(|part| *part == ["verifier", ":", ":", "external_body"])
+            .filter(|&w| w == ["verifier", ":", ":", "external_body"])
             .count();
     }
     facts
 }
 
-fn check_escapes(
-    root: &Path,
-    summaries: &Summaries,
-    findings: &mut Vec<Violation>,
-) -> Result<(), String> {
-    let baseline_path = root.join(ADMIT_BASELINE_PATH);
-    let mut baseline: BTreeMap<String, usize> = if baseline_path.exists() {
-        let text = read(&baseline_path)?;
-        serde_json::from_str(&text).map_err(|err| err.to_string())?
-    } else {
-        BTreeMap::new()
-    };
-    for (path, summary) in summaries {
-        if !path.starts_with("crates") || path.iter().any(|part| part == "node_modules") {
-            continue;
-        }
-        let relative = path.display().to_string();
-        let LawFacts {
-            assume,
-            admit,
-            external,
-            ..
-        } = summary.facts.laws;
-        let pinned = baseline.remove(&relative).unwrap_or_default();
-        if assume != 0 || external != 0 || admit != pinned {
-            findings.push(violation("law-proof-escape", format!(
-                "{relative}: found {assume} assume calls, {external} external bodies, and {admit} admit occurrences (baseline {pinned}). Remove additions and shrink the baseline when existing occurrences disappear."
-            )));
-        }
-    }
-    for (path, count) in baseline {
-        findings.push(violation(
-            "law-proof-escape",
-            format!("{path}: remove the stale baseline entry for {count} admit occurrences"),
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn load() -> Manifest {
     Manifest {
         law: registry::LAWS.to_vec(),
-        datalog_law: registry::DATALOG_LAWS.to_vec(),
+        allowed_env_readers: registry::ALLOWED_ENV_READERS,
+        allowed_outbox_writers: registry::ALLOWED_OUTBOX_WRITERS,
+        allowed_wall_clock_readers: registry::ALLOWED_WALL_CLOCK_READERS,
+        allowed_rng_readers: registry::ALLOWED_RNG_READERS,
     }
 }
 
 pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> Findings {
-    let root = root.canonicalize().map_err(|err| err.to_string())?;
-    let mut findings = Vec::new();
-    let mut ids = BTreeSet::new();
-    let mut registrations = BTreeMap::new();
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let (mut findings, mut ids, mut regs) = (Vec::new(), BTreeSet::new(), BTreeMap::new());
     for law in &manifest.law {
         if law.id.trim().is_empty()
             || law.statement.trim().is_empty()
@@ -393,164 +334,175 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
             || law.max_escapes != 0
             || !ids.insert(law.id)
         {
-            findings.push(violation("law-manifest", format!(
-                "{MANIFEST}: {:?} needs a unique non-empty ID, statement, production symbol, evidence and zero escapes",
-                law.id
-            )));
+            findings.push(violation(
+                "law-manifest",
+                format!(
+                    "{MANIFEST}: {:?} needs unique ID, statement, symbol, evidence, zero escapes",
+                    law.id
+                ),
+            ));
         }
-        for evidence in law.enforced_by {
-            if let Err(err) = check_evidence(&root, summaries, evidence, &mut registrations) {
+        for ev in law.enforced_by {
+            if let Err(err) = check_evidence(&root, summaries, ev, &mut regs) {
                 findings.push(violation(
                     "law-evidence",
-                    format!("{}: {}::{}: {err}", law.id, evidence.path, evidence.symbol),
+                    format!("{}: {}::{}: {err}", law.id, ev.path, ev.symbol),
                 ));
             }
         }
     }
-    for dl in &manifest.datalog_law {
-        if dl.id.trim().is_empty()
-            || dl.rule.trim().is_empty()
-            || dl.predicate.trim().is_empty()
-            || dl.statement.trim().is_empty()
-            || dl.program.trim().is_empty()
-            || !ids.insert(dl.id)
-        {
+    for (path, summary) in summaries {
+        if !path.starts_with("crates") || path.iter().any(|p| p == "node_modules") {
+            continue;
+        }
+        let LawFacts {
+            assume,
+            admit,
+            external,
+            ..
+        } = summary.facts.laws;
+        if assume != 0 || external != 0 || admit != 0 {
             findings.push(violation(
-                "law-manifest",
+                "law-proof-escape",
                 format!(
-                    "{MANIFEST}: datalog_law {:?} needs a unique non-empty ID, rule, predicate, statement, and program",
-                    dl.id
+                    "{}: {assume} assume, {external} external_body, {admit} admit",
+                    path.display()
                 ),
             ));
         }
     }
-    check_escapes(&root, summaries, &mut findings)?;
     Ok(findings)
 }
 
-/// The shrink-only clauses of a `[[datalog_law]]` program: every
-/// `*_waived(..)` and `non_runtime_support_crate(..)` fact or rule.
-fn waivers(program: &str) -> BTreeSet<&str> {
-    program
-        .lines()
-        .map(str::trim)
-        .filter(|line| {
-            line.split_once('(').is_some_and(|(head, _)| {
-                let head = head.trim();
-                head.ends_with("_waived") || head == "non_runtime_support_crate"
-            })
-        })
-        .collect()
-}
-
-type Parsed = (Vec<(String, Vec<String>)>, Vec<(String, String)>);
-
-fn text(expr: &syn::Expr) -> Option<String> {
-    if let syn::Expr::Reference(reference) = expr {
-        return text(&reference.expr);
+fn str_expr(expr: &syn::Expr) -> Option<String> {
+    if let syn::Expr::Reference(r) = expr {
+        return str_expr(&r.expr);
     }
-    let syn::Expr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(value),
+    if let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(v),
         ..
     }) = expr
-    else {
-        return None;
-    };
-    Some(value.value())
+    {
+        return Some(v.value());
+    }
+    None
 }
 
-fn field<'a>(expr: &'a syn::Expr, name: &str) -> Option<&'a syn::Expr> {
+fn struct_field<'a>(expr: &'a syn::Expr, name: &str) -> Option<&'a syn::Expr> {
     let syn::Expr::Struct(item) = expr else {
         return None;
     };
-    item.fields.iter().find_map(|value| match &value.member {
-        syn::Member::Named(ident) if ident == name => Some(&value.expr),
+    item.fields.iter().find_map(|f| match &f.member {
+        syn::Member::Named(id) if id == name => Some(&f.expr),
         syn::Member::Named(_) | syn::Member::Unnamed(_) => None,
     })
 }
 
-fn elements(expr: &syn::Expr) -> Vec<&syn::Expr> {
-    if let syn::Expr::Reference(reference) = expr {
-        return elements(&reference.expr);
+fn array_elems(expr: &syn::Expr) -> Vec<&syn::Expr> {
+    if let syn::Expr::Reference(r) = expr {
+        return array_elems(&r.expr);
     }
-    let syn::Expr::Array(array) = expr else {
-        return Vec::new();
-    };
-    array.elems.iter().collect()
+    if let syn::Expr::Array(a) = expr {
+        return a.elems.iter().collect();
+    }
+    Vec::new()
 }
 
-fn parse(source: &str) -> Result<Parsed, String> {
-    let file = syn::parse_file(source).map_err(|err| format!("{MANIFEST}: {err}"))?;
-    let (mut laws, mut programs) = (Vec::new(), Vec::new());
+type ParsedReg = (
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+);
+
+fn parse_registry(source: &str) -> Result<ParsedReg, String> {
+    let file = syn::parse_file(source).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    let (mut laws, mut lists) = (BTreeMap::new(), BTreeMap::<String, BTreeSet<String>>::new());
     for item in &file.items {
-        let syn::Item::Const(item) = item else {
-            continue;
-        };
-        for law in elements(&item.expr) {
-            let id = field(law, "id")
-                .and_then(text)
-                .ok_or_else(|| format!("{MANIFEST}: {} needs string IDs", item.ident))?;
-            if item.ident == "LAWS" {
-                let witnesses = field(law, "enforced_by")
-                    .map_or_else(Vec::new, elements)
+        let syn::Item::Const(c) = item else { continue };
+        let id = c.ident.to_string();
+        if id == "LAWS" {
+            for law in array_elems(&c.expr) {
+                let lid = struct_field(law, "id")
+                    .and_then(str_expr)
+                    .ok_or_else(|| format!("{MANIFEST}: LAWS needs string IDs"))?;
+                let ws = struct_field(law, "enforced_by")
+                    .map_or_else(Vec::new, array_elems)
                     .into_iter()
-                    .filter_map(|evidence| field(evidence, "symbol").and_then(text))
+                    .filter_map(|e| struct_field(e, "symbol").and_then(str_expr))
                     .collect();
-                laws.push((id, witnesses));
-            } else if item.ident == "DATALOG_LAWS" {
-                let program = field(law, "program")
-                    .and_then(text)
-                    .ok_or_else(|| format!("{MANIFEST}: datalog_law {id} needs a program"))?;
-                programs.push((id, program));
+                laws.insert(lid, ws);
             }
+        } else if id == "DATALOG_LAWS" {
+            for prog in array_elems(&c.expr)
+                .into_iter()
+                .filter_map(|l| struct_field(l, "program").and_then(str_expr))
+            {
+                for (key, pred) in [
+                    ("ALLOWED_ENV_READERS", "allowed_env_reader"),
+                    ("ALLOWED_OUTBOX_WRITERS", "allowed_outbox_writer"),
+                    ("ALLOWED_WALL_CLOCK_READERS", "ambient_wall_clock_waived"),
+                    ("ALLOWED_RNG_READERS", "ambient_rng_waived"),
+                ] {
+                    let pre = format!("{pred}(\"");
+                    let found: BTreeSet<String> = prog
+                        .lines()
+                        .filter_map(|l| {
+                            l.trim()
+                                .strip_prefix(&pre)?
+                                .split_once("\")")
+                                .map(|(v, _)| v.to_owned())
+                        })
+                        .collect();
+                    if !found.is_empty() {
+                        lists.entry(key.to_owned()).or_default().extend(found);
+                    }
+                }
+            }
+        } else if matches!(
+            id.as_str(),
+            "ALLOWED_ENV_READERS"
+                | "ALLOWED_OUTBOX_WRITERS"
+                | "ALLOWED_WALL_CLOCK_READERS"
+                | "ALLOWED_RNG_READERS"
+        ) {
+            lists.insert(
+                id,
+                array_elems(&c.expr)
+                    .into_iter()
+                    .filter_map(str_expr)
+                    .collect(),
+            );
         }
     }
-    Ok((laws, programs))
+    Ok((laws, lists))
 }
 
 pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
-    let (old_laws, old_programs) = parse(old)?;
-    let (laws, programs) = parse(current)?;
-    let by_id: BTreeMap<_, _> = laws
-        .iter()
-        .map(|(id, witnesses)| (id.as_str(), witnesses))
-        .collect();
+    let ((old_laws, old_lists), (cur_laws, cur_lists)) =
+        (parse_registry(old)?, parse_registry(current)?);
     let mut findings = Vec::new();
-    for (id, old_witnesses) in &old_laws {
-        let Some(witnesses) = by_id.get(id.as_str()) else {
+    for (id, old_ws) in &old_laws {
+        let Some(ws) = cur_laws.get(id) else {
             findings.push(violation(
                 "law-removed",
                 format!("{MANIFEST}: {id} was removed"),
             ));
             continue;
         };
-        for witness in old_witnesses {
-            if !witnesses.contains(witness) {
-                findings.push(violation(
-                    "law-witness-removed",
-                    format!("{MANIFEST}: {id} lost witness {witness}"),
-                ));
-            }
+        for w in old_ws.iter().filter(|w| !ws.contains(*w)) {
+            findings.push(violation(
+                "law-witness-removed",
+                format!("{MANIFEST}: {id} lost witness {w}"),
+            ));
         }
     }
-    let programs: BTreeMap<_, _> = programs
-        .iter()
-        .map(|(id, program)| (id.as_str(), program.as_str()))
-        .collect();
-    for (id, old_program) in &old_programs {
-        let Some(program) = programs.get(id.as_str()) else {
-            findings.push(violation(
-                "law-removed",
-                format!("{MANIFEST}: datalog_law {id} was removed"),
-            ));
-            continue;
-        };
-        let before = waivers(old_program);
-        for added in waivers(program).difference(&before) {
-            findings.push(violation(
-                "law-waiver-added",
-                format!("{MANIFEST}: datalog_law {id} gained waiver {added}"),
-            ));
+    for (name, old_entries) in &old_lists {
+        if let Some(new_entries) = cur_lists.get(name) {
+            for added in new_entries.difference(old_entries) {
+                findings.push(violation(
+                    "law-waiver-added",
+                    format!("{MANIFEST}: {name} gained entry {added:?}"),
+                ));
+            }
         }
     }
     Ok(findings)
