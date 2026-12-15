@@ -12,27 +12,41 @@
 //!   [`CatalogKeyProfile`] with deterministic Levenshtein closest-match
 //!   suggestions.
 //! - Detects repeating-key fan-out (`SUM`/`AVG`/`COUNT` over a repeating join
-//!   key unless grouped or equality-pinned), multi-branch converging `1:N`
-//!   chasm traps, mixed-currency / mixed-unit aggregation without `GROUP BY`
-//!   or filter pinning, marked PII column `GROUP BY`/`WHERE`/`HAVING` leakage,
-//!   and Local Closed-World Assumption (`SILENT_CWA_OVER_OPEN`) violations
-//!   (`COUNT`/`SUM`/`NOT EXISTS` over open or stale slices).
+//!   key unless the multiplying side's unique key is grouped/pinned or the
+//!   aggregate is `COUNT(DISTINCT ...)`), multi-branch converging `1:N` chasm
+//!   traps, mixed-currency / mixed-unit aggregation without `GROUP BY` or
+//!   filter pinning, marked PII column leakage across predicate, grouping,
+//!   ordering, join, qualify, and window clauses (`WHERE`, `JOIN ON`,
+//!   `GROUP BY` including positional `GROUP BY 1` and `GROUP BY ALL`, `HAVING`,
+//!   `ORDER BY`, `QUALIFY`, `FILTER (WHERE ...)`, and window
+//!   `PARTITION BY`/`ORDER BY`; direct row projection `SELECT email` is
+//!   intentionally permitted for downstream masking/redaction), and Local
+//!   Closed-World Assumption (`SILENT_CWA_OVER_OPEN`) violations
+//!   (`COUNT`/`SUM`/`NOT EXISTS`/`NOT IN` over open or stale slices, including
+//!   through CTEs and derived subqueries).
 //! - Mines historical `SELECT` batches to extract observed join predicates,
 //!   observed filter predicates, and candidate metric/view proposals (every
 //!   proposal tagged [`ProposalStatus::SuggestedNotAdmitted`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::ControlFlow;
 
 use datafusion::sql::sqlparser::ast::{
-    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, GroupByExpr, Ident, Join, JoinConstraint, JoinOperator, ObjectName, Query,
-    Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor,
-    TableWithJoins, UnaryOperator,
+    BinaryOperator, DuplicateTreatment, Expr, FunctionArguments, GroupByExpr, Ident, Join,
+    JoinConstraint, JoinOperator, LimitClause, NamedWindowExpr, ObjectName, OrderBy, OrderByKind,
+    Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor,
+    TableWithJoins, UnaryOperator, Value, Visit, Visitor, WindowType,
 };
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use serde::{Deserialize, Serialize};
+
+type QualifiedColumn = (String, String);
+type EquiJoinPair = (QualifiedColumn, QualifiedColumn);
+type JoinEdgeColumns = BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<String>)>;
+type CteTableMap = BTreeMap<String, BTreeSet<String>>;
+type AliasColumnSetMap = BTreeMap<String, BTreeSet<String>>;
 
 /// Side-effecting or external-IO SQL functions refused by the static guard.
 const FORBIDDEN_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
@@ -423,6 +437,126 @@ impl SqlGuardReport {
     }
 }
 
+/// Structured read-only violation discovered by [`check_read_only_statements`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadOnlyViolation {
+    pub(crate) code: SqlGuardCode,
+    pub(crate) message: String,
+}
+
+/// Exhaustively walk parsed SQL statements with [`Visitor`] and report every
+/// read-only safety violation: non-`Query` statements (including data-modifying
+/// CTEs such as `WITH d AS (DELETE ... RETURNING *) SELECT ...`), `FOR UPDATE` /
+/// `FOR SHARE` locking clauses anywhere in the AST, `SELECT ... INTO` anywhere,
+/// and forbidden side-effecting scalar or table functions anywhere.
+#[must_use]
+pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOnlyViolation> {
+    let mut visitor = ReadOnlyAstVisitor {
+        violations: Vec::new(),
+    };
+    for statement in statements {
+        let _ = statement.visit(&mut visitor);
+    }
+    visitor.violations
+}
+
+struct ReadOnlyAstVisitor {
+    violations: Vec<ReadOnlyViolation>,
+}
+
+impl ReadOnlyAstVisitor {
+    fn push_unique(&mut self, code: SqlGuardCode, message: String) {
+        if !self
+            .violations
+            .iter()
+            .any(|existing| existing.code == code && existing.message == message)
+        {
+            self.violations.push(ReadOnlyViolation { code, message });
+        }
+    }
+
+    fn check_side_effect_name(&mut self, name: &ObjectName, label: &str) {
+        if let Some(fn_name) = forbidden_side_effect_function_name(name) {
+            self.push_unique(
+                SqlGuardCode::SideEffectFunction,
+                format!("{label} `{fn_name}` is forbidden"),
+            );
+        }
+    }
+}
+
+impl Visitor for ReadOnlyAstVisitor {
+    type Break = ();
+
+    fn pre_visit_statement(&mut self, stmt: &Statement) -> ControlFlow<Self::Break> {
+        if !matches!(stmt, Statement::Query(_)) {
+            self.push_unique(
+                SqlGuardCode::NonReadOnlyStatement,
+                format!(
+                    "blocked non-read-only SQL statement `{}` (only SELECT / WITH queries are permitted)",
+                    statement_kind_label(stmt)
+                ),
+            );
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        if !query.locks.is_empty() {
+            self.push_unique(
+                SqlGuardCode::LockingClause,
+                "locking clauses (`FOR UPDATE` / `FOR SHARE`) are forbidden in read-only queries"
+                    .to_owned(),
+            );
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+        if select.into.is_some() {
+            self.push_unique(
+                SqlGuardCode::NonReadOnlyStatement,
+                "`SELECT ... INTO` creates a table and is forbidden in read-only queries"
+                    .to_owned(),
+            );
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
+        match table_factor {
+            TableFactor::Table {
+                name,
+                args: Some(_),
+                ..
+            }
+            | TableFactor::Function { name, .. } => {
+                self.check_side_effect_name(name, "side-effecting table function");
+            }
+            TableFactor::Table { args: None, .. }
+            | TableFactor::Derived { .. }
+            | TableFactor::TableFunction { .. }
+            | TableFactor::UNNEST { .. }
+            | TableFactor::JsonTable { .. }
+            | TableFactor::OpenJsonTable { .. }
+            | TableFactor::NestedJoin { .. }
+            | TableFactor::Pivot { .. }
+            | TableFactor::Unpivot { .. }
+            | TableFactor::MatchRecognize { .. }
+            | TableFactor::XmlTable { .. }
+            | TableFactor::SemanticView { .. } => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if let Expr::Function(func) = expr {
+            self.check_side_effect_name(&func.name, "side-effecting SQL function");
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 /// Validate a SQL query statically against `profile` before execution.
 #[must_use]
 pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardReport {
@@ -470,8 +604,13 @@ pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardRe
         return state.finish();
     }
 
-    if let Some(statement) = statements.first() {
-        state.check_statement(statement);
+    for violation in check_read_only_statements(&statements) {
+        state.error(violation.code, violation.message, None);
+    }
+
+    if let Some(Statement::Query(query)) = statements.first() {
+        let outer_ctes = CteTableMap::new();
+        state.check_query(query, &outer_ctes);
     }
 
     state.finish()
@@ -483,17 +622,25 @@ struct ValidatorState<'a> {
     referenced_tables: BTreeSet<String>,
 }
 
-impl<'a> ValidatorState<'a> {
+impl ValidatorState<'_> {
     fn error(
         &mut self,
         code: SqlGuardCode,
         message: impl Into<String>,
         suggestion: Option<String>,
     ) {
+        let message = message.into();
+        if self
+            .findings
+            .iter()
+            .any(|existing| existing.code == code && existing.message == message)
+        {
+            return;
+        }
         self.findings.push(SqlGuardFinding {
             code,
             severity: SqlGuardSeverity::Error,
-            message: message.into(),
+            message,
             suggestion,
         });
     }
@@ -505,79 +652,55 @@ impl<'a> ValidatorState<'a> {
         }
     }
 
-    fn check_statement(&mut self, stmt: &Statement) {
-        if let Statement::Query(query) = stmt {
-            let outer_ctes = BTreeSet::new();
-            self.check_query(query, &outer_ctes);
-        } else {
-            self.error(
-                SqlGuardCode::NonReadOnlyStatement,
-                format!(
-                    "blocked non-read-only SQL statement `{}` (only SELECT / WITH queries are permitted)",
-                    statement_kind_label(stmt)
-                ),
-                None,
-            );
-        }
-    }
-
-    fn check_query(&mut self, query: &Query, outer_ctes: &BTreeSet<String>) {
-        if !query.locks.is_empty() {
-            self.error(
-                SqlGuardCode::LockingClause,
-                "locking clauses (`FOR UPDATE` / `FOR SHARE`) are forbidden in read-only queries",
-                None,
-            );
-        }
-
+    fn check_query(&mut self, query: &Query, outer_ctes: &CteTableMap) {
         let mut visible_ctes = outer_ctes.clone();
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
                 self.check_query(&cte.query, &visible_ctes);
-                visible_ctes.insert(cte.alias.name.value.to_ascii_lowercase());
+                let base_tables = resolve_query_base_tables(&cte.query, &visible_ctes);
+                visible_ctes.insert(cte.alias.name.value.to_ascii_lowercase(), base_tables);
             }
         }
 
-        self.check_set_expr(&query.body, &visible_ctes);
-
-        if let Some(order_by) = &query.order_by {
-            match &order_by.kind {
-                datafusion::sql::sqlparser::ast::OrderByKind::Expressions(exprs) => {
-                    for item in exprs {
-                        self.scan_expr_side_effects(&item.expr, &visible_ctes);
-                    }
+        match query.body.as_ref() {
+            SetExpr::Select(select) => {
+                self.check_select(
+                    select,
+                    &visible_ctes,
+                    query.order_by.as_ref(),
+                    query.limit_clause.as_ref(),
+                );
+            }
+            other => {
+                self.check_set_expr(other, &visible_ctes);
+                if let Some(order_by) = &query.order_by {
+                    self.scan_subqueries_in_node(order_by, &visible_ctes);
                 }
-                datafusion::sql::sqlparser::ast::OrderByKind::All(_) => {}
+                if let Some(limit_clause) = &query.limit_clause {
+                    self.scan_subqueries_in_node(limit_clause, &visible_ctes);
+                }
             }
         }
     }
 
-    fn check_set_expr(&mut self, body: &SetExpr, visible_ctes: &BTreeSet<String>) {
+    fn check_set_expr(&mut self, body: &SetExpr, visible_ctes: &CteTableMap) {
         match body {
-            SetExpr::Select(select) => self.check_select(select, visible_ctes),
+            SetExpr::Select(select) => self.check_select(select, visible_ctes, None, None),
             SetExpr::Query(inner) => self.check_query(inner, visible_ctes),
             SetExpr::SetOperation { left, right, .. } => {
                 self.check_set_expr(left, visible_ctes);
                 self.check_set_expr(right, visible_ctes);
             }
             SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
-                self.error(
-                    SqlGuardCode::NonReadOnlyStatement,
-                    "data-modifying DML inside query body is forbidden",
-                    None,
-                );
+                // Already flagged as `NonReadOnlyStatement` by `check_read_only_statements`.
             }
             SetExpr::Values(values) => {
-                for row in &values.rows {
-                    for expr in row {
-                        self.scan_expr_side_effects(expr, visible_ctes);
-                    }
-                }
+                self.scan_subqueries_in_node(values, visible_ctes);
             }
             SetExpr::Table(table) => {
                 if let Some(name) = &table.table_name {
                     let lower = name.to_ascii_lowercase();
-                    if !visible_ctes.contains(&lower) && self.profile.table(&lower).is_none() {
+                    if !visible_ctes.contains_key(&lower) && self.profile.table(&lower).is_none() {
                         let suggestion = self.profile.closest_table_suggestion(name);
                         self.error(
                             SqlGuardCode::UnknownTable,
@@ -592,75 +715,40 @@ impl<'a> ValidatorState<'a> {
         }
     }
 
-    fn check_select(&mut self, select: &Select, visible_ctes: &BTreeSet<String>) {
-        if select.into.is_some() {
-            self.error(
-                SqlGuardCode::NonReadOnlyStatement,
-                "`SELECT ... INTO` creates a table and is forbidden in read-only queries",
-                None,
-            );
-        }
-
+    fn check_select(
+        &mut self,
+        select: &Select,
+        visible_ctes: &CteTableMap,
+        order_by: Option<&OrderBy>,
+        limit_clause: Option<&LimitClause>,
+    ) {
         let mut scope = SelectScope::default();
         for twj in &select.from {
             self.bind_table_with_joins(twj, visible_ctes, &mut scope);
         }
 
         // Collect equality-pinned columns from top-level conjunctive WHERE predicates.
-        let mut pinned_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut pinned_columns = AliasColumnSetMap::new();
         if let Some(selection) = &select.selection {
-            collect_conjunctive_pins(selection, &scope, &mut pinned_columns);
+            collect_conjunctive_pins(selection, &scope, self.profile, &mut pinned_columns);
         }
 
-        // Collect GROUP BY columns.
-        let mut grouped_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut group_by_all = false;
-        match &select.group_by {
-            GroupByExpr::All(_) => {
-                group_by_all = true;
-            }
-            GroupByExpr::Expressions(exprs, _) => {
-                for expr in exprs {
-                    self.validate_expr_in_scope(
-                        expr,
-                        &scope,
-                        visible_ctes,
-                        ExprClause::GroupBy,
-                        &mut grouped_columns,
-                    );
-                }
-            }
-        }
+        // Collect GROUP BY columns (including positional `GROUP BY 1` and `GROUP BY ALL`).
+        let grouped_columns = self.collect_group_by_columns(select, &scope, visible_ctes);
 
-        // Analyze joins for repeating-key fan-out and converging 1:N chasm traps.
+        // Analyze joins (explicit, comma, non-equi, and NATURAL) for fan-out and chasm traps.
         let join_analysis = self.analyze_joins(select, &scope, &pinned_columns);
         self.report_chasm_traps(&join_analysis, &scope);
 
-        // Validate WHERE clause (column existence, PII leakage, side-effect functions, NOT EXISTS LCWA).
-        if let Some(selection) = &select.selection {
-            let mut unused = BTreeMap::new();
-            self.validate_expr_in_scope(
-                selection,
-                &scope,
-                visible_ctes,
-                ExprClause::Where,
-                &mut unused,
-            );
-        }
-
-        // Validate HAVING clause.
-        if let Some(having) = &select.having {
-            let mut unused = BTreeMap::new();
-            self.validate_expr_in_scope(
-                having,
-                &scope,
-                visible_ctes,
-                ExprClause::Having,
-                &mut unused,
-            );
-        }
-
-        // Validate projection expressions (column existence, side-effect functions).
+        // Validate WHERE, PREWHERE, HAVING, QUALIFY, named windows, ORDER BY, LIMIT, and projections.
+        self.validate_select_clauses(select, &scope, visible_ctes);
+        self.validate_order_by_and_limit(
+            order_by,
+            limit_clause,
+            &select.projection,
+            &scope,
+            visible_ctes,
+        );
         self.validate_select_projections(select, &scope, visible_ctes);
 
         // Check aggregate semantics (fan-out, mixed currency/unit, LCWA COUNT/SUM over open/stale).
@@ -673,10 +761,264 @@ impl<'a> ValidatorState<'a> {
                 &scope,
                 &join_analysis,
                 &grouped_columns,
-                group_by_all,
                 &pinned_columns,
                 &open_or_stale_tables,
             );
+        }
+    }
+
+    fn collect_group_by_columns(
+        &mut self,
+        select: &Select,
+        scope: &SelectScope,
+        visible_ctes: &CteTableMap,
+    ) -> AliasColumnSetMap {
+        let mut grouped_columns = AliasColumnSetMap::new();
+        match &select.group_by {
+            GroupByExpr::All(_) => {
+                // `GROUP BY ALL` groups ONLY by non-aggregate projection expressions.
+                for item in &select.projection {
+                    if let Some(expr) = select_item_expr(item)
+                        && !expr_contains_aggregate(expr)
+                    {
+                        self.validate_expr_in_scope(
+                            expr,
+                            scope,
+                            visible_ctes,
+                            &[],
+                            ExprClause::GroupBy,
+                            &mut grouped_columns,
+                        );
+                    }
+                }
+            }
+            GroupByExpr::Expressions(exprs, _) => {
+                for expr in exprs {
+                    if let Some(pos) = expr_as_positive_position(expr) {
+                        if let Some(proj_expr) = lookup_projection_position(&select.projection, pos)
+                        {
+                            self.validate_expr_in_scope(
+                                proj_expr,
+                                scope,
+                                visible_ctes,
+                                &[],
+                                ExprClause::GroupBy,
+                                &mut grouped_columns,
+                            );
+                        }
+                    } else {
+                        self.validate_expr_in_scope(
+                            expr,
+                            scope,
+                            visible_ctes,
+                            &select.projection,
+                            ExprClause::GroupBy,
+                            &mut grouped_columns,
+                        );
+                    }
+                }
+            }
+        }
+        grouped_columns
+    }
+
+    fn validate_select_clauses(
+        &mut self,
+        select: &Select,
+        scope: &SelectScope,
+        visible_ctes: &CteTableMap,
+    ) {
+        let mut unused = AliasColumnSetMap::new();
+        if let Some(prewhere) = &select.prewhere {
+            self.validate_expr_in_scope(
+                prewhere,
+                scope,
+                visible_ctes,
+                &[],
+                ExprClause::Where,
+                &mut unused,
+            );
+        }
+        if let Some(selection) = &select.selection {
+            self.validate_expr_in_scope(
+                selection,
+                scope,
+                visible_ctes,
+                &[],
+                ExprClause::Where,
+                &mut unused,
+            );
+        }
+        if let Some(having) = &select.having {
+            self.validate_expr_in_scope(
+                having,
+                scope,
+                visible_ctes,
+                &select.projection,
+                ExprClause::Having,
+                &mut unused,
+            );
+        }
+        if let Some(qualify) = &select.qualify {
+            self.validate_expr_in_scope(
+                qualify,
+                scope,
+                visible_ctes,
+                &select.projection,
+                ExprClause::Qualify,
+                &mut unused,
+            );
+        }
+        for win_def in &select.named_window {
+            if let NamedWindowExpr::WindowSpec(spec) = &win_def.1 {
+                for expr in &spec.partition_by {
+                    self.validate_expr_in_scope(
+                        expr,
+                        scope,
+                        visible_ctes,
+                        &[],
+                        ExprClause::Window,
+                        &mut unused,
+                    );
+                }
+                for order_expr in &spec.order_by {
+                    self.validate_expr_in_scope(
+                        &order_expr.expr,
+                        scope,
+                        visible_ctes,
+                        &[],
+                        ExprClause::Window,
+                        &mut unused,
+                    );
+                }
+            }
+        }
+    }
+
+    fn validate_order_by_and_limit(
+        &mut self,
+        order_by: Option<&OrderBy>,
+        limit_clause: Option<&LimitClause>,
+        select_projections: &[SelectItem],
+        scope: &SelectScope,
+        visible_ctes: &CteTableMap,
+    ) {
+        if let Some(order_by) = order_by {
+            self.validate_order_by(order_by, select_projections, scope, visible_ctes);
+        }
+        if let Some(limit_clause) = limit_clause {
+            self.validate_limit_clause(limit_clause, select_projections, scope, visible_ctes);
+        }
+    }
+
+    fn validate_order_by(
+        &mut self,
+        order_by: &OrderBy,
+        select_projections: &[SelectItem],
+        scope: &SelectScope,
+        visible_ctes: &CteTableMap,
+    ) {
+        let mut unused = AliasColumnSetMap::new();
+        match &order_by.kind {
+            OrderByKind::Expressions(exprs) => {
+                for item in exprs {
+                    if let Some(pos) = expr_as_positive_position(&item.expr) {
+                        if let Some(proj_expr) = lookup_projection_position(select_projections, pos)
+                        {
+                            self.validate_expr_in_scope(
+                                proj_expr,
+                                scope,
+                                visible_ctes,
+                                &[],
+                                ExprClause::OrderBy,
+                                &mut unused,
+                            );
+                        }
+                    } else {
+                        self.validate_expr_in_scope(
+                            &item.expr,
+                            scope,
+                            visible_ctes,
+                            select_projections,
+                            ExprClause::OrderBy,
+                            &mut unused,
+                        );
+                    }
+                }
+            }
+            OrderByKind::All(_) => {
+                for item in select_projections {
+                    if let Some(expr) = select_item_expr(item) {
+                        self.check_expr_pii_only(expr, scope, ExprClause::OrderBy);
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_limit_clause(
+        &mut self,
+        limit_clause: &LimitClause,
+        select_projections: &[SelectItem],
+        scope: &SelectScope,
+        visible_ctes: &CteTableMap,
+    ) {
+        let mut unused = AliasColumnSetMap::new();
+        match limit_clause {
+            LimitClause::LimitOffset {
+                limit,
+                offset,
+                limit_by,
+            } => {
+                if let Some(expr) = limit {
+                    self.validate_expr_in_scope(
+                        expr,
+                        scope,
+                        visible_ctes,
+                        &[],
+                        ExprClause::Limit,
+                        &mut unused,
+                    );
+                }
+                if let Some(off) = offset {
+                    self.validate_expr_in_scope(
+                        &off.value,
+                        scope,
+                        visible_ctes,
+                        &[],
+                        ExprClause::Limit,
+                        &mut unused,
+                    );
+                }
+                for expr in limit_by {
+                    self.validate_expr_in_scope(
+                        expr,
+                        scope,
+                        visible_ctes,
+                        select_projections,
+                        ExprClause::Limit,
+                        &mut unused,
+                    );
+                }
+            }
+            LimitClause::OffsetCommaLimit { offset, limit } => {
+                self.validate_expr_in_scope(
+                    offset,
+                    scope,
+                    visible_ctes,
+                    &[],
+                    ExprClause::Limit,
+                    &mut unused,
+                );
+                self.validate_expr_in_scope(
+                    limit,
+                    scope,
+                    visible_ctes,
+                    &[],
+                    ExprClause::Limit,
+                    &mut unused,
+                );
+            }
         }
     }
 
@@ -705,18 +1047,19 @@ impl<'a> ValidatorState<'a> {
         &mut self,
         select: &Select,
         scope: &SelectScope,
-        visible_ctes: &BTreeSet<String>,
+        visible_ctes: &CteTableMap,
     ) {
         for item in &select.projection {
             match item {
                 SelectItem::UnnamedExpr(expr)
                 | SelectItem::ExprWithAlias { expr, .. }
                 | SelectItem::ExprWithAliases { expr, .. } => {
-                    let mut unused = BTreeMap::new();
+                    let mut unused = AliasColumnSetMap::new();
                     self.validate_expr_in_scope(
                         expr,
                         scope,
                         visible_ctes,
+                        &[],
                         ExprClause::Projection,
                         &mut unused,
                     );
@@ -744,93 +1087,146 @@ impl<'a> ValidatorState<'a> {
     fn bind_table_with_joins(
         &mut self,
         twj: &TableWithJoins,
-        visible_ctes: &BTreeSet<String>,
+        visible_ctes: &CteTableMap,
         scope: &mut SelectScope,
     ) {
         self.bind_table_factor(&twj.relation, visible_ctes, scope);
         for join in &twj.joins {
             self.bind_table_factor(&join.relation, visible_ctes, scope);
-            if let Some(constraint) = join_constraint(&join.join_operator)
-                && let JoinConstraint::On(expr) = constraint
-            {
-                let mut unused = BTreeMap::new();
-                self.validate_expr_in_scope(
-                    expr,
-                    scope,
-                    visible_ctes,
-                    ExprClause::JoinOn,
-                    &mut unused,
-                );
+            if let Some(constraint) = join_constraint(&join.join_operator) {
+                match constraint {
+                    JoinConstraint::On(expr) => {
+                        let mut unused = AliasColumnSetMap::new();
+                        self.validate_expr_in_scope(
+                            expr,
+                            scope,
+                            visible_ctes,
+                            &[],
+                            ExprClause::JoinOn,
+                            &mut unused,
+                        );
+                    }
+                    JoinConstraint::Using(cols) => {
+                        let mut unused = AliasColumnSetMap::new();
+                        for obj in cols {
+                            if let Some(col) = object_name_leaf(obj) {
+                                self.check_column_ref(
+                                    &ColumnRef::Unqualified(col),
+                                    scope,
+                                    &[],
+                                    visible_ctes,
+                                    ExprClause::JoinOn,
+                                    &mut unused,
+                                );
+                            }
+                        }
+                    }
+                    JoinConstraint::Natural | JoinConstraint::None => {}
+                }
             }
         }
     }
 
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser TableFactor has many dialect-specific variants"
-    )]
     fn bind_table_factor(
         &mut self,
         factor: &TableFactor,
-        visible_ctes: &BTreeSet<String>,
+        visible_ctes: &CteTableMap,
         scope: &mut SelectScope,
     ) {
         match factor {
             TableFactor::Table {
                 name, alias, args, ..
             } => {
-                let raw_name = object_name_leaf(name).unwrap_or_else(|| name.to_string());
-                let lower_name = raw_name.to_ascii_lowercase();
-                if args.is_some() && FORBIDDEN_SIDE_EFFECT_FUNCTIONS.contains(&lower_name.as_str())
-                {
-                    self.error(
-                        SqlGuardCode::SideEffectFunction,
-                        format!("side-effecting table function `{raw_name}` is forbidden"),
-                        None,
-                    );
-                }
-                let bound_alias = alias
-                    .as_ref()
-                    .map_or_else(|| lower_name.clone(), |a| a.name.value.to_ascii_lowercase());
-                if visible_ctes.contains(&lower_name) {
-                    scope.virtual_aliases.insert(bound_alias);
-                } else if self.profile.table(&lower_name).is_some() {
-                    scope.alias_to_table.insert(bound_alias, lower_name.clone());
-                    self.referenced_tables.insert(lower_name);
-                } else {
-                    let suggestion = self.profile.closest_table_suggestion(&raw_name);
-                    self.error(
-                        SqlGuardCode::UnknownTable,
-                        format!("unknown table `{raw_name}`"),
-                        suggestion,
-                    );
-                    scope.unknown_aliases.insert(bound_alias);
-                }
+                self.bind_named_table_factor(
+                    name,
+                    alias.as_ref(),
+                    args.as_ref(),
+                    visible_ctes,
+                    scope,
+                );
             }
             TableFactor::Derived {
                 subquery, alias, ..
             } => {
                 self.check_query(subquery, visible_ctes);
-                if let Some(a) = alias {
-                    scope
-                        .virtual_aliases
-                        .insert(a.name.value.to_ascii_lowercase());
+                let base_tables = resolve_query_base_tables(subquery, visible_ctes);
+                let bound_alias = alias.as_ref().map_or_else(
+                    || format!("__derived_{}", scope.virtual_alias_tables.len()),
+                    |a| a.name.value.to_ascii_lowercase(),
+                );
+                if alias.is_some() {
+                    scope.virtual_aliases.insert(bound_alias.clone());
                 }
+                scope.virtual_alias_tables.insert(bound_alias, base_tables);
             }
             TableFactor::NestedJoin {
                 table_with_joins, ..
             } => {
                 self.bind_table_with_joins(table_with_joins, visible_ctes, scope);
             }
-            TableFactor::TableFunction { expr, alias } => {
-                self.scan_expr_side_effects(expr, visible_ctes);
+            TableFactor::Pivot { table, alias, .. }
+            | TableFactor::Unpivot { table, alias, .. }
+            | TableFactor::MatchRecognize { table, alias, .. } => {
+                let mut base_tables = BTreeSet::new();
+                collect_factor_base_tables(table, visible_ctes, &mut base_tables);
+                self.scan_subqueries_in_node(factor, visible_ctes);
+                let bound_alias = alias.as_ref().map_or_else(
+                    || format!("__derived_{}", scope.virtual_alias_tables.len()),
+                    |a| a.name.value.to_ascii_lowercase(),
+                );
+                if alias.is_some() {
+                    scope.virtual_aliases.insert(bound_alias.clone());
+                }
+                scope.virtual_alias_tables.insert(bound_alias, base_tables);
+            }
+            TableFactor::TableFunction { alias, .. }
+            | TableFactor::Function { alias, .. }
+            | TableFactor::UNNEST { alias, .. }
+            | TableFactor::JsonTable { alias, .. }
+            | TableFactor::OpenJsonTable { alias, .. }
+            | TableFactor::XmlTable { alias, .. }
+            | TableFactor::SemanticView { alias, .. } => {
+                self.scan_subqueries_in_node(factor, visible_ctes);
                 if let Some(a) = alias {
                     scope
                         .virtual_aliases
                         .insert(a.name.value.to_ascii_lowercase());
                 }
             }
-            _ => {}
+        }
+    }
+
+    fn bind_named_table_factor(
+        &mut self,
+        name: &ObjectName,
+        alias: Option<&datafusion::sql::sqlparser::ast::TableAlias>,
+        args: Option<&datafusion::sql::sqlparser::ast::TableFunctionArgs>,
+        visible_ctes: &CteTableMap,
+        scope: &mut SelectScope,
+    ) {
+        let raw_name = object_name_leaf(name).unwrap_or_else(|| name.to_string());
+        let lower_name = raw_name.to_ascii_lowercase();
+        let bound_alias =
+            alias.map_or_else(|| lower_name.clone(), |a| a.name.value.to_ascii_lowercase());
+        if let Some(table_args) = args {
+            self.scan_subqueries_in_node(table_args, visible_ctes);
+            scope.virtual_aliases.insert(bound_alias);
+        } else if let Some(cte_tables) = visible_ctes.get(&lower_name) {
+            scope.virtual_aliases.insert(bound_alias.clone());
+            scope
+                .virtual_alias_tables
+                .insert(bound_alias, cte_tables.clone());
+        } else if self.profile.table(&lower_name).is_some() {
+            scope.alias_to_table.insert(bound_alias, lower_name.clone());
+            self.referenced_tables.insert(lower_name);
+        } else {
+            let suggestion = self.profile.closest_table_suggestion(&raw_name);
+            self.error(
+                SqlGuardCode::UnknownTable,
+                format!("unknown table `{raw_name}`"),
+                suggestion,
+            );
+            scope.unknown_aliases.insert(bound_alias);
         }
     }
 
@@ -838,106 +1234,238 @@ impl<'a> ValidatorState<'a> {
         &self,
         select: &Select,
         scope: &SelectScope,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+        pinned_columns: &AliasColumnSetMap,
     ) -> JoinAnalysis {
         let mut analysis = JoinAnalysis::default();
+        let where_pairs = select.selection.as_ref().map_or_else(Vec::new, |expr| {
+            extract_equi_join_pairs(expr, scope, self.profile)
+        });
 
-        for twj in &select.from {
-            let mut left_aliases = Vec::new();
-            collect_factor_aliases(&twj.relation, &mut left_aliases);
+        let mut accumulated_aliases: Vec<String> = Vec::new();
+        for (idx, twj) in select.from.iter().enumerate() {
+            let mut item_aliases = Vec::new();
+            self.analyze_factor_nested_joins(&twj.relation, scope, pinned_columns, &mut analysis);
+            collect_factor_aliases(&twj.relation, &mut item_aliases);
+
+            if idx > 0 && !accumulated_aliases.is_empty() && !item_aliases.is_empty() {
+                // Comma join (`FROM a, b`): resolve WHERE equi-predicates or fail closed as Cartesian.
+                self.classify_join_pairs(
+                    &accumulated_aliases,
+                    &item_aliases,
+                    &where_pairs,
+                    scope,
+                    pinned_columns,
+                    &mut analysis,
+                );
+            }
+            accumulated_aliases.extend(item_aliases);
 
             for join in &twj.joins {
-                let mut right_aliases = Vec::new();
-                collect_factor_aliases(&join.relation, &mut right_aliases);
-
-                let right_primary = right_aliases.first().cloned();
-                let constraint = join_constraint(&join.join_operator);
-
-                match constraint {
-                    Some(JoinConstraint::On(expr)) => {
-                        let pairs = extract_equi_join_pairs(expr, scope);
-                        self.classify_join_pairs(
-                            &left_aliases,
-                            &right_aliases,
-                            &pairs,
-                            scope,
-                            pinned_columns,
-                            &mut analysis,
-                        );
-                    }
-                    Some(JoinConstraint::Using(cols)) => {
-                        let mut pairs = Vec::new();
-                        if let (Some(left_alias), Some(right_alias)) =
-                            (left_aliases.first(), right_primary.as_ref())
-                        {
-                            for obj in cols {
-                                if let Some(col) = object_name_leaf(obj) {
-                                    let c = col.to_ascii_lowercase();
-                                    pairs.push((
-                                        (left_alias.clone(), c.clone()),
-                                        (right_alias.clone(), c),
-                                    ));
-                                }
-                            }
-                        }
-                        self.classify_join_pairs(
-                            &left_aliases,
-                            &right_aliases,
-                            &pairs,
-                            scope,
-                            pinned_columns,
-                            &mut analysis,
-                        );
-                    }
-                    Some(JoinConstraint::None) | None => {
-                        // Cross join / unconstrained join multiplies both sides.
-                        for l in &left_aliases {
-                            for r in &right_aliases {
-                                analysis
-                                    .fanned_out_by
-                                    .entry(l.clone())
-                                    .or_default()
-                                    .insert((r.clone(), "*".to_owned()));
-                                analysis
-                                    .fanned_out_by
-                                    .entry(r.clone())
-                                    .or_default()
-                                    .insert((l.clone(), "*".to_owned()));
-                            }
-                        }
-                    }
-                    Some(JoinConstraint::Natural) => {}
-                }
-
-                left_aliases.extend(right_aliases);
+                self.analyze_explicit_join(
+                    &mut accumulated_aliases,
+                    join,
+                    scope,
+                    pinned_columns,
+                    &mut analysis,
+                );
             }
         }
 
         analysis
     }
 
+    fn analyze_factor_nested_joins(
+        &self,
+        factor: &TableFactor,
+        scope: &SelectScope,
+        pinned_columns: &AliasColumnSetMap,
+        analysis: &mut JoinAnalysis,
+    ) {
+        if let TableFactor::NestedJoin {
+            table_with_joins, ..
+        } = factor
+        {
+            let mut nested_aliases = Vec::new();
+            self.analyze_factor_nested_joins(
+                &table_with_joins.relation,
+                scope,
+                pinned_columns,
+                analysis,
+            );
+            collect_factor_aliases(&table_with_joins.relation, &mut nested_aliases);
+            for join in &table_with_joins.joins {
+                self.analyze_explicit_join(
+                    &mut nested_aliases,
+                    join,
+                    scope,
+                    pinned_columns,
+                    analysis,
+                );
+            }
+        }
+    }
+
+    fn analyze_explicit_join(
+        &self,
+        left_aliases: &mut Vec<String>,
+        join: &Join,
+        scope: &SelectScope,
+        pinned_columns: &AliasColumnSetMap,
+        analysis: &mut JoinAnalysis,
+    ) {
+        self.analyze_factor_nested_joins(&join.relation, scope, pinned_columns, analysis);
+        let mut right_aliases = Vec::new();
+        collect_factor_aliases(&join.relation, &mut right_aliases);
+
+        let constraint = join_constraint(&join.join_operator);
+        match constraint {
+            Some(JoinConstraint::On(expr)) => {
+                let pairs = extract_equi_join_pairs(expr, scope, self.profile);
+                self.classify_join_pairs(
+                    left_aliases,
+                    &right_aliases,
+                    &pairs,
+                    scope,
+                    pinned_columns,
+                    analysis,
+                );
+            }
+            Some(JoinConstraint::Using(cols)) => {
+                let pairs = self.resolve_using_pairs(left_aliases, &right_aliases, cols, scope);
+                self.classify_join_pairs(
+                    left_aliases,
+                    &right_aliases,
+                    &pairs,
+                    scope,
+                    pinned_columns,
+                    analysis,
+                );
+            }
+            Some(JoinConstraint::Natural) => {
+                let pairs = self.resolve_natural_join_pairs(left_aliases, &right_aliases, scope);
+                self.classify_join_pairs(
+                    left_aliases,
+                    &right_aliases,
+                    &pairs,
+                    scope,
+                    pinned_columns,
+                    analysis,
+                );
+            }
+            Some(JoinConstraint::None) | None => {
+                mark_cartesian_fan_out(left_aliases, &right_aliases, analysis);
+            }
+        }
+
+        left_aliases.extend(right_aliases);
+    }
+
+    fn resolve_using_pairs(
+        &self,
+        left_aliases: &[String],
+        right_aliases: &[String],
+        cols: &[ObjectName],
+        scope: &SelectScope,
+    ) -> Vec<EquiJoinPair> {
+        let mut pairs = Vec::new();
+        for obj in cols {
+            let Some(col) = object_name_leaf(obj) else {
+                continue;
+            };
+            let col_lower = col.to_ascii_lowercase();
+            let left_match = left_aliases
+                .iter()
+                .find(|alias| self.alias_has_column(alias, &col_lower, scope))
+                .or_else(|| left_aliases.first());
+            let right_match = right_aliases
+                .iter()
+                .find(|alias| self.alias_has_column(alias, &col_lower, scope))
+                .or_else(|| right_aliases.first());
+            if let (Some(left_alias), Some(right_alias)) = (left_match, right_match) {
+                pairs.push((
+                    (left_alias.clone(), col_lower.clone()),
+                    (right_alias.clone(), col_lower),
+                ));
+            }
+        }
+        pairs
+    }
+
+    fn resolve_natural_join_pairs(
+        &self,
+        left_aliases: &[String],
+        right_aliases: &[String],
+        scope: &SelectScope,
+    ) -> Vec<EquiJoinPair> {
+        let mut pairs = Vec::new();
+        for left_alias in left_aliases {
+            let Some(left_table) = scope
+                .alias_to_table
+                .get(left_alias)
+                .and_then(|name| self.profile.table(name))
+            else {
+                continue;
+            };
+            for right_alias in right_aliases {
+                let Some(right_table) = scope
+                    .alias_to_table
+                    .get(right_alias)
+                    .and_then(|name| self.profile.table(name))
+                else {
+                    continue;
+                };
+                for col_lower in left_table.columns.keys() {
+                    if right_table.columns.contains_key(col_lower) {
+                        pairs.push((
+                            (left_alias.clone(), col_lower.clone()),
+                            (right_alias.clone(), col_lower.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+        pairs
+    }
+
+    fn alias_has_column(&self, alias: &str, col_lower: &str, scope: &SelectScope) -> bool {
+        scope
+            .alias_to_table
+            .get(alias)
+            .and_then(|table_name| self.profile.table(table_name))
+            .is_some_and(|table| table.columns.contains_key(col_lower))
+    }
+
     fn classify_join_pairs(
         &self,
         left_aliases: &[String],
         right_aliases: &[String],
-        pairs: &[((String, String), (String, String))],
+        pairs: &[EquiJoinPair],
         scope: &SelectScope,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+        pinned_columns: &AliasColumnSetMap,
         analysis: &mut JoinAnalysis,
     ) {
-        // Group join columns per (left_alias, right_alias) pair.
-        let mut by_edge: BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<String>)> =
-            BTreeMap::new();
-        for ((a1, c1), (a2, c2)) in pairs {
-            if left_aliases.contains(a1) && right_aliases.contains(a2) {
-                let entry = by_edge.entry((a1.clone(), a2.clone())).or_default();
-                entry.0.insert(c1.clone());
-                entry.1.insert(c2.clone());
-            } else if left_aliases.contains(a2) && right_aliases.contains(a1) {
-                let entry = by_edge.entry((a2.clone(), a1.clone())).or_default();
-                entry.0.insert(c2.clone());
-                entry.1.insert(c1.clone());
+        let mut by_edge = JoinEdgeColumns::new();
+        for ((lhs_alias, lhs_col), (rhs_alias, rhs_col)) in pairs {
+            if left_aliases.contains(lhs_alias) && right_aliases.contains(rhs_alias) {
+                let entry = by_edge
+                    .entry((lhs_alias.clone(), rhs_alias.clone()))
+                    .or_default();
+                entry.0.insert(lhs_col.clone());
+                entry.1.insert(rhs_col.clone());
+            } else if left_aliases.contains(rhs_alias) && right_aliases.contains(lhs_alias) {
+                let entry = by_edge
+                    .entry((rhs_alias.clone(), lhs_alias.clone()))
+                    .or_default();
+                entry.0.insert(rhs_col.clone());
+                entry.1.insert(lhs_col.clone());
             }
+        }
+
+        // Fail closed: zero cross-side equi-join pairs (e.g. `ON 1 = 1`, non-equi, `OR`,
+        // unconstrained comma join, or NATURAL JOIN without proven matching keys) multiplies both sides.
+        if by_edge.is_empty() {
+            mark_cartesian_fan_out(left_aliases, right_aliases, analysis);
+            return;
         }
 
         for ((left_alias, right_alias), (left_cols, right_cols)) in by_edge {
@@ -947,18 +1475,16 @@ impl<'a> ValidatorState<'a> {
                 self.alias_keys_unique(&right_alias, &right_cols, scope, pinned_columns);
 
             if !right_unique {
-                // Joining `right_alias` repeats rows of `left_alias` (and all prior left tables).
                 for prior in left_aliases {
-                    for rcol in &right_cols {
+                    for right_col in &right_cols {
                         analysis
                             .fanned_out_by
                             .entry(prior.clone())
                             .or_default()
-                            .insert((right_alias.clone(), rcol.clone()));
+                            .insert((right_alias.clone(), right_col.clone()));
                     }
                 }
                 if left_unique {
-                    // 1:N from left_alias to right_alias.
                     analysis
                         .chasm_branches
                         .entry(left_alias.clone())
@@ -968,16 +1494,14 @@ impl<'a> ValidatorState<'a> {
             }
 
             if !left_unique {
-                // Joining `left_alias` repeats rows of `right_alias`.
-                for lcol in &left_cols {
+                for left_col in &left_cols {
                     analysis
                         .fanned_out_by
                         .entry(right_alias.clone())
                         .or_default()
-                        .insert((left_alias.clone(), lcol.clone()));
+                        .insert((left_alias.clone(), left_col.clone()));
                 }
                 if right_unique {
-                    // 1:N from right_alias to left_alias.
                     analysis
                         .chasm_branches
                         .entry(right_alias.clone())
@@ -993,13 +1517,13 @@ impl<'a> ValidatorState<'a> {
         alias: &str,
         join_cols: &BTreeSet<String>,
         scope: &SelectScope,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+        pinned_columns: &AliasColumnSetMap,
     ) -> bool {
         let Some(table_name) = scope.alias_to_table.get(alias) else {
-            return true;
+            return false;
         };
         let Some(table) = self.profile.table(table_name) else {
-            return true;
+            return false;
         };
         let mut combined = join_cols.clone();
         if let Some(pinned) = pinned_columns.get(alias) {
@@ -1008,33 +1532,55 @@ impl<'a> ValidatorState<'a> {
         table.is_unique_key_set(&combined)
     }
 
-    fn open_or_stale_in_scope(&self, scope: &SelectScope) -> Vec<(&str, &SliceCompleteness)> {
+    fn is_multiplying_alias_eliminated(
+        &self,
+        rep_alias: &str,
+        scope: &SelectScope,
+        grouped_columns: &AliasColumnSetMap,
+        pinned_columns: &AliasColumnSetMap,
+    ) -> bool {
+        let Some(table_name) = scope.alias_to_table.get(rep_alias) else {
+            return false;
+        };
+        let Some(table) = self.profile.table(table_name) else {
+            return false;
+        };
+        let mut constrained = BTreeSet::new();
+        if let Some(grouped) = grouped_columns.get(rep_alias) {
+            constrained.extend(grouped.iter().cloned());
+        }
+        if let Some(pinned) = pinned_columns.get(rep_alias) {
+            constrained.extend(pinned.iter().cloned());
+        }
+        table.is_unique_key_set(&constrained)
+    }
+
+    fn open_or_stale_in_scope(&self, scope: &SelectScope) -> Vec<(String, &'static str)> {
         let mut out = Vec::new();
-        for table_name in scope.alias_to_table.values() {
+        for table_name in scope
+            .alias_to_table
+            .values()
+            .chain(scope.virtual_alias_tables.values().flatten())
+        {
             if let Some(table) = self.profile.table(table_name)
                 && table.slice_completeness.is_open_or_stale()
             {
-                out.push((table.name.as_str(), &table.slice_completeness));
+                out.push((table.name.clone(), table.slice_completeness.label()));
             }
         }
-        out.sort_by(|a, b| a.0.cmp(b.0));
-        out.dedup_by(|a, b| a.0 == b.0);
+        out.sort_by(|left, right| left.0.cmp(&right.0));
+        out.dedup_by(|left, right| left.0 == right.0);
         out
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "aggregate validation inspects scope, joins, grouping, pinning, and LCWA state together"
-    )]
     fn check_aggregate(
         &mut self,
         agg: &AggregateCall,
         scope: &SelectScope,
         join_analysis: &JoinAnalysis,
-        grouped_columns: &BTreeMap<String, BTreeSet<String>>,
-        group_by_all: bool,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
-        open_or_stale_tables: &[(&str, &SliceCompleteness)],
+        grouped_columns: &AliasColumnSetMap,
+        pinned_columns: &AliasColumnSetMap,
+        open_or_stale_tables: &[(String, &'static str)],
     ) {
         let fn_upper = agg.name.to_ascii_uppercase();
         self.check_aggregate_lcwa(&fn_upper, agg, scope, open_or_stale_tables);
@@ -1044,17 +1590,9 @@ impl<'a> ValidatorState<'a> {
             scope,
             join_analysis,
             grouped_columns,
-            group_by_all,
             pinned_columns,
         );
-        self.check_aggregate_units(
-            &fn_upper,
-            agg,
-            scope,
-            grouped_columns,
-            group_by_all,
-            pinned_columns,
-        );
+        self.check_aggregate_units(&fn_upper, agg, scope, grouped_columns, pinned_columns);
     }
 
     fn check_aggregate_lcwa(
@@ -1062,57 +1600,71 @@ impl<'a> ValidatorState<'a> {
         fn_upper: &str,
         agg: &AggregateCall,
         scope: &SelectScope,
-        open_or_stale_tables: &[(&str, &SliceCompleteness)],
+        open_or_stale_tables: &[(String, &'static str)],
     ) {
         if !matches!(fn_upper, "COUNT" | "SUM") || open_or_stale_tables.is_empty() {
             return;
         }
-        let affected: Vec<(&str, &SliceCompleteness)> = if agg.arg_refs.is_empty() {
+        let profile = self.profile;
+        let affected: Vec<(String, &'static str)> = if agg.arg_refs.is_empty() {
             open_or_stale_tables.to_vec()
         } else {
             let mut matched = Vec::new();
             for col_ref in &agg.arg_refs {
-                if let Some((alias, _)) = scope.resolve_column_ref(col_ref, self.profile)
+                if let Some((alias, _)) = scope.resolve_column_ref(col_ref, profile)
                     && let Some(table_name) = scope.alias_to_table.get(&alias)
-                    && let Some(table) = self.profile.table(table_name)
+                    && let Some(table) = profile.table(table_name)
                     && table.slice_completeness.is_open_or_stale()
                 {
-                    matched.push((table.name.as_str(), &table.slice_completeness));
+                    matched.push((table.name.clone(), table.slice_completeness.label()));
+                } else if let ColumnRef::Qualified { qualifier, .. } = col_ref
+                    && let Some(base_tables) = scope
+                        .virtual_alias_tables
+                        .get(&qualifier.to_ascii_lowercase())
+                {
+                    for table_name in base_tables {
+                        if let Some(table) = profile.table(table_name)
+                            && table.slice_completeness.is_open_or_stale()
+                        {
+                            matched.push((table.name.clone(), table.slice_completeness.label()));
+                        }
+                    }
                 }
             }
+            matched.sort_by(|left, right| left.0.cmp(&right.0));
+            matched.dedup_by(|left, right| left.0 == right.0);
             if matched.is_empty() {
                 open_or_stale_tables.to_vec()
             } else {
                 matched
             }
         };
-        for (table_name, completeness) in affected {
+        for (table_name, completeness_label) in affected {
             self.error(
                 SqlGuardCode::SilentCwaOverOpen,
                 format!(
-                    "SILENT_CWA_OVER_OPEN: `{fn_upper}` assumes a closed world over {} slice `{table_name}`",
-                    completeness.label()
+                    "SILENT_CWA_OVER_OPEN: `{fn_upper}` assumes a closed world over {completeness_label} slice `{table_name}`"
                 ),
                 None,
             );
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "fan-out validation inspects aggregate, scope, joins, grouping, and pinning"
-    )]
     fn check_aggregate_fan_out(
         &mut self,
         fn_upper: &str,
         agg: &AggregateCall,
         scope: &SelectScope,
         join_analysis: &JoinAnalysis,
-        grouped_columns: &BTreeMap<String, BTreeSet<String>>,
-        group_by_all: bool,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+        grouped_columns: &AliasColumnSetMap,
+        pinned_columns: &AliasColumnSetMap,
     ) {
-        if !matches!(fn_upper, "SUM" | "AVG" | "COUNT") || agg.is_distinct {
+        if !matches!(fn_upper, "SUM" | "AVG" | "COUNT") {
+            return;
+        }
+        // Only `COUNT(DISTINCT ...)` deduplicates repeated join rows soundly;
+        // `SUM(DISTINCT ...)` and `AVG(DISTINCT ...)` collapse legitimately equal values.
+        if fn_upper == "COUNT" && agg.is_distinct {
             return;
         }
         if agg.arg_refs.is_empty() && !join_analysis.fanned_out_by.is_empty() {
@@ -1120,12 +1672,11 @@ impl<'a> ValidatorState<'a> {
                 .fanned_out_by
                 .values()
                 .flatten()
-                .filter(|(rep_alias, rep_col)| {
-                    !is_grouped_or_pinned(
+                .filter(|(rep_alias, _)| {
+                    !self.is_multiplying_alias_eliminated(
                         rep_alias,
-                        rep_col,
+                        scope,
                         grouped_columns,
-                        group_by_all,
                         pinned_columns,
                     )
                 })
@@ -1149,12 +1700,11 @@ impl<'a> ValidatorState<'a> {
             {
                 let unguarded: Vec<String> = repeating_keys
                     .iter()
-                    .filter(|(rep_alias, rep_col)| {
-                        !is_grouped_or_pinned(
+                    .filter(|(rep_alias, _)| {
+                        !self.is_multiplying_alias_eliminated(
                             rep_alias,
-                            rep_col,
+                            scope,
                             grouped_columns,
-                            group_by_all,
                             pinned_columns,
                         )
                     })
@@ -1179,34 +1729,28 @@ impl<'a> ValidatorState<'a> {
         fn_upper: &str,
         agg: &AggregateCall,
         scope: &SelectScope,
-        grouped_columns: &BTreeMap<String, BTreeSet<String>>,
-        group_by_all: bool,
-        pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+        grouped_columns: &AliasColumnSetMap,
+        pinned_columns: &AliasColumnSetMap,
     ) {
         if !matches!(fn_upper, "SUM" | "AVG" | "MIN" | "MAX" | "MEDIAN") {
             return;
         }
+        let profile = self.profile;
         for col_ref in &agg.arg_refs {
-            let Some((alias, col_name)) = scope.resolve_column_ref(col_ref, self.profile) else {
+            let Some((alias, col_name)) = scope.resolve_column_ref(col_ref, profile) else {
                 continue;
             };
             let Some(col_meta) = scope
                 .alias_to_table
                 .get(&alias)
-                .and_then(|table_name| self.profile.table(table_name))
+                .and_then(|table_name| profile.table(table_name))
                 .and_then(|table| table.column(&col_name))
             else {
                 continue;
             };
             if let Some(UnitAnnotation::ColumnScoped { unit_column }) = &col_meta.currency {
                 let currency_col = unit_column.to_ascii_lowercase();
-                if !is_grouped_or_pinned(
-                    &alias,
-                    &currency_col,
-                    grouped_columns,
-                    group_by_all,
-                    pinned_columns,
-                ) {
+                if !is_grouped_or_pinned(&alias, &currency_col, grouped_columns, pinned_columns) {
                     self.error(
                         SqlGuardCode::MixedCurrencyAggregation,
                         format!(
@@ -1218,13 +1762,7 @@ impl<'a> ValidatorState<'a> {
             }
             if let Some(UnitAnnotation::ColumnScoped { unit_column }) = &col_meta.unit {
                 let unit_col = unit_column.to_ascii_lowercase();
-                if !is_grouped_or_pinned(
-                    &alias,
-                    &unit_col,
-                    grouped_columns,
-                    group_by_all,
-                    pinned_columns,
-                ) {
+                if !is_grouped_or_pinned(&alias, &unit_col, grouped_columns, pinned_columns) {
                     self.error(
                         SqlGuardCode::MixedUnitAggregation,
                         format!(
@@ -1237,179 +1775,56 @@ impl<'a> ValidatorState<'a> {
         }
     }
 
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser Expr has many dialect-specific variants"
-    )]
     fn validate_expr_in_scope(
         &mut self,
         expr: &Expr,
         scope: &SelectScope,
-        visible_ctes: &BTreeSet<String>,
+        visible_ctes: &CteTableMap,
+        select_projections: &[SelectItem],
         clause: ExprClause,
-        grouped_columns: &mut BTreeMap<String, BTreeSet<String>>,
+        grouped_columns: &mut AliasColumnSetMap,
     ) {
-        match expr {
-            Expr::Identifier(ident) => {
-                self.check_column_ref(
-                    &ColumnRef::Unqualified(ident.value.clone()),
-                    scope,
-                    clause,
-                    grouped_columns,
-                );
-            }
-            Expr::CompoundIdentifier(parts) => {
-                if let Some(col_ref) = compound_to_column_ref(parts) {
-                    self.check_column_ref(&col_ref, scope, clause, grouped_columns);
-                }
-            }
-            Expr::BinaryOp { left, right, .. }
-            | Expr::Like {
-                expr: left,
-                pattern: right,
-                ..
-            }
-            | Expr::ILike {
-                expr: left,
-                pattern: right,
-                ..
-            } => {
-                self.validate_expr_in_scope(left, scope, visible_ctes, clause, grouped_columns);
-                self.validate_expr_in_scope(right, scope, visible_ctes, clause, grouped_columns);
-            }
-            Expr::UnaryOp { expr: inner, .. }
-            | Expr::Nested(inner)
-            | Expr::IsNull(inner)
-            | Expr::IsNotNull(inner)
-            | Expr::Cast { expr: inner, .. } => {
-                self.validate_expr_in_scope(inner, scope, visible_ctes, clause, grouped_columns);
-            }
-            Expr::Between {
-                expr: target,
-                low,
-                high,
-                ..
-            } => {
-                self.validate_expr_in_scope(target, scope, visible_ctes, clause, grouped_columns);
-                self.validate_expr_in_scope(low, scope, visible_ctes, clause, grouped_columns);
-                self.validate_expr_in_scope(high, scope, visible_ctes, clause, grouped_columns);
-            }
-            Expr::InList {
-                expr: target, list, ..
-            } => {
-                self.validate_expr_in_scope(target, scope, visible_ctes, clause, grouped_columns);
-                for item in list {
-                    self.validate_expr_in_scope(item, scope, visible_ctes, clause, grouped_columns);
-                }
-            }
-            Expr::InSubquery {
-                expr: target,
-                subquery,
-                negated,
-            } => {
-                self.validate_expr_in_scope(target, scope, visible_ctes, clause, grouped_columns);
-                if *negated {
-                    self.check_negated_subquery_lcwa(subquery, "NOT IN");
-                }
-                self.check_query(subquery, visible_ctes);
-            }
-            Expr::Exists { subquery, negated } => {
-                if *negated {
-                    self.check_negated_subquery_lcwa(subquery, "NOT EXISTS");
-                }
-                self.check_query(subquery, visible_ctes);
-            }
-            Expr::Subquery(subquery) => {
-                self.check_query(subquery, visible_ctes);
-            }
-            Expr::Case {
-                operand,
-                conditions,
-                else_result,
-                ..
-            } => {
-                self.validate_case_expr(
-                    operand.as_deref(),
-                    conditions,
-                    else_result.as_deref(),
-                    scope,
-                    visible_ctes,
-                    clause,
-                    grouped_columns,
-                );
-            }
-            Expr::Function(func) => {
-                self.validate_function_expr(func, scope, visible_ctes, clause, grouped_columns);
-            }
-            Expr::Tuple(items) => {
-                for item in items {
-                    self.validate_expr_in_scope(item, scope, visible_ctes, clause, grouped_columns);
-                }
-            }
-            _ => {}
-        }
+        let mut visitor = ScopeExprVisitor {
+            validator: self,
+            scope,
+            visible_ctes,
+            select_projections,
+            clause,
+            grouped_columns,
+            subquery_depth: 0,
+        };
+        let _ = expr.visit(&mut visitor);
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "CASE validation forwards scope, CTEs, clause, and grouping state to child expressions"
-    )]
-    fn validate_case_expr(
+    fn check_expr_pii_only(&mut self, expr: &Expr, scope: &SelectScope, clause: ExprClause) {
+        let mut visitor = PiiOnlyVisitor {
+            validator: self,
+            scope,
+            clause,
+            subquery_depth: 0,
+        };
+        let _ = expr.visit(&mut visitor);
+    }
+
+    fn scan_subqueries_in_node<N: Visit>(&mut self, node: &N, visible_ctes: &CteTableMap) {
+        let mut visitor = SubqueryFinderVisitor {
+            validator: self,
+            visible_ctes,
+            subquery_depth: 0,
+        };
+        let _ = node.visit(&mut visitor);
+    }
+
+    fn check_negated_subquery_lcwa(
         &mut self,
-        operand: Option<&Expr>,
-        conditions: &[datafusion::sql::sqlparser::ast::CaseWhen],
-        else_result: Option<&Expr>,
-        scope: &SelectScope,
-        visible_ctes: &BTreeSet<String>,
-        clause: ExprClause,
-        grouped_columns: &mut BTreeMap<String, BTreeSet<String>>,
+        subquery: &Query,
+        operator: &str,
+        visible_ctes: &CteTableMap,
     ) {
-        if let Some(op) = operand {
-            self.validate_expr_in_scope(op, scope, visible_ctes, clause, grouped_columns);
-        }
-        for when in conditions {
-            self.validate_expr_in_scope(
-                &when.condition,
-                scope,
-                visible_ctes,
-                clause,
-                grouped_columns,
-            );
-            self.validate_expr_in_scope(&when.result, scope, visible_ctes, clause, grouped_columns);
-        }
-        if let Some(els) = else_result {
-            self.validate_expr_in_scope(els, scope, visible_ctes, clause, grouped_columns);
-        }
-    }
-
-    fn validate_function_expr(
-        &mut self,
-        func: &Function,
-        scope: &SelectScope,
-        visible_ctes: &BTreeSet<String>,
-        clause: ExprClause,
-        grouped_columns: &mut BTreeMap<String, BTreeSet<String>>,
-    ) {
-        self.check_function_side_effect(func);
-        for arg_expr in function_arg_exprs(func) {
-            self.validate_expr_in_scope(arg_expr, scope, visible_ctes, clause, grouped_columns);
-        }
-        if let Some(filter) = &func.filter {
-            self.validate_expr_in_scope(
-                filter,
-                scope,
-                visible_ctes,
-                ExprClause::Where,
-                grouped_columns,
-            );
-        }
-    }
-
-    fn check_negated_subquery_lcwa(&mut self, subquery: &Query, operator: &str) {
-        let mut tables = BTreeSet::new();
-        collect_query_table_names(subquery, &mut tables);
+        let profile = self.profile;
+        let tables = resolve_query_base_tables(subquery, visible_ctes);
         for table_name in tables {
-            if let Some(table) = self.profile.table(&table_name)
+            if let Some(table) = profile.table(&table_name)
                 && table.slice_completeness.is_open_or_stale()
             {
                 self.error(
@@ -1429,81 +1844,164 @@ impl<'a> ValidatorState<'a> {
         &mut self,
         col_ref: &ColumnRef,
         scope: &SelectScope,
+        select_projections: &[SelectItem],
+        visible_ctes: &CteTableMap,
         clause: ExprClause,
-        grouped_columns: &mut BTreeMap<String, BTreeSet<String>>,
+        grouped_columns: &mut AliasColumnSetMap,
     ) {
         match col_ref {
             ColumnRef::Qualified { qualifier, column } => {
-                let q_lower = qualifier.to_ascii_lowercase();
-                let c_lower = column.to_ascii_lowercase();
-                if scope.virtual_aliases.contains(&q_lower)
-                    || scope.unknown_aliases.contains(&q_lower)
-                {
-                    return;
-                }
-                let Some(table_name) = scope.alias_to_table.get(&q_lower) else {
-                    let suggestion = scope.closest_alias_suggestion(qualifier);
-                    self.error(
-                        SqlGuardCode::UnknownTable,
-                        format!("unknown table qualifier `{qualifier}` in `{qualifier}.{column}`"),
-                        suggestion,
-                    );
-                    return;
-                };
-                let Some(table) = self.profile.table(table_name) else {
-                    return;
-                };
-                let Some(col_meta) = table.column(&c_lower) else {
-                    let suggestion = self
-                        .profile
-                        .closest_column_suggestion(column, &[table_name.as_str()]);
-                    self.error(
-                        SqlGuardCode::UnknownColumn,
-                        format!("unknown column `{column}` on table `{}`", table.name),
-                        suggestion,
-                    );
-                    return;
-                };
-                if clause == ExprClause::GroupBy {
-                    grouped_columns.entry(q_lower).or_default().insert(c_lower);
-                }
-                self.check_pii_leakage(table.name.as_str(), col_meta, clause);
+                self.check_qualified_column_ref(qualifier, column, scope, clause, grouped_columns);
             }
             ColumnRef::Unqualified(column) => {
-                if scope.alias_to_table.is_empty() {
-                    return;
+                self.check_unqualified_column_ref(
+                    column,
+                    scope,
+                    select_projections,
+                    visible_ctes,
+                    clause,
+                    grouped_columns,
+                );
+            }
+        }
+    }
+
+    fn check_qualified_column_ref(
+        &mut self,
+        qualifier: &str,
+        column: &str,
+        scope: &SelectScope,
+        clause: ExprClause,
+        grouped_columns: &mut AliasColumnSetMap,
+    ) {
+        let qualifier_lower = qualifier.to_ascii_lowercase();
+        let column_lower = column.to_ascii_lowercase();
+        if scope.virtual_aliases.contains(&qualifier_lower)
+            || scope.unknown_aliases.contains(&qualifier_lower)
+        {
+            return;
+        }
+        let Some(table_name) = scope.alias_to_table.get(&qualifier_lower) else {
+            let suggestion = scope.closest_alias_suggestion(qualifier);
+            self.error(
+                SqlGuardCode::UnknownTable,
+                format!("unknown table qualifier `{qualifier}` in `{qualifier}.{column}`"),
+                suggestion,
+            );
+            return;
+        };
+        let profile = self.profile;
+        let Some(table) = profile.table(table_name) else {
+            return;
+        };
+        let Some(col_meta) = table.column(&column_lower) else {
+            let suggestion = profile.closest_column_suggestion(column, &[table_name.as_str()]);
+            self.error(
+                SqlGuardCode::UnknownColumn,
+                format!("unknown column `{column}` on table `{}`", table.name),
+                suggestion,
+            );
+            return;
+        };
+        if clause == ExprClause::GroupBy {
+            grouped_columns
+                .entry(qualifier_lower)
+                .or_default()
+                .insert(column_lower);
+        }
+        self.check_pii_leakage(table.name.as_str(), col_meta, clause);
+    }
+
+    fn check_unqualified_column_ref(
+        &mut self,
+        column: &str,
+        scope: &SelectScope,
+        select_projections: &[SelectItem],
+        visible_ctes: &CteTableMap,
+        clause: ExprClause,
+        grouped_columns: &mut AliasColumnSetMap,
+    ) {
+        if scope.alias_to_table.is_empty() {
+            return;
+        }
+        let profile = self.profile;
+        let column_lower = column.to_ascii_lowercase();
+        let mut matches = Vec::new();
+        for (alias, table_name) in &scope.alias_to_table {
+            if let Some(table) = profile.table(table_name)
+                && let Some(col_meta) = table.column(&column_lower)
+            {
+                matches.push((alias.clone(), table.name.as_str(), col_meta));
+            }
+        }
+        if matches.is_empty() {
+            if matches!(
+                clause,
+                ExprClause::GroupBy
+                    | ExprClause::OrderBy
+                    | ExprClause::Having
+                    | ExprClause::Qualify
+            ) && let Some(proj_expr) = lookup_projection_alias(select_projections, &column_lower)
+            {
+                self.validate_expr_in_scope(
+                    proj_expr,
+                    scope,
+                    visible_ctes,
+                    &[],
+                    clause,
+                    grouped_columns,
+                );
+                return;
+            }
+            if scope.virtual_aliases.is_empty() && scope.unknown_aliases.is_empty() {
+                let table_names: Vec<&str> =
+                    scope.alias_to_table.values().map(String::as_str).collect();
+                let suggestion = self.profile.closest_column_suggestion(column, &table_names);
+                self.error(
+                    SqlGuardCode::UnknownColumn,
+                    format!("unknown column `{column}`"),
+                    suggestion,
+                );
+            }
+            return;
+        }
+        for (alias, table_name, col_meta) in matches {
+            if clause == ExprClause::GroupBy {
+                grouped_columns
+                    .entry(alias)
+                    .or_default()
+                    .insert(column_lower.clone());
+            }
+            self.check_pii_leakage(table_name, col_meta, clause);
+        }
+    }
+
+    fn check_pii_only_column_ref(
+        &mut self,
+        col_ref: &ColumnRef,
+        scope: &SelectScope,
+        clause: ExprClause,
+    ) {
+        let profile = self.profile;
+        match col_ref {
+            ColumnRef::Qualified { qualifier, column } => {
+                let qualifier_lower = qualifier.to_ascii_lowercase();
+                let column_lower = column.to_ascii_lowercase();
+                if let Some(table_name) = scope.alias_to_table.get(&qualifier_lower)
+                    && let Some(table) = profile.table(table_name)
+                    && let Some(col_meta) = table.column(&column_lower)
+                {
+                    self.check_pii_leakage(table.name.as_str(), col_meta, clause);
                 }
-                let c_lower = column.to_ascii_lowercase();
-                let mut matches = Vec::new();
-                for (alias, table_name) in &scope.alias_to_table {
-                    if let Some(table) = self.profile.table(table_name)
-                        && let Some(col_meta) = table.column(&c_lower)
+            }
+            ColumnRef::Unqualified(column) => {
+                let column_lower = column.to_ascii_lowercase();
+                for table_name in scope.alias_to_table.values() {
+                    if let Some(table) = profile.table(table_name)
+                        && let Some(col_meta) = table.column(&column_lower)
                     {
-                        matches.push((alias.clone(), table.name.as_str(), col_meta));
+                        self.check_pii_leakage(table.name.as_str(), col_meta, clause);
                     }
-                }
-                if matches.is_empty() {
-                    if scope.virtual_aliases.is_empty() && scope.unknown_aliases.is_empty() {
-                        let table_names: Vec<&str> =
-                            scope.alias_to_table.values().map(String::as_str).collect();
-                        let suggestion =
-                            self.profile.closest_column_suggestion(column, &table_names);
-                        self.error(
-                            SqlGuardCode::UnknownColumn,
-                            format!("unknown column `{column}`"),
-                            suggestion,
-                        );
-                    }
-                    return;
-                }
-                for (alias, table_name, col_meta) in matches {
-                    if clause == ExprClause::GroupBy {
-                        grouped_columns
-                            .entry(alias)
-                            .or_default()
-                            .insert(c_lower.clone());
-                    }
-                    self.check_pii_leakage(table_name, col_meta, clause);
                 }
             }
         }
@@ -1518,10 +2016,7 @@ impl<'a> ValidatorState<'a> {
         if col_meta.pii_markings.is_empty() {
             return;
         }
-        if matches!(
-            clause,
-            ExprClause::Where | ExprClause::GroupBy | ExprClause::Having
-        ) {
+        if clause.blocks_pii() {
             self.error(
                 SqlGuardCode::PiiGroupByOrWhereLeakage,
                 format!(
@@ -1534,55 +2029,164 @@ impl<'a> ValidatorState<'a> {
             );
         }
     }
+}
 
-    fn check_function_side_effect(&mut self, func: &Function) {
-        let name = object_name_leaf(&func.name).unwrap_or_else(|| func.name.to_string());
-        let lower = name.to_ascii_lowercase();
-        if FORBIDDEN_SIDE_EFFECT_FUNCTIONS.contains(&lower.as_str()) {
-            self.error(
-                SqlGuardCode::SideEffectFunction,
-                format!("side-effecting SQL function `{name}` is forbidden"),
-                None,
-            );
+struct ScopeExprVisitor<'v, 'p> {
+    validator: &'v mut ValidatorState<'p>,
+    scope: &'v SelectScope,
+    visible_ctes: &'v CteTableMap,
+    select_projections: &'v [SelectItem],
+    clause: ExprClause,
+    grouped_columns: &'v mut AliasColumnSetMap,
+    subquery_depth: usize,
+}
+
+impl Visitor for ScopeExprVisitor<'_, '_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        if self.subquery_depth == 0 {
+            self.validator.check_query(query, self.visible_ctes);
         }
+        self.subquery_depth = self.subquery_depth.saturating_add(1);
+        ControlFlow::Continue(())
     }
 
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser Expr has many dialect-specific variants"
-    )]
-    fn scan_expr_side_effects(&mut self, expr: &Expr, visible_ctes: &BTreeSet<String>) {
-        match expr {
-            Expr::Function(func) => {
-                self.check_function_side_effect(func);
-                for arg in function_arg_exprs(func) {
-                    self.scan_expr_side_effects(arg, visible_ctes);
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth = self.subquery_depth.saturating_sub(1);
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if self.subquery_depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        if let Expr::Identifier(ident) = expr {
+            self.validator.check_column_ref(
+                &ColumnRef::Unqualified(ident.value.clone()),
+                self.scope,
+                self.select_projections,
+                self.visible_ctes,
+                self.clause,
+                self.grouped_columns,
+            );
+        } else if let Expr::CompoundIdentifier(parts) = expr {
+            if let Some(col_ref) = compound_to_column_ref(parts) {
+                self.validator.check_column_ref(
+                    &col_ref,
+                    self.scope,
+                    self.select_projections,
+                    self.visible_ctes,
+                    self.clause,
+                    self.grouped_columns,
+                );
+            }
+        } else if let Expr::InSubquery {
+            subquery,
+            negated: true,
+            ..
+        } = expr
+        {
+            self.validator
+                .check_negated_subquery_lcwa(subquery, "NOT IN", self.visible_ctes);
+        } else if let Expr::Exists {
+            subquery,
+            negated: true,
+        } = expr
+        {
+            self.validator
+                .check_negated_subquery_lcwa(subquery, "NOT EXISTS", self.visible_ctes);
+        } else if let Expr::Function(func) = expr
+            && !self.clause.blocks_pii()
+        {
+            // Even inside a `SELECT` projection, `FILTER (WHERE ...)`, `OVER (PARTITION BY ... ORDER BY ...)`,
+            // and `WITHIN GROUP (ORDER BY ...)` must block PII side-channel leakage.
+            if let Some(filter) = &func.filter {
+                self.validator
+                    .check_expr_pii_only(filter, self.scope, ExprClause::Where);
+            }
+            if let Some(WindowType::WindowSpec(spec)) = &func.over {
+                for part_expr in &spec.partition_by {
+                    self.validator
+                        .check_expr_pii_only(part_expr, self.scope, ExprClause::Window);
+                }
+                for ord_expr in &spec.order_by {
+                    self.validator.check_expr_pii_only(
+                        &ord_expr.expr,
+                        self.scope,
+                        ExprClause::Window,
+                    );
                 }
             }
-            Expr::BinaryOp { left, right, .. } => {
-                self.scan_expr_side_effects(left, visible_ctes);
-                self.scan_expr_side_effects(right, visible_ctes);
+            for ord_expr in &func.within_group {
+                self.validator
+                    .check_expr_pii_only(&ord_expr.expr, self.scope, ExprClause::OrderBy);
             }
-            Expr::UnaryOp { expr: inner, .. }
-            | Expr::Nested(inner)
-            | Expr::IsNull(inner)
-            | Expr::IsNotNull(inner)
-            | Expr::Cast { expr: inner, .. } => {
-                self.scan_expr_side_effects(inner, visible_ctes);
-            }
-            Expr::Subquery(q) | Expr::Exists { subquery: q, .. } => {
-                self.check_query(q, visible_ctes);
-            }
-            Expr::InSubquery {
-                expr: target,
-                subquery,
-                ..
-            } => {
-                self.scan_expr_side_effects(target, visible_ctes);
-                self.check_query(subquery, visible_ctes);
-            }
-            _ => {}
         }
+        ControlFlow::Continue(())
+    }
+}
+
+struct PiiOnlyVisitor<'v, 'p> {
+    validator: &'v mut ValidatorState<'p>,
+    scope: &'v SelectScope,
+    clause: ExprClause,
+    subquery_depth: usize,
+}
+
+impl Visitor for PiiOnlyVisitor<'_, '_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth = self.subquery_depth.saturating_add(1);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth = self.subquery_depth.saturating_sub(1);
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if self.subquery_depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        if let Expr::Identifier(ident) = expr {
+            self.validator.check_pii_only_column_ref(
+                &ColumnRef::Unqualified(ident.value.clone()),
+                self.scope,
+                self.clause,
+            );
+        } else if let Expr::CompoundIdentifier(parts) = expr
+            && let Some(col_ref) = compound_to_column_ref(parts)
+        {
+            self.validator
+                .check_pii_only_column_ref(&col_ref, self.scope, self.clause);
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+struct SubqueryFinderVisitor<'v, 'p> {
+    validator: &'v mut ValidatorState<'p>,
+    visible_ctes: &'v CteTableMap,
+    subquery_depth: usize,
+}
+
+impl Visitor for SubqueryFinderVisitor<'_, '_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        if self.subquery_depth == 0 {
+            self.validator.check_query(query, self.visible_ctes);
+        }
+        self.subquery_depth = self.subquery_depth.saturating_add(1);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth = self.subquery_depth.saturating_sub(1);
+        ControlFlow::Continue(())
     }
 }
 
@@ -1593,6 +2197,10 @@ enum ExprClause {
     GroupBy,
     Having,
     JoinOn,
+    OrderBy,
+    Qualify,
+    Window,
+    Limit,
 }
 
 impl ExprClause {
@@ -1603,6 +2211,29 @@ impl ExprClause {
             Self::GroupBy => "GROUP BY",
             Self::Having => "HAVING",
             Self::JoinOn => "JOIN ON",
+            Self::OrderBy => "ORDER BY",
+            Self::Qualify => "QUALIFY",
+            Self::Window => "WINDOW",
+            Self::Limit => "LIMIT",
+        }
+    }
+
+    /// True when PII columns are forbidden in this clause to prevent predicate,
+    /// bucketization, join-key, or sort-order side-channel leakage.
+    ///
+    /// Direct row projection (`ExprClause::Projection`, e.g. `SELECT email FROM customers`)
+    /// is intentionally allowed so downstream masking/redaction layers can project raw rows.
+    const fn blocks_pii(self) -> bool {
+        match self {
+            Self::Projection => false,
+            Self::Where
+            | Self::GroupBy
+            | Self::Having
+            | Self::JoinOn
+            | Self::OrderBy
+            | Self::Qualify
+            | Self::Window
+            | Self::Limit => true,
         }
     }
 }
@@ -1613,6 +2244,8 @@ struct SelectScope {
     alias_to_table: BTreeMap<String, String>,
     /// Aliases bound to CTEs or derived subqueries (columns not verified against raw catalog).
     virtual_aliases: BTreeSet<String>,
+    /// Virtual alias (lowercase) -> underlying catalog table names (lowercase) for LCWA provenance.
+    virtual_alias_tables: BTreeMap<String, BTreeSet<String>>,
     /// Aliases whose base table was already reported as unknown.
     unknown_aliases: BTreeSet<String>,
 }
@@ -1641,18 +2274,20 @@ impl SelectScope {
     ) -> Option<(String, String)> {
         match col_ref {
             ColumnRef::Qualified { qualifier, column } => {
-                let q = qualifier.to_ascii_lowercase();
-                let c = column.to_ascii_lowercase();
-                self.alias_to_table.contains_key(&q).then_some((q, c))
+                let qualifier_lower = qualifier.to_ascii_lowercase();
+                let column_lower = column.to_ascii_lowercase();
+                self.alias_to_table
+                    .contains_key(&qualifier_lower)
+                    .then_some((qualifier_lower, column_lower))
             }
             ColumnRef::Unqualified(column) => {
-                let c = column.to_ascii_lowercase();
+                let column_lower = column.to_ascii_lowercase();
                 for (alias, table_name) in &self.alias_to_table {
                     if profile
                         .table(table_name)
-                        .is_some_and(|table| table.column(&c).is_some())
+                        .is_some_and(|table| table.column(&column_lower).is_some())
                     {
-                        return Some((alias.clone(), c));
+                        return Some((alias.clone(), column_lower));
                     }
                 }
                 None
@@ -1669,6 +2304,27 @@ struct JoinAnalysis {
     chasm_branches: BTreeMap<String, BTreeSet<String>>,
 }
 
+fn mark_cartesian_fan_out(
+    left_aliases: &[String],
+    right_aliases: &[String],
+    analysis: &mut JoinAnalysis,
+) {
+    for left_alias in left_aliases {
+        for right_alias in right_aliases {
+            analysis
+                .fanned_out_by
+                .entry(left_alias.clone())
+                .or_default()
+                .insert((right_alias.clone(), "*".to_owned()));
+            analysis
+                .fanned_out_by
+                .entry(right_alias.clone())
+                .or_default()
+                .insert((left_alias.clone(), "*".to_owned()));
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ColumnRef {
     Qualified { qualifier: String, column: String },
@@ -1681,16 +2337,102 @@ struct AggregateCall {
     arg_refs: Vec<ColumnRef>,
 }
 
+fn resolve_query_base_tables(query: &Query, outer_ctes: &CteTableMap) -> BTreeSet<String> {
+    let mut local_ctes = outer_ctes.clone();
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            let tables = resolve_query_base_tables(&cte.query, &local_ctes);
+            local_ctes.insert(cte.alias.name.value.to_ascii_lowercase(), tables);
+        }
+    }
+    let mut out = BTreeSet::new();
+    collect_set_expr_base_tables(&query.body, &local_ctes, &mut out);
+    out
+}
+
+fn collect_set_expr_base_tables(body: &SetExpr, ctes: &CteTableMap, out: &mut BTreeSet<String>) {
+    match body {
+        SetExpr::Select(select) => {
+            for twj in &select.from {
+                collect_factor_base_tables(&twj.relation, ctes, out);
+                for join in &twj.joins {
+                    collect_factor_base_tables(&join.relation, ctes, out);
+                }
+            }
+        }
+        SetExpr::Query(inner) => {
+            out.extend(resolve_query_base_tables(inner, ctes));
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_set_expr_base_tables(left, ctes, out);
+            collect_set_expr_base_tables(right, ctes, out);
+        }
+        SetExpr::Table(table) => {
+            if let Some(name) = &table.table_name {
+                let lower = name.to_ascii_lowercase();
+                if let Some(cte_tables) = ctes.get(&lower) {
+                    out.extend(cte_tables.iter().cloned());
+                } else {
+                    out.insert(lower);
+                }
+            }
+        }
+        SetExpr::Values(_)
+        | SetExpr::Insert(_)
+        | SetExpr::Update(_)
+        | SetExpr::Delete(_)
+        | SetExpr::Merge(_) => {}
+    }
+}
+
+fn collect_factor_base_tables(
+    factor: &TableFactor,
+    ctes: &CteTableMap,
+    out: &mut BTreeSet<String>,
+) {
+    match factor {
+        TableFactor::Table { name, .. } => {
+            if let Some(leaf) = object_name_leaf(name) {
+                let lower = leaf.to_ascii_lowercase();
+                if let Some(cte_tables) = ctes.get(&lower) {
+                    out.extend(cte_tables.iter().cloned());
+                } else {
+                    out.insert(lower);
+                }
+            }
+        }
+        TableFactor::Derived { subquery, .. } => {
+            out.extend(resolve_query_base_tables(subquery, ctes));
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            collect_factor_base_tables(&table_with_joins.relation, ctes, out);
+            for join in &table_with_joins.joins {
+                collect_factor_base_tables(&join.relation, ctes, out);
+            }
+        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. } => {
+            collect_factor_base_tables(table, ctes, out);
+        }
+        TableFactor::TableFunction { .. }
+        | TableFactor::Function { .. }
+        | TableFactor::UNNEST { .. }
+        | TableFactor::JsonTable { .. }
+        | TableFactor::OpenJsonTable { .. }
+        | TableFactor::XmlTable { .. }
+        | TableFactor::SemanticView { .. } => {}
+    }
+}
+
 fn is_grouped_or_pinned(
     alias: &str,
     col: &str,
-    grouped_columns: &BTreeMap<String, BTreeSet<String>>,
-    group_by_all: bool,
-    pinned_columns: &BTreeMap<String, BTreeSet<String>>,
+    grouped_columns: &AliasColumnSetMap,
+    pinned_columns: &AliasColumnSetMap,
 ) -> bool {
-    if group_by_all {
-        return true;
-    }
     let grouped = grouped_columns
         .get(alias)
         .is_some_and(|cols| cols.contains(col));
@@ -1698,6 +2440,103 @@ fn is_grouped_or_pinned(
         .get(alias)
         .is_some_and(|cols| cols.contains(col));
     grouped || pinned
+}
+
+fn forbidden_side_effect_function_name(name: &ObjectName) -> Option<String> {
+    let leaf = object_name_leaf(name).unwrap_or_else(|| name.to_string());
+    let lower = leaf.to_ascii_lowercase();
+    FORBIDDEN_SIDE_EFFECT_FUNCTIONS
+        .contains(&lower.as_str())
+        .then_some(leaf)
+}
+
+fn select_item_expr(item: &SelectItem) -> Option<&Expr> {
+    match item {
+        SelectItem::UnnamedExpr(expr)
+        | SelectItem::ExprWithAlias { expr, .. }
+        | SelectItem::ExprWithAliases { expr, .. } => Some(expr),
+        SelectItem::QualifiedWildcard(_, _) | SelectItem::Wildcard(_) => None,
+    }
+}
+
+fn lookup_projection_position(projections: &[SelectItem], pos: usize) -> Option<&Expr> {
+    pos.checked_sub(1)
+        .and_then(|idx| projections.get(idx))
+        .and_then(select_item_expr)
+}
+
+fn lookup_projection_alias<'s>(
+    projections: &'s [SelectItem],
+    lower_alias: &str,
+) -> Option<&'s Expr> {
+    for item in projections {
+        if let SelectItem::ExprWithAlias { expr, alias } = item
+            && alias.value.eq_ignore_ascii_case(lower_alias)
+        {
+            return Some(expr);
+        }
+    }
+    None
+}
+
+fn expr_as_positive_position(expr: &Expr) -> Option<usize> {
+    if let Expr::Nested(inner) = expr {
+        return expr_as_positive_position(inner);
+    }
+    if let Expr::Value(val_with_span) = expr
+        && let Value::Number(num, false) = &val_with_span.value
+    {
+        return num.parse::<usize>().ok().filter(|&pos| pos > 0);
+    }
+    None
+}
+
+fn is_aggregate_function_name(name: &ObjectName) -> bool {
+    let leaf = object_name_leaf(name).unwrap_or_else(|| name.to_string());
+    matches!(
+        leaf.to_ascii_uppercase().as_str(),
+        "SUM" | "AVG" | "COUNT" | "MIN" | "MAX" | "MEDIAN"
+    )
+}
+
+fn expr_contains_aggregate(expr: &Expr) -> bool {
+    struct HasAggregateVisitor {
+        subquery_depth: usize,
+        found: bool,
+    }
+
+    impl Visitor for HasAggregateVisitor {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_add(1);
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+            if self.subquery_depth == 0
+                && let Expr::Function(func) = expr
+                && func.over.is_none()
+                && is_aggregate_function_name(&func.name)
+            {
+                self.found = true;
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    let mut visitor = HasAggregateVisitor {
+        subquery_depth: 0,
+        found: false,
+    };
+    let _ = expr.visit(&mut visitor);
+    visitor.found
 }
 
 fn object_name_leaf(name: &ObjectName) -> Option<String> {
@@ -1760,10 +2599,6 @@ const fn join_kind_label(op: &JoinOperator) -> &'static str {
     }
 }
 
-#[allow(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser TableFactor has many dialect-specific variants"
-)]
 fn collect_factor_aliases(factor: &TableFactor, out: &mut Vec<String>) {
     match factor {
         TableFactor::Table { name, alias, .. } => {
@@ -1777,9 +2612,26 @@ fn collect_factor_aliases(factor: &TableFactor, out: &mut Vec<String>) {
             );
             out.push(bound);
         }
-        TableFactor::Derived { alias: Some(a), .. }
-        | TableFactor::TableFunction { alias: Some(a), .. } => {
-            out.push(a.name.value.to_ascii_lowercase());
+        TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::JsonTable { alias, .. }
+        | TableFactor::OpenJsonTable { alias, .. }
+        | TableFactor::XmlTable { alias, .. }
+        | TableFactor::SemanticView { alias, .. } => {
+            if let Some(a) = alias {
+                out.push(a.name.value.to_ascii_lowercase());
+            }
+        }
+        TableFactor::Pivot { table, alias, .. }
+        | TableFactor::Unpivot { table, alias, .. }
+        | TableFactor::MatchRecognize { table, alias, .. } => {
+            if let Some(a) = alias {
+                out.push(a.name.value.to_ascii_lowercase());
+            } else {
+                collect_factor_aliases(table, out);
+            }
         }
         TableFactor::NestedJoin {
             table_with_joins, ..
@@ -1789,16 +2641,16 @@ fn collect_factor_aliases(factor: &TableFactor, out: &mut Vec<String>) {
                 collect_factor_aliases(&join.relation, out);
             }
         }
-        _ => {}
     }
 }
 
 fn extract_equi_join_pairs(
     expr: &Expr,
     scope: &SelectScope,
-) -> Vec<((String, String), (String, String))> {
+    profile: &CatalogKeyProfile,
+) -> Vec<EquiJoinPair> {
     let mut pairs = Vec::new();
-    collect_equi_join_pairs(expr, scope, &mut pairs);
+    collect_equi_join_pairs(expr, scope, profile, &mut pairs);
     pairs
 }
 
@@ -1809,47 +2661,66 @@ fn extract_equi_join_pairs(
 fn collect_equi_join_pairs(
     expr: &Expr,
     scope: &SelectScope,
-    out: &mut Vec<((String, String), (String, String))>,
+    profile: &CatalogKeyProfile,
+    out: &mut Vec<EquiJoinPair>,
 ) {
     match expr {
-        Expr::Nested(inner) => collect_equi_join_pairs(inner, scope, out),
+        Expr::Nested(inner) => collect_equi_join_pairs(inner, scope, profile, out),
         Expr::BinaryOp {
             left,
             op: BinaryOperator::And,
             right,
         } => {
-            collect_equi_join_pairs(left, scope, out);
-            collect_equi_join_pairs(right, scope, out);
+            collect_equi_join_pairs(left, scope, profile, out);
+            collect_equi_join_pairs(right, scope, profile, out);
         }
         Expr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
             right,
         } => {
-            if let (Some(l_ref), Some(r_ref)) =
+            if let (Some(left_ref), Some(right_ref)) =
                 (expr_to_column_ref(left), expr_to_column_ref(right))
-                && let (Some(l), Some(r)) = (
-                    resolve_join_ref(&l_ref, scope),
-                    resolve_join_ref(&r_ref, scope),
+                && let (Some(lhs), Some(rhs)) = (
+                    resolve_join_ref(&left_ref, scope, profile),
+                    resolve_join_ref(&right_ref, scope, profile),
                 )
             {
-                out.push((l, r));
+                out.push((lhs, rhs));
             }
         }
         _ => {}
     }
 }
 
-fn resolve_join_ref(col_ref: &ColumnRef, scope: &SelectScope) -> Option<(String, String)> {
+fn resolve_join_ref(
+    col_ref: &ColumnRef,
+    scope: &SelectScope,
+    profile: &CatalogKeyProfile,
+) -> Option<QualifiedColumn> {
     match col_ref {
         ColumnRef::Qualified { qualifier, column } => {
             Some((qualifier.to_ascii_lowercase(), column.to_ascii_lowercase()))
         }
         ColumnRef::Unqualified(column) => {
+            let column_lower = column.to_ascii_lowercase();
+            let matching_aliases: Vec<&String> = scope
+                .alias_to_table
+                .iter()
+                .filter(|(_, table_name)| {
+                    profile
+                        .table(table_name)
+                        .is_some_and(|table| table.column(&column_lower).is_some())
+                })
+                .map(|(alias, _)| alias)
+                .collect();
+            if let [only_alias] = matching_aliases.as_slice() {
+                return Some(((*only_alias).clone(), column_lower));
+            }
             if scope.alias_to_table.len() == 1
                 && let Some(only_alias) = scope.alias_to_table.keys().next()
             {
-                return Some((only_alias.clone(), column.to_ascii_lowercase()));
+                return Some((only_alias.clone(), column_lower));
             }
             None
         }
@@ -1893,17 +2764,18 @@ fn is_constant_literal(expr: &Expr) -> bool {
 fn collect_conjunctive_pins(
     expr: &Expr,
     scope: &SelectScope,
-    pins: &mut BTreeMap<String, BTreeSet<String>>,
+    profile: &CatalogKeyProfile,
+    pins: &mut AliasColumnSetMap,
 ) {
     match expr {
-        Expr::Nested(inner) => collect_conjunctive_pins(inner, scope, pins),
+        Expr::Nested(inner) => collect_conjunctive_pins(inner, scope, profile, pins),
         Expr::BinaryOp {
             left,
             op: BinaryOperator::And,
             right,
         } => {
-            collect_conjunctive_pins(left, scope, pins);
-            collect_conjunctive_pins(right, scope, pins);
+            collect_conjunctive_pins(left, scope, profile, pins);
+            collect_conjunctive_pins(right, scope, profile, pins);
         }
         Expr::BinaryOp {
             left,
@@ -1913,11 +2785,11 @@ fn collect_conjunctive_pins(
             if let Some(col_ref) = expr_to_column_ref(left)
                 && is_constant_literal(right)
             {
-                record_pin(&col_ref, scope, pins);
+                record_pin(&col_ref, scope, profile, pins);
             } else if let Some(col_ref) = expr_to_column_ref(right)
                 && is_constant_literal(left)
             {
-                record_pin(&col_ref, scope, pins);
+                record_pin(&col_ref, scope, profile, pins);
             }
         }
         _ => {}
@@ -1927,7 +2799,8 @@ fn collect_conjunctive_pins(
 fn record_pin(
     col_ref: &ColumnRef,
     scope: &SelectScope,
-    pins: &mut BTreeMap<String, BTreeSet<String>>,
+    profile: &CatalogKeyProfile,
+    pins: &mut AliasColumnSetMap,
 ) {
     match col_ref {
         ColumnRef::Qualified { qualifier, column } => {
@@ -1936,217 +2809,134 @@ fn record_pin(
                 .insert(column.to_ascii_lowercase());
         }
         ColumnRef::Unqualified(column) => {
-            let lower = column.to_ascii_lowercase();
-            for alias in scope.alias_to_table.keys() {
-                pins.entry(alias.clone()).or_default().insert(lower.clone());
+            let column_lower = column.to_ascii_lowercase();
+            let matching_aliases: Vec<&String> = scope
+                .alias_to_table
+                .iter()
+                .filter(|(_, table_name)| {
+                    profile
+                        .table(table_name)
+                        .is_some_and(|table| table.column(&column_lower).is_some())
+                })
+                .map(|(alias, _)| alias)
+                .collect();
+            if let [only_alias] = matching_aliases.as_slice() {
+                pins.entry((*only_alias).clone())
+                    .or_default()
+                    .insert(column_lower);
             }
         }
     }
-}
-
-fn function_arg_exprs(func: &Function) -> Vec<&Expr> {
-    let mut exprs = Vec::new();
-    if let FunctionArguments::List(list) = &func.args {
-        for arg in &list.args {
-            let arg_expr = match arg {
-                FunctionArg::Named { arg, .. }
-                | FunctionArg::ExprNamed { arg, .. }
-                | FunctionArg::Unnamed(arg) => arg,
-            };
-            if let FunctionArgExpr::Expr(e) = arg_expr {
-                exprs.push(e);
-            }
-        }
-    }
-    exprs
 }
 
 fn collect_select_aggregates(select: &Select) -> Vec<AggregateCall> {
     let mut aggregates = Vec::new();
     for item in &select.projection {
-        match item {
-            SelectItem::UnnamedExpr(expr)
-            | SelectItem::ExprWithAlias { expr, .. }
-            | SelectItem::ExprWithAliases { expr, .. } => {
-                collect_aggregates(expr, &mut aggregates);
-            }
-            SelectItem::QualifiedWildcard(_, _) | SelectItem::Wildcard(_) => {}
+        if let Some(expr) = select_item_expr(item) {
+            collect_aggregates(expr, &mut aggregates);
         }
     }
     if let Some(having) = &select.having {
         collect_aggregates(having, &mut aggregates);
     }
+    if let Some(qualify) = &select.qualify {
+        collect_aggregates(qualify, &mut aggregates);
+    }
     aggregates
 }
 
-#[allow(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser Expr has many dialect-specific variants"
-)]
 fn collect_aggregates(expr: &Expr, out: &mut Vec<AggregateCall>) {
-    match expr {
-        Expr::Function(func) => {
-            let name = object_name_leaf(&func.name).unwrap_or_else(|| func.name.to_string());
-            let upper = name.to_ascii_uppercase();
-            if matches!(
-                upper.as_str(),
-                "SUM" | "AVG" | "COUNT" | "MIN" | "MAX" | "MEDIAN"
-            ) {
-                let is_distinct = matches!(
-                    &func.args,
-                    FunctionArguments::List(list)
-                        if list.duplicate_treatment == Some(DuplicateTreatment::Distinct)
-                );
-                let mut arg_refs = Vec::new();
-                for arg_expr in function_arg_exprs(func) {
-                    collect_column_refs_in_expr(arg_expr, &mut arg_refs);
-                }
-                out.push(AggregateCall {
-                    name: upper,
-                    is_distinct,
-                    arg_refs,
-                });
-            }
-            for arg_expr in function_arg_exprs(func) {
-                collect_aggregates(arg_expr, out);
-            }
-        }
-        Expr::BinaryOp { left, right, .. } => {
-            collect_aggregates(left, out);
-            collect_aggregates(right, out);
-        }
-        Expr::UnaryOp { expr: inner, .. }
-        | Expr::Nested(inner)
-        | Expr::Cast { expr: inner, .. } => {
-            collect_aggregates(inner, out);
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            if let Some(op) = operand {
-                collect_aggregates(op, out);
-            }
-            for when in conditions {
-                collect_aggregates(&when.condition, out);
-                collect_aggregates(&when.result, out);
-            }
-            if let Some(els) = else_result {
-                collect_aggregates(els, out);
-            }
-        }
-        _ => {}
+    struct AggregateCollector<'a> {
+        subquery_depth: usize,
+        out: &'a mut Vec<AggregateCall>,
     }
-}
 
-#[allow(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser Expr has many dialect-specific variants"
-)]
-fn collect_column_refs_in_expr(expr: &Expr, out: &mut Vec<ColumnRef>) {
-    match expr {
-        Expr::Identifier(ident) => out.push(ColumnRef::Unqualified(ident.value.clone())),
-        Expr::CompoundIdentifier(parts) => {
-            if let Some(col_ref) = compound_to_column_ref(parts) {
-                out.push(col_ref);
-            }
-        }
-        Expr::BinaryOp { left, right, .. } => {
-            collect_column_refs_in_expr(left, out);
-            collect_column_refs_in_expr(right, out);
-        }
-        Expr::UnaryOp { expr: inner, .. }
-        | Expr::Nested(inner)
-        | Expr::Cast { expr: inner, .. } => {
-            collect_column_refs_in_expr(inner, out);
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            if let Some(op) = operand {
-                collect_column_refs_in_expr(op, out);
-            }
-            for when in conditions {
-                collect_column_refs_in_expr(&when.condition, out);
-                collect_column_refs_in_expr(&when.result, out);
-            }
-            if let Some(els) = else_result {
-                collect_column_refs_in_expr(els, out);
-            }
-        }
-        Expr::Function(func) => {
-            for arg in function_arg_exprs(func) {
-                collect_column_refs_in_expr(arg, out);
-            }
-        }
-        _ => {}
-    }
-}
+    impl Visitor for AggregateCollector<'_> {
+        type Break = ();
 
-fn collect_query_table_names(query: &Query, out: &mut BTreeSet<String>) {
-    if let Some(with) = &query.with {
-        for cte in &with.cte_tables {
-            collect_query_table_names(&cte.query, out);
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_add(1);
+            ControlFlow::Continue(())
         }
-    }
-    collect_set_expr_table_names(&query.body, out);
-}
 
-fn collect_set_expr_table_names(body: &SetExpr, out: &mut BTreeSet<String>) {
-    match body {
-        SetExpr::Select(select) => {
-            for twj in &select.from {
-                collect_factor_table_names(&twj.relation, out);
-                for join in &twj.joins {
-                    collect_factor_table_names(&join.relation, out);
+        fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+            if self.subquery_depth == 0
+                && let Expr::Function(func) = expr
+            {
+                let name = object_name_leaf(&func.name).unwrap_or_else(|| func.name.to_string());
+                let upper = name.to_ascii_uppercase();
+                if matches!(
+                    upper.as_str(),
+                    "SUM" | "AVG" | "COUNT" | "MIN" | "MAX" | "MEDIAN"
+                ) {
+                    let is_distinct = matches!(
+                        &func.args,
+                        FunctionArguments::List(list)
+                            if list.duplicate_treatment == Some(DuplicateTreatment::Distinct)
+                    );
+                    let mut arg_refs = Vec::new();
+                    collect_column_refs_in_node(&func.args, &mut arg_refs);
+                    self.out.push(AggregateCall {
+                        name: upper,
+                        is_distinct,
+                        arg_refs,
+                    });
                 }
             }
+            ControlFlow::Continue(())
         }
-        SetExpr::Query(inner) => collect_query_table_names(inner, out),
-        SetExpr::SetOperation { left, right, .. } => {
-            collect_set_expr_table_names(left, out);
-            collect_set_expr_table_names(right, out);
-        }
-        SetExpr::Table(table) => {
-            if let Some(name) = &table.table_name {
-                out.insert(name.to_ascii_lowercase());
-            }
-        }
-        SetExpr::Values(_)
-        | SetExpr::Insert(_)
-        | SetExpr::Update(_)
-        | SetExpr::Delete(_)
-        | SetExpr::Merge(_) => {}
     }
+
+    let mut collector = AggregateCollector {
+        subquery_depth: 0,
+        out,
+    };
+    let _ = expr.visit(&mut collector);
 }
 
-#[allow(
-    clippy::wildcard_enum_match_arm,
-    reason = "sqlparser TableFactor has many dialect-specific variants"
-)]
-fn collect_factor_table_names(factor: &TableFactor, out: &mut BTreeSet<String>) {
-    match factor {
-        TableFactor::Table { name, .. } => {
-            if let Some(leaf) = object_name_leaf(name) {
-                out.insert(leaf.to_ascii_lowercase());
-            }
-        }
-        TableFactor::Derived { subquery, .. } => collect_query_table_names(subquery, out),
-        TableFactor::NestedJoin {
-            table_with_joins, ..
-        } => {
-            collect_factor_table_names(&table_with_joins.relation, out);
-            for join in &table_with_joins.joins {
-                collect_factor_table_names(&join.relation, out);
-            }
-        }
-        _ => {}
+fn collect_column_refs_in_node<N: Visit>(node: &N, out: &mut Vec<ColumnRef>) {
+    struct ColumnRefCollector<'a> {
+        subquery_depth: usize,
+        out: &'a mut Vec<ColumnRef>,
     }
+
+    impl Visitor for ColumnRefCollector<'_> {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_add(1);
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+            self.subquery_depth = self.subquery_depth.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+            if self.subquery_depth == 0 {
+                if let Expr::Identifier(ident) = expr {
+                    self.out.push(ColumnRef::Unqualified(ident.value.clone()));
+                } else if let Expr::CompoundIdentifier(parts) = expr
+                    && let Some(col_ref) = compound_to_column_ref(parts)
+                {
+                    self.out.push(col_ref);
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    let mut collector = ColumnRefCollector {
+        subquery_depth: 0,
+        out,
+    };
+    let _ = node.visit(&mut collector);
 }
 
 #[allow(
@@ -2184,19 +2974,19 @@ const fn statement_kind_label(stmt: &Statement) -> &'static str {
 }
 
 /// Deterministic Levenshtein edit distance without slice indexing.
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    let b_len = b_chars.len();
+fn levenshtein(left: &str, right: &str) -> usize {
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    let right_len = right_chars.len();
 
-    let mut prev: Vec<usize> = (0..=b_len).collect();
-    let mut curr: Vec<usize> = Vec::with_capacity(b_len.saturating_add(1));
+    let mut prev: Vec<usize> = (0..=right_len).collect();
+    let mut curr: Vec<usize> = Vec::with_capacity(right_len.saturating_add(1));
 
-    for (i, a_ch) in a_chars.iter().enumerate() {
+    for (i, left_ch) in left_chars.iter().enumerate() {
         curr.clear();
         curr.push(i.saturating_add(1));
-        for (j, b_ch) in b_chars.iter().enumerate() {
-            let cost = usize::from(a_ch != b_ch);
+        for (j, right_ch) in right_chars.iter().enumerate() {
+            let cost = usize::from(left_ch != right_ch);
             let del = prev.get(j.saturating_add(1)).copied().unwrap_or(usize::MAX);
             let ins = curr.get(j).copied().unwrap_or(usize::MAX);
             let sub = prev.get(j).copied().unwrap_or(usize::MAX);
@@ -2213,12 +3003,17 @@ fn levenshtein(a: &str, b: &str) -> usize {
 }
 
 fn closest_match(query: &str, candidates: &[&str]) -> Option<String> {
-    let q_lower = query.to_ascii_lowercase();
-    let max_dist = q_lower.chars().count().checked_div(2).unwrap_or(0).max(2);
+    let query_lower = query.to_ascii_lowercase();
+    let max_dist = query_lower
+        .chars()
+        .count()
+        .checked_div(2)
+        .unwrap_or(0)
+        .max(2);
     let mut best: Option<(usize, &str)> = None;
 
     for &candidate in candidates {
-        let dist = levenshtein(&q_lower, &candidate.to_ascii_lowercase());
+        let dist = levenshtein(&query_lower, &candidate.to_ascii_lowercase());
         if dist <= max_dist {
             let replace = match best {
                 None => true,
@@ -2534,17 +3329,25 @@ impl HistoryMiner {
             alias_to_table: alias_to_table.clone(),
             ..SelectScope::default()
         };
+        let empty_profile = CatalogKeyProfile::new();
         if let Some(JoinConstraint::On(expr)) = join_constraint(&join.join_operator) {
-            for ((a1, c1), (a2, c2)) in extract_equi_join_pairs(expr, &scope) {
-                let t1 = alias_to_table.get(&a1).cloned().unwrap_or(a1);
-                let t2 = alias_to_table.get(&a2).cloned().unwrap_or(a2);
-                let (lt, lc, rt, rc) = if (t1.as_str(), c1.as_str()) <= (t2.as_str(), c2.as_str()) {
-                    (t1, c1, t2, c2)
-                } else {
-                    (t2, c2, t1, c1)
-                };
-                view_join_labels.insert(format!("{lt}.{lc} = {rt}.{rc}"));
-                let key = (lt, lc, rt, rc, kind.clone());
+            for ((lhs_alias, lhs_col), (rhs_alias, rhs_col)) in
+                extract_equi_join_pairs(expr, &scope, &empty_profile)
+            {
+                let lhs_table = alias_to_table.get(&lhs_alias).cloned().unwrap_or(lhs_alias);
+                let rhs_table = alias_to_table.get(&rhs_alias).cloned().unwrap_or(rhs_alias);
+                let (left_table, left_col, right_table, right_col) =
+                    if (lhs_table.as_str(), lhs_col.as_str())
+                        <= (rhs_table.as_str(), rhs_col.as_str())
+                    {
+                        (lhs_table, lhs_col, rhs_table, rhs_col)
+                    } else {
+                        (rhs_table, rhs_col, lhs_table, lhs_col)
+                    };
+                view_join_labels.insert(format!(
+                    "{left_table}.{left_col} = {right_table}.{right_col}"
+                ));
+                let key = (left_table, left_col, right_table, right_col, kind.clone());
                 let count = self.joins.entry(key).or_insert(0);
                 *count = count.saturating_add(1);
             }
@@ -2567,22 +3370,7 @@ impl HistoryMiner {
                 self.mine_filter_expr(right, alias_to_table);
             }
             Expr::BinaryOp { left, op, right } => {
-                if let Some(label) = binary_comparison_label(op) {
-                    if let Some(col_ref) = expr_to_column_ref(left)
-                        && is_constant_literal(right)
-                    {
-                        self.record_filter(
-                            &col_ref,
-                            label,
-                            Some(right.to_string()),
-                            alias_to_table,
-                        );
-                    } else if let Some(col_ref) = expr_to_column_ref(right)
-                        && is_constant_literal(left)
-                    {
-                        self.record_filter(&col_ref, label, Some(left.to_string()), alias_to_table);
-                    }
-                }
+                self.mine_comparison_filter(left, op, right, alias_to_table);
             }
             Expr::InList {
                 expr: target,
@@ -2644,6 +3432,26 @@ impl HistoryMiner {
                 self.mine_query(subquery, None);
             }
             _ => {}
+        }
+    }
+
+    fn mine_comparison_filter(
+        &mut self,
+        left: &Expr,
+        op: &BinaryOperator,
+        right: &Expr,
+        alias_to_table: &BTreeMap<String, String>,
+    ) {
+        if let Some(label) = binary_comparison_label(op) {
+            if let Some(col_ref) = expr_to_column_ref(left)
+                && is_constant_literal(right)
+            {
+                self.record_filter(&col_ref, label, Some(right.to_string()), alias_to_table);
+            } else if let Some(col_ref) = expr_to_column_ref(right)
+                && is_constant_literal(left)
+            {
+                self.record_filter(&col_ref, label, Some(left.to_string()), alias_to_table);
+            }
         }
     }
 
@@ -3130,5 +3938,255 @@ mod tests {
             report.candidate_views[0].status,
             ProposalStatus::SuggestedNotAdmitted
         );
+    }
+
+    #[test]
+    fn blocks_data_modifying_ctes_subquery_locks_select_into_and_table_functions() {
+        let profile = commerce_profile();
+
+        let dml_cte = validate_sql_static(
+            "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
+            &profile,
+        );
+        assert!(dml_cte.has_code(SqlGuardCode::NonReadOnlyStatement));
+
+        let subquery_lock = validate_sql_static(
+            "SELECT * FROM (SELECT id FROM orders FOR UPDATE) sub",
+            &profile,
+        );
+        assert!(subquery_lock.has_code(SqlGuardCode::LockingClause));
+
+        let subquery_into = validate_sql_static(
+            "SELECT * FROM (SELECT id INTO shadow_orders FROM orders) sub",
+            &profile,
+        );
+        assert!(subquery_into.has_code(SqlGuardCode::NonReadOnlyStatement));
+
+        let table_fn = validate_sql_static("SELECT * FROM pg_read_file('/etc/passwd')", &profile);
+        assert!(table_fn.has_code(SqlGuardCode::SideEffectFunction));
+
+        let distinct_from_side_effect = validate_sql_static(
+            "SELECT id FROM orders WHERE pg_sleep(1) IS DISTINCT FROM 0",
+            &profile,
+        );
+        assert!(distinct_from_side_effect.has_code(SqlGuardCode::SideEffectFunction));
+
+        let limit_side_effect =
+            validate_sql_static("SELECT id FROM orders LIMIT (SELECT pg_sleep(1))", &profile);
+        assert!(limit_side_effect.has_code(SqlGuardCode::SideEffectFunction));
+    }
+
+    #[test]
+    fn fan_out_rejects_repeating_fk_grouping_distinct_sum_avg_and_group_by_all_bypass() {
+        let profile = commerce_profile();
+
+        // Grouping or pinning by the non-unique FK `l.order_id` does NOT prevent fan-out on `o.total_amount`.
+        let grouped_fk = validate_sql_static(
+            "SELECT l.order_id, SUM(o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id \
+             WHERE o.currency = 'USD' GROUP BY l.order_id",
+            &profile,
+        );
+        assert!(grouped_fk.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        let pinned_fk = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id \
+             WHERE o.currency = 'USD' AND l.order_id = 42",
+            &profile,
+        );
+        assert!(pinned_fk.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        // SUM(DISTINCT) and AVG(DISTINCT) are NOT exempt from fan-out.
+        let sum_distinct = validate_sql_static(
+            "SELECT SUM(DISTINCT o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
+            &profile,
+        );
+        assert!(sum_distinct.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        let avg_distinct = validate_sql_static(
+            "SELECT AVG(DISTINCT o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
+            &profile,
+        );
+        assert!(avg_distinct.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        // GROUP BY ALL must NOT bypass fan-out or mixed-currency checks when projections lack grouping keys.
+        let group_by_all_fanout = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD' GROUP BY ALL",
+            &profile,
+        );
+        assert!(group_by_all_fanout.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        let group_by_all_ccy = validate_sql_static(
+            "SELECT SUM(total_amount) FROM orders GROUP BY ALL",
+            &profile,
+        );
+        assert!(group_by_all_ccy.has_code(SqlGuardCode::MixedCurrencyAggregation));
+
+        let group_by_all_valid = validate_sql_static(
+            "SELECT currency, SUM(total_amount) FROM orders GROUP BY ALL",
+            &profile,
+        );
+        assert!(
+            group_by_all_valid.is_admitted(),
+            "expected admitted, got {:?}",
+            group_by_all_valid.findings
+        );
+
+        // Pinning or grouping by the multiplying side's unique key (`l.id`) eliminates fan-out.
+        let pinned_pk = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id \
+             WHERE o.currency = 'USD' AND l.id = 7",
+            &profile,
+        );
+        assert!(
+            pinned_pk.is_admitted(),
+            "expected admitted when multiplying PK is pinned, got {:?}",
+            pinned_pk.findings
+        );
+
+        let grouped_pk = validate_sql_static(
+            "SELECT l.id, SUM(o.total_amount) FROM orders o \
+             JOIN order_lines l ON o.id = l.order_id \
+             WHERE o.currency = 'USD' GROUP BY l.id",
+            &profile,
+        );
+        assert!(
+            grouped_pk.is_admitted(),
+            "expected admitted when multiplying PK is grouped, got {:?}",
+            grouped_pk.findings
+        );
+    }
+
+    #[test]
+    fn detects_comma_join_non_equi_and_natural_join_fan_out() {
+        let mut profile = commerce_profile();
+        profile.add_table(TableKeyProfile::new(
+            "status_notes",
+            vec![
+                ColumnProfile::primary_key("note_id"),
+                ColumnProfile::attribute("status"),
+            ],
+        ));
+        profile.add_table(TableKeyProfile::new(
+            "unrelated_dim",
+            vec![
+                ColumnProfile::primary_key("dim_id"),
+                ColumnProfile::attribute("label"),
+            ],
+        ));
+
+        // Unconstrained comma join -> Cartesian fan-out.
+        let comma_cartesian = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o, order_lines l WHERE o.currency = 'USD'",
+            &profile,
+        );
+        assert!(comma_cartesian.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        // Comma join with WHERE equi-predicate (1:N) -> fan-out on `o`.
+        let comma_fanout = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o, order_lines l \
+             WHERE o.id = l.order_id AND o.currency = 'USD'",
+            &profile,
+        );
+        assert!(comma_fanout.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        // Comma join with WHERE equi-predicate (N:1) -> safe on `l`.
+        let comma_safe = validate_sql_static(
+            "SELECT SUM(l.line_amount) FROM order_lines l, orders o WHERE l.order_id = o.id",
+            &profile,
+        );
+        assert!(
+            comma_safe.is_admitted(),
+            "expected admitted, got {:?}",
+            comma_safe.findings
+        );
+
+        // Non-equi / tautology / OR joins fail closed as fan-out.
+        for sql in [
+            "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON 1 = 1 WHERE o.currency = 'USD'",
+            "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id >= l.order_id WHERE o.currency = 'USD'",
+            "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id = l.order_id OR o.status = 'paid' WHERE o.currency = 'USD'",
+        ] {
+            let report = validate_sql_static(sql, &profile);
+            assert!(
+                report.has_code(SqlGuardCode::RepeatingKeyFanOut),
+                "expected RepeatingKeyFanOut for `{sql}`, got {:?}",
+                report.findings
+            );
+        }
+
+        // NATURAL JOIN on non-unique shared column `status` -> fan-out.
+        let natural_non_unique = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN status_notes n WHERE o.currency = 'USD'",
+            &profile,
+        );
+        assert!(natural_non_unique.has_code(SqlGuardCode::RepeatingKeyFanOut));
+
+        // NATURAL JOIN with zero shared columns degenerates to CROSS JOIN -> fan-out.
+        let natural_disjoint = validate_sql_static(
+            "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN unrelated_dim d WHERE o.currency = 'USD'",
+            &profile,
+        );
+        assert!(natural_disjoint.has_code(SqlGuardCode::RepeatingKeyFanOut));
+    }
+
+    #[test]
+    fn blocks_pii_across_join_on_order_by_qualify_window_positional_and_nested_exprs() {
+        let profile = commerce_profile();
+
+        // Direct SELECT projection of a PII column is intentionally allowed for downstream masking.
+        let direct_select = validate_sql_static("SELECT email FROM customers", &profile);
+        assert!(
+            direct_select.is_admitted(),
+            "direct SELECT projection should be admitted, got {:?}",
+            direct_select.findings
+        );
+
+        for sql in [
+            "SELECT id FROM customers WHERE SUBSTRING(email, 1, 3) = 'ali'",
+            "SELECT id FROM customers WHERE TRIM(email) IS DISTINCT FROM 'a'",
+            "SELECT c.id FROM customers c JOIN orders o ON c.email = o.status",
+            "SELECT email, COUNT(id) FROM customers GROUP BY 1",
+            "SELECT email, COUNT(id) FROM customers GROUP BY ALL",
+            "SELECT id FROM customers ORDER BY email",
+            "SELECT email FROM customers ORDER BY 1",
+            "SELECT id FROM customers QUALIFY email IS NOT NULL",
+            "SELECT ROW_NUMBER() OVER (PARTITION BY email ORDER BY id) FROM customers",
+            "SELECT COUNT(id) FILTER (WHERE email IS NOT NULL) FROM customers",
+        ] {
+            let report = validate_sql_static(sql, &profile);
+            assert!(
+                report.has_code(SqlGuardCode::PiiGroupByOrWhereLeakage),
+                "expected PiiGroupByOrWhereLeakage for `{sql}`, got {:?}",
+                report.findings
+            );
+        }
+    }
+
+    #[test]
+    fn propagates_lcwa_silent_cwa_over_open_through_ctes_and_derived_subqueries() {
+        let profile = commerce_profile();
+
+        for sql in [
+            "WITH e AS (SELECT * FROM live_events) SELECT SUM(amount) FROM e",
+            "WITH e AS (SELECT * FROM live_events) SELECT COUNT(*) FROM e",
+            "WITH e AS (SELECT * FROM live_events), f AS (SELECT * FROM e) SELECT SUM(f.amount) FROM f",
+            "SELECT COUNT(*) FROM (SELECT * FROM live_events) s",
+            "SELECT SUM(s.on_hand) FROM (SELECT * FROM stale_inventory) s",
+            "WITH e AS (SELECT order_id FROM live_events) SELECT o.id FROM orders o WHERE NOT EXISTS (SELECT 1 FROM e WHERE e.order_id = o.id)",
+            "WITH e AS (SELECT order_id FROM live_events) SELECT o.id FROM orders o WHERE o.id NOT IN (SELECT order_id FROM e)",
+        ] {
+            let report = validate_sql_static(sql, &profile);
+            assert!(
+                report.has_code(SqlGuardCode::SilentCwaOverOpen),
+                "expected SilentCwaOverOpen for `{sql}`, got {:?}",
+                report.findings
+            );
+        }
     }
 }

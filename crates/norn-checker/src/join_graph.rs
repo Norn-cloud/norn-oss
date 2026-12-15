@@ -618,8 +618,8 @@ impl JoinGraph {
             });
         }
 
-        let can_reach = self.reverse_safe_reachable(target, options.max_hops);
-        if !can_reach.contains(source) {
+        let dist_to_target = self.reverse_safe_reachable(target, options.max_hops);
+        let Some(&shortest) = dist_to_target.get(source) else {
             let blocked = self.find_blocked_fan_out_path(source, target, options.max_hops);
             if !blocked.is_empty() {
                 return Err(JoinPathError::FanOutBlocked {
@@ -632,21 +632,18 @@ impl JoinGraph {
                 source: source.to_owned(),
                 target: target.to_owned(),
             });
-        }
-
-        let mut best_depth: BTreeMap<String, usize> = BTreeMap::new();
-        best_depth.insert(source.to_owned(), 0);
+        };
 
         let mut frontier: BTreeMap<String, Vec<Vec<JoinStep>>> = BTreeMap::new();
         frontier.insert(source.to_owned(), vec![Vec::new()]);
 
-        for depth in 0..options.max_hops {
+        for depth in 0..shortest {
             let next_depth = depth.saturating_add(1);
             let mut next_frontier = self.expand_frontier_level(
                 &frontier,
-                &can_reach,
+                &dist_to_target,
+                shortest,
                 next_depth,
-                &mut best_depth,
                 options,
             )?;
 
@@ -669,20 +666,20 @@ impl JoinGraph {
     fn expand_frontier_level(
         &self,
         frontier: &BTreeMap<String, Vec<Vec<JoinStep>>>,
-        can_reach: &BTreeSet<String>,
+        dist_to_target: &BTreeMap<String, usize>,
+        shortest: usize,
         next_depth: usize,
-        best_depth: &mut BTreeMap<String, usize>,
         options: &JoinPathOptions,
     ) -> Result<BTreeMap<String, Vec<Vec<JoinStep>>>, JoinPathError> {
         let mut next_frontier: BTreeMap<String, Vec<Vec<JoinStep>>> = BTreeMap::new();
         for (current, paths) in frontier {
             let grouped = self.safe_outgoing_grouped(current);
             for (neighbor, edges_to_neighbor) in grouped {
-                if !can_reach.contains(&neighbor)
-                    || best_depth
-                        .get(&neighbor)
-                        .is_some_and(|&prev| prev < next_depth)
-                {
+                let on_shortest_dag = dist_to_target
+                    .get(&neighbor)
+                    .and_then(|&rem| next_depth.checked_add(rem))
+                    == Some(shortest);
+                if !on_shortest_dag {
                     continue;
                 }
                 let chosen = select_role(
@@ -693,7 +690,6 @@ impl JoinGraph {
                 )?;
                 let step = JoinStep::from_edge(chosen);
 
-                best_depth.entry(neighbor.clone()).or_insert(next_depth);
                 let entry = next_frontier.entry(neighbor).or_default();
                 for prefix in paths {
                     if entry.len() >= 4 {
@@ -884,26 +880,28 @@ impl JoinGraph {
         visited
     }
 
-    fn reverse_safe_reachable(&self, target: &str, max_hops: usize) -> BTreeSet<String> {
-        let mut visited = BTreeSet::new();
+    fn reverse_safe_reachable(&self, target: &str, max_hops: usize) -> BTreeMap<String, usize> {
+        let mut dist_to_target = BTreeMap::new();
         let mut queue = VecDeque::new();
-        visited.insert(target.to_owned());
+        dist_to_target.insert(target.to_owned(), 0usize);
         queue.push_back((target.to_owned(), 0usize));
 
         while let Some((node, depth)) = queue.pop_front() {
             if depth >= max_hops {
                 continue;
             }
+            let next_depth = depth.saturating_add(1);
             for edge in &self.edges {
                 if edge.to == node
                     && edge.cardinality.is_fan_out_free()
-                    && visited.insert(edge.from.clone())
+                    && !dist_to_target.contains_key(&edge.from)
                 {
-                    queue.push_back((edge.from.clone(), depth.saturating_add(1)));
+                    dist_to_target.insert(edge.from.clone(), next_depth);
+                    queue.push_back((edge.from.clone(), next_depth));
                 }
             }
         }
-        visited
+        dist_to_target
     }
 
     /// Detect whether `target` is reachable from `source` only by crossing a
@@ -1326,5 +1324,33 @@ mod tests {
             .synthesize_join_path("a", "d", &JoinPathOptions::default())
             .expect_err("diamond ambiguity must fail closed");
         assert!(matches!(err, JoinPathError::AmbiguousPaths { .. }));
+    }
+
+    #[test]
+    fn longer_multi_role_branch_does_not_block_shorter_unambiguous_path() {
+        // Direct 1-hop path: orders -> regions (via region)
+        // Longer 2-hop multi-role branch: orders --billing/shipping--> addresses -> regions
+        let mut graph = JoinGraph::new();
+        graph.add_node(JoinNode::new("orders", vec!["id".to_owned()]));
+        graph.add_node(JoinNode::new("addresses", vec!["id".to_owned()]));
+        graph.add_node(JoinNode::new("regions", vec!["code".to_owned()]));
+        graph.add_edge(JoinEdge::many_to_one("orders", "regions", "region"));
+        graph.add_edge(JoinEdge::many_to_one(
+            "orders",
+            "addresses",
+            "billing_address",
+        ));
+        graph.add_edge(JoinEdge::many_to_one(
+            "orders",
+            "addresses",
+            "shipping_address",
+        ));
+        graph.add_edge(JoinEdge::many_to_one("addresses", "regions", "region"));
+
+        let path = graph
+            .synthesize_join_path("orders", "regions", &JoinPathOptions::default())
+            .expect("shorter unambiguous path must not be blocked by longer multi-role branch");
+        assert_eq!(path.hop_count(), 1);
+        assert_eq!(path.roles(), vec!["region"]);
     }
 }

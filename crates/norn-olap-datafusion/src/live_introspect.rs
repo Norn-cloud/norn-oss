@@ -24,20 +24,22 @@
 //!    `SELECT DISTINCT "col" ... ORDER BY "col" ASC LIMIT K` key probes enabling
 //!    foreign-key containment verification across tables.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::Array;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::prelude::{ParquetReadOptions, SessionConfig, SessionContext};
-use datafusion::sql::sqlparser::ast::{SetExpr, Statement};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use serde::{Deserialize, Serialize};
 
 use crate::arrow_conv::TypedArray;
+use crate::sql_guard::check_read_only_statements;
 
 /// Default per-query timeout cap (5 seconds).
 pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -112,24 +114,44 @@ pub enum WarehouseDialect {
 
 impl WarehouseDialect {
     /// Quote an identifier safely for this dialect using doubled double-quotes.
-    #[must_use]
-    pub fn quote_ident(self, ident: &str) -> String {
+    ///
+    /// Fails closed on empty identifiers or identifiers containing embedded NUL (`\0`) bytes.
+    pub fn quote_ident(self, ident: &str) -> Result<String, DriverError> {
+        if ident.is_empty() {
+            return Err(DriverError::QueryFailed {
+                message: "SQL identifier cannot be empty".to_owned(),
+                query: "quote_ident".to_owned(),
+            });
+        }
+        if ident.contains('\0') {
+            return Err(DriverError::QueryFailed {
+                message: "SQL identifier cannot contain NUL bytes".to_owned(),
+                query: "quote_ident".to_owned(),
+            });
+        }
         let escaped = ident.replace('"', "\"\"");
-        format!("\"{escaped}\"")
+        Ok(format!("\"{escaped}\""))
     }
 
     /// Quote a possibly schema-qualified table reference.
-    #[must_use]
-    pub fn quote_table(self, table: &TableMetadata) -> String {
+    ///
+    /// Fails closed on empty table names or embedded NUL (`\0`) bytes in schema or table names.
+    pub fn quote_table(self, table: &TableMetadata) -> Result<String, DriverError> {
+        if let Some(schema) = &table.schema
+            && schema.contains('\0')
+        {
+            return Err(DriverError::QueryFailed {
+                message: "SQL schema identifier cannot contain NUL bytes".to_owned(),
+                query: "quote_table".to_owned(),
+            });
+        }
+        let quoted_name = self.quote_ident(&table.name)?;
         match &table.schema {
             Some(schema) if !schema.trim().is_empty() && !matches!(self, Self::Sqlite) => {
-                format!(
-                    "{}.{}",
-                    self.quote_ident(schema),
-                    self.quote_ident(&table.name)
-                )
+                let quoted_schema = self.quote_ident(schema)?;
+                Ok(format!("{quoted_schema}.{quoted_name}"))
             }
-            Some(_) | None => self.quote_ident(&table.name),
+            Some(_) | None => Ok(quoted_name),
         }
     }
 }
@@ -214,7 +236,10 @@ impl ColumnMetadata {
 }
 
 /// Ordered, deterministic scalar cell returned by [`ReadOnlyWarehouseDriver`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// Exact fixed-point decimals use [`ScalarCell::Decimal`] so ascending bottom-K
+/// key probes compare numerically (`2.00 < 10.00`), matching SQL `ORDER BY col ASC`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ScalarCell {
     /// SQL `NULL`.
@@ -225,17 +250,36 @@ pub enum ScalarCell {
     Int(i64),
     /// Unsigned 64-bit integer scalar (when above `i64::MAX`).
     Uint(u64),
-    /// Canonical string representation (text, decimal, float, or formatted scalar).
+    /// Exact decimal scalar (`scaled * 10^(-scale)`), compared and hashed numerically.
+    Decimal {
+        /// Unscaled signed 128-bit integer value.
+        scaled: i128,
+        /// Base-10 scale (positive = digits right of decimal point).
+        scale: i8,
+    },
+    /// Canonical string representation (text, float, or formatted scalar).
     Text(String),
 }
 
 impl ScalarCell {
+    const fn discriminant_rank(&self) -> u8 {
+        match self {
+            Self::Null => 0,
+            Self::Bool(_) => 1,
+            Self::Int(_) => 2,
+            Self::Uint(_) => 3,
+            Self::Decimal { .. } => 4,
+            Self::Text(_) => 5,
+        }
+    }
+
     /// Parse this cell as a non-negative `u64` count, when possible.
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             Self::Int(v) => u64::try_from(*v).ok(),
             Self::Uint(v) => Some(*v),
+            Self::Decimal { scaled, scale } => decimal_as_u64(*scaled, *scale),
             Self::Text(s) => s.trim().parse::<u64>().ok(),
             Self::Null | Self::Bool(_) => None,
         }
@@ -246,7 +290,9 @@ impl ScalarCell {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(s) => Some(s.as_str()),
-            Self::Null | Self::Bool(_) | Self::Int(_) | Self::Uint(_) => None,
+            Self::Null | Self::Bool(_) | Self::Int(_) | Self::Uint(_) | Self::Decimal { .. } => {
+                None
+            }
         }
     }
 
@@ -258,8 +304,144 @@ impl ScalarCell {
             Self::Bool(b) => Some(b.to_string()),
             Self::Int(v) => Some(v.to_string()),
             Self::Uint(v) => Some(v.to_string()),
+            Self::Decimal { scaled, scale } => Some(format_decimal(*scaled, *scale)),
             Self::Text(s) => Some(s.clone()),
         }
+    }
+}
+
+impl Ord for ScalarCell {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Null, Self::Null) => Ordering::Equal,
+            (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
+            (Self::Int(left), Self::Int(right)) => left.cmp(right),
+            (Self::Uint(left), Self::Uint(right)) => left.cmp(right),
+            (
+                Self::Decimal {
+                    scaled: left_mantissa,
+                    scale: left_scale,
+                },
+                Self::Decimal {
+                    scaled: right_mantissa,
+                    scale: right_scale,
+                },
+            ) => cmp_decimal(
+                (*left_mantissa, *left_scale),
+                (*right_mantissa, *right_scale),
+            ),
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            _ => self.discriminant_rank().cmp(&other.discriminant_rank()),
+        }
+    }
+}
+
+impl PartialOrd for ScalarCell {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for ScalarCell {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for ScalarCell {}
+
+impl Hash for ScalarCell {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.discriminant_rank().hash(state);
+        match self {
+            Self::Null => {}
+            Self::Bool(b) => b.hash(state),
+            Self::Int(v) => v.hash(state),
+            Self::Uint(v) => v.hash(state),
+            Self::Decimal { scaled, scale } => {
+                let normalized = normalize_decimal(*scaled, *scale);
+                normalized.hash(state);
+            }
+            Self::Text(s) => s.hash(state),
+        }
+    }
+}
+
+fn normalize_decimal(mut mantissa: i128, mut scale: i8) -> (i128, i8) {
+    if mantissa == 0 {
+        return (0, 0);
+    }
+    while mantissa.checked_rem(10) == Some(0) {
+        let Some(next_scale) = scale.checked_sub(1) else {
+            break;
+        };
+        let Some(next_mantissa) = mantissa.checked_div(10) else {
+            break;
+        };
+        mantissa = next_mantissa;
+        scale = next_scale;
+    }
+    (mantissa, scale)
+}
+
+fn cmp_decimal(left: (i128, i8), right: (i128, i8)) -> Ordering {
+    let (left_mantissa, left_scale) = normalize_decimal(left.0, left.1);
+    let (right_mantissa, right_scale) = normalize_decimal(right.0, right.1);
+    let sign_cmp = left_mantissa.signum().cmp(&right_mantissa.signum());
+    if sign_cmp != Ordering::Equal || left_mantissa == 0 {
+        return sign_cmp;
+    }
+    let left_digits = left_mantissa.unsigned_abs().to_string();
+    let right_digits = right_mantissa.unsigned_abs().to_string();
+    let left_len = i32::try_from(left_digits.len()).unwrap_or(i32::MAX);
+    let right_len = i32::try_from(right_digits.len()).unwrap_or(i32::MAX);
+    let left_exp = left_len
+        .saturating_sub(1)
+        .saturating_sub(i32::from(left_scale));
+    let right_exp = right_len
+        .saturating_sub(1)
+        .saturating_sub(i32::from(right_scale));
+    let mag_cmp = left_exp
+        .cmp(&right_exp)
+        .then_with(|| left_digits.cmp(&right_digits));
+    if left_mantissa < 0 {
+        mag_cmp.reverse()
+    } else {
+        mag_cmp
+    }
+}
+
+fn decimal_as_u64(scaled: i128, scale: i8) -> Option<u64> {
+    let (norm_mantissa, norm_scale) = normalize_decimal(scaled, scale);
+    if norm_scale > 0 || norm_mantissa < 0 {
+        return None;
+    }
+    let mut value = u64::try_from(norm_mantissa).ok()?;
+    let zero_count = usize::from(norm_scale.unsigned_abs());
+    for _ in 0..zero_count {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
+fn format_decimal(scaled: i128, scale: i8) -> String {
+    let sign = if scaled < 0 { "-" } else { "" };
+    let digits = scaled.unsigned_abs().to_string();
+    if scale == 0 {
+        return format!("{sign}{digits}");
+    }
+    let abs_scale = usize::from(scale.unsigned_abs());
+    if scale < 0 {
+        return format!("{sign}{digits}{}", "0".repeat(abs_scale));
+    }
+    if digits.len() <= abs_scale {
+        let leading_zeros = abs_scale.saturating_sub(digits.len());
+        format!("{sign}0.{}{digits}", "0".repeat(leading_zeros))
+    } else {
+        let split_at = digits.len().saturating_sub(abs_scale);
+        let int_part: String = digits.chars().take(split_at).collect();
+        let frac_part: String = digits.chars().skip(split_at).collect();
+        format!("{sign}{int_part}.{frac_part}")
     }
 }
 
@@ -404,56 +586,88 @@ impl<E: ReadOnlySqlExecutor> GenericSqlCatalogAdapter<E> {
     }
 
     /// Build the dialect-appropriate metadata query for listing tables.
-    #[must_use]
-    pub fn list_tables_sql(dialect: WarehouseDialect, schema: Option<&str>) -> String {
+    pub fn list_tables_sql(
+        dialect: WarehouseDialect,
+        schema: Option<&str>,
+    ) -> Result<String, DriverError> {
+        if let Some(s) = schema
+            && s.contains('\0')
+        {
+            return Err(DriverError::QueryFailed {
+                message: "SQL schema filter cannot contain NUL bytes".to_owned(),
+                query: "list_tables_sql".to_owned(),
+            });
+        }
         match dialect {
-            WarehouseDialect::Sqlite => "SELECT name FROM sqlite_master \
+            WarehouseDialect::Sqlite => Ok("SELECT name FROM sqlite_master \
                  WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' \
                  ORDER BY name ASC"
-                .to_owned(),
+                .to_owned()),
             WarehouseDialect::DuckDb
             | WarehouseDialect::Postgres
             | WarehouseDialect::DataFusion
             | WarehouseDialect::GenericSql => match schema {
-                Some(s) if !s.trim().is_empty() => format!(
+                Some(s) if !s.trim().is_empty() => Ok(format!(
                     "SELECT table_schema, table_name FROM information_schema.tables \
                      WHERE table_type IN ('BASE TABLE', 'VIEW') AND table_schema = '{}' \
                      ORDER BY table_schema ASC, table_name ASC",
-                    escape_sql_literal(s)
-                ),
-                Some(_) | None => "SELECT table_schema, table_name FROM information_schema.tables \
+                    escape_sql_literal(s)?
+                )),
+                Some(_) | None => Ok(
+                    "SELECT table_schema, table_name FROM information_schema.tables \
                       WHERE table_type IN ('BASE TABLE', 'VIEW') \
                       AND table_schema NOT IN ('information_schema', 'pg_catalog') \
                       ORDER BY table_schema ASC, table_name ASC"
-                    .to_owned(),
+                        .to_owned(),
+                ),
             },
         }
     }
 
     /// Build the dialect-appropriate metadata query for listing columns of `table`.
-    #[must_use]
-    pub fn table_columns_sql(dialect: WarehouseDialect, table: &TableMetadata) -> String {
+    pub fn table_columns_sql(
+        dialect: WarehouseDialect,
+        table: &TableMetadata,
+    ) -> Result<String, DriverError> {
+        if table.name.is_empty() {
+            return Err(DriverError::QueryFailed {
+                message: "SQL table name cannot be empty".to_owned(),
+                query: "table_columns_sql".to_owned(),
+            });
+        }
+        if table.name.contains('\0')
+            || table
+                .schema
+                .as_deref()
+                .is_some_and(|schema| schema.contains('\0'))
+        {
+            return Err(DriverError::QueryFailed {
+                message: "SQL table or schema name cannot contain NUL bytes".to_owned(),
+                query: "table_columns_sql".to_owned(),
+            });
+        }
         match dialect {
-            WarehouseDialect::Sqlite => {
-                format!("PRAGMA table_info({})", dialect.quote_ident(&table.name))
-            }
+            WarehouseDialect::Sqlite => Ok(format!(
+                "PRAGMA table_info({})",
+                dialect.quote_ident(&table.name)?
+            )),
             WarehouseDialect::DuckDb
             | WarehouseDialect::Postgres
             | WarehouseDialect::DataFusion
             | WarehouseDialect::GenericSql => match &table.schema {
-                Some(s) if !s.trim().is_empty() => format!(
+                Some(s) if !s.trim().is_empty() => Ok(format!(
                     "SELECT column_name, data_type, is_nullable FROM information_schema.columns \
                      WHERE table_schema = '{}' AND table_name = '{}' \
                      ORDER BY ordinal_position ASC",
-                    escape_sql_literal(s),
-                    escape_sql_literal(&table.name)
-                ),
-                Some(_) | None => format!(
+                    escape_sql_literal(s)?,
+                    escape_sql_literal(&table.name)?
+                )),
+                Some(_) | None => Ok(format!(
                     "SELECT column_name, data_type, is_nullable FROM information_schema.columns \
                      WHERE table_name = '{}' \
                      ORDER BY ordinal_position ASC",
-                    escape_sql_literal(&table.name)
-                ),
+                    escape_sql_literal(&table.name)?
+                )),
             },
         }
     }
@@ -470,7 +684,7 @@ impl<E: ReadOnlySqlExecutor> ReadOnlyWarehouseDriver for GenericSqlCatalogAdapte
         timeout: Duration,
     ) -> Result<Vec<TableMetadata>, DriverError> {
         let dialect = self.executor.dialect();
-        let sql = Self::list_tables_sql(dialect, schema);
+        let sql = Self::list_tables_sql(dialect, schema)?;
         let result = self.executor.query(&sql, timeout)?;
         let mut tables = Vec::with_capacity(result.rows.len());
         for row in result.rows {
@@ -506,7 +720,7 @@ impl<E: ReadOnlySqlExecutor> ReadOnlyWarehouseDriver for GenericSqlCatalogAdapte
         timeout: Duration,
     ) -> Result<Vec<ColumnMetadata>, DriverError> {
         let dialect = self.executor.dialect();
-        let sql = Self::table_columns_sql(dialect, table);
+        let sql = Self::table_columns_sql(dialect, table)?;
         let result = self.executor.query(&sql, timeout)?;
         let mut columns = Vec::with_capacity(result.rows.len());
         for row in result.rows {
@@ -711,28 +925,18 @@ impl ReadOnlyWarehouseDriver for DataFusionWarehouseDriver {
         timeout: Duration,
     ) -> Result<QueryResultSet, DriverError> {
         ensure_read_only_sql(sql)?;
-        let started = Instant::now();
         self.executed_queries.push(sql.to_owned());
 
         let ctx = self.ctx.clone();
         let sql_owned = sql.to_owned();
-        let batches = run_future(async move {
-            let df = ctx.sql(&sql_owned).await?;
-            df.collect().await
-        })
-        .map_err(|err| DriverError::QueryFailed {
-            message: err,
-            query: sql.to_owned(),
-        })?;
-
-        let elapsed = started.elapsed();
-        if elapsed > timeout {
-            return Err(DriverError::Timeout {
-                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-                limit_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-                query: sql.to_owned(),
-            });
-        }
+        let batches = run_future_with_timeout(
+            async move {
+                let df = ctx.sql(&sql_owned).await?;
+                df.collect().await
+            },
+            timeout,
+            sql,
+        )?;
 
         batches_to_result_set(&batches, sql)
     }
@@ -801,7 +1005,10 @@ fn arrow_cell_to_scalar(
         TypedArray::Utf8(a) => ScalarCell::Text(a.value(row_idx).to_owned()),
         TypedArray::LargeUtf8(a) => ScalarCell::Text(a.value(row_idx).to_owned()),
         TypedArray::Utf8View(a) => ScalarCell::Text(a.value(row_idx).to_owned()),
-        TypedArray::Decimal128(a) => ScalarCell::Text(a.value_as_string(row_idx)),
+        TypedArray::Decimal128(a) => ScalarCell::Decimal {
+            scaled: a.value(row_idx),
+            scale: a.scale(),
+        },
         TypedArray::Date32(a) => ScalarCell::Int(i64::from(a.value(row_idx))),
     })
 }
@@ -816,6 +1023,7 @@ where
     {
         let exec = || {
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .map_err(|err| err.to_string())?;
             runtime.block_on(future).map_err(|err| err.to_string())
@@ -834,6 +1042,73 @@ where
     #[cfg(not(feature = "native"))]
     {
         futures::executor::block_on(future).map_err(|err| err.to_string())
+    }
+}
+
+fn timeout_error(started: Instant, timeout: Duration, query: &str) -> DriverError {
+    let elapsed = started.elapsed();
+    DriverError::Timeout {
+        elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        limit_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        query: query.to_owned(),
+    }
+}
+
+fn run_future_with_timeout<F, T, E>(
+    future: F,
+    timeout: Duration,
+    query: &str,
+) -> Result<T, DriverError>
+where
+    F: std::future::Future<Output = Result<T, E>> + Send,
+    T: Send,
+    E: fmt::Display + Send,
+{
+    let started = Instant::now();
+    #[cfg(feature = "native")]
+    {
+        let exec = move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .map_err(|err| DriverError::QueryFailed {
+                    message: err.to_string(),
+                    query: query.to_owned(),
+                })?;
+            match runtime.block_on(tokio::time::timeout(timeout, future)) {
+                Ok(Ok(value)) if started.elapsed() <= timeout => Ok(value),
+                Ok(Ok(_)) | Err(_) => Err(timeout_error(started, timeout, query)),
+                Ok(Err(err)) => Err(DriverError::QueryFailed {
+                    message: err.to_string(),
+                    query: query.to_owned(),
+                }),
+            }
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(exec)
+                    .join()
+                    .map_err(|_panicked| DriverError::QueryFailed {
+                        message: "datafusion introspection worker panicked".to_owned(),
+                        query: query.to_owned(),
+                    })?
+            })
+        } else {
+            exec()
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let value =
+            futures::executor::block_on(future).map_err(|err| DriverError::QueryFailed {
+                message: err.to_string(),
+                query: query.to_owned(),
+            })?;
+        if started.elapsed() > timeout {
+            return Err(timeout_error(started, timeout, query));
+        }
+        Ok(value)
     }
 }
 
@@ -887,7 +1162,7 @@ impl PiiExclusionPolicy {
                 return Some(format!("metadata tag `{tag}`"));
             }
         }
-        let normalized = normalize_column_tokens(&lower_name);
+        let normalized = split_identifier_tokens(&column.name);
         for token in DEFAULT_PII_NAME_TOKENS {
             if matches_pii_token(&lower_name, &normalized, token) {
                 return Some(format!("metadata name matches PII token `{token}`"));
@@ -902,23 +1177,62 @@ impl PiiExclusionPolicy {
     }
 }
 
-fn normalize_column_tokens(lower: &str) -> Vec<String> {
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Split an identifier into lowercase word tokens, preserving `camelCase`,
+/// `PascalCase`, acronym-to-word (`SSNNumber` -> `["ssn", "number"]`), and
+/// letter-to-digit boundaries *before* lowercasing.
+fn split_identifier_tokens(raw: &str) -> Vec<String> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let prev = idx.checked_sub(1).and_then(|pos| chars.get(pos)).copied();
+        let next = chars.get(idx.saturating_add(1)).copied();
+
+        let split_before = if let Some(prev_ch) = prev {
+            let lower_or_digit_to_upper = (prev_ch.is_ascii_lowercase()
+                || prev_ch.is_ascii_digit())
+                && ch.is_ascii_uppercase();
+            let acronym_to_word = prev_ch.is_ascii_uppercase()
+                && ch.is_ascii_uppercase()
+                && next.is_some_and(|next_ch| next_ch.is_ascii_lowercase());
+            let letter_to_digit = prev_ch.is_ascii_alphabetic() && ch.is_ascii_digit();
+            let digit_to_letter = prev_ch.is_ascii_digit() && ch.is_ascii_alphabetic();
+            lower_or_digit_to_upper || acronym_to_word || letter_to_digit || digit_to_letter
+        } else {
+            false
+        };
+
+        if split_before && !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+        current.push(ch.to_ascii_lowercase());
+    }
+
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
 }
 
 fn matches_pii_token(lower_name: &str, tokens: &[String], pattern: &str) -> bool {
-    if lower_name == pattern {
+    let pattern_lower = pattern.to_ascii_lowercase();
+    if lower_name == pattern_lower {
         return true;
     }
-    if pattern.contains('_') {
-        lower_name.contains(pattern)
-    } else {
-        tokens.iter().any(|tok| tok == pattern)
+    let pattern_tokens = split_identifier_tokens(pattern);
+    if pattern_tokens.is_empty() || pattern_tokens.len() > tokens.len() {
+        return false;
     }
+    tokens
+        .windows(pattern_tokens.len())
+        .any(|window| window == pattern_tokens.as_slice())
 }
 
 /// Record of one column excluded before any `SELECT` was issued.
@@ -1384,19 +1698,16 @@ impl LiveIntrospectRunner {
         table: &TableMetadata,
         safe_columns: &[ColumnMetadata],
     ) -> Result<(u64, Vec<ColumnCountProof>), DriverError> {
-        let quoted_table = dialect.quote_table(table);
+        let quoted_table = dialect.quote_table(table)?;
+        let row_count_ident = dialect.quote_ident(ROW_COUNT_ALIAS)?;
         if safe_columns.is_empty() {
-            let sql = format!(
-                "SELECT COUNT(*) AS {} FROM {quoted_table}",
-                dialect.quote_ident(ROW_COUNT_ALIAS)
-            );
+            let sql = format!("SELECT COUNT(*) AS {row_count_ident} FROM {quoted_table}");
             let result = self.run_guarded_query(driver, &sql)?;
-            let total_rows = result
-                .rows
-                .first()
-                .and_then(|row| row.first())
-                .and_then(ScalarCell::as_u64)
-                .unwrap_or(0);
+            let total_rows = self.extract_required_count(
+                result.rows.first().and_then(|row| row.first()),
+                "COUNT(*)",
+                &sql,
+            )?;
             return Ok((total_rows, Vec::new()));
         }
 
@@ -1405,27 +1716,29 @@ impl LiveIntrospectRunner {
         let mut proofs = Vec::with_capacity(safe_columns.len());
 
         for chunk in safe_columns.chunks(batch_size) {
-            let mut sql = String::from("SELECT COUNT(*) AS ");
-            sql.push_str(&dialect.quote_ident(ROW_COUNT_ALIAS));
+            let mut sql = format!("SELECT COUNT(*) AS {row_count_ident}");
             for col in chunk {
-                let q_col = dialect.quote_ident(&col.name);
-                let _ = write!(sql, ", COUNT({q_col}) AS {q_col}");
+                let quoted_col = dialect.quote_ident(&col.name)?;
+                let _ = write!(sql, ", COUNT({quoted_col}) AS {quoted_col}");
             }
             let _ = write!(sql, " FROM {quoted_table}");
 
             let result = self.run_guarded_query(driver, &sql)?;
-            let row = result.rows.first();
-            let batch_rows = row
-                .and_then(|r| r.first())
-                .and_then(ScalarCell::as_u64)
-                .unwrap_or(0);
+            let Some(row) = result.rows.first() else {
+                let err = DriverError::QueryFailed {
+                    message: "batched COUNT query returned no rows".to_owned(),
+                    query: sql,
+                };
+                self.breaker.record_failure(&err);
+                return Err(err);
+            };
+            let batch_rows = self.extract_required_count(row.first(), "COUNT(*)", &sql)?;
             total_rows = batch_rows;
 
             for (offset, col) in chunk.iter().enumerate() {
-                let non_null_count = row
-                    .and_then(|r| r.get(offset.saturating_add(1)))
-                    .and_then(ScalarCell::as_u64)
-                    .unwrap_or(0);
+                let cell = row.get(offset.saturating_add(1));
+                let non_null_count =
+                    self.extract_required_count(cell, &format!("COUNT({})", col.name), &sql)?;
                 proofs.push(ColumnCountProof {
                     column: col.name.clone(),
                     total_rows: batch_rows,
@@ -1438,6 +1751,24 @@ impl LiveIntrospectRunner {
         Ok((total_rows, proofs))
     }
 
+    fn extract_required_count(
+        &mut self,
+        cell: Option<&ScalarCell>,
+        label: &str,
+        sql: &str,
+    ) -> Result<u64, DriverError> {
+        if let Some(count) = cell.and_then(ScalarCell::as_u64) {
+            Ok(count)
+        } else {
+            let err = DriverError::QueryFailed {
+                message: format!("{label} cell was missing or non-integer"),
+                query: sql.to_owned(),
+            };
+            self.breaker.record_failure(&err);
+            Err(err)
+        }
+    }
+
     fn run_enum_probe<D: ReadOnlyWarehouseDriver>(
         &mut self,
         driver: &mut D,
@@ -1446,10 +1777,10 @@ impl LiveIntrospectRunner {
         column: &str,
         limit: usize,
     ) -> Result<EnumProbeResult, DriverError> {
-        let q_table = dialect.quote_table(table);
-        let q_col = dialect.quote_ident(column);
+        let quoted_table = dialect.quote_table(table)?;
+        let quoted_col = dialect.quote_ident(column)?;
         let sql = format!(
-            "SELECT DISTINCT {q_col} FROM {q_table} WHERE {q_col} IS NOT NULL ORDER BY {q_col} ASC LIMIT {limit}"
+            "SELECT DISTINCT {quoted_col} FROM {quoted_table} WHERE {quoted_col} IS NOT NULL ORDER BY {quoted_col} ASC LIMIT {limit}"
         );
         let result = self.run_guarded_query(driver, &sql)?;
         let values: Vec<String> = result
@@ -1475,10 +1806,10 @@ impl LiveIntrospectRunner {
         column: &str,
         limit: usize,
     ) -> Result<BottomKKeyProbe, DriverError> {
-        let q_table = dialect.quote_table(table);
-        let q_col = dialect.quote_ident(column);
+        let quoted_table = dialect.quote_table(table)?;
+        let quoted_col = dialect.quote_ident(column)?;
         let sql = format!(
-            "SELECT DISTINCT {q_col} FROM {q_table} WHERE {q_col} IS NOT NULL ORDER BY {q_col} ASC LIMIT {limit}"
+            "SELECT DISTINCT {quoted_col} FROM {quoted_table} WHERE {quoted_col} IS NOT NULL ORDER BY {quoted_col} ASC LIMIT {limit}"
         );
         let result = self.run_guarded_query(driver, &sql)?;
         let values: Vec<ScalarCell> = result
@@ -1540,13 +1871,30 @@ fn is_enum_candidate_type(native_type: &str) -> bool {
     )
 }
 
-fn escape_sql_literal(value: &str) -> String {
-    value.replace('\'', "''")
+fn escape_sql_literal(value: &str) -> Result<String, DriverError> {
+    if value.contains('\0') {
+        return Err(DriverError::QueryFailed {
+            message: "SQL literal cannot contain NUL bytes".to_owned(),
+            query: "escape_sql_literal".to_owned(),
+        });
+    }
+    Ok(value.replace('\'', "''"))
 }
 
 /// Strictly verify that `sql` is a single read-only `SELECT` / `WITH` statement
 /// before dispatching it to any warehouse driver.
+///
+/// Shares the exhaustive AST-visitor read-only guard with [`crate::sql_guard`],
+/// rejecting non-`Query` statements, data-modifying CTEs (`WITH d AS (DELETE ...
+/// RETURNING *) SELECT ...`), `FOR UPDATE`/`FOR SHARE` locks anywhere (including
+/// subqueries), `SELECT ... INTO` anywhere, and side-effecting SQL or table
+/// functions (`pg_read_file`, `pg_sleep`, etc.) anywhere in the AST.
 pub fn ensure_read_only_sql(sql: &str) -> Result<(), DriverError> {
+    if sql.trim().is_empty() {
+        return Err(DriverError::NonReadOnlyRejected {
+            query: sql.to_owned(),
+        });
+    }
     let dialect = GenericDialect {};
     let statements =
         Parser::parse_sql(&dialect, sql).map_err(|_err| DriverError::NonReadOnlyRejected {
@@ -1557,12 +1905,7 @@ pub fn ensure_read_only_sql(sql: &str) -> Result<(), DriverError> {
             query: sql.to_owned(),
         });
     }
-    let Some(Statement::Query(query)) = statements.first() else {
-        return Err(DriverError::NonReadOnlyRejected {
-            query: sql.to_owned(),
-        });
-    };
-    if !query.locks.is_empty() || contains_dml_set_expr(&query.body) {
+    if !check_read_only_statements(&statements).is_empty() {
         return Err(DriverError::NonReadOnlyRejected {
             query: sql.to_owned(),
         });
@@ -1570,23 +1913,11 @@ pub fn ensure_read_only_sql(sql: &str) -> Result<(), DriverError> {
     Ok(())
 }
 
-fn contains_dml_set_expr(body: &SetExpr) -> bool {
-    match body {
-        SetExpr::Select(select) => select.into.is_some(),
-        SetExpr::Query(inner) => !inner.locks.is_empty() || contains_dml_set_expr(&inner.body),
-        SetExpr::SetOperation { left, right, .. } => {
-            contains_dml_set_expr(left) || contains_dml_set_expr(right)
-        }
-        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => true,
-        SetExpr::Values(_) | SetExpr::Table(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use datafusion::arrow::array::{Int64Array, StringArray};
+    use datafusion::arrow::array::{Decimal128Array, Int64Array, StringArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
     use super::*;
@@ -1804,6 +2135,7 @@ mod tests {
                 WarehouseDialect::Sqlite,
                 None
             )
+            .expect("sqlite list_tables_sql")
             .contains("sqlite_master")
         );
         assert!(
@@ -1811,6 +2143,7 @@ mod tests {
                 WarehouseDialect::Sqlite,
                 &TableMetadata::new("orders")
             )
+            .expect("sqlite table_columns_sql")
             .contains("PRAGMA table_info(\"orders\")")
         );
         assert!(
@@ -1818,6 +2151,7 @@ mod tests {
                 WarehouseDialect::DuckDb,
                 Some("analytics")
             )
+            .expect("duckdb list_tables_sql")
             .contains("information_schema.tables")
         );
 
@@ -1832,5 +2166,303 @@ mod tests {
             .expect_err("write must be refused");
         assert!(matches!(err, DriverError::NonReadOnlyRejected { .. }));
         assert_eq!(adapter.executor().calls, 0);
+    }
+
+    #[test]
+    fn ensure_read_only_sql_blocks_dml_ctes_subquery_locks_select_into_and_side_effects() {
+        for unsafe_sql in [
+            "",
+            "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
+            "SELECT * FROM (SELECT id FROM orders FOR UPDATE) s",
+            "SELECT * FROM (SELECT id FROM orders FOR SHARE) s",
+            "SELECT * FROM (SELECT id INTO shadow_orders FROM orders) s",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT * FROM pg_sleep(1)",
+            "SELECT id FROM orders WHERE pg_sleep(1) IS DISTINCT FROM 0",
+        ] {
+            let err = ensure_read_only_sql(unsafe_sql)
+                .expect_err("unsafe SQL must be rejected by ensure_read_only_sql");
+            assert!(
+                matches!(err, DriverError::NonReadOnlyRejected { .. }),
+                "expected NonReadOnlyRejected for `{unsafe_sql}`, got {err:?}"
+            );
+        }
+
+        ensure_read_only_sql("SELECT id FROM orders WHERE id > 0")
+            .expect("plain read-only SELECT must be allowed");
+    }
+
+    #[test]
+    fn pii_policy_excludes_camel_case_and_pascal_case_columns_before_select() {
+        let policy = PiiExclusionPolicy::default();
+        for pii_col in [
+            "userEmail",
+            "firstName",
+            "phoneNumber",
+            "dateOfBirth",
+            "creditCard",
+            "homeAddress",
+            "UserEmail",
+            "CustomerFirstName",
+            "userSSNNumber",
+            "DOBValue",
+        ] {
+            let meta = ColumnMetadata::new(pii_col, "VARCHAR");
+            assert!(
+                policy.exclusion_reason(&meta).is_some(),
+                "expected camelCase/PascalCase PII column `{pii_col}` to be excluded"
+            );
+        }
+
+        for safe_col in ["status", "destination", "protein", "adobe", "orderTotal"] {
+            let meta = ColumnMetadata::new(safe_col, "VARCHAR");
+            assert!(
+                policy.exclusion_reason(&meta).is_none(),
+                "expected non-PII column `{safe_col}` to remain eligible"
+            );
+        }
+
+        // End-to-end verification that camelCase PII columns are excluded before any SELECT/COUNT/DISTINCT.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("userEmail", DataType::Utf8, true),
+            Field::new("firstName", DataType::Utf8, true),
+            Field::new("phoneNumber", DataType::Utf8, true),
+            Field::new("dateOfBirth", DataType::Utf8, true),
+            Field::new("creditCard", DataType::Utf8, true),
+            Field::new("homeAddress", DataType::Utf8, true),
+            Field::new("status", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2])),
+                Arc::new(StringArray::from(vec![Some("a@b.c"), Some("d@e.f")])),
+                Arc::new(StringArray::from(vec![Some("Alice"), Some("Bob")])),
+                Arc::new(StringArray::from(vec![Some("555-0100"), Some("555-0101")])),
+                Arc::new(StringArray::from(vec![
+                    Some("1990-01-01"),
+                    Some("1991-02-02"),
+                ])),
+                Arc::new(StringArray::from(vec![Some("4111"), Some("4242")])),
+                Arc::new(StringArray::from(vec![Some("1 Main"), Some("2 Oak")])),
+                Arc::new(StringArray::from(vec![Some("active"), Some("paused")])),
+            ],
+        )
+        .expect("camelCase PII batch");
+
+        let mut driver = DataFusionWarehouseDriver::new();
+        driver
+            .register_batch("profiles", batch, &["id"], &BTreeMap::new())
+            .expect("register profiles");
+
+        let mut runner = LiveIntrospectRunner::new(LiveIntrospectConfig::default());
+        let profile = runner
+            .profile_table(&mut driver, &TableMetadata::new("profiles"))
+            .expect("profile camelCase table");
+
+        assert_eq!(profile.excluded_pii_columns.len(), 6);
+        for forbidden in [
+            "useremail",
+            "firstname",
+            "phonenumber",
+            "dateofbirth",
+            "creditcard",
+            "homeaddress",
+        ] {
+            assert!(
+                driver
+                    .executed_queries()
+                    .iter()
+                    .all(|sql| !sql.to_ascii_lowercase().contains(forbidden)),
+                "PII column `{forbidden}` must never appear in any executed SQL: {:?}",
+                driver.executed_queries()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_empty_and_nul_identifiers_and_literals() {
+        assert!(matches!(
+            WarehouseDialect::Postgres.quote_ident(""),
+            Err(DriverError::QueryFailed { .. })
+        ));
+        assert!(matches!(
+            WarehouseDialect::Postgres.quote_ident("col\0name"),
+            Err(DriverError::QueryFailed { .. })
+        ));
+        assert!(matches!(
+            WarehouseDialect::Postgres.quote_table(&TableMetadata::with_schema("s\0", "orders")),
+            Err(DriverError::QueryFailed { .. })
+        ));
+        assert!(matches!(
+            GenericSqlCatalogAdapter::<FailingSqlExecutor>::list_tables_sql(
+                WarehouseDialect::Postgres,
+                Some("pub\0lic")
+            ),
+            Err(DriverError::QueryFailed { .. })
+        ));
+        assert!(matches!(
+            GenericSqlCatalogAdapter::<FailingSqlExecutor>::table_columns_sql(
+                WarehouseDialect::Postgres,
+                &TableMetadata::new("")
+            ),
+            Err(DriverError::QueryFailed { .. })
+        ));
+    }
+
+    #[test]
+    fn decimal_scalar_cells_compare_numerically_in_fk_containment() {
+        let two = ScalarCell::Decimal {
+            scaled: 200,
+            scale: 2,
+        };
+        let two_alt_scale = ScalarCell::Decimal {
+            scaled: 20,
+            scale: 1,
+        };
+        let five = ScalarCell::Decimal {
+            scaled: 500,
+            scale: 2,
+        };
+        let ten = ScalarCell::Decimal {
+            scaled: 1_000,
+            scale: 2,
+        };
+        assert_eq!(two, two_alt_scale);
+        assert!(two < five);
+        assert!(five < ten);
+        assert_eq!(two.to_canonical_string().as_deref(), Some("2.00"));
+        assert_eq!(ten.to_canonical_string().as_deref(), Some("10.00"));
+
+        // Truncated parent prefix `[2.00, 10.00]`: child key `5.00` falls inside `<= 10.00`
+        // numerically and MUST refute containment (lexicographic `"5.00" > "10.00"` would miss it).
+        let parent = BottomKKeyProbe {
+            table: "parent_keys".to_owned(),
+            column: "id".to_owned(),
+            values: vec![two.clone(), ten],
+            limit: 2,
+            truncated: true,
+        };
+        let child = BottomKKeyProbe {
+            table: "child_keys".to_owned(),
+            column: "parent_id".to_owned(),
+            values: vec![two, five.clone()],
+            limit: 2,
+            truncated: false,
+        };
+        assert_eq!(
+            verify_fk_containment(&child, &parent),
+            FkContainmentResult::Refuted {
+                missing_child_keys: vec![five],
+            }
+        );
+
+        // Verify DataFusion Arrow Decimal128 produces `ScalarCell::Decimal` sorted numerically.
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "id",
+            DataType::Decimal128(10, 2),
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(
+                Decimal128Array::from(vec![1_000i128, 200i128])
+                    .with_data_type(DataType::Decimal128(10, 2)),
+            )],
+        )
+        .expect("decimal batch");
+        let mut driver = DataFusionWarehouseDriver::new();
+        driver
+            .register_batch("dec_keys", batch, &["id"], &BTreeMap::new())
+            .expect("register dec_keys");
+        let mut runner = LiveIntrospectRunner::new(LiveIntrospectConfig::default());
+        let profile = runner
+            .profile_table(&mut driver, &TableMetadata::new("dec_keys"))
+            .expect("profile dec_keys");
+        let key_probe = profile.key_probes.get("id").expect("id key probe");
+        assert_eq!(
+            key_probe.values,
+            vec![
+                ScalarCell::Decimal {
+                    scaled: 200,
+                    scale: 2
+                },
+                ScalarCell::Decimal {
+                    scaled: 1_000,
+                    scale: 2
+                },
+            ]
+        );
+    }
+
+    struct MalformedCountDriver {
+        rows: Vec<Vec<ScalarCell>>,
+    }
+
+    impl ReadOnlyWarehouseDriver for MalformedCountDriver {
+        fn dialect(&self) -> WarehouseDialect {
+            WarehouseDialect::GenericSql
+        }
+
+        fn list_tables(
+            &mut self,
+            _schema: Option<&str>,
+            _timeout: Duration,
+        ) -> Result<Vec<TableMetadata>, DriverError> {
+            Ok(vec![TableMetadata::new("items")])
+        }
+
+        fn table_columns(
+            &mut self,
+            _table: &TableMetadata,
+            _timeout: Duration,
+        ) -> Result<Vec<ColumnMetadata>, DriverError> {
+            Ok(vec![ColumnMetadata::new("status", "VARCHAR")])
+        }
+
+        fn execute_read_only_query(
+            &mut self,
+            _sql: &str,
+            _timeout: Duration,
+        ) -> Result<QueryResultSet, DriverError> {
+            Ok(QueryResultSet {
+                columns: vec![ROW_COUNT_ALIAS.to_owned(), "status".to_owned()],
+                rows: self.rows.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn empty_or_malformed_count_query_response_fails_closed() {
+        let mut empty_driver = MalformedCountDriver { rows: Vec::new() };
+        let mut runner = LiveIntrospectRunner::new(LiveIntrospectConfig::default());
+        let empty_err = runner
+            .profile_table(&mut empty_driver, &TableMetadata::new("items"))
+            .expect_err("empty COUNT result must fail closed");
+        assert!(matches!(empty_err, DriverError::QueryFailed { .. }));
+
+        let mut bad_cell_driver = MalformedCountDriver {
+            rows: vec![vec![
+                ScalarCell::Int(5),
+                ScalarCell::Text("not_a_number".to_owned()),
+            ]],
+        };
+        let mut runner2 = LiveIntrospectRunner::new(LiveIntrospectConfig::default());
+        let bad_cell_err = runner2
+            .profile_table(&mut bad_cell_driver, &TableMetadata::new("items"))
+            .expect_err("non-integer COUNT cell must fail closed");
+        assert!(matches!(bad_cell_err, DriverError::QueryFailed { .. }));
+    }
+
+    #[test]
+    fn active_timeout_aborts_pending_future_within_budget() {
+        let err = run_future_with_timeout(
+            std::future::pending::<Result<(), &'static str>>(),
+            Duration::from_millis(20),
+            "SELECT 1",
+        )
+        .expect_err("pending future must time out");
+        assert!(matches!(err, DriverError::Timeout { .. }));
     }
 }
