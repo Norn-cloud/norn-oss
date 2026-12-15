@@ -84,7 +84,8 @@ mod declassify {
     struct Grants([[bool; 3]; 2]);
     impl Grants {
         fn of(self, a: &str) -> [bool; 3] {
-            self.0[usize::from(a == "b")]
+            let [first, second] = self.0;
+            if a == "b" { second } else { first }
         }
     }
     impl Authorizer for Grants {
@@ -95,38 +96,55 @@ mod declassify {
             Ok(())
         }
         fn reveal(&self, a: &str, m: &str) -> bool {
-            self.of(a)[0] && m == "pii.salary"
+            let [rev, _, _] = self.of(a);
+            rev && m == "pii.salary"
         }
         fn declassify(&self, a: &str, m: &str) -> bool {
             let [_, band, whole] = self.of(a);
             (band && m == "pii.salary/band") || (whole && m == "pii.salary")
         }
     }
-    fn hr_docs(purpose: &str, raw_use: u8) -> Vec<Value> {
+    fn hr_docs(purpose: &str, raw_use: u8) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         let mut docs: Vec<Value> =
-            serde_json::from_str(include_str!("fixtures/v2_hr_declassify.json")).expect("hr");
-        let v = docs[1]
-            .pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0")
-            .expect("v");
-        let rule = &mut v["select"][1]["value"]["rule"];
-        rule["ruleId"] = json!(format!("hr.{purpose}"));
-        rule["program"]["body"]["lets"][3]["op"]["rule"] = json!(format!("pii.salary/{purpose}"));
+            serde_json::from_str(include_str!("fixtures/v2_hr_declassify.json"))?;
+        let v = docs
+            .get_mut(1)
+            .and_then(|d| d.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0"))
+            .ok_or("v")?;
+        let rule = v.pointer_mut("/select/1/value/rule").ok_or("rule")?;
+        if let Some(obj) = rule.as_object_mut() {
+            obj.insert("ruleId".into(), json!(format!("hr.{purpose}")));
+        }
+        if let Some(slot) = rule.pointer_mut("/program/body/lets/3/op/rule") {
+            *slot = json!(format!("pii.salary/{purpose}"));
+        }
         if raw_use == 1 {
             let sal = json!({"name": "salary", "ty": {"kind": "int", "lo": 0, "hi": 1_000_000}, "value": {"kind": "field", "path": {"property": "salary"}}});
-            v["select"].as_array_mut().expect("s").push(sal);
+            v.get_mut("select")
+                .and_then(Value::as_array_mut)
+                .ok_or("s")?
+                .push(sal);
         } else if raw_use == 2 {
-            let mut rf = v["select"][1]["value"]["rule"].clone();
-            rf["ruleId"] = json!("hr.raw_filter");
-            rf["program"]["body"]["lets"]
-                .as_array_mut()
-                .expect("l")
+            let mut rf = v.pointer("/select/1/value/rule").ok_or("rf")?.clone();
+            if let Some(obj) = rf.as_object_mut() {
+                obj.insert("ruleId".into(), json!("hr.raw_filter"));
+            }
+            rf.pointer_mut("/program/body/lets")
+                .and_then(Value::as_array_mut)
+                .ok_or("l")?
                 .pop();
-            rf["program"]["body"]["result"] = json!(2);
-            v["filter"] = rf;
-        } else if raw_use == 3 {
-            v["groupBy"] = json!(["salary"]);
+            if let Some(res) = rf.pointer_mut("/program/body/result") {
+                *res = json!(2);
+            }
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("filter".into(), rf);
+            }
+        } else if raw_use == 3
+            && let Some(obj) = v.as_object_mut()
+        {
+            obj.insert("groupBy".into(), json!(["salary"]));
         }
-        docs
+        Ok(docs)
     }
     #[hegel::test(crate::hegel_cases(8))]
     fn a_view_answers_iff_reveal_or_a_granted_declassify_covers_every_salary_read(
@@ -136,15 +154,15 @@ mod declassify {
             std::array::from_fn(|_| tc.draw(gs::booleans()))
         }));
         let (export, raw) = (tc.draw(gs::booleans()), tc.draw(crate::ints::<u8>(0, 3)));
-        let sal: [i64; 2] = std::array::from_fn(|_| tc.draw(crate::ints(0, 1_000_000)));
+        let [s0, s1]: [i64; 2] = std::array::from_fn(|_| tc.draw(crate::ints(0, 1_000_000)));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
-            let docs = hr_docs(if export { "export" } else { "band" }, raw);
+            let docs = hr_docs(if export { "export" } else { "band" }, raw)?;
             let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
             let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
             let inst = retained(serde_json::to_string(&docs)?, "hr-v1", 1);
             let eng = NativeEngine::open_in_memory()?;
             let mut st = HostStore::provision_definitions(eng, model, &inst, SCOPE)?;
-            let ppl = [("e1", "eng", sal[0]), ("e2", "sales", sal[1])];
+            let ppl = [("e1", "eng", s0), ("e2", "sales", s1)];
             let rows = ppl
                 .map(|(k, d, s)| {
                     put_row("hr.Employee", k, [("dept", d.into()), ("salary", s.into())])
@@ -176,8 +194,8 @@ mod declassify {
                         assert_eq!(ans.rows.len(), want.len(), "{actor}");
                         for (row, (_, d, s)) in ans.rows.iter().zip(want) {
                             let got = (
-                                row["dept"].as_str(),
-                                row["high"].as_bool(),
+                                row.get("dept").and_then(Value::as_str),
+                                row.get("high").and_then(Value::as_bool),
                                 row.get("salary").and_then(Value::as_i64),
                             );
                             assert_eq!(got, (Some(d), Some(s >= 100_000), (raw == 1).then_some(s)));
@@ -187,7 +205,8 @@ mod declassify {
             }
             Ok(())
         };
-        check().expect("view clearance");
+        let outcome = check();
+        assert!(outcome.is_ok(), "view clearance: {outcome:?}");
     }
 }
 #[allow(
