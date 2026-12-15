@@ -4768,7 +4768,12 @@ version = "0.1.0"
 dependencies = [
  "hegeltest",
  "insta",
+ "norn-cell",
+ "norn-core",
+ "norn-ir",
  "norn-kernel",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
