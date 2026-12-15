@@ -108,12 +108,19 @@ fn run_steps(fixture: &str, steps: &[Step]) -> TestResult {
 }
 
 #[test]
-fn typed_sod_runtime_matches_single_and_two_object_prior_approval() -> TestResult {
-    let steps_by_group: BTreeMap<String, Vec<Step>> = serde_json::from_str(STEPS_FIX)?;
-    for (group, fixture) in [("payment", PAYMENT_FIX), ("two_object", TWO_OBJECT_FIX)] {
-        let steps = steps_by_group.get(group).ok_or("missing steps")?;
-        assert!(!steps.is_empty());
-        run_steps(fixture, steps)?;
-    }
-    Ok(())
+fn typed_sod_runtime_matches_single_and_two_object_prior_approval() {
+    crate::hegel_support::assert_hegel(1, |tc| {
+        let _seed = crate::hegel_support::draw(&tc, 0u8..2);
+        let run = || -> TestResult {
+            let steps_by_group: BTreeMap<String, Vec<Step>> = serde_json::from_str(STEPS_FIX)?;
+            for (group, fixture) in [("payment", PAYMENT_FIX), ("two_object", TWO_OBJECT_FIX)] {
+                let steps = steps_by_group.get(group).ok_or("missing steps")?;
+                assert!(!steps.is_empty());
+                run_steps(fixture, steps)?;
+            }
+            Ok(())
+        };
+        let outcome = run();
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
 }

@@ -98,7 +98,7 @@ fn rule_has_sod(
             cond,
             AccessCondition::Resource(res)
                 if matches!(res.op, ResourceCompareOp::Ne)
-                    && BTreeSet::contains(protected_props, res.name.as_str())
+                    && BTreeSet::contains(&protected_props, res.name.as_str())
                     && matches!(
                         &res.value,
                         ResourceOperand::PrincipalAttribute(pa)

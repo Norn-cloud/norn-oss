@@ -12,7 +12,7 @@ use norn_ir::access::{
 };
 use norn_ir::{ActionEffectProgram, ActionRoot, Lifecycle, LifecycleOutcome, UpsertWriteMode};
 
-use super::super::{ExtractedSet, SodClassification, effective_object_lifecycles};
+use super::super::{ExtractedSet, SodClassification, action_v2_decl, effective_object_lifecycles};
 use super::cycle_binding::v2_binding_transitions_on;
 use super::emergency_stop::{PureStopCandidate, SodRejection, collect_lifecycle_action_edges};
 use super::v2_creators::{V2BindingMode, is_pure_v2_action, parse_v2_bindings};
@@ -304,12 +304,18 @@ pub(super) fn verify_non_stop_actions_monotonic(
         }
         if let Some(v2_action) = is_pure_v2_action(act) {
             check_v2_non_stop_action(set, act, v2_action, cand, &is_related, &allowed_restore_trs)?;
+        } else if action_v2_decl(act).is_some() && action_touches_related(act, &is_related) {
+            return Err(unproven(format!(
+                "emergencyStop `{}` cannot verify non-widening across hybrid action `{}`",
+                cand.action_id, act.action_id
+            )));
         } else if let Some(ActionEffectProgram::UpsertInputObject {
             object_kind,
-            write_mode: UpsertWriteMode::DraftOnly { state },
+            write_mode: UpsertWriteMode::DraftOnly { lifecycle, state },
             ..
         }) = &act.effect_program
             && is_related(object_kind)
+            && lifecycle.as_str() == cand.lifecycle
             && state == &cand.target_state
             && !BTreeSet::contains(&cand.from_states, state.as_str())
         {

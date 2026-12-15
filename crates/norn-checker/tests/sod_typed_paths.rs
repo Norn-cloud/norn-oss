@@ -181,30 +181,37 @@ fn assert_rejection(case: &CaseSpec, raw: &[Value]) -> TestResult {
 }
 
 #[test]
-fn typed_sod_packs_admit_and_reject_bypasses() -> TestResult {
-    let grouped: std::collections::BTreeMap<String, Vec<CaseSpec>> =
-        serde_json::from_str(CASES_FIX)?;
-    for (group, fixture) in [
-        ("payment", PAYMENT_FIX),
-        ("two_object", TWO_OBJECT_FIX),
-        ("credential", CREDENTIAL_FIX),
-    ] {
-        let base: Vec<Value> = serde_json::from_str(fixture)?;
-        let artifacts = decode_pack(&base)?;
-        let errors = check_set(&artifacts);
-        assert!(errors.is_empty(), "{group}: unexpected errors: {errors:#?}");
-        let report = analyze_red_team(&artifacts);
-        assert!(
-            report.is_complete() && report.self_ratifiable_transitions.is_empty(),
-            "{group}: unexpected red-team findings: {report:#?}"
-        );
-        let cases = grouped.get(group).ok_or("missing group")?;
-        assert!(!cases.is_empty());
-        for case in cases {
-            let mut raw = base.clone();
-            apply_ops(&mut raw, &case.ops)?;
-            assert_rejection(case, &raw)?;
-        }
-    }
-    Ok(())
+fn typed_sod_packs_admit_and_reject_bypasses() {
+    crate::checker_fixture::hegel(1, |tc| {
+        let _seed = tc.draw(norn_testkit::hegel::generators::booleans());
+        let run = || -> TestResult {
+            let grouped: std::collections::BTreeMap<String, Vec<CaseSpec>> =
+                serde_json::from_str(CASES_FIX)?;
+            for (group, fixture) in [
+                ("payment", PAYMENT_FIX),
+                ("two_object", TWO_OBJECT_FIX),
+                ("credential", CREDENTIAL_FIX),
+            ] {
+                let base: Vec<Value> = serde_json::from_str(fixture)?;
+                let artifacts = decode_pack(&base)?;
+                let errors = check_set(&artifacts);
+                assert!(errors.is_empty(), "{group}: unexpected errors: {errors:#?}");
+                let report = analyze_red_team(&artifacts);
+                assert!(
+                    report.is_complete() && report.self_ratifiable_transitions.is_empty(),
+                    "{group}: unexpected red-team findings: {report:#?}"
+                );
+                let cases = grouped.get(group).ok_or("missing group")?;
+                assert!(!cases.is_empty());
+                for case in cases {
+                    let mut raw = base.clone();
+                    apply_ops(&mut raw, &case.ops)?;
+                    assert_rejection(case, &raw)?;
+                }
+            }
+            Ok(())
+        };
+        let outcome = run();
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
 }

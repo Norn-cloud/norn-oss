@@ -150,7 +150,7 @@ fn finish_emergency_stops(
             &related,
             cand,
             &credited,
-            &BTreeSet::new(),
+            &terminal_stop_states,
             StopKind::Terminal,
         ) {
             rejections
