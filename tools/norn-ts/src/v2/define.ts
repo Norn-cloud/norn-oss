@@ -285,6 +285,8 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly timers: ReadonlyArray<Timer>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: RowWrites<C & Pi & Pr>
+  /** Markings protecting a confidential atomic commit-versus-refusal outcome; empty means public. */
+  readonly confidentialOutcome: ReadonlyArray<string>
 }
 
 /** `ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input. */
@@ -492,6 +494,8 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
+      /** Markings protecting a confidential atomic commit-versus-refusal outcome; omitted means public. */
+      readonly confidentialOutcome?: ReadonlyArray<string>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
     kind: "action",
@@ -507,6 +511,7 @@ export const Define = {
     timers: spec.timers ?? [],
     acceptReceipt: spec.acceptReceipt ?? null,
     ownedRows: spec.ownedRows ?? {},
+    confidentialOutcome: spec.confidentialOutcome ?? [],
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,

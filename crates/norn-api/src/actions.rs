@@ -10,6 +10,7 @@
 //! idempotency. The receipt it returns follows this rule: the raw receipt hash only
 //! for a reader with whole-world Values, otherwise its keyed handle.
 mod commit_call;
+mod confidential;
 mod dispatch;
 mod receipt;
 #[cfg(not(target_arch = "wasm32"))]
@@ -146,7 +147,7 @@ pub struct ActionQuery {
     pub version: Option<u64>,
 }
 
-/// Whether this call committed now or replayed an earlier identical call.
+/// Whether this call committed now, replayed an earlier identical call, or was accepted with a confidential outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionCallOutcome {
@@ -154,6 +155,9 @@ pub enum ActionCallOutcome {
     Committed,
     /// An identical earlier call committed; nothing new was written.
     Replayed,
+    /// A confidential-outcome action was accepted for an uncleared caller:
+    /// constant-shape across committed, refused, and replayed branches.
+    Accepted,
 }
 
 /// The commit that carried the call.
@@ -478,6 +482,11 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         Err(pending) => return Ok(ActionAnswer::Pending(pending)),
     };
     crate::step_pin::require_owned(cell.owner(), action_id, &request.idempotency_key, attempt)?;
+    if confidential::should_redact_outcome(host, &admitted.v2, action, actor) {
+        return Ok(ActionAnswer::Receipt(confidential::opaque_receipt(
+            action_id, request, &outcome, key,
+        )));
+    }
     let store = cell.owner();
     let raw_hash = world_values(host, disclosure, store, actor);
     caller_receipt(store, action_id, request, outcome, raw_hash, key).map(ActionAnswer::Receipt)

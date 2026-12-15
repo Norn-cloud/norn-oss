@@ -250,6 +250,15 @@ impl<'a> Module<'a> {
                 used.extend(markings.iter().map(|id| (namespace, id.0.as_str())));
             }
         }
+        for action in &self.actions {
+            let namespace = namespace_of(&action.contract.action_id);
+            used.extend(
+                action
+                    .confidential_outcome
+                    .iter()
+                    .map(|id| (namespace, id.0.as_str())),
+            );
+        }
         for (namespace, id) in used {
             if seen.insert(id) {
                 out.entry(namespace).or_default().insert(id);

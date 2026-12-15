@@ -409,6 +409,8 @@ pub(super) struct ActionDecl {
     pub(super) access: Option<String>,
     #[serde(default)]
     pub(super) scope: Vec<String>,
+    #[serde(default)]
+    pub(super) confidential_outcome: Vec<MarkingId>,
 }
 
 #[derive(Deserialize)]
@@ -834,7 +836,7 @@ pub(super) fn liveness_path(binding: &str) -> ReadPath {
 pub(super) fn summarize<H: CellHost + ?Sized>(
     call: &ActionCall<'_>,
     decl: &ActionDecl,
-    catalog: &LabelCatalog,
+    (catalog, outcome): (&LabelCatalog, Option<&LabelSet>),
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard<'_>],
@@ -909,6 +911,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         main.push(summary);
     }
     let (mut refusals, mut refusal_sinks) = (Vec::new(), BTreeMap::new());
+    let refusal_sink = outcome.cloned().unwrap_or_default();
     for (code, rule, payload) in guards {
         main.push(part(rule, &[], true));
         main.extend(payload.iter().map(|(_, rule)| part(rule, &[], true)));
@@ -919,11 +922,11 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 object_type: ObjectTypeName(format!("$refusal/{code}")),
                 property: PropertyId(member.to_owned()),
                 value: rule.facts.admitted().program().body.result,
-                sink: LabelSet::default(),
+                sink: refusal_sink.clone(),
             };
             refusal_sinks.insert(
                 (target.object_type.clone(), target.property.clone()),
-                LabelSet::default(),
+                refusal_sink.clone(),
             );
             refusals.push(part(rule, std::slice::from_ref(&target), member == "when"));
         }

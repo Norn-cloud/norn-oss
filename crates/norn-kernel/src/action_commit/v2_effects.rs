@@ -245,6 +245,23 @@ pub(super) struct Staged {
 }
 
 impl Clauses {
+    pub(super) fn has_confidential_disallowed_effects(&self) -> bool {
+        !self.commands.is_empty()
+            || !self.timers.is_empty()
+            || !self.action.commands.is_empty()
+            || !self.action.timers.is_empty()
+            || self.action.accept_receipt.is_some()
+            || self.quantity_effects.iter().any(|q| q.template.is_some())
+    }
+
+    pub(super) fn link_write_pairs(&self) -> Vec<(&str, &str)> {
+        self.action
+            .link_writes
+            .iter()
+            .map(|decl| (decl.from.as_str(), decl.link.as_str()))
+            .collect()
+    }
+
     /// Refuse caller input that names a system parameter.
     pub(super) fn refuse_spoofed<X>(input: &JsonObject) -> Result<(), Refused<X>> {
         match input.keys().find(|name| name.starts_with(SYSTEM_PREFIX)) {

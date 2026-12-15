@@ -182,6 +182,8 @@ pub struct ActionDef {
     link_writes: Vec<IgnoredAny>,
     #[serde(default, deserialize_with = "count_map")]
     system_params: usize,
+    #[serde(default)]
+    confidential_outcome: Vec<IgnoredAny>,
 }
 
 impl ActionDef {
@@ -197,6 +199,7 @@ impl ActionDef {
             (self.accept_receipt.is_some(), "acceptReceipt"),
             (!self.link_writes.is_empty(), "linkWrites"),
             (self.system_params > 0, "systemParams"),
+            (!self.confidential_outcome.is_empty(), "confidentialOutcome"),
         ]
         .into_iter()
         .find_map(|(used, name)| used.then_some(name))

@@ -1,0 +1,420 @@
+//! Static non-interference checks for confidential atomic action outcomes.
+//!
+//! When a typed v2 action declares `confidentialOutcome`, its commit-versus-refusal
+//! bit (`commit_pc`) may flow into that declared trusted label `L_out` instead of
+//! being forced public — provided:
+//! 1. `L_out` is non-public, trusted, and declares only known catalog markings.
+//! 2. `commit_pc <= L_out` (so untrusted sources still require `Norn.endorse`, and
+//!    no marking outside `L_out` may decide commit vs refusal).
+//! 3. Every observable effect whose execution depends on commit vs refusal (state
+//!    writes, lifecycle transitions, claim consumption/creation, links, owned rows,
+//!    transfers) is protected at `>= L_out`, and no external command, timer, receipt
+//!    consumption, or naming-series counter depends on the marked branch.
+
+use std::collections::BTreeMap;
+
+use norn_ir::v2::core::ReadPath;
+use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
+use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
+use serde_json::Value;
+
+use super::flow_text::{blame, release};
+use super::{Program, SLOT, Sink, Site, World, array, at, codes};
+
+/// Accumulated commit-PC state across all programs of one action.
+#[derive(Default)]
+pub(super) struct ActionIfc {
+    pub(super) deciders: Vec<LabelExpr>,
+    pub(super) commit_floor: LabelSet,
+    pub(super) untrusted_decider: bool,
+}
+
+pub(super) fn add_link_deciders(world: &World, laws: &[(String, LabelSet)], state: &mut ActionIfc) {
+    for (_, label) in laws {
+        state.commit_floor = world.catalog.join(&state.commit_floor, label);
+        let source = LabelExpr::Static {
+            label: label.clone(),
+        };
+        state.untrusted_decider |= world.untrusted(&source, &BTreeMap::new());
+        state.deciders.push(source);
+    }
+}
+
+pub(super) fn resolve_sink(
+    world: &World,
+    site: &mut Site<'_>,
+    pointer: &str,
+    rule_id: &str,
+    sink: &Sink,
+    outcome: Option<&LabelSet>,
+) -> Option<(String, String, LabelSet)> {
+    match sink {
+        Sink::Write {
+            object_type,
+            property,
+            ..
+        } => match world.sink(object_type, property) {
+            Ok(label) => Some((object_type.clone(), property.clone(), label)),
+            Err(reason) => {
+                site.push(
+                    codes::IFC_FLOW,
+                    pointer,
+                    format!("{rule_id} writes {object_type}.{property}, {reason}"),
+                );
+                None
+            }
+        },
+        Sink::Refusal { code, member } => Some((
+            code.clone(),
+            member.clone(),
+            outcome.cloned().unwrap_or_default(),
+        )),
+    }
+}
+
+pub(super) fn report_findings(
+    world: &World,
+    site: &mut Site<'_>,
+    (program, rule_id, object_type, property): (&Program<'_>, &str, &str, &str),
+    (schema, laws): (&BTreeMap<ReadPath, LabelSet>, &[(String, LabelSet)]),
+    findings: Vec<FlowWitness>,
+) {
+    for finding in findings {
+        let FlowWitness::IfcFlowPath { source, .. } = finding else {
+            continue;
+        };
+        let clears = release(world.untrusted(&source, schema));
+        let sink = match &program.sink {
+            Sink::Write { .. } => format!("property {object_type}.{property}"),
+            Sink::Refusal { .. } => format!("refusal {object_type} ({property})"),
+        };
+        site.push(
+            codes::IFC_FLOW,
+            &program.pointer,
+            format!(
+                "{rule_id}: {} flows into {sink} without an approved, audited {clears}",
+                blame(&world.catalog, &source, laws)
+            ),
+        );
+    }
+}
+
+/// Resolve and validate `action.confidentialOutcome`, returning `Ok(None)` when
+/// absent/empty (public outcome), `Ok(Some(label))` when valid, or `Err(())`
+/// after recording a `v2.ifc.flow` diagnostic (fail-closed).
+pub(super) fn resolve(
+    world: &World,
+    site: &mut Site<'_>,
+    action_id: &str,
+    action: &Value,
+) -> Result<Option<LabelSet>, ()> {
+    let Some(raw) = action.get("confidentialOutcome") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let pointer = format!("{SLOT}/action/confidentialOutcome");
+    let Some(items) = raw.as_array() else {
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!("{action_id}: confidentialOutcome must be an array of marking ids"),
+        );
+        return Err(());
+    };
+    if items.is_empty() {
+        return Ok(None);
+    }
+    if items
+        .iter()
+        .any(|item| item.as_str().is_none_or(|id| id.trim().is_empty()))
+    {
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!("{action_id}: confidentialOutcome entries must be non-empty marking ids"),
+        );
+        return Err(());
+    }
+    let label = match world.marked(raw) {
+        Ok(label) => label,
+        Err(reason) => {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!("{action_id}: confidentialOutcome {reason}"),
+            );
+            return Err(());
+        }
+    };
+    if matches!(label.integrity, IntegrityLevel::Untrusted) {
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!(
+                "{action_id}: confidentialOutcome cannot include untrusted markings; endorse untrusted sources with Norn.endorse first"
+            ),
+        );
+        return Err(());
+    }
+    if world.catalog.flows_to(&label, &LabelSet::default()) {
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!("{action_id}: confidentialOutcome must carry at least one non-public marking"),
+        );
+        return Err(());
+    }
+    Ok(Some(label))
+}
+
+/// Aggregated commit-PC decision facts across every program of an action.
+pub(super) struct CommitDecision<'a> {
+    pub(super) action_id: &'a str,
+    pub(super) ext: &'a Value,
+    pub(super) action: &'a Value,
+    pub(super) aliases: &'a BTreeMap<String, String>,
+    pub(super) l_out: &'a LabelSet,
+    pub(super) commit_floor: &'a LabelSet,
+    pub(super) deciders: Vec<LabelExpr>,
+    pub(super) untrusted_decider: bool,
+    pub(super) laws: &'a [(String, LabelSet)],
+}
+
+/// Verify that `commit_pc` flows into `l_out` and that every effect of `action`
+/// is protected at `>= l_out`.
+pub(super) fn check_action(world: &World, site: &mut Site<'_>, decision: CommitDecision<'_>) {
+    let CommitDecision {
+        action_id,
+        ext,
+        action,
+        aliases,
+        l_out,
+        commit_floor,
+        deciders,
+        untrusted_decider,
+        laws,
+    } = decision;
+    if !world.catalog.flows_to(commit_floor, l_out) {
+        let decider = LabelExpr::Join { parts: deciders };
+        let named = blame(&world.catalog, &decider, laws);
+        let clears = release(untrusted_decider);
+        let msg = if untrusted_decider {
+            format!(
+                "{action_id}: whether it commits or refuses depends on {named}, which is untrusted and cannot enter confidentialOutcome without {clears}"
+            )
+        } else {
+            format!(
+                "{action_id}: whether it commits or refuses depends on {named}, which exceeds confidentialOutcome; widen confidentialOutcome or {clears} it first"
+            )
+        };
+        site.push(codes::IFC_FLOW, &format!("{SLOT}/action"), msg);
+    }
+    check_egress(site, action_id, ext, action);
+    check_writes(world, site, action_id, action, l_out);
+    check_bindings(world, site, action_id, action, l_out);
+    check_relations(world, site, action_id, action, aliases, l_out);
+}
+
+fn check_egress(site: &mut Site<'_>, action_id: &str, ext: &Value, action: &Value) {
+    if !array(at(action, "/commands")).is_empty() || !array(at(ext, "/commands")).is_empty() {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/commands"),
+            format!(
+                "{action_id}: confidential outcome cannot emit external commands whose execution depends on the marked branch"
+            ),
+        );
+    }
+    if !array(at(action, "/timers")).is_empty() || !array(at(ext, "/timers")).is_empty() {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/timers"),
+            format!(
+                "{action_id}: confidential outcome cannot schedule timers whose execution depends on the marked branch"
+            ),
+        );
+    }
+    if !at(action, "/acceptReceipt").is_null() {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/acceptReceipt"),
+            format!(
+                "{action_id}: confidential outcome cannot consume an external receipt on the marked branch"
+            ),
+        );
+    }
+    if array(at(ext, "/quantityEffects"))
+        .iter()
+        .any(|entry| !at(entry, "/template").is_null())
+    {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/quantityEffects"),
+            format!(
+                "{action_id}: confidential outcome cannot post to an external quantity template on the marked branch"
+            ),
+        );
+    }
+}
+
+fn check_writes(
+    world: &World,
+    site: &mut Site<'_>,
+    action_id: &str,
+    action: &Value,
+    l_out: &LabelSet,
+) {
+    for (index, write) in array(at(action, "/writes")).iter().enumerate() {
+        let object_type = at(write, "/objectType").as_str().unwrap_or_default();
+        let property = at(write, "/property").as_str().unwrap_or_default();
+        let pointer = format!("{SLOT}/action/writes/{index}/rule");
+        if let Ok(sink) = world.sink(object_type, property)
+            && !world.catalog.flows_to(l_out, &sink)
+        {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!(
+                    "{action_id}: confidential outcome flows into property {object_type}.{property}, whose markings do not cover confidentialOutcome"
+                ),
+            );
+        }
+        if is_lifecycle_property(world, object_type, property)
+            && !world
+                .row(object_type)
+                .is_ok_and(|row| world.catalog.flows_to(l_out, &row))
+        {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!(
+                    "{action_id}: confidential outcome cannot trigger lifecycle transition on {object_type}.{property} unless {object_type} carries confidentialOutcome markings"
+                ),
+            );
+        }
+    }
+}
+
+fn check_bindings(
+    world: &World,
+    site: &mut Site<'_>,
+    action_id: &str,
+    action: &Value,
+    l_out: &LabelSet,
+) {
+    for (index, binding) in array(at(action, "/contract/bindings")).iter().enumerate() {
+        let mode = at(binding, "/mode").as_str().unwrap_or_default();
+        if mode != "consume" && mode != "produce" {
+            continue;
+        }
+        let object_type = at(binding, "/objectType").as_str().unwrap_or_default();
+        let pointer = format!("{SLOT}/action/contract/bindings/{index}");
+        if !world
+            .row(object_type)
+            .is_ok_and(|row| world.catalog.flows_to(l_out, &row))
+        {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!(
+                    "{action_id}: confidential outcome cannot {mode} {object_type} whose object markings do not cover confidentialOutcome"
+                ),
+            );
+        }
+        if mode == "produce" && has_naming_series(world, object_type) {
+            site.push(
+                codes::IFC_FLOW,
+                &pointer,
+                format!(
+                    "{action_id}: confidential outcome cannot produce {object_type} with a namingSeries counter"
+                ),
+            );
+        }
+    }
+}
+
+fn check_relations(
+    world: &World,
+    site: &mut Site<'_>,
+    action_id: &str,
+    action: &Value,
+    aliases: &BTreeMap<String, String>,
+    l_out: &LabelSet,
+) {
+    let row_covers = |ty: &str| {
+        world
+            .row(ty)
+            .is_ok_and(|row| world.catalog.flows_to(l_out, &row))
+    };
+    for (index, link) in array(at(action, "/linkWrites")).iter().enumerate() {
+        let source = at(link, "/objectType").as_str().unwrap_or_default();
+        let target = at(link, "/targetType").as_str().unwrap_or_default();
+        if !row_covers(source) || !row_covers(target) {
+            site.push(
+                codes::IFC_FLOW,
+                &format!("{SLOT}/action/linkWrites/{index}"),
+                format!(
+                    "{action_id}: confidential outcome cannot write link between {source} and {target} unless both object types carry confidentialOutcome markings"
+                ),
+            );
+        }
+    }
+    for (index, owned) in array(at(action, "/ownedRows")).iter().enumerate() {
+        let parent = at(owned, "/binding")
+            .as_str()
+            .and_then(|name| aliases.get(name))
+            .map_or("", String::as_str);
+        let child = at(owned, "/childType").as_str().unwrap_or_default();
+        if !row_covers(parent) || !row_covers(child) {
+            site.push(
+                codes::IFC_FLOW,
+                &format!("{SLOT}/action/ownedRows/{index}"),
+                format!(
+                    "{action_id}: confidential outcome cannot mutate ownedRows ({parent} -> {child}) unless both object types carry confidentialOutcome markings"
+                ),
+            );
+        }
+    }
+    for (index, transfer) in array(at(action, "/transfers")).iter().enumerate() {
+        let prop = at(transfer, "/property").as_str().unwrap_or_default();
+        for side in ["/from", "/to"] {
+            let ty = at(transfer, side)
+                .as_str()
+                .and_then(|name| aliases.get(name))
+                .map_or("", String::as_str);
+            if !world
+                .sink(ty, prop)
+                .is_ok_and(|sink| world.catalog.flows_to(l_out, &sink))
+            {
+                site.push(
+                    codes::IFC_FLOW,
+                    &format!("{SLOT}/action/transfers/{index}"),
+                    format!(
+                        "{action_id}: confidential outcome transfer property {ty}.{prop} does not cover confidentialOutcome"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
+    let Some(object) = world.objects.get(object_type) else {
+        return false;
+    };
+    if !at(object, "/lifecycle").is_null() && property == "status" {
+        return true;
+    }
+    array(at(object, "/lifecycles"))
+        .iter()
+        .any(|lc| at(lc, "/property").as_str() == Some(property))
+}
+
+fn has_naming_series(world: &World, object_type: &str) -> bool {
+    world
+        .objects
+        .get(object_type)
+        .is_some_and(|object| !at(object, "/namingSeries").is_null())
+}
