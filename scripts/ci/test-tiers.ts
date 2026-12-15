@@ -93,6 +93,18 @@ export function parseTestProfile(raw: string | undefined): Effect.Effect<TestPro
   )
 }
 
+export function resolveEffectiveTestTier(
+  rawTier: string | undefined,
+  rawProfile: string | undefined,
+): Effect.Effect<{ readonly tier: TestTier; readonly profile: TestProfile }, ScriptError> {
+  return Effect.gen(function* () {
+    const parsedTier = yield* parseTestTier(rawTier)
+    const profile = yield* parseTestProfile(rawProfile)
+    const tier: TestTier = profile === "pr" && parsedTier === "all" ? "fast" : parsedTier
+    return { tier, profile }
+  })
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -506,12 +518,14 @@ const DIRECT_HEAVY_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ["hegel-helper", /\b(?:hegel_cases|run_hegel|check_hegel|hegel_run|hegel)\s*\(/],
   ["testkit-check-model", /\bnorn_testkit::(?:check|run)(?:::<|\s*\()/],
   ["testkit-property", /\bnorn_testkit::(?:check_property|run_property|assert_hegel|hegel_settings)\b/],
-  ["testkit-cell-host", /\bcheck_cell_host\b/],
+  ["testkit-cell-host", /\b(?:check|run)_cell_host\b/],
   ["testkit-pack-mbt", /\bpack_mbt::/],
   ["testkit-dpor", /\b(?:dpor::|DporExplorer)\b/],
-  ["proptest", /\bproptest!\s*[{(]|\bTestRunner::/],
+  ["proptest", /\b(?:proptest|proptest_state_machine)!\s*[{(]|\bTestRunner::/],
   ["vopr-dst", /\b(?:run_vopr|VoprConfig|vopr_nightly|FaultedHost|Sabotage|run_dpor)\b/],
   ["fuzz-sim", /\b(?:fuzz_check|simulate_schedule|run_simulation)\b/],
+  ["insta", /\b(?:insta::)?assert_(?:[a-z_]*snapshot)!\s*[{(]/],
+  ["expect-test", /\bexpect_test::(?:expect|expect_file)!\s*[{(]|\bexpect_file!\s*[{(]/],
 ]
 
 const MODULE_PATH_HEAVY_PATTERNS: readonly (readonly [string, RegExp])[] = [
@@ -619,6 +633,30 @@ function classifyFileFunctions(
   }
 
   return directReasons
+}
+
+export interface ClassifiedRustTest {
+  readonly name: string
+  readonly fullName: string
+  readonly heavy: boolean
+  readonly reasons: readonly string[]
+}
+
+export function classifyRustSource(rawSrc: string, relFile = "tests/synthetic.rs"): readonly ClassifiedRustTest[] {
+  const parsed = parseRustSource(rawSrc, [])
+  const fnReasons = classifyFileFunctions(parsed, rawSrc, relFile)
+  const out: ClassifiedRustTest[] = []
+  for (const fn of parsed.fns) {
+    if (!fn.isTest) continue
+    const reasons = fnReasons.get(fn) ?? []
+    out.push({
+      name: fn.name,
+      fullName: fn.modPath ? `${fn.modPath}::${fn.name}` : fn.name,
+      heavy: reasons.length > 0,
+      reasons,
+    })
+  }
+  return out
 }
 
 interface CrateTargetRoot {
@@ -1031,9 +1069,9 @@ function nextestKindClause(kind: RustTargetKind, targetName: string): string {
  * - `fast`: selects `fastOnly ∪ releaseEvidenceHeavy` across all targets (lib, bin, test),
  *   so every deterministic test AND every `release.rs` `runnable-status` row runs.
  * - `heavy`: selects `not(<fastOnly>)` across all targets (lib, bin, test), which is the
- *   exact logical complement of `fastOnly` — covering EVERY property, Hegel, simulation,
- *   DST, DPOR, VOPR, and fuzz test in `lib`, `bin`, and `test` targets (and any newly added
- *   test automatically defaults to `heavy`).
+ *   exact logical complement of `fastOnly` — covering EVERY property, Hegel, insta snapshot,
+ *   simulation, DST, DPOR, VOPR, and fuzz test in `lib`, `bin`, and `test` targets (and any
+ *   newly added test automatically defaults to `heavy`).
  */
 export function buildRustNextestFilter(
   inventory: WorkspaceTestInventory,
@@ -1271,8 +1309,8 @@ export function verifyInventoryAndParity(
       if (tc.bucket !== "fast" && tc.bucket !== "release-evidence-heavy") {
         errors.push(`release.rs row ${row.package} ${row.test} is excluded from PR fast tier (${tc.bucket})`)
       }
-      if (row.kind === "Property" && tc.bucket !== "release-evidence-heavy") {
-        errors.push(`release.rs Property row ${row.package} ${row.test} must be classified release-evidence-heavy`)
+      if ((row.kind === "Property" || row.kind === "Insta") && tc.bucket !== "release-evidence-heavy") {
+        errors.push(`release.rs ${row.kind} row ${row.package} ${row.test} must be classified release-evidence-heavy`)
       }
     }
 
