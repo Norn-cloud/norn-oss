@@ -14,12 +14,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::fs_io::{
-    InvocationBudget, LoadedFile, SourceLang, classify_source_file, is_declaration_file,
-    is_json_file, read_opened_file_budgeted, validate_safe_relative,
-};
-use super::trusted_dir::{
-    PinnedSourceTarget, TopLevelScan, TrustedDir, open_source_target_pinned,
-    read_files_in_pinned_subdirs,
+    InvocationBudget, LoadedFile, PinnedSourceTarget, SourceLang, TopLevelScan, TrustedDir,
+    classify_source_file, is_declaration_file, is_json_file, open_source_target_pinned,
+    read_files_in_pinned_subdirs, read_opened_file_budgeted, validate_safe_relative,
 };
 use super::{
     AuthoringFailure, CompileDirOptions, MAX_CHECK_CONTEXT_BYTES, compile_directory_pinned,
@@ -340,11 +337,10 @@ fn load_pinned_base_pack(
                 push_json_artifacts(&display_path, &content, out).map_err(AuthoringFailure::Io)
             } else if classify_source_file(&display_path).is_some() {
                 let (org, env) = require_base_compile_scope(&display_path, None, scope)?;
+                let _ = (scope.forbid_unsafe_zen, scope.tool_root);
                 let opts = CompileDirOptions {
                     org,
                     env,
-                    forbid_unsafe_zen: scope.forbid_unsafe_zen,
-                    tool_root: scope.tool_root,
                     boundary_root: scope.boundary_root,
                     sources: crate::authoring::CompileSourceOptions {
                         allow_empty: false,
@@ -386,8 +382,6 @@ fn load_base_directory(
         let opts = CompileDirOptions {
             org,
             env,
-            forbid_unsafe_zen: scope.forbid_unsafe_zen,
-            tool_root: scope.tool_root,
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
@@ -407,8 +401,6 @@ fn load_base_directory(
         let opts = CompileDirOptions {
             org,
             env,
-            forbid_unsafe_zen: scope.forbid_unsafe_zen,
-            tool_root: scope.tool_root,
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
@@ -735,7 +727,7 @@ fn open_rel_source_target_impl(
     } else {
         app_root.open_subdir_rel(parent_rel)?
     };
-    super::trusted_dir::open_child_target_pinned(parent_dir, final_seg, display_path, false)
+    super::fs_io::open_child_target_pinned(parent_dir, final_seg, display_path, false)
 }
 
 #[cfg(test)]

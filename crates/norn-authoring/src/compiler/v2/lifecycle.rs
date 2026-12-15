@@ -363,17 +363,12 @@ fn required_states(core: &CoreProgram, binding: &str, multiple: bool) -> Option<
         if !visited.insert(id) {
             continue;
         }
-        match *ops.get(&id)? {
-            Op::Bin {
-                fun: BinOp::And,
-                lhs,
-                rhs,
-            } if multiple => pending.extend([*lhs, *rhs]),
-            Op::Bin {
-                fun: BinOp::Ne,
-                lhs,
-                rhs,
-            } => {
+        let Op::Bin { fun, lhs, rhs } = *ops.get(&id)? else {
+            return None;
+        };
+        match fun {
+            BinOp::And if multiple => pending.extend([*lhs, *rhs]),
+            BinOp::Ne => {
                 let (left, right) = (*ops.get(lhs)?, *ops.get(rhs)?);
                 let value = if is_status(left) {
                     right
@@ -384,7 +379,20 @@ fn required_states(core: &CoreProgram, binding: &str, multiple: bool) -> Option<
                 };
                 states.insert(enum_constant(Some(value))?);
             }
-            _ => return None,
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::TryMul
+            | BinOp::NearestQuotients
+            | BinOp::Min
+            | BinOp::Max
+            | BinOp::Eq
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or => return None,
         }
     }
     (!states.is_empty()).then(|| states.into_iter().collect())
