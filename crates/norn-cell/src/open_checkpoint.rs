@@ -34,17 +34,7 @@ impl CheckpointKey {
 }
 
 pub(crate) fn decode_hex_bytes(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    text.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let digit = |byte: u8| char::from(byte).to_digit(16);
-            let (high, low) = (digit(*pair.first()?)?, digit(*pair.get(1)?)?);
-            u8::try_from(high.checked_mul(16)?.checked_add(low)?).ok()
-        })
-        .collect()
+    hex::decode(text).ok()
 }
 
 #[allow(

@@ -77,9 +77,12 @@ struct ServeStorage {
 
 #[derive(Debug, Args)]
 struct ServeAuthArgs {
-    /// Owner-only (0600) file holding the operator's static bearer token.
+    /// Owner-only (0600) file holding the operator's legacy static bearer token (deprecated; prefer --oidc-issuer).
     #[arg(long)]
     token_file: Option<PathBuf>,
+    /// OIDC issuer URL for automatic `.well-known/openid-configuration` JWKS discovery.
+    #[arg(long)]
+    oidc_issuer: Option<String>,
     /// JWKS URL of the issuer whose host JWTs this cell accepts (needs --issuer).
     #[arg(long)]
     jwks_url: Option<String>,
@@ -129,6 +132,7 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         run.auth.token_file.is_some(),
         run.auth.jwks_url.as_deref(),
         run.auth.issuer.as_deref(),
+        run.auth.oidc_issuer.as_deref(),
     ) {
         return CommandOutput::usage_or_io_error(&err);
     }
@@ -139,15 +143,27 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         },
         None => None,
     };
-    let host = match (&run.auth.jwks_url, &run.auth.issuer) {
-        (Some(url), Some(issuer)) => {
-            match HostTokens::new(url.clone(), issuer.clone(), run.auth.audience.clone()) {
-                Ok(jwks) => Some(jwks),
-                Err(err) => return CommandOutput::usage_or_io_error(&err),
-            }
+    let host = if let Some(oidc_issuer) = &run.auth.oidc_issuer {
+        match HostTokens::from_oidc_issuer(oidc_issuer.clone(), run.auth.audience.clone()) {
+            Ok(jwks) => Some(jwks),
+            Err(err) => return CommandOutput::usage_or_io_error(&err),
         }
-        _ => None,
+    } else {
+        match (&run.auth.jwks_url, &run.auth.issuer) {
+            (Some(url), Some(issuer)) => {
+                match HostTokens::new(url.clone(), issuer.clone(), run.auth.audience.clone()) {
+                    Ok(jwks) => Some(jwks),
+                    Err(err) => return CommandOutput::usage_or_io_error(&err),
+                }
+            }
+            _ => None,
+        }
     };
+    if token.is_some() && host.is_none() {
+        log(
+            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url",
+        );
+    }
     let resolver = match (ServeAuth { token, host }).into_resolver() {
         Ok(resolver) => Arc::new(resolver),
         Err(err) => return CommandOutput::usage_or_io_error(&err),

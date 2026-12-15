@@ -15,7 +15,9 @@ use norn_cell::{
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::{Command, FactEvent, Observed};
-pub use pack_seal::PackSeal;
+pub use pack_seal::{
+    HYBRID_SEAL_FORMAT, ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PackSeal,
+};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},

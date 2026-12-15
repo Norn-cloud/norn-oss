@@ -1931,6 +1931,17 @@
           "default": [],
           "values": []
         },
+        "oidc_issuer": {
+          "long": "oidc-issuer",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "org": {
           "long": "org",
           "short": null,

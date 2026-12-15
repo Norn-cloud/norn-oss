@@ -545,6 +545,7 @@ impl Endpoint {
         &self,
         builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+        let builder = builder.tls_config(norn_api::http_server::post_quantum_tls_config());
         if self.is_loopback_http() {
             builder.proxy(None)
         } else {

@@ -1057,39 +1057,39 @@ pub fn percent_decode_query(raw: &str) -> Result<String, String> {
 }
 
 fn percent_decode(raw: &str, plus_as_space: bool) -> Result<String, String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    if !has_valid_percent_escapes(raw.as_bytes()) {
+        return Err("invalid percent-encoding".to_owned());
+    }
+    let normalized = if plus_as_space && raw.contains('+') {
+        std::borrow::Cow::Owned(raw.replace('+', " "))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    percent_encoding::percent_decode_str(&normalized)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|err| format!("invalid UTF-8: {err}"))
+}
+
+fn has_valid_percent_escapes(bytes: &[u8]) -> bool {
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
         if b == b'%' {
-            let hi = bytes
+            let valid = bytes
                 .get(i.saturating_add(1))
-                .and_then(|&c| hex_nibble(c))
-                .ok_or_else(|| "invalid percent-encoding".to_owned())?;
-            let lo = bytes
-                .get(i.saturating_add(2))
-                .and_then(|&c| hex_nibble(c))
-                .ok_or_else(|| "invalid percent-encoding".to_owned())?;
-            out.push((hi << 4) | lo);
+                .is_some_and(u8::is_ascii_hexdigit)
+                && bytes
+                    .get(i.saturating_add(2))
+                    .is_some_and(u8::is_ascii_hexdigit);
+            if !valid {
+                return false;
+            }
             i = i.saturating_add(3);
-        } else if plus_as_space && b == b'+' {
-            out.push(b' ');
-            i = i.saturating_add(1);
         } else {
-            out.push(b);
             i = i.saturating_add(1);
         }
     }
-    String::from_utf8(out).map_err(|err| format!("invalid UTF-8: {err}"))
-}
-
-const fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
-        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
-        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
-        _ => None,
-    }
+    true
 }
 
 /// Parse an HTTP query string into a key-value map.
