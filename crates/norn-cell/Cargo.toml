@@ -15,10 +15,6 @@ name = "norn-cell-restore"
 path = "src/bin/norn-cell-restore.rs"
 required-features = ["native"]
 
-[[example]]
-name = "catalog_demo"
-test = true
-
 [[test]]
 name = "suites"
 path = "tests/suites.rs"

@@ -36,7 +36,7 @@ use norn_kernel::{
 use serde_json::{Value, from_value, json};
 
 use crate::builders::{install_input, put_row, writes_batch};
-use crate::query_support::governed::GovernedCommit as _;
+use crate::governed::GovernedCommit as _;
 
 type Cell = SqliteCell<(), (), ()>;
 

@@ -4,7 +4,7 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, from_value, json};
 
 use crate::builders::{install_input, put_row, writes_batch};
-use crate::query_support::governed::GovernedCommit as _;
+use crate::governed::GovernedCommit as _;
 
 #[hegel::test(cases(6))]
 fn an_install_adding_a_v2_law_a_live_row_breaks_is_refused(tc: TestCase) {

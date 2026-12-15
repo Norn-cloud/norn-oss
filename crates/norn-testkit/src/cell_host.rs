@@ -1,11 +1,20 @@
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines,
+    reason = "reference cell host and fault oracle harness"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::marker::PhantomData;
+use std::sync::LazyLock;
 
 use hegel::TestCase;
+use hegel::generators::{Collection, Integer, integers, weighted_booleans};
 use norn_kernel::cell_host::{
-    ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality, LinkId,
-    Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
+    ArtifactEnvelope, ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality,
+    LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
 };
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
@@ -17,32 +26,53 @@ use norn_kernel::{
     Provenance, Timer, TimerId, TypeCatalog, WrittenLinkVersion, WrittenVersion,
 };
 
-use crate::coverage::{self, Coverage};
-use crate::draw;
 use crate::runner::{
-    Failure, ReferenceMachine, Settings, panic_message, replay_machine, run_machine,
+    Coverage, Failure, MachineTest, ReferenceMachine, Settings, hit_prefixed, panic_message,
+    replay_machine, reset_coverage, run_machine, take_coverage,
 };
 
 const LAW_LAST: u8 = LAW_UNIVERSE - 1;
 const LAW_PAIRS: u8 = LAW_UNIVERSE * LAW_UNIVERSE;
 
-type Weighted<'a> = (u32, Box<dyn Fn(&TestCase) -> CellOp + 'a>);
-type Options<'a> = Vec<Weighted<'a>>;
-
-fn opt<'a>(weight: u32, op: impl Fn(&TestCase) -> CellOp + 'a) -> Weighted<'a> {
-    (weight, Box::new(op))
+fn draw_int<T: Integer>(tc: &TestCase, lo: T, hi: T) -> T {
+    tc.draw_silent(integers::<T>().min_value(lo).max_value(hi))
 }
-
-fn choose(tc: &TestCase, options: &Options<'_>) -> CellOp {
-    let weights: Vec<u32> = options.iter().map(|(weight, _)| *weight).collect();
-    match options.get(draw::pick(tc, &weights)) {
-        Some((_, option)) => option(tc),
+fn draw_any<T: Integer>(tc: &TestCase) -> T {
+    tc.draw_silent(integers::<T>())
+}
+fn draw_flag(tc: &TestCase, p: f64) -> bool {
+    tc.draw_silent(weighted_booleans(p))
+}
+fn draw_pick(tc: &TestCase, weights: &[u32]) -> usize {
+    let total = weights.iter().fold(0_u32, |s, w| s.saturating_add(*w));
+    let mut roll = draw_int(tc, 0, total.saturating_sub(1));
+    for (ix, weight) in weights.iter().enumerate() {
+        if roll < *weight {
+            return ix;
+        }
+        roll = roll.saturating_sub(*weight);
+    }
+    weights.len().saturating_sub(1)
+}
+fn draw_select<T: Clone>(tc: &TestCase, items: &[T]) -> T {
+    match items.get(draw_int(tc, 0, items.len().saturating_sub(1))) {
+        Some(item) => item.clone(),
         None => tc.reject(),
     }
 }
-
-mod apply;
-use apply::{ReissueAuthorizations, TransitionExpectations};
+fn draw_many<T>(
+    tc: &TestCase,
+    min: usize,
+    max: usize,
+    mut f: impl FnMut(&TestCase) -> T,
+) -> Vec<T> {
+    let mut col = Collection::new(tc, min, Some(max));
+    let mut out = Vec::new();
+    while col.more() {
+        out.push(f(tc));
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LedgerEntry<E> {
@@ -55,30 +85,28 @@ pub struct LedgerEntry<E> {
 
 pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I>;
 
-pub struct MemoryCell<E, C, I> {
+#[derive(Debug, Clone)]
+struct CellCore<E, C, I> {
     now: LogicalTime,
     seq: LedgerSeq,
     types: Vec<ObjectTypeDef>,
     interfaces: Vec<InterfaceDef>,
     property_types: Vec<PropertyTypeDef>,
-    law_artifacts: Vec<norn_kernel::cell_host::ArtifactEnvelope>,
+    law_artifacts: Vec<ArtifactEnvelope>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
     links: BTreeMap<LinkKey, LinkState>,
     ledger: Vec<LedgerEntry<E>>,
     outbox: Vec<Command<C>>,
-    performed: Option<Performed<I>>,
     generations: BTreeMap<CommandId, Generation>,
     timers: BTreeMap<TimerId, DueTimer<I>>,
     inbox: Vec<Observed<I>>,
     seen: BTreeSet<ObservationId>,
-    published: Vec<CommitReceipt>,
     executions: u64,
-    responder: Responder<C, I>,
 }
 
-impl<E, C, I> MemoryCell<E, C, I> {
-    pub fn new(responder: impl FnMut(&Command<C>) -> I + 'static) -> Self {
+impl<E, C, I> Default for CellCore<E, C, I> {
+    fn default() -> Self {
         Self {
             now: LogicalTime::EPOCH,
             seq: LedgerSeq::default(),
@@ -91,158 +119,16 @@ impl<E, C, I> MemoryCell<E, C, I> {
             links: BTreeMap::new(),
             ledger: Vec::new(),
             outbox: Vec::new(),
-            performed: None,
             generations: BTreeMap::new(),
             timers: BTreeMap::new(),
             inbox: Vec::new(),
             seen: BTreeSet::new(),
-            published: Vec::new(),
             executions: 0,
-            responder: Box::new(responder),
-        }
-    }
-
-    #[must_use]
-    pub fn with_types(mut self, types: Vec<ObjectTypeDef>) -> Self {
-        self.types = types;
-        self
-    }
-
-    #[must_use]
-    pub fn with_interfaces(mut self, interfaces: Vec<InterfaceDef>) -> Self {
-        self.interfaces = interfaces;
-        self
-    }
-
-    #[must_use]
-    pub fn with_property_types(mut self, property_types: Vec<PropertyTypeDef>) -> Self {
-        self.property_types = property_types;
-        self
-    }
-
-    #[must_use]
-    pub fn with_governing_laws(
-        mut self,
-        artifacts: Vec<norn_kernel::cell_host::ArtifactEnvelope>,
-    ) -> Self {
-        self.law_artifacts = artifacts;
-        self
-    }
-
-    #[must_use]
-    pub const fn now(&self) -> LogicalTime {
-        self.now
-    }
-
-    pub fn advance_to(&mut self, now: LogicalTime) {
-        self.now = self.now.max(now);
-    }
-
-    pub fn inject(&mut self, observed: Observed<I>) -> bool {
-        if self.seen.insert(observed.id.clone()) {
-            self.inbox.push(observed);
-            true
-        } else {
-            false
-        }
-    }
-
-    #[must_use]
-    pub const fn executions(&self) -> u64 {
-        self.executions
-    }
-
-    #[must_use]
-    pub fn ledger(&self) -> &[LedgerEntry<E>] {
-        &self.ledger
-    }
-
-    #[must_use]
-    pub fn outbox(&self) -> &[Command<C>] {
-        &self.outbox
-    }
-
-    #[must_use]
-    pub const fn timers(&self) -> &BTreeMap<TimerId, DueTimer<I>> {
-        &self.timers
-    }
-
-    #[must_use]
-    pub fn published(&self) -> &[CommitReceipt] {
-        &self.published
-    }
-
-    fn is_pending(&self, consumed: &Consumed) -> bool {
-        match consumed {
-            Consumed::Timer { id, incarnation } => self
-                .timers
-                .get(id)
-                .is_some_and(|due| due.incarnation == *incarnation),
-            Consumed::Result {
-                command,
-                generation,
-            } => self.performed.as_ref().is_some_and(|performed| {
-                performed.command == *command && performed.generation == *generation
-            }),
-            Consumed::Observation { id } => self.inbox.iter().any(|observed| observed.id == *id),
-        }
-    }
-
-    fn consume(&mut self, consumed: &Consumed) {
-        match consumed {
-            Consumed::Timer { id, .. } => {
-                self.timers.remove(id);
-            }
-            Consumed::Result { command, .. } => {
-                self.performed = None;
-                self.outbox.retain(|pending| pending.id != *command);
-            }
-            Consumed::Observation { id } => self.inbox.retain(|observed| observed.id != *id),
-        }
-    }
-
-    fn enqueue(&mut self, effect: Effect<C, I>, seq: LedgerSeq) {
-        match effect {
-            Effect::Perform(command) => {
-                if self
-                    .generations
-                    .get(&command.id)
-                    .is_some_and(|known| *known >= command.generation)
-                {
-                    return;
-                }
-                self.generations
-                    .insert(command.id.clone(), command.generation);
-                if self
-                    .performed
-                    .as_ref()
-                    .is_some_and(|performed| performed.command == command.id)
-                {
-                    self.performed = None;
-                }
-                if let Some(slot) = self.outbox.iter_mut().find(|slot| slot.id == command.id) {
-                    *slot = command;
-                } else {
-                    self.outbox.push(command);
-                }
-            }
-            Effect::Schedule(timer) => {
-                self.timers.insert(
-                    timer.id.clone(),
-                    DueTimer {
-                        timer,
-                        incarnation: seq,
-                    },
-                );
-            }
-            Effect::CancelTimer(id) => {
-                self.timers.remove(&id);
-            }
         }
     }
 }
 
-impl<E, C, I> MemoryCell<E, C, I> {
+impl<E, C, I> CellCore<E, C, I> {
     fn catalog(&self) -> TypeCatalog<'_> {
         TypeCatalog::new(&self.types)
             .with_governing_laws(&self.law_artifacts)
@@ -258,7 +144,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
         let concrete = self
             .concrete
             .get(&canonical)
-            .filter(|concrete| model.is_a(concrete, &key.object_type))
+            .filter(|c| model.is_a(c, &key.object_type))
             .cloned();
         if concrete.is_none() {
             state.values = None;
@@ -277,8 +163,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
             return None;
         }
         let model = CommitModel::new(&catalog);
-        let mut bytes = 0_u64;
-        let mut candidates = Vec::new();
+        let (mut bytes, mut candidates) = (0_u64, Vec::new());
         for (key, state) in &self.facts {
             let (Some(values), Some(concrete)) = (state.values.as_ref(), self.concrete.get(key))
             else {
@@ -293,13 +178,70 @@ impl<E, C, I> MemoryCell<E, C, I> {
                     return None;
                 }
             }
-            let fk = FactKey::new(concrete.as_str(), &key.key);
-            candidates.push((fk, state.version, values));
+            candidates.push((
+                FactKey::new(concrete.as_str(), &key.key),
+                state.version,
+                values,
+            ));
         }
         let rows = candidates.iter().map(|(k, v, vals)| (k, *v, *vals));
         Some(norn_kernel::predicate_read::select_members(
             predicate, rows, limit,
         ))
+    }
+
+    fn apply_writes_and_links(
+        &mut self,
+        writes: Vec<FactWrite>,
+        written: &[WrittenVersion],
+        fact_keys: Vec<FactKey>,
+        links: Vec<LinkWrite>,
+        linked: &[WrittenLinkVersion],
+        link_keys: Vec<LinkKey>,
+    ) {
+        for ((w, v), canonical) in writes.into_iter().zip(written).zip(fact_keys) {
+            let values = match w.mutation {
+                FactMutation::Put { values } => {
+                    self.concrete.insert(canonical.clone(), w.key.object_type);
+                    Some(values)
+                }
+                FactMutation::Delete => {
+                    self.concrete.remove(&canonical);
+                    None
+                }
+            };
+            self.facts.insert(
+                canonical,
+                FactState {
+                    version: v.version,
+                    values,
+                },
+            );
+        }
+        for ((w, v), canonical) in links.into_iter().zip(linked).zip(link_keys) {
+            let values = match w.mutation {
+                LinkMutation::Add { values } => Some(values),
+                LinkMutation::Remove => None,
+            };
+            self.links.insert(
+                canonical,
+                LinkState {
+                    version: v.version,
+                    values,
+                },
+            );
+        }
+    }
+
+    fn next_timer(&self) -> Option<DueTimer<I>>
+    where
+        I: Clone,
+    {
+        self.timers
+            .values()
+            .filter(|d| d.timer.due <= self.now)
+            .min_by(|a, b| (a.timer.due, &a.timer.id).cmp(&(b.timer.due, &b.timer.id)))
+            .cloned()
     }
 }
 
@@ -309,69 +251,76 @@ fn canonical_json_bytes(values: &JsonObject) -> u64 {
         .map_or(u64::MAX, |v| u64::try_from(v.len()).unwrap_or(u64::MAX))
 }
 
-struct MemoryView<'c, E, C, I>(&'c MemoryCell<E, C, I>);
+struct CoreView<'a, E, C, I> {
+    core: &'a CellCore<E, C, I>,
+    pending_result: Option<(&'a CommandId, Generation)>,
+}
 
-impl<E, C, I> CommitView for MemoryView<'_, E, C, I> {
+impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
     type Error = Infallible;
-
     fn pending(&self, consumed: &Consumed) -> Result<bool, Infallible> {
-        Ok(self.0.is_pending(consumed))
+        Ok(match consumed {
+            Consumed::Timer { id, incarnation } => self
+                .core
+                .timers
+                .get(id)
+                .is_some_and(|d| d.incarnation == *incarnation),
+            Consumed::Result {
+                command,
+                generation,
+            } => self
+                .pending_result
+                .is_some_and(|(id, g)| id == command && g == *generation),
+            Consumed::Observation { id } => self.core.inbox.iter().any(|o| o.id == *id),
+        })
     }
-
-    fn version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
+    fn version(&self, k: &FactKey) -> Result<FactVersion, Infallible> {
         Ok(self
-            .0
+            .core
             .facts
-            .get(key)
-            .map_or(FactVersion::ABSENT, |state| state.version))
+            .get(k)
+            .map_or(FactVersion::ABSENT, |s| s.version))
     }
-
-    fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        Ok(self.0.concrete.get(key).cloned())
+    fn concrete(&self, k: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
+        Ok(self.core.concrete.get(k).cloned())
     }
-
-    fn object_values(&self, key: &FactKey) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.0.facts.get(key).and_then(|state| state.values.clone()))
+    fn object_values(&self, k: &FactKey) -> Result<Option<JsonObject>, Infallible> {
+        Ok(self.core.facts.get(k).and_then(|s| s.values.clone()))
     }
-
     fn can_read_observed_source_owners(&self) -> bool {
         true
     }
-
     fn observed_source_owner(
         &self,
         marker: &FactKey,
     ) -> Result<Option<norn_kernel::snapshot_observe::ObservedSourceOwner>, Infallible> {
         Ok(self
-            .0
+            .core
             .facts
             .get(marker)
-            .and_then(|state| state.values.as_ref())
-            .and_then(|values| values.get("owner"))
+            .and_then(|s| s.values.as_ref())
+            .and_then(|v| v.get("owner"))
             .and_then(norn_kernel::snapshot_observe::ObservedSourceOwner::from_value))
     }
-
-    fn link_version(&self, key: &LinkKey) -> Result<FactVersion, Infallible> {
+    fn link_version(&self, k: &LinkKey) -> Result<FactVersion, Infallible> {
         Ok(self
-            .0
+            .core
             .links
-            .get(key)
-            .map_or(FactVersion::ABSENT, |state| state.version))
+            .get(k)
+            .map_or(FactVersion::ABSENT, |s| s.version))
     }
-
     fn link_targets(
         &self,
         source: &FactKey,
         link: &str,
     ) -> Result<Option<Vec<LinkReadTarget>>, Infallible> {
-        let targets = self
-            .0
+        let (mut reads, mut bytes) = (Vec::new(), 0usize);
+        for (key, state) in self
+            .core
             .links
             .iter()
-            .filter(|(key, state)| key.source == *source && key.link == link && state.exists());
-        let mut reads = Vec::new();
-        let mut bytes = 0usize;
-        for (key, state) in targets {
+            .filter(|(k, s)| k.source == *source && k.link == link && s.exists())
+        {
             bytes = bytes.saturating_add(key.target.key.len());
             if reads.len() == 1_000 || bytes > 262_144 {
                 return Ok(None);
@@ -383,32 +332,26 @@ impl<E, C, I> CommitView for MemoryView<'_, E, C, I> {
         }
         Ok(Some(reads))
     }
-
     fn predicate_members(
         &self,
         predicate: &PredicateQuery,
         limit: usize,
     ) -> Result<Option<Vec<PredicateReadMember>>, Infallible> {
         Ok(self
-            .0
+            .core
             .predicate_objects(predicate, limit, u64::MAX)
-            .map(|objects| objects.iter().map(PredicateObject::member).collect()))
+            .map(|o| o.iter().map(PredicateObject::member).collect()))
     }
-
     fn has_link_target(
         &self,
         source: &FactKey,
         link: &str,
         excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
-        Ok(Some(self.0.links.iter().any(|(key, state)| {
-            key.source == *source
-                && key.link == link
-                && state.exists()
-                && !excluded.contains(&key.target)
+        Ok(Some(self.core.links.iter().any(|(k, s)| {
+            k.source == *source && k.link == link && s.exists() && !excluded.contains(&k.target)
         })))
     }
-
     fn has_link_source(
         &self,
         source_type: &ObjectTypeName,
@@ -416,149 +359,226 @@ impl<E, C, I> CommitView for MemoryView<'_, E, C, I> {
         link: &str,
         excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
-        let catalog = self.0.catalog();
+        let catalog = self.core.catalog();
         let model = CommitModel::new(&catalog);
-        Ok(Some(self.0.links.iter().any(|(key, state)| {
-            if key.target != *target
-                || key.link != link
-                || !state.exists()
-                || excluded.contains(&key.source)
+        Ok(Some(self.core.links.iter().any(|(k, s)| {
+            if k.target != *target || k.link != link || !s.exists() || excluded.contains(&k.source)
             {
                 return false;
             }
             let owner = self
-                .0
+                .core
                 .concrete
-                .get(&key.source)
-                .and_then(|concrete| model.link_owner(concrete, link))
-                .or_else(|| model.link_owner(&key.source.object_type, link));
+                .get(&k.source)
+                .and_then(|c| model.link_owner(c, link))
+                .or_else(|| model.link_owner(&k.source.object_type, link));
             owner.as_ref() == Some(source_type)
         })))
     }
-
-    fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
+    fn links_of(&self, k: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
         Ok(self
-            .0
+            .core
             .links
             .iter()
-            .filter(|(link, state)| state.exists() && (link.source == *key || link.target == *key))
-            .map(|(link, _)| link.clone())
+            .filter(|(l, s)| s.exists() && (l.source == *k || l.target == *k))
+            .map(|(l, _)| l.clone())
             .collect())
     }
 }
 
-impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> MemoryCell<E, C, I> {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one atomic commit materializes object and link values before applying any effects"
-    )]
-    fn commit_with_authorization(
+pub struct MemoryCell<E, C, I> {
+    core: CellCore<E, C, I>,
+    performed: Option<Performed<I>>,
+    published: Vec<CommitReceipt>,
+    responder: Responder<C, I>,
+}
+
+impl<E, C, I> MemoryCell<E, C, I> {
+    pub fn new(responder: impl FnMut(&Command<C>) -> I + 'static) -> Self {
+        Self {
+            core: CellCore::default(),
+            performed: None,
+            published: Vec::new(),
+            responder: Box::new(responder),
+        }
+    }
+    #[must_use]
+    pub fn with_types(mut self, types: Vec<ObjectTypeDef>) -> Self {
+        self.core.types = types;
+        self
+    }
+    #[must_use]
+    pub fn with_interfaces(mut self, interfaces: Vec<InterfaceDef>) -> Self {
+        self.core.interfaces = interfaces;
+        self
+    }
+    #[must_use]
+    pub fn with_property_types(mut self, property_types: Vec<PropertyTypeDef>) -> Self {
+        self.core.property_types = property_types;
+        self
+    }
+    #[must_use]
+    pub fn with_governing_laws(mut self, artifacts: Vec<ArtifactEnvelope>) -> Self {
+        self.core.law_artifacts = artifacts;
+        self
+    }
+    #[must_use]
+    pub const fn now(&self) -> LogicalTime {
+        self.core.now
+    }
+    pub fn advance_to(&mut self, now: LogicalTime) {
+        self.core.now = self.core.now.max(now);
+    }
+    pub fn inject(&mut self, observed: Observed<I>) -> bool {
+        if self.core.seen.insert(observed.id.clone()) {
+            self.core.inbox.push(observed);
+            true
+        } else {
+            false
+        }
+    }
+    #[must_use]
+    pub const fn executions(&self) -> u64 {
+        self.core.executions
+    }
+    #[must_use]
+    pub fn ledger(&self) -> &[LedgerEntry<E>] {
+        &self.core.ledger
+    }
+    #[must_use]
+    pub fn outbox(&self) -> &[Command<C>] {
+        &self.core.outbox
+    }
+    #[must_use]
+    pub const fn timers(&self) -> &BTreeMap<TimerId, DueTimer<I>> {
+        &self.core.timers
+    }
+    #[must_use]
+    pub fn published(&self) -> &[CommitReceipt] {
+        &self.published
+    }
+
+    fn commit_inner(
         &mut self,
         mut commit: CellCommit<E, C, I>,
-        authorization: Option<&norn_kernel::snapshot_observe::ObservationAuthorization>,
+        authorization: Option<&ObservationAuthorization>,
         owned_rows: Option<OwnedRowsCommitProof>,
-    ) -> Result<CommitReceipt, CommitError<Infallible>> {
+    ) -> Result<CommitReceipt, CommitError<Infallible>>
+    where
+        E: 'static,
+        I: Clone + norn_kernel::serde::Serialize,
+    {
         let (CommitVersions { written, linked }, fact_keys, link_keys) = {
-            let catalog = self.catalog();
-            for write in &mut commit.writes {
-                if let FactMutation::Put { values } = &mut write.mutation {
+            let catalog = self.core.catalog();
+            for w in &mut commit.writes {
+                if let FactMutation::Put { values } = &mut w.mutation {
                     *values = catalog
-                        .effective_object_values(&write.key.object_type, values)
-                        .map_err(|error| CommitError::EffectiveValues {
-                            key: write.key.clone(),
-                            reason: error.to_string(),
+                        .effective_object_values(&w.key.object_type, values)
+                        .map_err(|e| CommitError::EffectiveValues {
+                            key: w.key.clone(),
+                            reason: e.to_string(),
                         })?;
                 }
             }
             let model = CommitModel::new(&catalog);
-            let link_values = commit
+            let pending_result = self.performed.as_ref().map(|p| (&p.command, p.generation));
+            let view = CoreView {
+                core: &self.core,
+                pending_result,
+            };
+            let link_vals = commit
                 .links
                 .iter()
-                .map(|write| match &write.mutation {
+                .map(|w| match &w.mutation {
                     LinkMutation::Add { values } => model
-                        .effective_link_values(&commit, &MemoryView(self), &write.key, values)
+                        .effective_link_values(&commit, &view, &w.key, values)
                         .map(Some),
                     LinkMutation::Remove => Ok(None),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            for (write, values) in commit.links.iter_mut().zip(link_values) {
-                if let (LinkMutation::Add { values: stored }, Some(values)) =
-                    (&mut write.mutation, values)
-                {
-                    *stored = values;
+            for (w, vals) in commit.links.iter_mut().zip(link_vals) {
+                if let (LinkMutation::Add { values }, Some(v)) = (&mut w.mutation, vals) {
+                    *values = v;
                 }
             }
             let versions = Proposed::new(&commit)
                 .authorize(authorization, owned_rows)?
-                .check(&model, &MemoryView(self))?
+                .check(&model, &view)?
                 .into_versions();
-            let fact_keys: Vec<FactKey> = commit
+            let fks = commit
                 .writes
                 .iter()
-                .map(|write| model.canonical(&write.key))
+                .map(|w| model.canonical(&w.key))
                 .collect();
-            let link_keys: Vec<LinkKey> = commit
+            let lks = commit
                 .links
                 .iter()
-                .map(|write| model.canonical_link(&write.key))
+                .map(|w| model.canonical_link(&w.key))
                 .collect();
-            (versions, fact_keys, link_keys)
+            (versions, fks, lks)
         };
-        let seq = self.seq.checked_next().ok_or(CommitError::Overflow)?;
-        let CellCommit {
-            consumes,
-            writes,
-            events,
-            effects,
-            links,
-            ..
-        } = commit;
-        if let Some(consumed) = &consumes {
-            self.consume(consumed);
+        let seq = self.core.seq.checked_next().ok_or(CommitError::Overflow)?;
+        match &commit.consumes {
+            Some(Consumed::Timer { id, .. }) => {
+                self.core.timers.remove(id);
+            }
+            Some(Consumed::Result { command, .. }) => {
+                self.performed = None;
+                self.core.outbox.retain(|p| p.id != *command);
+            }
+            Some(Consumed::Observation { id }) => self.core.inbox.retain(|o| o.id != *id),
+            None => {}
         }
-        for ((write, version), canonical) in writes.into_iter().zip(&written).zip(fact_keys) {
-            let values = match write.mutation {
-                FactMutation::Put { values } => {
-                    self.concrete
-                        .insert(canonical.clone(), write.key.object_type);
-                    Some(values)
+        self.core.apply_writes_and_links(
+            commit.writes,
+            &written,
+            fact_keys,
+            commit.links,
+            &linked,
+            link_keys,
+        );
+        for effect in commit.effects {
+            match effect {
+                Effect::Perform(cmd) => {
+                    if self
+                        .core
+                        .generations
+                        .get(&cmd.id)
+                        .is_some_and(|k| *k >= cmd.generation)
+                    {
+                        continue;
+                    }
+                    self.core.generations.insert(cmd.id.clone(), cmd.generation);
+                    if self.performed.as_ref().is_some_and(|p| p.command == cmd.id) {
+                        self.performed = None;
+                    }
+                    if let Some(slot) = self.core.outbox.iter_mut().find(|s| s.id == cmd.id) {
+                        *slot = cmd;
+                    } else {
+                        self.core.outbox.push(cmd);
+                    }
                 }
-                FactMutation::Delete => {
-                    self.concrete.remove(&canonical);
-                    None
+                Effect::Schedule(timer) => {
+                    self.core.timers.insert(
+                        timer.id.clone(),
+                        DueTimer {
+                            timer,
+                            incarnation: seq,
+                        },
+                    );
                 }
-            };
-            self.facts.insert(
-                canonical,
-                FactState {
-                    version: version.version,
-                    values,
-                },
-            );
+                Effect::CancelTimer(id) => {
+                    self.core.timers.remove(&id);
+                }
+            }
         }
-        for ((write, version), canonical) in links.into_iter().zip(&linked).zip(link_keys) {
-            let values = match write.mutation {
-                LinkMutation::Add { values } => Some(values),
-                LinkMutation::Remove => None,
-            };
-            self.links.insert(
-                canonical,
-                LinkState {
-                    version: version.version,
-                    values,
-                },
-            );
-        }
-        for effect in effects {
-            self.enqueue(effect, seq);
-        }
-        self.seq = seq;
-        self.ledger.push(LedgerEntry {
+        self.core.seq = seq;
+        self.core.ledger.push(LedgerEntry {
             seq,
-            consumed: consumes,
+            consumed: commit.consumes,
             written: written.clone(),
             linked: linked.clone(),
-            events,
+            events: commit.events,
         });
         Ok(CommitReceipt {
             seq,
@@ -576,40 +596,37 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
     type Error = Infallible;
 
     fn load(&self, key: &FactKey) -> Result<FactState, Infallible> {
-        Ok(self.load_with_concrete(key).0)
+        Ok(self.core.load_with_concrete(key).0)
     }
-
     fn load_bounded(
         &self,
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, Infallible> {
-        let (state, concrete) = self.load_with_concrete(key);
+        let (state, concrete) = self.core.load_with_concrete(key);
         if state.values.as_ref().map_or(0, canonical_json_bytes) > max_bytes {
             return Ok(None);
         }
-        let concrete_type = state.exists().then_some(concrete).flatten();
         Ok(Some(BoundedFact {
-            concrete_type,
+            concrete_type: state.exists().then_some(concrete).flatten(),
             state,
         }))
     }
-
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, Infallible> {
-        let catalog = self.catalog();
+        let catalog = self.core.catalog();
         let canonical = CommitModel::new(&catalog).canonical_link(key);
-        Ok(self.links.get(&canonical).cloned().unwrap_or_default())
+        Ok(self.core.links.get(&canonical).cloned().unwrap_or_default())
     }
-
     fn read_predicate(
         &self,
         predicate: &PredicateQuery,
         max_members: usize,
         max_bytes: u64,
     ) -> Result<Option<Vec<PredicateObject>>, Infallible> {
-        Ok(self.predicate_objects(predicate, max_members.saturating_add(1), max_bytes))
+        Ok(self
+            .core
+            .predicate_objects(predicate, max_members.saturating_add(1), max_bytes))
     }
-
     fn read_predicate_for_action(
         &self,
         predicate: &PredicateQuery,
@@ -618,6 +635,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         authorize: &mut dyn FnMut(&PredicateObject) -> bool,
     ) -> Result<PredicateActionRead, Infallible> {
         let Some(mut objects) = self
+            .core
             .predicate_objects(predicate, usize::MAX, u64::MAX)
             .filter(|rows| rows.iter().all(&mut *authorize))
         else {
@@ -626,7 +644,6 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         objects.truncate(max_members.saturating_add(1));
         Ok(PredicateActionRead::Admitted(objects))
     }
-
     fn read_link_targets(
         &self,
         source: &FactKey,
@@ -634,17 +651,16 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, Infallible> {
-        let catalog = self.catalog();
+        let catalog = self.core.catalog();
         let model = CommitModel::new(&catalog);
         let canonical_source = model.canonical(source);
-        let mut targets = Vec::new();
-        let mut key_bytes = 0_u64;
-        for (key, state) in &self.links {
+        let (mut targets, mut key_bytes) = (Vec::new(), 0_u64);
+        for (key, state) in &self.core.links {
             if key.source != canonical_source || key.link != link || !state.exists() {
                 continue;
             }
-            let target_len = u64::try_from(key.target.key.len()).unwrap_or(u64::MAX);
-            key_bytes = key_bytes.saturating_add(target_len);
+            key_bytes =
+                key_bytes.saturating_add(u64::try_from(key.target.key.len()).unwrap_or(u64::MAX));
             if targets.len() == max_targets || key_bytes > max_key_bytes {
                 return Ok(None);
             }
@@ -652,6 +668,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
             key.source = source.clone();
             let canonical_target = model.canonical(&key.target);
             key.target.object_type = self
+                .core
                 .concrete
                 .get(&canonical_target)
                 .cloned()
@@ -663,14 +680,12 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         }
         Ok(Some(targets))
     }
-
     fn commit(
         &mut self,
         commit: CellCommit<E, C, I>,
     ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        self.commit_with_authorization(commit, None, None)
+        self.commit_inner(commit, None, None)
     }
-
     fn commit_owned_rows(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -679,9 +694,8 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         if proof.quantity().is_some() {
             return Err(CommitError::ObservationAuthorization);
         }
-        self.commit_with_authorization(commit, None, Some(proof))
+        self.commit_inner(commit, None, Some(proof))
     }
-
     fn commit_observed(
         &mut self,
         mut commit: CellCommit<E, C, I>,
@@ -694,41 +708,30 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
             return Err(CommitError::ObservationAuthorization);
         }
         authorization.append_findings(&mut commit);
-        self.commit_with_authorization(commit, Some(&authorization), None)
+        self.commit_inner(commit, Some(&authorization), None)
     }
-
     fn perform(&mut self) -> Result<Option<Performed<I>>, Infallible> {
-        if let Some(performed) = &self.performed {
-            return Ok(Some(performed.clone()));
+        if let Some(p) = &self.performed {
+            return Ok(Some(p.clone()));
         }
-        let Some(command) = self.outbox.first() else {
+        let Some(cmd) = self.core.outbox.first() else {
             return Ok(None);
         };
-        let input = (self.responder)(command);
-        let performed = Performed {
-            command: command.id.clone(),
-            generation: command.generation,
-            input,
+        let p = Performed {
+            command: cmd.id.clone(),
+            generation: cmd.generation,
+            input: (self.responder)(cmd),
         };
-        self.executions = self.executions.saturating_add(1);
-        self.performed = Some(performed.clone());
-        Ok(Some(performed))
+        self.core.executions = self.core.executions.saturating_add(1);
+        self.performed = Some(p.clone());
+        Ok(Some(p))
     }
-
     fn observe(&mut self) -> Result<Option<Observed<I>>, Infallible> {
-        Ok(self.inbox.first().cloned())
+        Ok(self.core.inbox.first().cloned())
     }
-
     fn clock(&mut self) -> Result<Option<DueTimer<I>>, Infallible> {
-        let now = self.now;
-        Ok(self
-            .timers
-            .values()
-            .filter(|due| due.timer.due <= now)
-            .min_by(|a, b| (a.timer.due, &a.timer.id).cmp(&(b.timer.due, &b.timer.id)))
-            .cloned())
+        Ok(self.core.next_timer())
     }
-
     fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Infallible> {
         self.published.push(receipt.clone());
         Ok(())
@@ -748,9 +751,13 @@ pub enum LawInput {
 }
 
 pub const LAW_UNIVERSE: u8 = 3;
-
 pub const LAW_THING: &str = "law.Thing";
 pub const LAW_CHILD: &str = "law.Child";
+pub const LAW_LINK: &str = "rel";
+pub const LAW_OWNER: &str = "owner";
+pub const LAW_STRAY: &str = "stray";
+pub const LAW_LINKS: u8 = 3 * LAW_UNIVERSE * LAW_UNIVERSE;
+pub const LAW_DECLARED_LINKS: u8 = 2 * LAW_UNIVERSE * LAW_UNIVERSE;
 
 #[must_use]
 pub fn law_object_types() -> Vec<ObjectTypeDef> {
@@ -767,13 +774,13 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         acyclic: false,
         properties: Vec::new(),
     };
-    let object_type = |name: &str, extends: Option<&str>, links: Vec<Link>| ObjectTypeDef {
+    let ty = |name: &str, extends: Option<&str>, links: Vec<Link>| ObjectTypeDef {
         immutable: false,
         role: None,
         name: ObjectTypeName(name.to_owned()),
         description: None,
         status: ResourceStatus::default(),
-        extends: extends.map(|name| ObjectTypeName(name.to_owned())),
+        extends: extends.map(|n| ObjectTypeName(n.to_owned())),
         implements: Vec::new(),
         markings: Vec::new(),
         properties: Vec::new(),
@@ -787,7 +794,7 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         consumption: ConsumptionMode::Unrestricted,
     };
     vec![
-        object_type(
+        ty(
             LAW_THING,
             None,
             vec![
@@ -795,68 +802,52 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
                 link(LAW_OWNER, Multiplicity::One),
             ],
         ),
-        object_type(LAW_CHILD, Some(LAW_THING), Vec::new()),
+        ty(LAW_CHILD, Some(LAW_THING), Vec::new()),
     ]
 }
 
 #[must_use]
 pub fn law_key(n: u8) -> FactKey {
-    let object_type = if n == 2 { LAW_CHILD } else { LAW_THING };
-    FactKey::new(object_type, format!("k{n}"))
+    FactKey::new(if n == 2 { LAW_CHILD } else { LAW_THING }, format!("k{n}"))
 }
-
 #[must_use]
 pub fn law_alias(n: u8) -> FactKey {
     FactKey::new(LAW_THING, format!("k{n}"))
 }
-
 #[must_use]
 pub fn law_fact_keys() -> Vec<FactKey> {
-    let mut keys: Vec<FactKey> = (0..LAW_UNIVERSE).map(law_key).collect();
-    keys.push(law_alias(2));
-    keys
+    (0..LAW_UNIVERSE)
+        .map(law_key)
+        .chain([law_alias(2)])
+        .collect()
 }
-
-pub const LAW_LINK: &str = "rel";
-pub const LAW_OWNER: &str = "owner";
-pub const LAW_STRAY: &str = "stray";
-
-pub const LAW_LINKS: u8 = 3 * LAW_UNIVERSE * LAW_UNIVERSE;
-
-pub const LAW_DECLARED_LINKS: u8 = 2 * LAW_UNIVERSE * LAW_UNIVERSE;
-
 #[must_use]
 pub fn law_link_key(n: u8) -> LinkKey {
-    let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
-    let link = match n / pairs {
+    let link = match n / LAW_PAIRS {
         0 => LAW_LINK,
         1 => LAW_OWNER,
         _ => LAW_STRAY,
     };
-    let m = n % pairs;
+    let m = n % LAW_PAIRS;
     LinkKey::new(law_key(m % LAW_UNIVERSE), link, law_key(m / LAW_UNIVERSE))
 }
-
 pub fn record_write<H: CellHost>(
     host: &H,
     key: &FactKey,
     step: Option<(&str, Vec<JsonValue>)>,
     observe: impl FnOnce(FactState) -> JsonObject,
 ) -> Result<JsonValue, H::Error> {
-    let state = observe(host.load(key)?);
-    let mut row = JsonObject::from([("state".into(), JsonValue::Object(state))]);
+    let mut row = JsonObject::from([("state".into(), JsonValue::Object(observe(host.load(key)?)))]);
     if let Some((action, args)) = step {
         row.insert("action".into(), JsonValue::from(action));
         row.insert("args".into(), JsonValue::Array(args));
     }
     Ok(JsonValue::Object(row))
 }
-
 #[must_use]
 pub fn law_values(value: u8) -> JsonObject {
     JsonObject::from([("v".to_owned(), JsonValue::from(i64::from(value)))])
 }
-
 #[must_use]
 pub fn law_command(n: u8, generation: u64, payload: u8) -> Command<LawCommand> {
     Command {
@@ -868,12 +859,10 @@ pub fn law_command(n: u8, generation: u64, payload: u8) -> Command<LawCommand> {
         payload,
     }
 }
-
 #[must_use]
 pub fn law_timer_id(n: u8) -> TimerId {
     TimerId(format!("t{n}"))
 }
-
 #[must_use]
 pub fn law_observed(n: u8, payload: u8) -> Observed<LawInput> {
     Observed {
@@ -887,7 +876,6 @@ pub fn law_observed(n: u8, payload: u8) -> Observed<LawInput> {
         input: LawInput::Observed(payload),
     }
 }
-
 #[must_use]
 pub fn law_responder(command: &Command<LawCommand>) -> LawInput {
     LawInput::Result(command.payload)
@@ -899,7 +887,6 @@ pub enum FaultKind {
     IoError,
     CommitFails,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FaultPlan {
     pub kind: FaultKind,
@@ -911,46 +898,32 @@ pub trait SimulatedCell:
     CellHost<Event = LawEvent, Command = LawCommand, Input = LawInput> + 'static
 {
     const COMMITS_PERFORM_CLAIMS: bool = false;
-
     const FAULT_KINDS: &'static [FaultKind] = &[];
-
     const CHECKS_LINK_LINEAGE: bool = false;
+    const NETWORK: bool = false;
+    const TRACKS_LATE_OUTCOMES: bool = false;
 
     fn sim_arm_fault(&mut self, _plan: FaultPlan) {}
-
     fn sim_disarm_fault(&mut self) -> bool {
         false
     }
-
-    const NETWORK: bool = false;
-
     fn sim_dispatch(&mut self) -> Result<Option<Command<LawCommand>>, String> {
         Ok(None)
     }
-
-    fn sim_deliver(
-        &mut self,
-        _command: &Command<LawCommand>,
-        _input: &LawInput,
-    ) -> Result<bool, String> {
+    fn sim_deliver(&mut self, _cmd: &Command<LawCommand>, _in: &LawInput) -> Result<bool, String> {
         Ok(false)
     }
-
     fn sim_authorize_reissue(
         &mut self,
-        _command: &CommandId,
-        _from_generation: Generation,
-        _next_generation: Generation,
+        _cmd: &CommandId,
+        _from: Generation,
+        _next: Generation,
     ) -> Result<(), String> {
         Ok(())
     }
-
-    const TRACKS_LATE_OUTCOMES: bool = false;
-
     fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> {
         Vec::new()
     }
-
     fn sim_new() -> Self;
     fn sim_advance_to(&mut self, now: LogicalTime);
     fn sim_inject(&mut self, observed: Observed<LawInput>);
@@ -964,27 +937,21 @@ impl SimulatedCell for MemoryCell<LawEvent, LawCommand, LawInput> {
     fn sim_new() -> Self {
         Self::new(law_responder).with_types(law_object_types())
     }
-
     fn sim_advance_to(&mut self, now: LogicalTime) {
         self.advance_to(now);
     }
-
     fn sim_inject(&mut self, observed: Observed<LawInput>) {
         self.inject(observed);
     }
-
     fn sim_executions(&self) -> u64 {
         self.executions()
     }
-
     fn sim_outbox(&self) -> Vec<Command<LawCommand>> {
         self.outbox().to_vec()
     }
-
     fn sim_timers(&self) -> Vec<DueTimer<LawInput>> {
         self.timers().values().cloned().collect()
     }
-
     fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> {
         self.ledger().to_vec()
     }
@@ -1005,14 +972,12 @@ pub enum CellOp {
     Reinject(Box<Reinjecting>),
     Exchange(Box<Exchange>),
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reinjecting {
     pub id: u8,
     pub payload: u8,
     pub consume: LawCommit,
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exchange {
     pub prepare: Option<LawCommit>,
@@ -1020,52 +985,46 @@ pub struct Exchange {
     pub first: Command<LawCommand>,
     pub second: Command<LawCommand>,
 }
-
 impl Exchange {
     fn tail(&self) -> [Option<Delivery>; 4] {
-        let delivery = |command: &Command<LawCommand>, route| {
+        let d = |c: &Command<LawCommand>, route| {
             Some(Delivery {
-                command: command.clone(),
-                input: law_responder(command),
+                command: c.clone(),
+                input: law_responder(c),
                 route,
             })
         };
         [
-            delivery(&self.second, Route::OutOfOrder),
-            delivery(&self.second, Route::Duplicate),
+            d(&self.second, Route::OutOfOrder),
+            d(&self.second, Route::Duplicate),
             None,
-            delivery(&self.first, Route::Duplicate),
+            d(&self.first, Route::Duplicate),
         ]
     }
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dispatching {
     pub prepare: Option<LawCommit>,
     pub reissue: Option<LawCommit>,
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
     pub command: Command<LawCommand>,
     pub input: LawInput,
     pub route: Route,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     InOrder,
     OutOfOrder,
     Duplicate,
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Faulted {
     pub plan: FaultPlan,
     pub prepare: Option<LawCommit>,
     pub target: FaultTarget,
 }
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum FaultTarget {
     Commit(Box<LawCommit>),
@@ -1094,32 +1053,14 @@ enum Expect {
     },
     Nothing,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Firing {
     Fires,
     Never,
     Either,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ArmedFault {
-    plan: FaultPlan,
-    firing: Firing,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReissueAuth {
-    command: CommandId,
-    from: Generation,
-    next: Generation,
-}
-
-struct ChainPlan {
-    chain: Vec<Expect>,
-    auth_prepare: Option<ReissueAuth>,
-    auth_reissue: Option<ReissueAuth>,
-}
+type ReissueAuth = (CommandId, Generation, Generation);
+type ArmedFault = (FaultPlan, Firing);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
@@ -1134,581 +1075,233 @@ struct Snapshot {
     prior_outcomes: Vec<(CommandId, Vec<u64>)>,
 }
 
-static LAW_TYPES: std::sync::LazyLock<Vec<ObjectTypeDef>> =
-    std::sync::LazyLock::new(law_object_types);
-
-#[derive(Debug, Clone, Default)]
-pub struct CellModel {
-    now: u64,
-    seq: u64,
-    commits_perform_claims: bool,
-    unknown: Option<BTreeMap<FactKey, bool>>,
-    facts: BTreeMap<FactKey, FactState>,
-    concrete: BTreeMap<FactKey, ObjectTypeName>,
-    links: BTreeMap<LinkKey, LinkState>,
-    outbox: Vec<Command<LawCommand>>,
-    head: HeadOutcome,
-    generations: BTreeMap<CommandId, Generation>,
-    enqueued_payloads: BTreeMap<(CommandId, Generation), LawCommand>,
-    dispatched_in_epoch: BTreeMap<CommandId, BTreeSet<u64>>,
-    all_dispatched: BTreeMap<CommandId, BTreeSet<u64>>,
-    settled_generations: BTreeMap<CommandId, BTreeSet<u64>>,
-    prior_outcomes: Option<BTreeMap<CommandId, BTreeSet<u64>>>,
-    consumed_in_epoch: BTreeSet<CommandId>,
-    timers: BTreeMap<TimerId, DueTimer<LawInput>>,
-    inbox: Vec<Observed<LawInput>>,
-    seen: BTreeSet<ObservationId>,
-    ledger: Vec<LedgerEntry<LawEvent>>,
-    executions: u64,
-    in_flight: Vec<(Command<LawCommand>, LawInput, u64)>,
-    sent: Vec<(Command<LawCommand>, LawInput, u64)>,
-    steps: u64,
-}
+static LAW_TYPES: LazyLock<Vec<ObjectTypeDef>> = LazyLock::new(law_object_types);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum HeadOutcome {
+enum Head {
     #[default]
     Fresh,
     Claimed,
     Recorded,
 }
 
-impl CellModel {
-    fn with_model<R>(f: impl FnOnce(&CommitModel<'_, '_>) -> R) -> R {
-        let catalog = TypeCatalog::new(&*LAW_TYPES);
-        f(&CommitModel::new(&catalog))
-    }
+#[derive(Debug, Clone)]
+pub struct CellModel {
+    core: CellCore<LawEvent, LawCommand, LawInput>,
+    commits_perform_claims: bool,
+    unknown: Option<BTreeMap<FactKey, bool>>,
+    head: Head,
+    enqueued_payloads: BTreeMap<(CommandId, Generation), LawCommand>,
+    dispatched_in_epoch: BTreeMap<CommandId, BTreeSet<u64>>,
+    all_dispatched: BTreeMap<CommandId, BTreeSet<u64>>,
+    settled_generations: BTreeMap<CommandId, BTreeSet<u64>>,
+    prior_outcomes: Option<BTreeMap<CommandId, BTreeSet<u64>>>,
+    consumed_in_epoch: BTreeSet<CommandId>,
+    in_flight: Vec<(Command<LawCommand>, LawInput, u64)>,
+    sent: Vec<(Command<LawCommand>, LawInput, u64)>,
+    steps: u64,
+}
 
-    fn version(&self, key: &FactKey) -> FactVersion {
-        let canonical = Self::with_model(|model| model.canonical(key));
-        self.facts
-            .get(&canonical)
-            .map_or(FactVersion::ABSENT, |state| state.version)
-    }
-
-    fn link_version(&self, key: &LinkKey) -> FactVersion {
-        let canonical = Self::with_model(|model| model.canonical_link(key));
-        self.links
-            .get(&canonical)
-            .map_or(FactVersion::ABSENT, |state| state.version)
-    }
-
-    fn load_with(&self, model: CommitModel<'_, '_>, key: &FactKey) -> FactState {
-        let canonical = model.canonical(key);
-        let mut state = self.facts.get(&canonical).cloned().unwrap_or_default();
-        if !self
-            .concrete
-            .get(&canonical)
-            .is_some_and(|concrete| model.is_a(concrete, &key.object_type))
-        {
-            state.values = None;
-        }
-        state
-    }
-
-    fn pending(&self, consumed: &Consumed) -> bool {
-        match consumed {
-            Consumed::Timer { id, incarnation } => self
-                .timers
-                .get(id)
-                .is_some_and(|due| due.incarnation == *incarnation),
-            Consumed::Result {
-                command,
-                generation,
-            } => {
-                self.head == HeadOutcome::Recorded
-                    && self
-                        .outbox
-                        .first()
-                        .is_some_and(|head| head.id == *command && head.generation == *generation)
-            }
-            Consumed::Observation { id } => self.inbox.iter().any(|observed| observed.id == *id),
-        }
-    }
-
-    fn admit(&self, commit: &LawCommit) -> Result<CommitVersions, CommitError<Infallible>> {
-        Self::with_model(|model| {
-            Self::admit_shape(commit, *model)?;
-            if let Some(consumed) = &commit.consumes
-                && !self.pending(consumed)
-            {
-                return Err(CommitError::NotPending {
-                    consumed: consumed.clone(),
-                });
-            }
-            self.admit_versions(commit, *model)?;
-            let after = self.links_after(commit, *model);
-            self.admit_endpoints(commit, *model, &after)?;
-            self.admit_cardinality(commit, *model, &after)?;
-            let mut written = Vec::new();
-            for write in &commit.writes {
-                let version = write.expected.checked_next().ok_or(CommitError::Overflow)?;
-                written.push(WrittenVersion {
-                    key: write.key.clone(),
-                    version,
-                });
-            }
-            let mut linked = Vec::new();
-            for write in &commit.links {
-                let version = write.expected.checked_next().ok_or(CommitError::Overflow)?;
-                linked.push(WrittenLinkVersion {
-                    key: write.key.clone(),
-                    version,
-                });
-            }
-            Ok(CommitVersions { written, linked })
-        })
-    }
-
-    fn admit_shape(
-        commit: &LawCommit,
-        model: CommitModel<'_, '_>,
-    ) -> Result<(), CommitError<Infallible>> {
-        let mut keys = BTreeSet::new();
-        for key in commit
-            .reads
-            .iter()
-            .map(|read| &read.key)
-            .chain(commit.writes.iter().map(|write| &write.key))
-        {
-            if !keys.insert(model.canonical(key)) {
-                return Err(CommitError::DuplicateKey { key: key.clone() });
-            }
-        }
-        let mut links = BTreeSet::new();
-        for write in &commit.links {
-            if !links.insert(model.canonical_link(&write.key)) {
-                return Err(CommitError::DuplicateLink {
-                    key: Box::new(write.key.clone()),
-                });
-            }
-        }
-        for write in &commit.links {
-            let declared = model.link(&write.key.source.object_type, &write.key.link);
-            if !declared.is_some_and(|link| model.is_a(&write.key.target.object_type, &link.target))
-            {
-                return Err(CommitError::LinkTarget {
-                    key: Box::new(write.key.clone()),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn admit_versions(
-        &self,
-        commit: &LawCommit,
-        model: CommitModel<'_, '_>,
-    ) -> Result<(), CommitError<Infallible>> {
-        for write in &commit.writes {
-            let key = model.canonical(&write.key);
-            if matches!(write.mutation, FactMutation::Put { .. })
-                && self
-                    .facts
-                    .get(&key)
-                    .is_some_and(|state| state.version != FactVersion::ABSENT)
-                && !self.concrete.contains_key(&key)
-            {
-                return Err(CommitError::IdentityReuse);
-            }
-        }
-        let version = |key: &FactKey| {
-            self.facts
-                .get(&model.canonical(key))
-                .map_or(FactVersion::ABSENT, |state| state.version)
-        };
-        for (key, expected) in commit
-            .reads
-            .iter()
-            .map(|read| (&read.key, read.expected))
-            .chain(
-                commit
-                    .writes
-                    .iter()
-                    .map(|write| (&write.key, write.expected)),
-            )
-        {
-            let current = version(key);
-            if current != expected {
-                return Err(CommitError::Conflict {
-                    key: key.clone(),
-                    expected,
-                    current,
-                });
-            }
-        }
-        for write in &commit.writes {
-            if let FactMutation::Put { .. } = write.mutation
-                && let Some(concrete) = self.concrete.get(&model.canonical(&write.key))
-                && *concrete != write.key.object_type
-            {
-                return Err(CommitError::TypeMismatch {
-                    key: write.key.clone(),
-                    concrete: concrete.clone(),
-                });
-            }
-        }
-        for write in &commit.links {
-            let current = self
-                .links
-                .get(&model.canonical_link(&write.key))
-                .map_or(FactVersion::ABSENT, |state| state.version);
-            if current != write.expected {
-                return Err(CommitError::LinkConflict {
-                    key: Box::new(write.key.clone()),
-                    expected: write.expected,
-                    current,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn links_after(&self, commit: &LawCommit, model: CommitModel<'_, '_>) -> BTreeSet<LinkKey> {
-        let mut live: BTreeSet<LinkKey> = self
-            .links
-            .iter()
-            .filter(|(_, state)| state.exists())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for write in &commit.links {
-            let key = model.canonical_link(&write.key);
-            match write.mutation {
-                LinkMutation::Add { .. } => {
-                    live.insert(key);
-                }
-                LinkMutation::Remove => {
-                    live.remove(&key);
-                }
-            }
-        }
-        live
-    }
-
-    fn concrete_after(
-        &self,
-        commit: &LawCommit,
-        model: CommitModel<'_, '_>,
-        canonical: &FactKey,
-    ) -> Option<ObjectTypeName> {
-        match commit
-            .writes
-            .iter()
-            .find(|fact| model.canonical(&fact.key) == *canonical)
-        {
-            Some(fact) => match fact.mutation {
-                FactMutation::Put { .. } => Some(fact.key.object_type.clone()),
-                FactMutation::Delete => None,
+impl Default for CellModel {
+    fn default() -> Self {
+        Self {
+            core: CellCore {
+                types: LAW_TYPES.clone(),
+                ..CellCore::default()
             },
-            None => self.concrete.get(canonical).cloned(),
+            commits_perform_claims: false,
+            unknown: None,
+            head: Head::Fresh,
+            enqueued_payloads: BTreeMap::new(),
+            dispatched_in_epoch: BTreeMap::new(),
+            all_dispatched: BTreeMap::new(),
+            settled_generations: BTreeMap::new(),
+            prior_outcomes: None,
+            consumed_in_epoch: BTreeSet::new(),
+            in_flight: Vec::new(),
+            sent: Vec::new(),
+            steps: 0,
         }
     }
+}
 
-    fn admit_endpoints(
-        &self,
-        commit: &LawCommit,
-        model: CommitModel<'_, '_>,
-        after: &BTreeSet<LinkKey>,
-    ) -> Result<(), CommitError<Infallible>> {
-        for write in &commit.links {
-            if matches!(write.mutation, LinkMutation::Remove) {
-                continue;
-            }
-            let mut concrete = Vec::new();
-            for endpoint in [&write.key.source, &write.key.target] {
-                match self
-                    .concrete_after(commit, model, &model.canonical(endpoint))
-                    .filter(|concrete| model.is_a(concrete, &endpoint.object_type))
-                {
-                    Some(found) => concrete.push(found),
-                    None => {
-                        return Err(CommitError::DanglingLink {
-                            key: Box::new(write.key.clone()),
-                            missing: endpoint.clone(),
-                        });
-                    }
-                }
-            }
-            if let [source, target] = concrete.as_slice()
-                && !model
-                    .link(source, &write.key.link)
-                    .is_some_and(|declared| model.is_a(target, &declared.target))
-            {
-                return Err(CommitError::LinkTarget {
-                    key: Box::new(write.key.clone()),
-                });
-            }
+impl CellModel {
+    fn view(&self) -> CoreView<'_, LawEvent, LawCommand, LawInput> {
+        let pending_result = (self.head == Head::Recorded)
+            .then(|| self.core.outbox.first().map(|h| (&h.id, h.generation)))
+            .flatten();
+        CoreView {
+            core: &self.core,
+            pending_result,
         }
-        for write in &commit.writes {
-            if !matches!(write.mutation, FactMutation::Delete) {
-                continue;
-            }
-            let canonical = model.canonical(&write.key);
-            if let Some(link) = after
-                .iter()
-                .find(|link| link.source == canonical || link.target == canonical)
-            {
-                return Err(CommitError::DanglingLink {
-                    key: Box::new(link.clone()),
-                    missing: write.key.clone(),
-                });
-            }
-        }
-        Ok(())
     }
-
-    fn admit_cardinality(
-        &self,
-        commit: &LawCommit,
-        model: CommitModel<'_, '_>,
-        after: &BTreeSet<LinkKey>,
-    ) -> Result<(), CommitError<Infallible>> {
-        for write in &commit.links {
-            if matches!(write.mutation, LinkMutation::Remove) {
-                continue;
-            }
-            let key = model.canonical_link(&write.key);
-            let Some(declared) = self
-                .concrete_after(commit, model, &key.source)
-                .and_then(|source| model.link(&source, &write.key.link))
-            else {
-                continue;
-            };
-            for (multiplicity, outgoing) in [
-                (declared.cardinality.to, true),
-                (declared.cardinality.from, false),
-            ] {
-                if multiplicity != Multiplicity::One {
-                    continue;
-                }
-                let endpoint = if outgoing { &key.source } else { &key.target };
-                let count = after
-                    .iter()
-                    .filter(|link| {
-                        link.link == key.link
-                            && if outgoing {
-                                link.source == *endpoint
-                            } else {
-                                link.target == *endpoint
-                            }
-                    })
-                    .count();
-                if count > 1 {
-                    return Err(CommitError::LinkCardinality {
-                        key: Box::new(write.key.clone()),
-                        endpoint: endpoint.clone(),
-                    });
-                }
-            }
-        }
-        Ok(())
+    fn version(&self, key: &FactKey) -> FactVersion {
+        let cat = self.core.catalog();
+        self.core
+            .facts
+            .get(&CommitModel::new(&cat).canonical(key))
+            .map_or(FactVersion::ABSENT, |s| s.version)
     }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the reference model keeps admission and atomic application of one commit together"
-    )]
+    fn link_version(&self, key: &LinkKey) -> FactVersion {
+        let cat = self.core.catalog();
+        self.core
+            .links
+            .get(&CommitModel::new(&cat).canonical_link(key))
+            .map_or(FactVersion::ABSENT, |s| s.version)
+    }
     fn commit(&mut self, commit: &LawCommit) -> Result<CommitReceipt, CommitError<Infallible>> {
-        let catalog = TypeCatalog::new(&*LAW_TYPES);
-        let (effective_writes, effective_links, fact_keys, link_keys) = {
+        let (CommitVersions { written, linked }, fact_keys, link_keys) = {
+            let catalog = self.core.catalog();
             let model = CommitModel::new(&catalog);
-            let effective_writes = commit
+            let versions = Proposed::new(commit)
+                .authorize(None, None)?
+                .check(&model, &self.view())?
+                .into_versions();
+            let fks: Vec<_> = commit
                 .writes
                 .iter()
-                .map(|write| match &write.mutation {
-                    FactMutation::Put { values } => catalog
-                        .effective_object_values(&write.key.object_type, values)
-                        .map(Some)
-                        .map_err(|error| CommitError::EffectiveValues {
-                            key: write.key.clone(),
-                            reason: error.to_string(),
-                        }),
-                    FactMutation::Delete => Ok(None),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let effective_links = commit
+                .map(|w| model.canonical(&w.key))
+                .collect();
+            let lks: Vec<_> = commit
                 .links
                 .iter()
-                .map(|write| match &write.mutation {
-                    LinkMutation::Add { values } => {
-                        let source = self
-                            .concrete_after(commit, model, &model.canonical(&write.key.source))
-                            .unwrap_or_else(|| write.key.source.object_type.clone());
-                        catalog
-                            .effective_link_values(&source, &write.key.link, values)
-                            .map(Some)
-                            .map_err(|error| CommitError::EffectiveValues {
-                                key: write.key.source.clone(),
-                                reason: format!("link `{}`: {error}", write.key.link),
-                            })
-                    }
-                    LinkMutation::Remove => Ok(None),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let fact_keys: Vec<FactKey> = commit
-                .writes
-                .iter()
-                .map(|write| model.canonical(&write.key))
+                .map(|w| model.canonical_link(&w.key))
                 .collect();
-            let link_keys: Vec<LinkKey> = commit
-                .links
-                .iter()
-                .map(|write| model.canonical_link(&write.key))
-                .collect();
-            (effective_writes, effective_links, fact_keys, link_keys)
-        };
-        let CommitVersions { written, linked } = self.admit(commit)?;
-        let seq = self.seq.checked_add(1).ok_or(CommitError::Overflow)?;
-        if let Some(unknown) = &mut self.unknown {
-            let model = CommitModel::new(&catalog);
-            let tainted = commit.reads.iter().any(|read| {
-                let key = model.canonical(&read.key);
-                read.expected != FactVersion::ABSENT
-                    && (!self.concrete.contains_key(&key) || unknown.contains_key(&key))
-            });
-            if !link_keys.is_empty()
-                && (tainted
-                    || link_keys
-                        .iter()
-                        .flat_map(|key| [&key.source, &key.target])
-                        .any(|key| {
-                            unknown.get(key) == Some(&true) && self.concrete.contains_key(key)
+            if let Some(unknown) = &self.unknown {
+                let tainted = commit.reads.iter().any(|r| {
+                    let k = model.canonical(&r.key);
+                    r.expected != FactVersion::ABSENT
+                        && (!self.core.concrete.contains_key(&k) || unknown.contains_key(&k))
+                });
+                if !lks.is_empty()
+                    && (tainted
+                        || lks.iter().flat_map(|k| [&k.source, &k.target]).any(|k| {
+                            unknown.get(k) == Some(&true) && self.core.concrete.contains_key(k)
                         }))
-            {
-                return Err(CommitError::ClassifiedLinkMutation);
+                {
+                    return Err(CommitError::ClassifiedLinkMutation);
+                }
             }
-            if tainted {
-                for (key, write) in fact_keys.iter().zip(&commit.writes) {
-                    let occurrence = write.expected == FactVersion::ABSENT
-                        || matches!(&write.mutation, FactMutation::Put { values }
-                            if self.facts.get(key).and_then(|s| s.values.as_ref()) == Some(values));
-                    *unknown.entry(key.clone()).or_default() |= occurrence;
+            (versions, fks, lks)
+        };
+        let seq = self.core.seq.checked_next().ok_or(CommitError::Overflow)?;
+        if let Some(unknown) = &mut self.unknown {
+            let catalog = self.core.catalog();
+            let model = CommitModel::new(&catalog);
+            if commit.reads.iter().any(|r| {
+                let k = model.canonical(&r.key);
+                r.expected != FactVersion::ABSENT
+                    && (!self.core.concrete.contains_key(&k) || unknown.contains_key(&k))
+            }) {
+                for (k, w) in fact_keys.iter().zip(&commit.writes) {
+                    let occ = w.expected == FactVersion::ABSENT
+                        || matches!(&w.mutation, FactMutation::Put { values } if self.core.facts.get(k).and_then(|s| s.values.as_ref()) == Some(values));
+                    *unknown.entry(k.clone()).or_default() |= occ;
                 }
             }
         }
         match &commit.consumes {
             Some(Consumed::Timer { id, .. }) => {
-                self.timers.remove(id);
+                self.core.timers.remove(id);
             }
             Some(Consumed::Result { command, .. }) => {
-                self.head = HeadOutcome::Fresh;
+                self.head = Head::Fresh;
                 self.consumed_in_epoch.insert(command.clone());
-                if !self.outbox.is_empty() {
-                    self.outbox.remove(0);
+                if !self.core.outbox.is_empty() {
+                    self.core.outbox.remove(0);
                 }
             }
-            Some(Consumed::Observation { id }) => self.inbox.retain(|observed| observed.id != *id),
+            Some(Consumed::Observation { id }) => self.core.inbox.retain(|o| o.id != *id),
             None => {}
         }
-        for (((write, version), effective), canonical) in commit
-            .writes
-            .iter()
-            .zip(&written)
-            .zip(effective_writes)
-            .zip(fact_keys)
-        {
-            let values = match (&write.mutation, effective) {
-                (FactMutation::Put { .. }, Some(values)) => {
-                    self.concrete
-                        .insert(canonical.clone(), write.key.object_type.clone());
-                    Some(values)
+        self.core.apply_writes_and_links(
+            commit.writes.clone(),
+            &written,
+            fact_keys,
+            commit.links.clone(),
+            &linked,
+            link_keys,
+        );
+        for effect in &commit.effects {
+            match effect {
+                Effect::Perform(cmd) => {
+                    if self
+                        .core
+                        .generations
+                        .get(&cmd.id)
+                        .is_some_and(|k| *k >= cmd.generation)
+                    {
+                        continue;
+                    }
+                    if self.consumed_in_epoch.remove(&cmd.id) {
+                        self.dispatched_in_epoch.remove(&cmd.id);
+                        if let Some(p) = &mut self.prior_outcomes {
+                            p.remove(&cmd.id);
+                        }
+                    }
+                    self.core.generations.insert(cmd.id.clone(), cmd.generation);
+                    self.enqueued_payloads
+                        .insert((cmd.id.clone(), cmd.generation), cmd.payload);
+                    let pos = self.core.outbox.iter().position(|s| s.id == cmd.id);
+                    if pos == Some(0) {
+                        self.head = Head::Fresh;
+                    }
+                    match pos.and_then(|ix| self.core.outbox.get_mut(ix)) {
+                        Some(slot) => *slot = cmd.clone(),
+                        None => self.core.outbox.push(cmd.clone()),
+                    }
                 }
-                (FactMutation::Delete, _) => {
-                    self.concrete.remove(&canonical);
-                    None
+                Effect::Schedule(timer) => {
+                    self.core.timers.insert(
+                        timer.id.clone(),
+                        DueTimer {
+                            timer: timer.clone(),
+                            incarnation: seq,
+                        },
+                    );
                 }
-                (FactMutation::Put { .. }, None) => {
-                    return Err(CommitError::EffectiveValues {
-                        key: write.key.clone(),
-                        reason: "the effective object was not materialized".to_owned(),
-                    });
+                Effect::CancelTimer(id) => {
+                    self.core.timers.remove(id);
                 }
-            };
-            self.facts.insert(
-                canonical,
-                FactState {
-                    version: version.version,
-                    values,
-                },
-            );
+            }
         }
-        for ((version, values), canonical) in linked.iter().zip(effective_links).zip(link_keys) {
-            self.links.insert(
-                canonical,
-                LinkState {
-                    version: version.version,
-                    values,
-                },
-            );
-        }
-        self.apply_effects(&commit.effects, seq);
-        self.seq = seq;
-        self.ledger.push(LedgerEntry {
-            seq: LedgerSeq(seq),
+        self.core.seq = seq;
+        self.core.ledger.push(LedgerEntry {
+            seq,
             consumed: commit.consumes.clone(),
             written: written.clone(),
             linked: linked.clone(),
             events: commit.events.clone(),
         });
         Ok(CommitReceipt {
-            seq: LedgerSeq(seq),
+            seq,
             written,
             linked,
             attribution: None,
         })
     }
 
-    fn apply_effects(&mut self, effects: &[Effect<LawCommand, LawInput>], seq: u64) {
-        for effect in effects {
-            match effect {
-                Effect::Perform(command) => {
-                    let known = self.generations.get(&command.id).copied();
-                    if known.is_some_and(|known| known >= command.generation) {
-                        continue;
-                    }
-                    if self.consumed_in_epoch.remove(&command.id) {
-                        self.dispatched_in_epoch.remove(&command.id);
-                        if let Some(prior) = &mut self.prior_outcomes {
-                            prior.remove(&command.id);
-                        }
-                    }
-                    self.generations
-                        .insert(command.id.clone(), command.generation);
-                    self.enqueued_payloads
-                        .insert((command.id.clone(), command.generation), command.payload);
-                    let position = self.outbox.iter().position(|slot| slot.id == command.id);
-                    if position == Some(0) {
-                        self.head = HeadOutcome::Fresh;
-                    }
-                    match position.and_then(|ix| self.outbox.get_mut(ix)) {
-                        Some(slot) => *slot = command.clone(),
-                        None => self.outbox.push(command.clone()),
-                    }
-                }
-                Effect::Schedule(timer) => {
-                    self.timers.insert(
-                        timer.id.clone(),
-                        DueTimer {
-                            timer: timer.clone(),
-                            incarnation: LedgerSeq(seq),
-                        },
-                    );
-                }
-                Effect::CancelTimer(id) => {
-                    self.timers.remove(id);
-                }
-            }
-        }
+    fn claim(&mut self) {
+        self.core.seq = LedgerSeq(self.core.seq.0.saturating_add(1));
+        self.core.ledger.push(LedgerEntry {
+            seq: self.core.seq,
+            consumed: None,
+            written: Vec::new(),
+            linked: Vec::new(),
+            events: Vec::new(),
+        });
     }
-
+    fn fresh_head(&self) -> bool {
+        !self.core.outbox.is_empty() && self.head == Head::Fresh
+    }
     fn perform(&mut self) -> Expect {
-        let Some(head) = self.outbox.first() else {
+        let Some(head) = self.core.outbox.first() else {
             return Expect::Perform {
                 delivered: None,
                 executed: false,
             };
         };
-        if self.head == HeadOutcome::Claimed {
+        if self.head == Head::Claimed {
             return Expect::Failed;
         }
         let delivered = Performed {
@@ -1716,7 +1309,7 @@ impl CellModel {
             generation: head.generation,
             input: law_responder(head),
         };
-        let executed = self.head != HeadOutcome::Recorded;
+        let executed = self.head != Head::Recorded;
         if executed {
             if self.commits_perform_claims {
                 self.claim();
@@ -1725,198 +1318,106 @@ impl CellModel {
                 .entry(delivered.command.clone())
                 .or_default()
                 .insert(delivered.generation.0);
-            self.executions = self.executions.saturating_add(1);
-            self.head = HeadOutcome::Recorded;
+            self.core.executions = self.core.executions.saturating_add(1);
+            self.head = Head::Recorded;
         }
         Expect::Perform {
             delivered: Some(delivered),
             executed,
         }
     }
-
-    fn claim(&mut self) {
-        self.seq = self.seq.saturating_add(1);
-        self.ledger.push(LedgerEntry {
-            seq: LedgerSeq(self.seq),
-            consumed: None,
-            written: Vec::new(),
-            linked: Vec::new(),
-            events: Vec::new(),
-        });
-    }
-
-    fn fresh_head(&self) -> bool {
-        !self.outbox.is_empty() && self.head == HeadOutcome::Fresh
-    }
-
     fn reissue_head(&self) -> Option<LawCommit> {
-        let head = self
+        let h = self
+            .core
             .outbox
             .first()
-            .filter(|_| self.head == HeadOutcome::Claimed)?;
-        let generation = self
+            .filter(|_| self.head == Head::Claimed)?;
+        let g = self
+            .core
             .generations
-            .get(&head.id)
-            .map_or(head.generation.0, |known| known.0)
+            .get(&h.id)
+            .map_or(h.generation.0, |k| k.0)
             .saturating_add(1);
-        let command = Command {
-            generation: Generation(generation),
-            idempotency_key: IdempotencyKey(format!("{}/{generation}", head.id.0)),
-            ..head.clone()
-        };
         Some(CellCommit {
-            effects: vec![Effect::Perform(command)],
+            effects: vec![Effect::Perform(Command {
+                generation: Generation(g),
+                idempotency_key: IdempotencyKey(format!("{}/{g}", h.id.0)),
+                ..h.clone()
+            })],
             ..CellCommit::empty()
         })
     }
-
     fn dispatch(&mut self) -> Expect {
-        let Some(head) = self.outbox.first().filter(|_| self.fresh_head()).cloned() else {
+        let Some(h) = self
+            .core
+            .outbox
+            .first()
+            .filter(|_| self.fresh_head())
+            .cloned()
+        else {
             return Expect::Dispatch(None);
         };
         if self.commits_perform_claims {
             self.claim();
         }
         self.dispatched_in_epoch
-            .entry(head.id.clone())
+            .entry(h.id.clone())
             .or_default()
-            .insert(head.generation.0);
+            .insert(h.generation.0);
         self.all_dispatched
-            .entry(head.id.clone())
+            .entry(h.id.clone())
             .or_default()
-            .insert(head.generation.0);
-        self.head = HeadOutcome::Claimed;
-        let input = law_responder(&head);
-        self.in_flight
-            .push((head.clone(), input.clone(), self.steps));
-        self.sent.push((head.clone(), input, self.steps));
-        Expect::Dispatch(Some(head))
+            .insert(h.generation.0);
+        self.head = Head::Claimed;
+        let input = law_responder(&h);
+        self.in_flight.push((h.clone(), input.clone(), self.steps));
+        self.sent.push((h.clone(), input, self.steps));
+        Expect::Dispatch(Some(h))
     }
-
-    fn reissue_target(&self, commit: &LawCommit) -> Option<ReissueAuth> {
-        let head = self
+    fn authorize_if_needed(&mut self, commit: &LawCommit) -> Option<ReissueAuth> {
+        let h = self
+            .core
             .outbox
             .first()
-            .filter(|_| self.head == HeadOutcome::Claimed)?;
-        commit.effects.iter().find_map(|effect| match effect {
-            Effect::Perform(command)
-                if command.id == head.id && command.generation > head.generation =>
-            {
-                Some(ReissueAuth {
-                    command: head.id.clone(),
-                    from: head.generation,
-                    next: command.generation,
-                })
+            .filter(|_| self.head == Head::Claimed)?;
+        let target = commit.effects.iter().find_map(|e| match e {
+            Effect::Perform(c) if c.id == h.id && c.generation > h.generation => {
+                Some((h.id.clone(), h.generation, c.generation))
             }
             Effect::Perform(_) | Effect::Schedule(_) | Effect::CancelTimer(_) => None,
-        })
-    }
-
-    fn authorize_if_needed(&mut self, commit: &LawCommit) -> Option<ReissueAuth> {
-        let target = self.reissue_target(commit)?;
+        })?;
         if self.commits_perform_claims {
             self.claim();
         }
         Some(target)
     }
-
-    fn normalize_effects(
-        enqueued_payloads: &BTreeMap<(CommandId, Generation), LawCommand>,
-        blocked_head: Option<&(CommandId, Generation)>,
-        consumes: Option<&Consumed>,
-        effects: Vec<Effect<LawCommand, LawInput>>,
-    ) -> Vec<Effect<LawCommand, LawInput>> {
-        let mut known = enqueued_payloads.clone();
-        let active_block = blocked_head.filter(|(id, gen_id)| {
-            !matches!(
-                consumes,
-                Some(Consumed::Result {
-                    command,
-                    generation,
-                }) if command == id && generation == gen_id
-            )
-        });
-        effects
-            .into_iter()
-            .map(|effect| match effect {
-                Effect::Perform(mut command) => {
-                    if let Some((head_id, head_gen)) = active_block
-                        && &command.id == head_id
-                        && command.generation > *head_gen
-                    {
-                        command.generation = *head_gen;
-                        command.idempotency_key =
-                            IdempotencyKey(format!("{}/{}", command.id.0, head_gen.0));
-                    }
-                    let key = (command.id.clone(), command.generation);
-                    command.payload = *known.entry(key).or_insert(command.payload);
-                    Effect::Perform(command)
-                }
-                other @ (Effect::Schedule(_) | Effect::CancelTimer(_)) => other,
-            })
-            .collect()
-    }
-
-    fn dispatching(&mut self, dispatching: &Dispatching) -> ChainPlan {
-        let mut chain = Vec::new();
-        let mut auth_prepare = None;
-        let mut auth_reissue = None;
-        if let Some(commit) = &dispatching.prepare {
-            auth_prepare = self.authorize_if_needed(commit);
-            chain.push(Expect::Commit(self.commit(commit)));
-        }
-        chain.push(self.dispatch());
-        if let Some(commit) = &dispatching.reissue {
-            auth_reissue = self.authorize_if_needed(commit);
-            chain.push(Expect::Commit(self.commit(commit)));
-            chain.push(self.dispatch());
-        }
-        ChainPlan {
-            chain,
-            auth_prepare,
-            auth_reissue,
-        }
-    }
-
-    fn dispatch_op(&self, tc: &TestCase, twice: bool) -> CellOp {
-        let prepare = self.prepare_perform(tc);
-        let reissue = if twice {
-            let mut after = self.clone();
-            if let Some(commit) = &prepare {
-                after.commit(commit).ok();
-            }
-            after.dispatch();
-            after.reissue_head()
-        } else {
-            None
-        };
-        CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
-    }
-
-    fn deliver(&mut self, delivery: &Delivery) -> Expect {
+    fn deliver(&mut self, d: &Delivery) -> Expect {
         let mut sent_at = self
             .sent
             .iter()
-            .find(|(command, input, _)| *command == delivery.command && *input == delivery.input)
+            .find(|(c, i, _)| *c == d.command && *i == d.input)
             .map(|(_, _, at)| *at);
-        if delivery.route != Route::Duplicate
-            && let Some(ix) = self.in_flight.iter().position(|(command, input, _)| {
-                *command == delivery.command && *input == delivery.input
-            })
+        if d.route != Route::Duplicate
+            && let Some(ix) = self
+                .in_flight
+                .iter()
+                .position(|(c, i, _)| *c == d.command && *i == d.input)
         {
             sent_at = Some(self.in_flight.remove(ix).2);
         }
         let delayed = sent_at.is_some_and(|at| self.steps.saturating_sub(at) > 1);
-        let current = self.outbox.first().is_some_and(|head| {
-            head.id == delivery.command.id && head.generation == delivery.command.generation
-        });
-        if current && self.head != HeadOutcome::Recorded {
-            self.head = HeadOutcome::Recorded;
+        let current = self
+            .core
+            .outbox
+            .first()
+            .is_some_and(|h| h.id == d.command.id && h.generation == d.command.generation);
+        if current && self.head != Head::Recorded {
+            self.head = Head::Recorded;
             self.settled_generations
-                .entry(delivery.command.id.clone())
+                .entry(d.command.id.clone())
                 .or_default()
-                .insert(delivery.command.generation.0);
-            self.executions = self.executions.saturating_add(1);
+                .insert(d.command.generation.0);
+            self.core.executions = self.core.executions.saturating_add(1);
             return Expect::Deliver {
                 recorded: true,
                 stale: false,
@@ -1924,19 +1425,20 @@ impl CellModel {
             };
         }
         let stale = self
+            .core
             .generations
-            .get(&delivery.command.id)
-            .is_some_and(|known| *known > delivery.command.generation);
+            .get(&d.command.id)
+            .is_some_and(|k| *k > d.command.generation);
         if stale
             && self
                 .all_dispatched
-                .get(&delivery.command.id)
-                .is_some_and(|gens| gens.contains(&delivery.command.generation.0))
+                .get(&d.command.id)
+                .is_some_and(|gs| gs.contains(&d.command.generation.0))
             && self
                 .settled_generations
-                .entry(delivery.command.id.clone())
+                .entry(d.command.id.clone())
                 .or_default()
-                .insert(delivery.command.generation.0)
+                .insert(d.command.generation.0)
         {
             if self.prior_outcomes.is_some() && self.commits_perform_claims {
                 self.claim();
@@ -1944,13 +1446,13 @@ impl CellModel {
             if let Some(prior) = &mut self.prior_outcomes
                 && self
                     .dispatched_in_epoch
-                    .get(&delivery.command.id)
-                    .is_some_and(|gens| gens.contains(&delivery.command.generation.0))
+                    .get(&d.command.id)
+                    .is_some_and(|gs| gs.contains(&d.command.generation.0))
             {
                 prior
-                    .entry(delivery.command.id.clone())
+                    .entry(d.command.id.clone())
                     .or_default()
-                    .insert(delivery.command.generation.0);
+                    .insert(d.command.generation.0);
             }
         }
         Expect::Deliver {
@@ -1959,156 +1461,77 @@ impl CellModel {
             delayed,
         }
     }
-
     fn inject(&mut self, id: u8, payload: u8) -> Expect {
-        let observed = law_observed(id, payload);
-        let duplicate = self.seen.contains(&observed.id);
-        let late = duplicate && !self.inbox.iter().any(|pending| pending.id == observed.id);
+        let obs = law_observed(id, payload);
+        let duplicate = self.core.seen.contains(&obs.id);
+        let late = duplicate && !self.core.inbox.iter().any(|p| p.id == obs.id);
         if !duplicate {
-            self.seen.insert(observed.id.clone());
-            self.inbox.push(observed);
+            self.core.seen.insert(obs.id.clone());
+            self.core.inbox.push(obs);
         }
         Expect::Inject { duplicate, late }
     }
-
-    fn network_options(&self, mix: &NetworkMix) -> Options<'_> {
-        let deliver = |(command, input): (Command<LawCommand>, LawInput), route| {
-            CellOp::Deliver(Box::new(Delivery {
-                command,
-                input,
-                route,
-            }))
-        };
-        let mut options = vec![
-            opt(mix.dispatch, |tc| self.dispatch_op(tc, false)),
-            opt(mix.twin, |tc| self.dispatch_op(tc, true)),
-        ];
-        let flying: Vec<(Command<LawCommand>, LawInput)> = self
-            .in_flight
-            .iter()
-            .map(|(command, input, _)| (command.clone(), input.clone()))
-            .collect();
-        if let Some(oldest) = flying.first().cloned() {
-            options.push(opt(mix.deliver, move |_| {
-                deliver(oldest.clone(), Route::InOrder)
-            }));
-            let last = u8::try_from(flying.len())
-                .unwrap_or(u8::MAX)
-                .saturating_sub(1);
-            options.push(opt(mix.lose, move |tc| {
-                CellOp::Lose(draw::int(tc, 0, last))
-            }));
-        }
-        if let Some(later) = flying.get(1..).filter(|later| !later.is_empty()) {
-            let later = later.to_vec();
-            options.push(opt(mix.reorder, move |tc| {
-                deliver(draw::select(tc, &later), Route::OutOfOrder)
-            }));
-        }
-        if !self.sent.is_empty() {
-            let sent: Vec<(Command<LawCommand>, LawInput)> = self
-                .sent
-                .iter()
-                .map(|(command, input, _)| (command.clone(), input.clone()))
-                .collect();
-            options.push(opt(mix.duplicate, move |tc| {
-                deliver(draw::select(tc, &sent), Route::Duplicate)
-            }));
-        }
-        if let Some(reissue) = self.reissue_head() {
-            options.push(opt(mix.reissue, move |_| CellOp::Commit(reissue.clone())));
-        }
-        let seen: Vec<u8> = (0..=LAW_UNIVERSE)
-            .filter(|n| self.seen.contains(&law_observed(*n, 0).id))
-            .collect();
-        if !seen.is_empty() {
-            let redeliver = move |tc: &TestCase| CellOp::Inject {
-                id: draw::select(tc, &seen),
-                payload: draw::any(tc),
-            };
-            options.push(opt(mix.redeliver, redeliver));
-        }
-        options.push(opt(mix.late, |tc| {
-            CellOp::Reinject(Box::new(self.reinjecting(draw::any(tc))))
-        }));
-        options.push(opt(mix.exchange, |tc| {
-            match self.exchange(draw::int(tc, 0, LAW_LAST), draw::any(tc)) {
-                Some(exchange) => CellOp::Exchange(Box::new(exchange)),
-                None => tc.reject(),
-            }
-        }));
-        options
-    }
-
     fn faulted(&mut self, target: &FaultTarget, plan: FaultPlan) -> (Expect, Firing) {
         match target {
-            FaultTarget::Commit(commit) => {
+            FaultTarget::Commit(c) => {
                 if plan.transaction != 0 {
-                    return (Expect::Commit(self.commit(commit)), Firing::Never);
+                    return (Expect::Commit(self.commit(c)), Firing::Never);
                 }
-                match self.clone().commit(commit) {
+                match self.clone().commit(c) {
                     Ok(_) => (Expect::Failed, Firing::Fires),
-                    Err(refusal) => (Expect::Commit(Err(refusal)), Firing::Either),
+                    Err(r) => (Expect::Commit(Err(r)), Firing::Either),
                 }
             }
             FaultTarget::Perform => match plan.transaction {
                 0 if self.fresh_head() => (Expect::Failed, Firing::Fires),
                 1 if self.fresh_head() => {
                     self.claim();
-                    if let Some(head) = self.outbox.first() {
+                    if let Some(h) = self.core.outbox.first() {
                         self.dispatched_in_epoch
-                            .entry(head.id.clone())
+                            .entry(h.id.clone())
                             .or_default()
-                            .insert(head.generation.0);
+                            .insert(h.generation.0);
                         self.all_dispatched
-                            .entry(head.id.clone())
+                            .entry(h.id.clone())
                             .or_default()
-                            .insert(head.generation.0);
+                            .insert(h.generation.0);
                     }
-                    self.head = HeadOutcome::Claimed;
+                    self.head = Head::Claimed;
                     (Expect::Failed, Firing::Fires)
                 }
                 _ => (self.perform(), Firing::Never),
             },
         }
     }
-
-    fn prepare_perform(&self, tc: &TestCase) -> Option<LawCommit> {
-        if self.fresh_head() || self.reissue_head().is_some() {
-            return self.prepare_perform_with(0, 0);
-        }
-        self.prepare_perform_with(draw::int(tc, 0, LAW_LAST), draw::any(tc))
-    }
-
     fn prepare_perform_with(&self, n: u8, payload: u8) -> Option<LawCommit> {
         if self.fresh_head() {
             return None;
         }
-        if let Some(reissue) = self.reissue_head() {
-            return Some(reissue);
+        if let Some(r) = self.reissue_head() {
+            return Some(r);
         }
-        let id = CommandId(format!("c{n}"));
-        let generation = self
+        let g = self
+            .core
             .generations
-            .get(&id)
-            .map_or(0, |known| known.0.saturating_add(1));
+            .get(&CommandId(format!("c{n}")))
+            .map_or(0, |k| k.0.saturating_add(1));
         Some(CellCommit {
-            consumes: self.outbox.first().map(|head| Consumed::Result {
-                command: head.id.clone(),
-                generation: head.generation,
+            consumes: self.core.outbox.first().map(|h| Consumed::Result {
+                command: h.id.clone(),
+                generation: h.generation,
             }),
-            effects: vec![Effect::Perform(law_command(n, generation, payload))],
+            effects: vec![Effect::Perform(law_command(n, g, payload))],
             ..CellCommit::empty()
         })
     }
-
     fn exchange(&self, n: u8, payload: u8) -> Option<Exchange> {
         let prepare = self.prepare_perform_with(n, payload);
         let mut after = self.clone();
-        if let Some(commit) = &prepare {
-            after.commit(commit).ok()?;
+        if let Some(c) = &prepare {
+            after.commit(c).ok()?;
         }
         let first = after
+            .core
             .outbox
             .first()
             .filter(|_| after.fresh_head())
@@ -2116,7 +1539,7 @@ impl CellModel {
         after.dispatch();
         let reissue = after.reissue_head()?;
         after.commit(&reissue).ok()?;
-        let second = after.outbox.first().cloned()?;
+        let second = after.core.outbox.first().cloned()?;
         Some(Exchange {
             prepare,
             reissue,
@@ -2124,48 +1547,13 @@ impl CellModel {
             second,
         })
     }
-
-    fn exchanging(&mut self, exchange: &Exchange) -> ChainPlan {
-        let mut chain = Vec::new();
-        let mut auth_prepare = None;
-        if let Some(commit) = &exchange.prepare {
-            auth_prepare = self.authorize_if_needed(commit);
-            chain.push(Expect::Commit(self.commit(commit)));
-        }
-        chain.push(self.dispatch());
-        let auth_reissue = self.authorize_if_needed(&exchange.reissue);
-        chain.push(Expect::Commit(self.commit(&exchange.reissue)));
-        self.steps = self.steps.saturating_add(1);
-        chain.push(self.dispatch());
-        for step in exchange.tail() {
-            self.steps = self.steps.saturating_add(1);
-            let expect = if let Some(delivery) = step {
-                self.deliver(&delivery)
-            } else {
-                if let Some(ix) = self
-                    .in_flight
-                    .iter()
-                    .position(|(command, _, _)| *command == exchange.first)
-                {
-                    self.in_flight.remove(ix);
-                }
-                Expect::Nothing
-            };
-            chain.push(expect);
-        }
-        ChainPlan {
-            chain,
-            auth_prepare,
-            auth_reissue,
-        }
-    }
-
     fn reinjecting(&self, payload: u8) -> Reinjecting {
-        let consumed = |n: &u8| {
-            let id = law_observed(*n, 0).id;
-            self.seen.contains(&id) && !self.inbox.iter().any(|observed| observed.id == id)
-        };
-        let id = (0..=u8::MAX).find(|n| !consumed(n)).unwrap_or_default();
+        let id = (0..=u8::MAX)
+            .find(|n| {
+                let id = law_observed(*n, 0).id;
+                !self.core.seen.contains(&id) || self.core.inbox.iter().any(|o| o.id == id)
+            })
+            .unwrap_or_default();
         Reinjecting {
             id,
             payload,
@@ -2175,106 +1563,180 @@ impl CellModel {
             },
         }
     }
-
-    fn reinjected(&mut self, reinjecting: &Reinjecting) -> Vec<Expect> {
-        let (id, payload) = (reinjecting.id, reinjecting.payload);
-        vec![
-            self.inject(id, payload),
-            self.inject(id, payload),
-            Expect::Commit(self.commit(&reinjecting.consume)),
-            self.inject(id, payload),
-        ]
-    }
-
-    fn next_timer(&self) -> Option<DueTimer<LawInput>> {
-        self.timers
-            .values()
-            .filter(|due| due.timer.due.as_millis() <= self.now)
-            .min_by(|a, b| (a.timer.due, &a.timer.id).cmp(&(b.timer.due, &b.timer.id)))
-            .cloned()
-    }
-
     fn snapshot(&self) -> Snapshot {
-        let (facts, links) = Self::with_model(|model| {
-            let facts = law_fact_keys()
-                .iter()
-                .map(|key| Ok(self.load_with(*model, key)))
-                .collect();
-            let links = (0..LAW_DECLARED_LINKS)
-                .map(|n| {
-                    let canonical = model.canonical_link(&law_link_key(n));
-                    Ok(self.links.get(&canonical).cloned().unwrap_or_default())
-                })
-                .collect();
-            (facts, links)
-        });
-        let prior_outcomes = self
-            .prior_outcomes
-            .iter()
-            .flatten()
-            .map(|(id, gens)| (id.clone(), gens.iter().copied().collect()))
-            .collect();
+        let cat = self.core.catalog();
+        let m = CommitModel::new(&cat);
         Snapshot {
-            facts,
-            links,
-            clock: Ok(self.next_timer()),
-            observe: Ok(self.inbox.first().cloned()),
-            outbox: self.outbox.clone(),
-            timers: self.timers.values().cloned().collect(),
-            ledger: self.ledger.clone(),
-            executions: self.executions,
-            prior_outcomes,
+            facts: law_fact_keys()
+                .iter()
+                .map(|k| Ok(self.core.load_with_concrete(k).0))
+                .collect(),
+            links: (0..LAW_DECLARED_LINKS)
+                .map(|n| {
+                    Ok(self
+                        .core
+                        .links
+                        .get(&m.canonical_link(&law_link_key(n)))
+                        .cloned()
+                        .unwrap_or_default())
+                })
+                .collect(),
+            clock: Ok(self.core.next_timer()),
+            observe: Ok(self.core.inbox.first().cloned()),
+            outbox: self.core.outbox.clone(),
+            timers: self.core.timers.values().cloned().collect(),
+            ledger: self.core.ledger.clone(),
+            executions: self.core.executions,
+            prior_outcomes: self
+                .prior_outcomes
+                .iter()
+                .flatten()
+                .map(|(id, gs)| (id.clone(), gs.iter().copied().collect()))
+                .collect(),
         }
     }
-
     fn consume_candidates(&self) -> Vec<Option<Consumed>> {
-        let mut candidates = vec![None, None, None];
-        candidates.extend(self.timers.values().map(|due| Some(due.consumed())));
-        candidates.extend(self.timers.values().map(|due| {
+        let mut c = vec![None, None, None];
+        c.extend(self.core.timers.values().map(|d| Some(d.consumed())));
+        c.extend(self.core.timers.values().map(|d| {
             Some(Consumed::Timer {
-                id: due.timer.id.clone(),
-                incarnation: LedgerSeq(due.incarnation.0.saturating_sub(1)),
+                id: d.timer.id.clone(),
+                incarnation: LedgerSeq(d.incarnation.0.saturating_sub(1)),
             })
         }));
-        if let Some(head) = self.outbox.first() {
-            candidates.push(Some(Consumed::Result {
-                command: head.id.clone(),
-                generation: head.generation,
+        if let Some(h) = self.core.outbox.first() {
+            c.push(Some(Consumed::Result {
+                command: h.id.clone(),
+                generation: h.generation,
             }));
         }
-        candidates.extend(self.inbox.iter().map(|observed| Some(observed.consumed())));
-        candidates.push(Some(Consumed::Timer {
-            id: law_timer_id(LAW_UNIVERSE),
-            incarnation: LedgerSeq(0),
-        }));
-        candidates.push(Some(Consumed::Result {
-            command: CommandId("c-unknown".to_owned()),
-            generation: Generation(0),
-        }));
-        candidates.push(Some(Consumed::Observation {
-            id: ObservationId("o-unknown".to_owned()),
-        }));
-        candidates
+        c.extend(self.core.inbox.iter().map(|o| Some(o.consumed())));
+        c.extend([
+            Some(Consumed::Timer {
+                id: law_timer_id(LAW_UNIVERSE),
+                incarnation: LedgerSeq(0),
+            }),
+            Some(Consumed::Result {
+                command: CommandId("c-unknown".to_owned()),
+                generation: Generation(0),
+            }),
+            Some(Consumed::Observation {
+                id: ObservationId("o-unknown".to_owned()),
+            }),
+        ]);
+        c
     }
-
-    fn links(&self, tc: &TestCase) -> Vec<LinkWrite> {
-        draw::many(tc, 0, 2, |tc| {
-            let n = match draw::pick(tc, &[3, 4, 1]) {
-                0 => draw::int(tc, 0, LAW_PAIRS - 1),
-                1 => draw::int(tc, LAW_PAIRS, 2 * LAW_PAIRS - 1),
-                _ => draw::int(tc, 2 * LAW_PAIRS, LAW_LINKS - 1),
+    fn normalize_effects(
+        &self,
+        consumes: Option<&Consumed>,
+        effects: Vec<Effect<LawCommand, LawInput>>,
+    ) -> Vec<Effect<LawCommand, LawInput>> {
+        let mut known = self.enqueued_payloads.clone();
+        let blocked = self
+            .core
+            .outbox
+            .first()
+            .filter(|_| self.head != Head::Fresh)
+            .map(|h| (&h.id, h.generation))
+            .filter(|(id, g)| !matches!(consumes, Some(Consumed::Result { command, generation }) if command == *id && generation == g));
+        effects
+            .into_iter()
+            .map(|e| match e {
+                Effect::Perform(mut cmd) => {
+                    if let Some((hid, hg)) = blocked
+                        && &cmd.id == hid
+                        && cmd.generation > hg
+                    {
+                        cmd.generation = hg;
+                        cmd.idempotency_key = IdempotencyKey(format!("{}/{}", cmd.id.0, hg.0));
+                    }
+                    cmd.payload = *known
+                        .entry((cmd.id.clone(), cmd.generation))
+                        .or_insert(cmd.payload);
+                    Effect::Perform(cmd)
+                }
+                other @ (Effect::Schedule(_) | Effect::CancelTimer(_)) => other,
+            })
+            .collect()
+    }
+    fn draw_effect(&self, tc: &TestCase) -> Effect<LawCommand, LawInput> {
+        match draw_pick(tc, &[1, 1, 1]) {
+            0 => Effect::Perform(law_command(
+                draw_int(tc, 0, LAW_LAST),
+                draw_int(tc, 0_u64, 2),
+                draw_any(tc),
+            )),
+            1 => Effect::Schedule(Timer {
+                id: law_timer_id(draw_int(tc, 0, LAW_LAST)),
+                due: LogicalTime::from_millis(
+                    self.core
+                        .now
+                        .as_millis()
+                        .saturating_add(draw_int(tc, 0_u64, 19)),
+                ),
+                payload: LawInput::Timer(draw_any(tc)),
+            }),
+            _ => Effect::CancelTimer(law_timer_id(draw_int(tc, 0, LAW_LAST))),
+        }
+    }
+    fn draw_expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
+        let n = draw_int(tc, 0, LAW_LAST);
+        let expected = if draw_flag(tc, 0.5) {
+            self.version(&law_key(n))
+        } else {
+            FactVersion(draw_int(tc, 0, 2))
+        };
+        (
+            if draw_flag(tc, 0.2) {
+                law_alias(n)
+            } else {
+                law_key(n)
+            },
+            expected,
+        )
+    }
+    fn generic_commit(&self, tc: &TestCase) -> LawCommit {
+        let consumes = draw_select(tc, &self.consume_candidates());
+        let reads = draw_many(tc, 0, 1, |tc| {
+            let (key, expected) = self.draw_expectation(tc);
+            FactExpectation { key, expected }
+        });
+        let writes = draw_many(tc, 0, 2, |tc| {
+            let (key, expected) = self.draw_expectation(tc);
+            let mutation = if draw_flag(tc, 0.8) {
+                FactMutation::Put {
+                    values: law_values(draw_any(tc)),
+                }
+            } else {
+                FactMutation::Delete
+            };
+            FactWrite {
+                key,
+                expected,
+                mutation,
+            }
+        });
+        let events = draw_many(tc, 0, 2, draw_any::<u8>);
+        let effects = self.normalize_effects(
+            consumes.as_ref(),
+            draw_many(tc, 0, 2, |tc| self.draw_effect(tc)),
+        );
+        let links = draw_many(tc, 0, 2, |tc| {
+            let n = match draw_pick(tc, &[3, 4, 1]) {
+                0 => draw_int(tc, 0, LAW_PAIRS.saturating_sub(1)),
+                1 => draw_int(tc, LAW_PAIRS, LAW_DECLARED_LINKS.saturating_sub(1)),
+                _ => draw_int(tc, LAW_DECLARED_LINKS, LAW_LINKS.saturating_sub(1)),
             };
             let key = law_link_key(n);
-            let expected = if draw::flag(tc, 0.8) {
+            let expected = if draw_flag(tc, 0.8) {
                 self.link_version(&key)
             } else {
-                FactVersion(draw::int(tc, 0, 2))
+                FactVersion(draw_int(tc, 0, 2))
             };
-            let add = LinkMutation::Add {
-                values: JsonObject::new(),
-            };
-            let mutation = if draw::flag(tc, 0.7) {
-                add
+            let mutation = if draw_flag(tc, 0.7) {
+                LinkMutation::Add {
+                    values: JsonObject::new(),
+                }
             } else {
                 LinkMutation::Remove
             };
@@ -2283,64 +1745,45 @@ impl CellModel {
                 expected,
                 mutation,
             }
-        })
-    }
-
-    fn effect(&self, tc: &TestCase) -> Effect<LawCommand, LawInput> {
-        match draw::pick(tc, &[1, 1, 1]) {
-            0 => {
-                let n = draw::int(tc, 0, LAW_LAST);
-                let generation = draw::int(tc, 0_u64, 2);
-                Effect::Perform(law_command(n, generation, draw::any(tc)))
-            }
-            1 => {
-                let n = draw::int(tc, 0, LAW_LAST);
-                let delay = draw::int(tc, 0_u64, 19);
-                Effect::Schedule(Timer {
-                    id: law_timer_id(n),
-                    due: LogicalTime::from_millis(self.now.saturating_add(delay)),
-                    payload: LawInput::Timer(draw::any(tc)),
-                })
-            }
-            _ => Effect::CancelTimer(law_timer_id(draw::int(tc, 0, LAW_LAST))),
+        });
+        CellCommit {
+            consumes,
+            reads,
+            writes,
+            events,
+            effects,
+            links,
+            link_reads: Vec::new(),
+            predicate_reads: Vec::new(),
         }
     }
-
-    fn blocked_head(&self) -> Option<(CommandId, Generation)> {
-        self.outbox
-            .first()
-            .filter(|_| self.head != HeadOutcome::Fresh)
-            .map(|head| (head.id.clone(), head.generation))
-    }
-
     fn admissible_commit(&self, tc: &TestCase) -> LawCommit {
-        let mut candidates: Vec<Option<Consumed>> = vec![None];
-        candidates.extend(
+        let view = self.view();
+        let mut cands = vec![None];
+        cands.extend(
             self.consume_candidates()
                 .into_iter()
                 .flatten()
-                .filter(|consumed| self.pending(consumed))
+                .filter(|c| view.pending(c) == Ok(true))
                 .map(Some),
         );
-        let consumes = draw::select(tc, &candidates);
-        let source = draw::int(tc, 0, LAW_LAST);
-        let first = draw::int(tc, 0, LAW_LAST);
-        let step = draw::int(tc, 1, LAW_LAST);
-        let two = draw::flag(tc, 0.5);
-        let value: u8 = draw::any(tc);
-        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
-        let effects = Self::normalize_effects(
-            &self.enqueued_payloads,
-            self.blocked_head().as_ref(),
+        let consumes = draw_select(tc, &cands);
+        let (src, first, step) = (
+            draw_int(tc, 0, LAW_LAST),
+            draw_int(tc, 0, LAW_LAST),
+            draw_int(tc, 1, LAW_LAST),
+        );
+        let value: u8 = draw_any(tc);
+        let effects = self.normalize_effects(
             consumes.as_ref(),
-            effects,
+            draw_many(tc, 0, 2, |tc| self.draw_effect(tc)),
         );
         let mut targets = vec![first];
-        if two {
+        if draw_flag(tc, 0.5) {
             targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
         }
         let mut objects = targets.clone();
-        objects.push(source);
+        objects.push(src);
         objects.sort_unstable();
         objects.dedup();
         let writes = objects
@@ -2355,11 +1798,11 @@ impl CellModel {
             .collect();
         let links = targets
             .into_iter()
-            .map(|target| {
+            .map(|t| {
                 let key = law_link_key(
                     LAW_PAIRS
-                        .wrapping_add(target.wrapping_mul(LAW_UNIVERSE))
-                        .wrapping_add(source),
+                        .wrapping_add(t.wrapping_mul(LAW_UNIVERSE))
+                        .wrapping_add(src),
                 );
                 LinkWrite {
                     expected: self.link_version(&key),
@@ -2381,235 +1824,117 @@ impl CellModel {
             predicate_reads: Vec::new(),
         }
     }
-
-    fn expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
-        let n = draw::int(tc, 0, LAW_LAST);
-        let expected = if draw::flag(tc, 0.5) {
-            self.version(&law_key(n))
+    fn draw_fault(&self, kind: FaultKind, tc: &TestCase) -> CellOp {
+        let stmt = if draw_pick(tc, &[3, 1]) == 0 {
+            draw_int(tc, 0_u8, 15)
         } else {
-            FactVersion(draw::int(tc, 0, 2))
+            draw_any(tc)
         };
-        (
-            if draw::flag(tc, 0.2) {
-                law_alias(n)
-            } else {
-                law_key(n)
-            },
-            expected,
-        )
+        let choices: &[u32] = if self.head == Head::Claimed {
+            &[1, 1, 1, 1]
+        } else {
+            &[1, 1]
+        };
+        match draw_pick(tc, choices) {
+            0 => CellOp::Faulted(Box::new(Faulted {
+                plan: FaultPlan {
+                    kind,
+                    transaction: u8::from(draw_pick(tc, &[4, 1]) != 0),
+                    at_statement: stmt,
+                },
+                prepare: None,
+                target: FaultTarget::Commit(Box::new(if draw_pick(tc, &[1, 1]) == 0 {
+                    self.admissible_commit(tc)
+                } else {
+                    self.generic_commit(tc)
+                })),
+            })),
+            1 => CellOp::Faulted(Box::new(Faulted {
+                plan: FaultPlan {
+                    kind,
+                    transaction: draw_int(tc, 0_u8, 1),
+                    at_statement: stmt,
+                },
+                prepare: if self.fresh_head() || self.reissue_head().is_some() {
+                    self.prepare_perform_with(0, 0)
+                } else {
+                    self.prepare_perform_with(draw_int(tc, 0, LAW_LAST), draw_any(tc))
+                },
+                target: FaultTarget::Perform,
+            })),
+            _ => CellOp::Perform,
+        }
     }
-
-    fn generic_commit(&self, tc: &TestCase) -> LawCommit {
-        let consumes = draw::select(tc, &self.consume_candidates());
-        let reads = draw::many(tc, 0, 1, |tc| {
-            let (key, expected) = self.expectation(tc);
-            FactExpectation { key, expected }
-        });
-        let writes = draw::many(tc, 0, 2, |tc| {
-            let (key, expected) = self.expectation(tc);
-            let value = draw::maybe(tc, 0.8, draw::any::<u8>);
-            FactWrite {
-                key,
-                expected,
-                mutation: value.map_or(FactMutation::Delete, |value| FactMutation::Put {
-                    values: law_values(value),
-                }),
+    fn draw_network(&self, tc: &TestCase) -> CellOp {
+        match draw_pick(tc, &[2, 2, 2, 2, 2, 1, 2, 2, 2]) {
+            p @ (0 | 1) => {
+                let prepare = if self.fresh_head() || self.reissue_head().is_some() {
+                    self.prepare_perform_with(0, 0)
+                } else {
+                    self.prepare_perform_with(draw_int(tc, 0, LAW_LAST), draw_any(tc))
+                };
+                let reissue = (p == 1)
+                    .then(|| {
+                        let mut a = self.clone();
+                        if let Some(c) = &prepare {
+                            drop(a.commit(c));
+                        }
+                        a.dispatch();
+                        a.reissue_head()
+                    })
+                    .flatten();
+                CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
             }
-        });
-        let events = draw::many(tc, 0, 2, draw::any::<u8>);
-        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
-        let links = self.links(tc);
-        let effects = Self::normalize_effects(
-            &self.enqueued_payloads,
-            self.blocked_head().as_ref(),
-            consumes.as_ref(),
-            effects,
-        );
-        CellCommit {
-            consumes,
-            reads,
-            writes,
-            events,
-            effects,
-            links,
-            link_reads: Vec::new(),
-            predicate_reads: Vec::new(),
+            2 if let Some((command, input, _)) = self.in_flight.first().cloned() => {
+                CellOp::Deliver(Box::new(Delivery {
+                    command,
+                    input,
+                    route: Route::InOrder,
+                }))
+            }
+            3 if let Some(later) = self.in_flight.get(1..).filter(|s| !s.is_empty()) => {
+                let (command, input, _) = draw_select(tc, later);
+                CellOp::Deliver(Box::new(Delivery {
+                    command,
+                    input,
+                    route: Route::OutOfOrder,
+                }))
+            }
+            4 if !self.sent.is_empty() => {
+                let (command, input, _) = draw_select(tc, &self.sent);
+                CellOp::Deliver(Box::new(Delivery {
+                    command,
+                    input,
+                    route: Route::Duplicate,
+                }))
+            }
+            5 if !self.in_flight.is_empty() => CellOp::Lose(draw_int(
+                tc,
+                0,
+                u8::try_from(self.in_flight.len())
+                    .unwrap_or(u8::MAX)
+                    .saturating_sub(1),
+            )),
+            6 if let Some(r) = self.reissue_head() => CellOp::Commit(r),
+            7 => CellOp::Reinject(Box::new(self.reinjecting(draw_any(tc)))),
+            8 => self
+                .exchange(draw_int(tc, 0, LAW_LAST), draw_any(tc))
+                .map_or(CellOp::Perform, |ex| CellOp::Exchange(Box::new(ex))),
+            _ => CellOp::Commit(self.admissible_commit(tc)),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Swarm {
-    commit: u32,
-    admissible_commit: u32,
-    perform: u32,
-    observe: u32,
-    clock: u32,
-    advance: u32,
-    inject: u32,
-    io_error: u32,
-    crash: u32,
-    commit_fails: u32,
-    network: Option<NetworkMix>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NetworkMix {
-    dispatch: u32,
-    twin: u32,
-    deliver: u32,
-    reorder: u32,
-    duplicate: u32,
-    lose: u32,
-    reissue: u32,
-    redeliver: u32,
-    late: u32,
-    exchange: u32,
-}
-
-impl NetworkMix {
-    fn draw(tc: &TestCase) -> Self {
-        let weight = |tc: &TestCase| draw::int(tc, 1_u32, 4);
-        Self {
-            dispatch: weight(tc),
-            twin: weight(tc),
-            deliver: weight(tc),
-            reorder: weight(tc),
-            duplicate: weight(tc),
-            lose: weight(tc),
-            reissue: weight(tc),
-            redeliver: weight(tc),
-            late: weight(tc),
-            exchange: weight(tc),
-        }
-    }
-}
-
-impl Swarm {
-    fn draw(tc: &TestCase, kinds: &'static [FaultKind], network: bool) -> Self {
-        let weight =
-            |tc: &TestCase| draw::maybe(tc, 0.75, |tc| draw::int(tc, 1_u32, 4)).unwrap_or_default();
-        let commit = weight(tc);
-        let admissible_commit = weight(tc);
-        let perform = weight(tc);
-        let observe = weight(tc);
-        let clock = weight(tc);
-        let advance = weight(tc);
-        let inject = weight(tc);
-        let io_error = weight(tc);
-        let crash = weight(tc);
-        let enabled = |kind: FaultKind, weight: u32| {
-            if kinds.contains(&kind) { weight } else { 0 }
-        };
-        let operating = [
-            commit,
-            admissible_commit,
-            perform,
-            observe,
-            clock,
-            advance,
-            inject,
-        ]
-        .iter()
-        .any(|weight| *weight > 0);
-        Self {
-            commit: if operating { commit } else { 1 },
-            admissible_commit,
-            perform,
-            observe,
-            clock,
-            advance,
-            inject,
-            io_error: enabled(FaultKind::IoError, io_error),
-            crash: enabled(FaultKind::Crash, crash),
-            commit_fails: enabled(FaultKind::CommitFails, io_error),
-            network: network.then(|| NetworkMix::draw(tc)),
-        }
-    }
-
-    fn transition(&self, model: &CellModel, tc: &TestCase) -> CellOp {
-        let inject = |tc: &TestCase| CellOp::Inject {
-            id: draw::int(tc, 0, LAW_UNIVERSE),
-            payload: draw::any(tc),
-        };
-        let mut options: Options<'_> = vec![
-            opt(self.commit, |tc| CellOp::Commit(model.generic_commit(tc))),
-            opt(self.admissible_commit, |tc| {
-                CellOp::Commit(model.admissible_commit(tc))
-            }),
-            opt(self.perform, |_| CellOp::Perform),
-            opt(self.observe, |_| CellOp::Observe),
-            opt(self.clock, |_| CellOp::Clock),
-            opt(self.advance, |tc| CellOp::Advance(draw::int(tc, 0_u64, 11))),
-            opt(self.inject, inject),
-        ];
-        for (weight, kind) in [
-            (self.io_error, FaultKind::IoError),
-            (self.crash, FaultKind::Crash),
-            (self.commit_fails, FaultKind::CommitFails),
-        ] {
-            options.push(opt(weight, move |tc| fault_op(model, kind, tc)));
-        }
-        if let Some(mix) = &self.network {
-            options.extend(model.network_options(mix));
-        }
-        options.retain(|(weight, _)| *weight > 0);
-        choose(tc, &options)
-    }
-}
-
-fn fault_op(model: &CellModel, kind: FaultKind, tc: &TestCase) -> CellOp {
-    let statement = |tc: &TestCase| {
-        if draw::pick(tc, &[3, 1]) == 0 {
-            draw::int(tc, 0_u8, 15)
-        } else {
-            draw::any(tc)
-        }
-    };
-    let faulted = |transaction: u8, at_statement: u8, prepare: Option<LawCommit>, target| {
-        CellOp::Faulted(Box::new(Faulted {
-            plan: FaultPlan {
-                kind,
-                transaction,
-                at_statement,
-            },
-            prepare,
-            target,
-        }))
-    };
-    let choices: &[u32] = if model.head == HeadOutcome::Claimed {
-        &[1, 1, 1, 1]
-    } else {
-        &[1, 1]
-    };
-    match draw::pick(tc, choices) {
-        0 => {
-            let transaction = u8::from(draw::pick(tc, &[4, 1]) != 0);
-            let at_statement = statement(tc);
-            let commit = if draw::pick(tc, &[1, 1]) == 0 {
-                model.admissible_commit(tc)
-            } else {
-                model.generic_commit(tc)
-            };
-            let target = FaultTarget::Commit(Box::new(commit));
-            faulted(transaction, at_statement, None, target)
-        }
-        1 => {
-            let transaction = draw::int(tc, 0_u8, 1);
-            let at_statement = statement(tc);
-            let prepare = model.prepare_perform(tc);
-            faulted(transaction, at_statement, prepare, FaultTarget::Perform)
-        }
-        _ => CellOp::Perform,
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct CellReference {
     model: CellModel,
-    transition: TransitionExpectations,
-    authorizations: ReissueAuthorizations,
-    swarm: Option<Swarm>,
+    expected: Option<Expect>,
+    prepared: Option<Expect>,
+    fault: Option<ArmedFault>,
+    chain: Vec<Expect>,
+    auth_prepare: Option<ReissueAuth>,
+    auth_commit: Option<ReissueAuth>,
+    auth_reissue: Option<ReissueAuth>,
 }
 
 pub struct CellHostMachine<H>(PhantomData<fn() -> H>);
@@ -2618,122 +1943,471 @@ impl<H: SimulatedCell> ReferenceMachine for CellHostMachine<H> {
     type State = CellReference;
     type Transition = CellOp;
 
-    fn init_state(tc: &TestCase) -> CellReference {
-        let initial = Self::fresh_reference();
-        if H::FAULT_KINDS.is_empty() && !H::NETWORK {
-            return initial;
-        }
-        CellReference {
-            swarm: Some(Swarm::draw(tc, H::FAULT_KINDS, H::NETWORK)),
-            ..initial
-        }
+    fn init_state(_tc: &TestCase) -> CellReference {
+        Self::fresh_reference()
     }
-
-    fn note(state: &CellReference, settings: &Settings) -> Option<String> {
-        let seed = settings.effective_seed();
-        state.swarm.as_ref().map(|swarm| {
-            format!("swarm: {swarm:?}\nseed: {seed} (replay the run with HEGEL_SEED={seed})")
-        })
-    }
-
     fn preconditions(state: &CellReference, op: &CellOp) -> bool {
-        let commit = if let CellOp::Commit(commit) = op {
-            commit
-        } else if let CellOp::Faulted(fault) = op
-            && let FaultTarget::Commit(commit) = &fault.target
-        {
-            commit.as_ref()
-        } else {
-            return true;
+        let commit = match op {
+            CellOp::Commit(c) => c,
+            CellOp::Faulted(f) => match &f.target {
+                FaultTarget::Commit(c) => c.as_ref(),
+                FaultTarget::Perform => return true,
+            },
+            CellOp::Perform
+            | CellOp::Observe
+            | CellOp::Clock
+            | CellOp::Advance(_)
+            | CellOp::Inject { .. }
+            | CellOp::Dispatch(_)
+            | CellOp::Deliver(_)
+            | CellOp::Lose(_)
+            | CellOp::Reinject(_)
+            | CellOp::Exchange(_) => return true,
         };
-        commit.effects.iter().all(|effect| match effect {
-            Effect::Perform(cmd) => state
+        commit.effects.iter().all(|e| match e {
+            Effect::Perform(c) => state
                 .model
                 .enqueued_payloads
-                .get(&(cmd.id.clone(), cmd.generation))
-                .is_none_or(|payload| *payload == cmd.payload),
+                .get(&(c.id.clone(), c.generation))
+                .is_none_or(|p| *p == c.payload),
             Effect::Schedule(_) | Effect::CancelTimer(_) => true,
         })
     }
-
     fn transitions(state: &CellReference, tc: &TestCase) -> CellOp {
-        if let Some(swarm) = &state.swarm {
-            return swarm.transition(&state.model, tc);
-        }
-        match draw::pick(tc, &[5, 2, 2, 1, 2, 2, 2]) {
+        let fault_w = if H::FAULT_KINDS.is_empty() { 0 } else { 6 };
+        let net_w = if H::NETWORK { 10 } else { 0 };
+        match draw_pick(tc, &[5, 2, 2, 1, 2, 2, 2, fault_w, net_w]) {
             0 => CellOp::Commit(state.model.generic_commit(tc)),
             1 => CellOp::Commit(state.model.admissible_commit(tc)),
             2 => CellOp::Perform,
             3 => CellOp::Observe,
             4 => CellOp::Clock,
-            5 => CellOp::Advance(draw::int(tc, 0_u64, 11)),
-            _ => CellOp::Inject {
-                id: draw::int(tc, 0, LAW_UNIVERSE),
-                payload: draw::any(tc),
+            5 => CellOp::Advance(draw_int(tc, 0_u64, 11)),
+            6 => CellOp::Inject {
+                id: draw_int(tc, 0, LAW_UNIVERSE),
+                payload: draw_any(tc),
             },
+            7 => state.model.draw_fault(draw_select(tc, H::FAULT_KINDS), tc),
+            _ => state.model.draw_network(tc),
         }
     }
-
     fn apply(mut state: CellReference, op: &CellOp) -> CellReference {
-        state.transition = TransitionExpectations::default();
-        state.authorizations = ReissueAuthorizations::default();
-        let model = &mut state.model;
-        model.steps = model.steps.saturating_add(1);
+        (state.expected, state.prepared, state.fault) = (None, None, None);
+        (state.auth_prepare, state.auth_commit, state.auth_reissue) = (None, None, None);
+        state.chain.clear();
+        let m = &mut state.model;
+        m.steps = m.steps.saturating_add(1);
         let expected = match op {
-            CellOp::Commit(commit) => {
-                if model.clone().commit(commit).is_ok() {
-                    state.authorizations.commit = model.authorize_if_needed(commit);
+            CellOp::Commit(c) => {
+                if m.clone().commit(c).is_ok() {
+                    state.auth_commit = m.authorize_if_needed(c);
                 }
-                Expect::Commit(model.commit(commit))
+                Expect::Commit(m.commit(c))
             }
-            CellOp::Perform => model.perform(),
-            CellOp::Observe => Expect::Observe(model.inbox.first().cloned()),
-            CellOp::Clock => Expect::Clock(model.next_timer()),
-            CellOp::Advance(millis) => {
-                model.now = model.now.saturating_add(*millis);
+            CellOp::Perform => m.perform(),
+            CellOp::Observe => Expect::Observe(m.core.inbox.first().cloned()),
+            CellOp::Clock => Expect::Clock(m.core.next_timer()),
+            CellOp::Advance(ms) => {
+                m.core.now = LogicalTime::from_millis(m.core.now.as_millis().saturating_add(*ms));
                 Expect::Nothing
             }
-            CellOp::Inject { id, payload } => model.inject(*id, *payload),
-            CellOp::Dispatch(dispatching) => {
-                let plan = model.dispatching(dispatching);
-                state.transition.chain = plan.chain;
-                state.authorizations.prepare = plan.auth_prepare;
-                state.authorizations.reissue = plan.auth_reissue;
+            CellOp::Inject { id, payload } => m.inject(*id, *payload),
+            CellOp::Dispatch(d) => {
+                if let Some(c) = &d.prepare {
+                    state.auth_prepare = m.authorize_if_needed(c);
+                    state.chain.push(Expect::Commit(m.commit(c)));
+                }
+                state.chain.push(m.dispatch());
+                if let Some(c) = &d.reissue {
+                    state.auth_reissue = m.authorize_if_needed(c);
+                    state.chain.push(Expect::Commit(m.commit(c)));
+                    state.chain.push(m.dispatch());
+                }
                 Expect::Nothing
             }
-            CellOp::Reinject(reinjecting) => {
-                state.transition.chain = model.reinjected(reinjecting);
+            CellOp::Reinject(r) => {
+                state.chain = vec![
+                    m.inject(r.id, r.payload),
+                    m.inject(r.id, r.payload),
+                    Expect::Commit(m.commit(&r.consume)),
+                    m.inject(r.id, r.payload),
+                ];
                 Expect::Nothing
             }
-            CellOp::Exchange(exchange) => {
-                let plan = model.exchanging(exchange);
-                state.transition.chain = plan.chain;
-                state.authorizations.prepare = plan.auth_prepare;
-                state.authorizations.reissue = plan.auth_reissue;
+            CellOp::Exchange(ex) => {
+                if let Some(c) = &ex.prepare {
+                    state.auth_prepare = m.authorize_if_needed(c);
+                    state.chain.push(Expect::Commit(m.commit(c)));
+                }
+                state.chain.push(m.dispatch());
+                state.auth_reissue = m.authorize_if_needed(&ex.reissue);
+                state.chain.push(Expect::Commit(m.commit(&ex.reissue)));
+                m.steps = m.steps.saturating_add(1);
+                state.chain.push(m.dispatch());
+                for step in ex.tail() {
+                    m.steps = m.steps.saturating_add(1);
+                    let exp = if let Some(deliv) = step {
+                        m.deliver(&deliv)
+                    } else {
+                        if let Some(ix) = m.in_flight.iter().position(|(c, _, _)| *c == ex.first) {
+                            m.in_flight.remove(ix);
+                        }
+                        Expect::Nothing
+                    };
+                    state.chain.push(exp);
+                }
                 Expect::Nothing
             }
-            CellOp::Deliver(delivery) => model.deliver(delivery),
+            CellOp::Deliver(d) => m.deliver(d),
             CellOp::Lose(ix) => {
-                if usize::from(*ix) < model.in_flight.len() {
-                    model.in_flight.remove(usize::from(*ix));
+                if usize::from(*ix) < m.in_flight.len() {
+                    m.in_flight.remove(usize::from(*ix));
                 }
                 Expect::Nothing
             }
-            CellOp::Faulted(faulted) => {
-                state.transition.prepared = faulted.prepare.as_ref().map(|commit| {
-                    state.authorizations.prepare = model.authorize_if_needed(commit);
-                    Expect::Commit(model.commit(commit))
+            CellOp::Faulted(f) => {
+                state.prepared = f.prepare.as_ref().map(|c| {
+                    state.auth_prepare = m.authorize_if_needed(c);
+                    Expect::Commit(m.commit(c))
                 });
-                let (expected, firing) = model.faulted(&faulted.target, faulted.plan);
-                state.transition.fault = Some(ArmedFault {
-                    plan: faulted.plan,
-                    firing,
-                });
-                expected
+                let (exp, firing) = m.faulted(&f.target, f.plan);
+                state.fault = Some((f.plan, firing));
+                exp
             }
         };
-        state.transition.expected = Some(expected);
+        state.expected = Some(expected);
         state
+    }
+}
+
+macro_rules! rehost {
+    ($error:expr; $($variant:ident $({ $($field:ident),* })?),* $(,)?) => {
+        match $error {
+            $(CommitError::$variant $({ $($field),* })? => CommitError::$variant $({ $($field),* })?,)*
+            CommitError::Host(error) => return Err(error),
+        }
+    };
+}
+
+fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> {
+    Ok(rehost!(error;
+        ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
+        LifecycleInitialization { key, refusal }, Law { key, reason }, IdentityCollision { owner, key, conflicts },
+        OwnedRowsProtected { key }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
+        Conflict { key, expected, current }, DuplicateLink { key }, IdentifierTooLong { field, actual_bytes, max_bytes },
+        LinkConflict { key, expected, current }, LinkReadConflict { source_key, link },
+        UnsupportedLinkRead { source_key, link }, DuplicateLinkRead { source_key, link },
+        LinkReadTooLarge { source_key, link, actual, max }, InvalidLinkRead { source_key, link },
+        PredicateReadConflict { object_type }, UnsupportedPredicateRead { object_type },
+        InvalidPredicateRead { object_type, reason }, DanglingLink { key, missing },
+        LinkTarget { key }, LinkCardinality { key, endpoint }, LinkRequired { parent, link },
+        TypeMismatch { key, concrete }, EffectiveValues { key, reason },
+        TraversalLimitExceeded { key, reason }, AccountingPosting { key, reason },
+        InvariantViolation { key, owner, version, id, message, outcome },
+        InvariantBudgetExceeded { key, limit }, InvariantModel { key, interface },
+        ObservationAuthorization, EventLimitExceeded { limit, actual }, Overflow,
+    ))
+}
+
+fn fault_fired<H: SimulatedCell>(host: &mut H, (plan, firing): ArmedFault) -> bool {
+    let fired = host.sim_disarm_fault();
+    match firing {
+        Firing::Fires => assert!(fired, "law violated: armed fault did not fire: {plan:?}"),
+        Firing::Never => assert!(!fired, "law violated: unexpected fault fired: {plan:?}"),
+        Firing::Either => {}
+    }
+    hit_prefixed(
+        "cell",
+        if fired {
+            match plan.kind {
+                FaultKind::Crash => "fault.crash",
+                FaultKind::IoError => "fault.io_error",
+                FaultKind::CommitFails => "fault.commit_failed",
+            }
+        } else {
+            "fault.unfired"
+        },
+    );
+    fired
+}
+
+fn apply_commit<H: SimulatedCell>(
+    host: &mut H,
+    commit: &LawCommit,
+    expected: &Expect,
+    fault: Option<ArmedFault>,
+) {
+    let before = snapshot(host);
+    if let Some((plan, _)) = fault {
+        host.sim_arm_fault(plan);
+    }
+    let actual = match host.commit(commit.clone()) {
+        Ok(r) => Ok(Ok(r)),
+        Err(e) => without_host(e).map(Err).map_err(|e| e.to_string()),
+    };
+    if fault.is_some_and(|f| fault_fired(host, f)) {
+        hit_prefixed("cell", "fault.commit");
+        assert!(
+            actual.is_err(),
+            "law violated: a faulted commit did not fail with a host error\ncommit: {commit:?}\noutcome: {actual:?}"
+        );
+        return;
+    }
+    assert_eq!(
+        actual.clone().map(Expect::Commit),
+        Ok(expected.clone()),
+        "law violated: commit outcome differs from check-then-apply\ncommit: {commit:?}"
+    );
+    match actual {
+        Ok(Ok(receipt)) => {
+            hit_prefixed(
+                "cell",
+                match commit.consumes.as_ref() {
+                    None => "commit.accepted",
+                    Some(Consumed::Timer { .. }) => "commit.accepted.consumed_timer",
+                    Some(Consumed::Result { .. }) => "commit.accepted.consumed_result",
+                    Some(Consumed::Observation { .. }) => "commit.accepted.consumed_observation",
+                },
+            );
+            if !receipt.linked.is_empty() {
+                hit_prefixed("cell", "commit.accepted.linked");
+            }
+            assert_eq!(host.publish(&receipt).map_err(|e| e.to_string()), Ok(()));
+        }
+        Ok(Err(refusal)) => {
+            hit_prefixed("cell", refusal.code());
+            assert_eq!(
+                snapshot(host),
+                before,
+                "law violated: a refused commit changed the cell\ncommit: {commit:?}"
+            );
+        }
+        Err(_) => {}
+    }
+}
+
+fn apply_perform<H: SimulatedCell>(host: &mut H, expected: Expect, fault: Option<ArmedFault>) {
+    let execs = host.sim_executions();
+    if let Some((plan, _)) = fault {
+        host.sim_arm_fault(plan);
+    }
+    let delivered = host.perform().map_err(|e| e.to_string());
+    let fired = fault.is_some_and(|f| fault_fired(host, f));
+    let executed = host.sim_executions() != execs;
+    if expected == Expect::Failed {
+        hit_prefixed(
+            "cell",
+            match fault {
+                Some((plan, _)) if fired && plan.transaction == 0 => "fault.perform.claim",
+                Some(_) if fired => "fault.perform.result",
+                Some(_) | None => "perform.outcome_unknown",
+            },
+        );
+        assert!(
+            delivered.is_err() && !executed,
+            "law violated: a perform whose claim or result is lost delivered or executed\noutcome: {delivered:?}, executed: {executed}"
+        );
+        return;
+    }
+    hit_prefixed(
+        "cell",
+        match (&delivered, executed) {
+            (Ok(None), _) => "perform.empty",
+            (_, true) => "perform.executed",
+            (_, false) => "perform.redelivered",
+        },
+    );
+    assert_eq!(
+        delivered.map(|delivered| Expect::Perform {
+            delivered,
+            executed
+        }),
+        Ok(expected),
+        "law violated: perform is not exactly-once per generation"
+    );
+}
+
+fn apply_inject<H: SimulatedCell>(host: &mut H, id: u8, payload: u8, expected: &Expect) {
+    host.sim_inject(law_observed(id, payload));
+    if let Expect::Inject {
+        duplicate: true,
+        late,
+    } = *expected
+    {
+        hit_prefixed(
+            "cell",
+            if late {
+                "observe.late_ignored"
+            } else {
+                "observe.duplicate_ignored"
+            },
+        );
+    }
+}
+
+fn authorize_reissue<H: SimulatedCell>(host: &mut H, target: Option<&ReissueAuth>) {
+    if let Some((cmd, from, next)) = target {
+        assert_eq!(
+            host.sim_authorize_reissue(cmd, *from, *next),
+            Ok(()),
+            "durable reissue authorization failed"
+        );
+    }
+}
+
+fn dispatch_once<H: SimulatedCell>(host: &mut H, expected: Expect) {
+    let d = host.sim_dispatch();
+    hit_prefixed(
+        "cell",
+        if matches!(d, Ok(Some(_))) {
+            "network.dispatched"
+        } else {
+            "network.dispatch_idle"
+        },
+    );
+    assert_eq!(
+        d.map(Expect::Dispatch),
+        Ok(expected),
+        "law violated: dispatch mismatch"
+    );
+}
+
+fn apply_network<H: SimulatedCell>(host: &mut H, op: &CellOp, expected: &Expect) {
+    match op {
+        CellOp::Deliver(d) => {
+            let rec = host.sim_deliver(&d.command, &d.input);
+            if let Expect::Deliver { stale, delayed, .. } = *expected {
+                hit_prefixed(
+                    "cell",
+                    match (&rec, stale) {
+                        (Ok(true), _) => "network.delivered",
+                        (_, true) => "result.stale_refused",
+                        (_, false) => "network.duplicate_ignored",
+                    },
+                );
+                if delayed {
+                    hit_prefixed("cell", "network.delayed");
+                }
+            }
+            match d.route {
+                Route::InOrder => {}
+                Route::OutOfOrder => hit_prefixed("cell", "network.out_of_order"),
+                Route::Duplicate => hit_prefixed("cell", "network.duplicate"),
+            }
+            assert_eq!(
+                rec,
+                Ok(matches!(expected, Expect::Deliver { recorded: true, .. })),
+                "law violated: a result is recorded only as the current head's first result at its generation\ndelivery: {d:?}"
+            );
+        }
+        CellOp::Lose(_) => hit_prefixed("cell", "network.dropped"),
+        CellOp::Commit(_)
+        | CellOp::Perform
+        | CellOp::Observe
+        | CellOp::Clock
+        | CellOp::Advance(_)
+        | CellOp::Inject { .. }
+        | CellOp::Faulted(_)
+        | CellOp::Dispatch(_)
+        | CellOp::Reinject(_)
+        | CellOp::Exchange(_) => {}
+    }
+}
+
+impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
+    type SystemUnderTest = H;
+    type Reference = Self;
+
+    fn init_test(_: &CellReference) -> H {
+        H::sim_new()
+    }
+    fn apply(mut host: H, reference: &CellReference, op: CellOp) -> H {
+        let expected = reference.expected.clone().unwrap_or(Expect::Nothing);
+        match op {
+            CellOp::Commit(c) => {
+                authorize_reissue(&mut host, reference.auth_commit.as_ref());
+                apply_commit(&mut host, &c, &expected, None);
+            }
+            CellOp::Perform => apply_perform(&mut host, expected, None),
+            CellOp::Observe => {
+                let obs = host.observe().map_err(|e| e.to_string());
+                if matches!(obs, Ok(Some(_))) {
+                    hit_prefixed("cell", "observe.delivered");
+                }
+                assert_eq!(obs.map(Expect::Observe), Ok(expected));
+            }
+            CellOp::Clock => {
+                let due = host.clock().map_err(|e| e.to_string());
+                if matches!(due, Ok(Some(_))) {
+                    hit_prefixed("cell", "clock.due");
+                }
+                assert_eq!(due.map(Expect::Clock), Ok(expected));
+            }
+            CellOp::Advance(_) => host.sim_advance_to(reference.model.core.now),
+            CellOp::Inject { id, payload } => apply_inject(&mut host, id, payload, &expected),
+            CellOp::Reinject(r) => {
+                let mut it = reference.chain.iter().cloned();
+                let mut next = || it.next().unwrap_or(Expect::Nothing);
+                apply_inject(&mut host, r.id, r.payload, &next());
+                apply_inject(&mut host, r.id, r.payload, &next());
+                apply_commit(&mut host, &r.consume, &next(), None);
+                apply_inject(&mut host, r.id, r.payload, &next());
+            }
+            CellOp::Exchange(ex) => {
+                let mut it = reference.chain.iter().cloned();
+                let mut next = || it.next().unwrap_or(Expect::Nothing);
+                if let Some(c) = &ex.prepare {
+                    authorize_reissue(&mut host, reference.auth_prepare.as_ref());
+                    apply_commit(&mut host, c, &next(), None);
+                }
+                dispatch_once(&mut host, next());
+                authorize_reissue(&mut host, reference.auth_reissue.as_ref());
+                apply_commit(&mut host, &ex.reissue, &next(), None);
+                dispatch_once(&mut host, next());
+                for step in ex.tail() {
+                    let net_op = step.map_or(CellOp::Lose(0), |d| CellOp::Deliver(Box::new(d)));
+                    apply_network(&mut host, &net_op, &next());
+                }
+            }
+            CellOp::Dispatch(d) => {
+                let mut it = reference.chain.iter().cloned();
+                let mut next = || it.next().unwrap_or(Expect::Nothing);
+                if let Some(c) = &d.prepare {
+                    authorize_reissue(&mut host, reference.auth_prepare.as_ref());
+                    apply_commit(&mut host, c, &next(), None);
+                }
+                dispatch_once(&mut host, next());
+                if let Some(c) = &d.reissue {
+                    authorize_reissue(&mut host, reference.auth_reissue.as_ref());
+                    apply_commit(&mut host, c, &next(), None);
+                    dispatch_once(&mut host, next());
+                }
+            }
+            CellOp::Deliver(_) | CellOp::Lose(_) => apply_network(&mut host, &op, &expected),
+            CellOp::Faulted(f) => {
+                if let Some(c) = f.prepare {
+                    authorize_reissue(&mut host, reference.auth_prepare.as_ref());
+                    apply_commit(
+                        &mut host,
+                        &c,
+                        &reference.prepared.clone().unwrap_or(Expect::Nothing),
+                        None,
+                    );
+                }
+                match f.target {
+                    FaultTarget::Commit(c) => {
+                        apply_commit(&mut host, &c, &expected, reference.fault);
+                    }
+                    FaultTarget::Perform => apply_perform(&mut host, expected, reference.fault),
+                }
+            }
+        }
+        assert_eq!(
+            snapshot(&mut host),
+            reference.model.snapshot(),
+            "host state does not refine the cell model"
+        );
+        host
     }
 }
 
@@ -2741,16 +2415,13 @@ fn snapshot<H: SimulatedCell>(host: &mut H) -> Snapshot {
     Snapshot {
         facts: law_fact_keys()
             .iter()
-            .map(|key| host.load(key).map_err(|error| error.to_string()))
+            .map(|k| host.load(k).map_err(|e| e.to_string()))
             .collect(),
         links: (0..LAW_DECLARED_LINKS)
-            .map(|n| {
-                host.load_link(&law_link_key(n))
-                    .map_err(|error| error.to_string())
-            })
+            .map(|n| host.load_link(&law_link_key(n)).map_err(|e| e.to_string()))
             .collect(),
-        clock: host.clock().map_err(|error| error.to_string()),
-        observe: host.observe().map_err(|error| error.to_string()),
+        clock: host.clock().map_err(|e| e.to_string()),
+        observe: host.observe().map_err(|e| e.to_string()),
         outbox: host.sim_outbox(),
         timers: host.sim_timers(),
         ledger: host.sim_ledger(),
@@ -2775,154 +2446,29 @@ impl<H: SimulatedCell> CellHostMachine<H> {
             ..CellReference::default()
         }
     }
-
     fn construction_case() -> Vec<CellOp> {
-        let mut reference = Self::fresh_reference();
+        let mut r = Self::fresh_reference();
         let mut ops = Vec::new();
         for (n, kind) in (0_u8..).zip(H::FAULT_KINDS) {
-            ops.push(CellOp::Faulted(Box::new(Faulted {
+            let op = CellOp::Faulted(Box::new(Faulted {
                 plan: FaultPlan {
                     kind: *kind,
                     transaction: 0,
                     at_statement: 0,
                 },
-                prepare: reference.model.prepare_perform_with(n % LAW_UNIVERSE, n),
+                prepare: r.model.prepare_perform_with(n % LAW_UNIVERSE, n),
                 target: FaultTarget::Perform,
-            })));
-            reference = Self::advance(reference, &ops);
+            }));
+            r = <Self as ReferenceMachine>::apply(r, &op);
+            ops.push(op);
         }
-        if let Some(exchange) = reference.model.exchange(0, 1) {
-            ops.push(CellOp::Exchange(Box::new(exchange)));
-            reference = Self::advance(reference, &ops);
+        if let Some(ex) = r.model.exchange(0, 1) {
+            let op = CellOp::Exchange(Box::new(ex));
+            r = <Self as ReferenceMachine>::apply(r, &op);
+            ops.push(op);
         }
-        ops.push(CellOp::Reinject(Box::new(reference.model.reinjecting(2))));
+        ops.push(CellOp::Reinject(Box::new(r.model.reinjecting(2))));
         ops
-    }
-
-    fn advance(reference: CellReference, ops: &[CellOp]) -> CellReference {
-        match ops.last() {
-            Some(op) => <Self as ReferenceMachine>::apply(reference, op),
-            None => reference,
-        }
-    }
-
-    fn refines(mut host: H, reference: &CellReference) -> H {
-        assert_eq!(
-            snapshot(&mut host),
-            reference.model.snapshot(),
-            "host state does not refine the cell model"
-        );
-        host
-    }
-}
-
-pub const OVERRIDE_BASE: &str = "override.Base";
-pub const OVERRIDE_CHILD: &str = "override.Child";
-
-#[must_use]
-pub fn override_object_types() -> Vec<ObjectTypeDef> {
-    let owner = |target: &str, to: Multiplicity| Link {
-        id: LinkId(LAW_OWNER.to_owned()),
-        description: None,
-        target: ObjectTypeName(target.to_owned()),
-        cardinality: LinkCardinality {
-            to,
-            from: Multiplicity::Many,
-            required: false,
-        },
-        inverse: None,
-        acyclic: false,
-        properties: Vec::new(),
-    };
-    let object_type = |name: &str, extends: Option<&str>, link: Link| ObjectTypeDef {
-        immutable: false,
-        role: None,
-        name: ObjectTypeName(name.to_owned()),
-        description: None,
-        status: ResourceStatus::default(),
-        extends: extends.map(|name| ObjectTypeName(name.to_owned())),
-        implements: Vec::new(),
-        markings: Vec::new(),
-        properties: Vec::new(),
-        links: vec![link],
-        owned_collections: Vec::new(),
-        identity: Vec::new(),
-        invariants: Vec::new(),
-        lifecycles: Vec::new(),
-        accounting_leg: None,
-        distinct_from: Vec::new(),
-        consumption: ConsumptionMode::Unrestricted,
-    };
-    vec![
-        object_type(
-            OVERRIDE_BASE,
-            None,
-            owner(OVERRIDE_BASE, Multiplicity::Many),
-        ),
-        object_type(
-            OVERRIDE_CHILD,
-            Some(OVERRIDE_BASE),
-            owner(OVERRIDE_CHILD, Multiplicity::One),
-        ),
-    ]
-}
-
-pub fn check_link_override<H: CellHost>(cell: &mut H)
-where
-    H::Error: std::fmt::Debug,
-{
-    let put = |ty: &str, key: &str| FactWrite {
-        key: FactKey::new(ty, key),
-        expected: FactVersion::ABSENT,
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
-    };
-    let created = cell.commit(CellCommit {
-        writes: vec![
-            put(OVERRIDE_CHILD, "s"),
-            put(OVERRIDE_BASE, "t"),
-            put(OVERRIDE_CHILD, "u"),
-            put(OVERRIDE_CHILD, "v"),
-            put(OVERRIDE_BASE, "b"),
-        ],
-        ..CellCommit::empty()
-    });
-    assert!(created.is_ok(), "creates the objects: {created:?}");
-    let base = |id: &str| FactKey::new(OVERRIDE_BASE, id);
-    let key = |src: &str, dst: &str| LinkKey::new(base(src), LAW_OWNER, base(dst));
-    let apply = |cell: &mut H, pairs: &[(&str, &str)]| {
-        let links = pairs
-            .iter()
-            .map(|&(src, dst)| LinkWrite {
-                key: key(src, dst),
-                expected: FactVersion::ABSENT,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            })
-            .collect();
-        cell.commit(CellCommit {
-            links,
-            ..CellCommit::empty()
-        })
-        .map(|_| ())
-        .map_err(|e| e.code())
-    };
-    assert_eq!(apply(cell, &[("s", "t")]), Err("commit.link_target"));
-    let card = apply(cell, &[("s", "u"), ("s", "v")]);
-    assert_eq!(card, Err("commit.link_cardinality"));
-    assert_eq!(apply(cell, &[("s", "u")]), Ok(()));
-    assert_eq!(apply(cell, &[("b", "t"), ("b", "u")]), Ok(()));
-    for (src, dst, present) in [
-        ("s", "t", false),
-        ("s", "v", false),
-        ("s", "u", true),
-        ("b", "t", true),
-        ("b", "u", true),
-    ] {
-        let loaded = cell.load_link(&key(src, dst)).map(|s| s.values.is_some());
-        assert_eq!(loaded.ok(), Some(present), "link {src}->{dst}");
     }
 }
 
@@ -2947,7 +2493,6 @@ pub const CELL_HOST_LABELS: &[&str] = &[
     "cell:observe.delivered",
     "cell:clock.due",
 ];
-
 pub const CELL_FAULT_LABELS: &[&str] = &[
     "cell:fault.commit",
     "cell:fault.perform.claim",
@@ -2955,7 +2500,6 @@ pub const CELL_FAULT_LABELS: &[&str] = &[
     "cell:fault.unfired",
     "cell:perform.outcome_unknown",
 ];
-
 pub const CELL_NETWORK_LABELS: &[&str] = &[
     "cell:network.dispatched",
     "cell:network.delivered",
@@ -2973,18 +2517,18 @@ pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, 
     const {
         assert!(
             H::FAULT_KINDS.is_empty() || H::COMMITS_PERFORM_CLAIMS,
-            "a host that injects faults must commit perform claims (law 6)"
+            "a host that injects faults must commit perform claims"
         );
         assert!(
             !H::NETWORK || H::COMMITS_PERFORM_CLAIMS,
-            "a host behind a network must commit perform claims (law 7)"
+            "a host behind a network must commit perform claims"
         );
     }
-    coverage::reset();
+    reset_coverage();
     if H::NETWORK {
         let transitions = CellHostMachine::<H>::construction_case();
-        if let Err(reason) = run_sequence::<H>(transitions.clone()) {
-            coverage::take();
+        if let Err(reason) = run_cell_host_sequence::<H>(transitions.clone()) {
+            take_coverage();
             return Err(Failure {
                 reason: format!("construction case: {reason}"),
                 transitions,
@@ -2992,15 +2536,11 @@ pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, 
         }
     }
     let result = run_machine::<CellHostMachine<H>>(settings);
-    let counts = coverage::take();
+    let counts = take_coverage();
     result.map(|()| counts)
 }
 
 pub fn run_cell_host_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
-    run_sequence::<H>(transitions)
-}
-
-fn run_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
     let initial = CellHostMachine::<H>::fresh_reference();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         replay_machine::<CellHostMachine<H>>(initial, transitions);
