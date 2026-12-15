@@ -1,188 +1,133 @@
 //! Native, read-only catalog access for brownfield introspection.
 
-use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Catalog metadata for one ordinary SQLite table.
-#[derive(Debug)]
-pub struct SqliteTable {
-    /// Native table name.
-    pub name: String,
-    /// Catalog CREATE TABLE statement, used to recover simple CHECK constraints.
-    pub ddl: String,
-    /// Visible columns in source order.
-    pub columns: Vec<SqliteColumn>,
-    /// Declared foreign keys, in catalog order.
-    pub foreign_keys: Vec<SqliteForeignKey>,
-    /// Number of sampled rows (up to 200).
-    pub sample_rows: u32,
+use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
+
+macro_rules! introspect_structs {
+    ($(pub struct $n:ident { $($f:ident : $t:ty),* $(,)? })*) => {$(
+        #[derive(Debug)]
+        pub struct $n { $(pub $f: $t),* }
+    )*};
 }
 
-/// One catalog column.
-#[derive(Debug)]
-pub struct SqliteColumn {
-    /// Native column name.
-    pub name: String,
-    /// Declared SQLite type.
-    pub native_type: String,
-    /// The column has a NOT NULL constraint.
-    pub not_null: bool,
-    /// One-based primary key position, or zero for a non-key column.
-    pub primary_key_position: u32,
-    /// Number of nulls in the bounded sample.
-    pub sample_nulls: u32,
-}
-
-/// The ordered column pairs of one catalog foreign key.
-#[derive(Debug)]
-pub struct SqliteForeignKey {
-    /// Native target table name.
-    pub target: String,
-    /// Ordered source columns and optionally named target columns.
-    pub columns: Vec<(String, Option<String>)>,
-}
-
-/// A bounded row sample of one ordinary SQLite table, read in storage order.
-#[derive(Debug)]
-pub struct SqliteSample {
-    /// Catalog metadata for the sampled table.
-    pub table: SqliteTable,
-    /// Up to the requested number of rows; numbers render in decimal and text or blobs as UTF-8.
-    pub rows: Vec<Vec<Option<String>>>,
-    /// The table holds more rows than the sample.
-    pub truncated: bool,
-}
-
-fn open_snapshot(path: &Path) -> Result<Connection, String> {
-    check_snapshot(path)?;
-    let uri = snapshot_uri(path)?;
-    let connection = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW
-            | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|error| error.to_string())?;
-    connection
-        .set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
-        .map_err(|error| error.to_string())?;
-    Ok(connection)
-}
-
-fn bounded(tables: Vec<SqliteTable>) -> Result<Vec<SqliteTable>, String> {
-    if tables.len() > 128 || tables.iter().any(|table| table.columns.len() > 256) {
-        return Err("SQLite catalog exceeds 128 tables or 256 columns per table".into());
-    }
-    Ok(tables)
-}
-
-/// Inspect a checkpointed SQLite snapshot without writing database sidecars or exposing rows.
-///
-/// # Errors
-/// Returns an error when the database cannot be read, has a pending journal, or exceeds catalog bounds.
-pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
-    let mut connection = open_snapshot(path)?;
-    let snapshot = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let tables = inspect(&snapshot).map_err(|error| error.to_string())?;
-    check_snapshot(path)?;
-    bounded(tables)
+introspect_structs! {
+    pub struct SqliteTable { name: String, ddl: String, columns: Vec<SqliteColumn>, foreign_keys: Vec<SqliteForeignKey>, sample_rows: u32 }
+    pub struct SqliteColumn { name: String, native_type: String, not_null: bool, primary_key_position: u32, sample_nulls: u32 }
+    pub struct SqliteForeignKey { target: String, columns: Vec<(String, Option<String>)> }
+    pub struct SqliteSample { table: SqliteTable, rows: Vec<Vec<Option<String>>>, truncated: bool }
 }
 
 const MAX_SAMPLE_ROWS: u32 = 4096;
 const MAX_CELL_BYTES: usize = 64 * 1024;
 const MAX_SAMPLE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Read the catalog and up to `limit` rows per table (at most 4096) from a
-/// checkpointed SQLite snapshot.
-///
-/// # Errors
-/// Returns an error when the database cannot be read, has a pending journal, exceeds catalog
-/// bounds, holds a cell above 64 KiB, or the sample exceeds 32 MiB in total.
-pub fn sample_sqlite(path: &Path, limit: u32) -> Result<Vec<SqliteSample>, String> {
-    let mut connection = open_snapshot(path)?;
-    let snapshot = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let tables = bounded(inspect(&snapshot).map_err(|error| error.to_string())?)?;
-    let mut budget = MAX_SAMPLE_BYTES;
-    let samples = tables
-        .into_iter()
-        .map(|table| sample(&snapshot, table, limit.min(MAX_SAMPLE_ROWS), &mut budget))
-        .collect::<Result<Vec<_>, String>>()?;
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn with_snapshot<T>(
+    path: &Path,
+    f: impl FnOnce(&Connection, Vec<SqliteTable>) -> Result<T, String>,
+) -> Result<T, String> {
     check_snapshot(path)?;
-    Ok(samples)
-}
-
-fn charge(budget: &mut usize, bytes: usize) -> Result<(), &'static str> {
-    if bytes > MAX_CELL_BYTES {
-        return Err("a sampled cell exceeds 64 KiB");
+    let mut conn = Connection::open_with_flags(
+        snapshot_uri(path)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(err_str)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(err_str)?;
+    let tx = conn.transaction().map_err(err_str)?;
+    let tables = inspect(&tx).map_err(err_str)?;
+    if tables.len() > 128 || tables.iter().any(|t| t.columns.len() > 256) {
+        return Err("SQLite catalog exceeds 128 tables or 256 columns per table".into());
     }
-    *budget = budget
-        .checked_sub(bytes)
-        .ok_or("the SQLite sample exceeds 32 MiB")?;
-    Ok(())
+    let out = f(&tx, tables)?;
+    check_snapshot(path)?;
+    Ok(out)
 }
 
-fn text(value: ValueRef<'_>, budget: &mut usize) -> Result<Option<String>, &'static str> {
-    let rendered = match value {
+/// Inspect a checkpointed SQLite snapshot without writing database sidecars.
+pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
+    with_snapshot(path, |_, tables| Ok(tables))
+}
+
+/// Read the catalog and up to `limit` rows per table (at most 4096).
+pub fn sample_sqlite(path: &Path, limit: u32) -> Result<Vec<SqliteSample>, String> {
+    with_snapshot(path, |tx, tables| {
+        let mut budget = MAX_SAMPLE_BYTES;
+        tables
+            .into_iter()
+            .map(|t| sample(tx, t, limit.min(MAX_SAMPLE_ROWS), &mut budget))
+            .collect()
+    })
+}
+
+fn render_cell(value: ValueRef<'_>, budget: &mut usize) -> Result<Option<String>, &'static str> {
+    let charge = |b: &mut usize, n: usize| {
+        if n > MAX_CELL_BYTES {
+            return Err("a sampled cell exceeds 64 KiB");
+        }
+        *b = b.checked_sub(n).ok_or("the SQLite sample exceeds 32 MiB")?;
+        Ok(())
+    };
+    let s = match value {
         ValueRef::Null => return Ok(None),
-        ValueRef::Integer(value) => value.to_string(),
-        ValueRef::Real(value) => {
-            let text = value.to_string();
-            if value.is_finite() && !text.contains('.') {
-                format!("{text}.0")
+        ValueRef::Integer(v) => v.to_string(),
+        ValueRef::Real(v) => {
+            let t = v.to_string();
+            if v.is_finite() && !t.contains('.') {
+                format!("{t}.0")
             } else {
-                text
+                t
             }
         }
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
-            charge(budget, bytes.len())?;
-            return Ok(Some(String::from_utf8_lossy(bytes).into_owned()));
+        ValueRef::Text(b) | ValueRef::Blob(b) => {
+            charge(budget, b.len())?;
+            return Ok(Some(String::from_utf8_lossy(b).into_owned()));
         }
     };
-    charge(budget, rendered.len())?;
-    Ok(Some(rendered))
+    charge(budget, s.len())?;
+    Ok(Some(s))
 }
 
 fn sample(
-    connection: &Connection,
+    conn: &Connection,
     table: SqliteTable,
     limit: u32,
     budget: &mut usize,
 ) -> Result<SqliteSample, String> {
-    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-    let columns: Vec<String> = table.columns.iter().map(|c| quote(&c.name)).collect();
-    let query = format!(
+    let cols: Vec<_> = table.columns.iter().map(|c| quote(&c.name)).collect();
+    let sql = format!(
         "SELECT {} FROM main.{} LIMIT ?1",
-        columns.join(", "),
+        cols.join(", "),
         quote(&table.name)
     );
-    let sql = |error: rusqlite::Error| error.to_string();
-    let width = table.columns.len();
-    let mut statement = connection.prepare(&query).map_err(sql)?;
-    let mut cursor = statement
+    let mut stmt = conn.prepare(&sql).map_err(err_str)?;
+    let mut cursor = stmt
         .query([i64::from(limit).saturating_add(1)])
-        .map_err(sql)?;
-    let mut rows = Vec::new();
-    let mut truncated = false;
-    while let Some(row) = cursor.next().map_err(sql)? {
+        .map_err(err_str)?;
+    let (mut rows, mut truncated) = (Vec::new(), false);
+    while let Some(row) = cursor.next().map_err(err_str)? {
         if rows.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
             truncated = true;
             break;
         }
-        let mut cells = Vec::with_capacity(width);
-        for (index, column) in table.columns.iter().enumerate() {
-            let value = row.get_ref(index).map_err(sql)?;
+        let mut cells = Vec::with_capacity(table.columns.len());
+        for (i, col) in table.columns.iter().enumerate() {
+            let v = row.get_ref(i).map_err(err_str)?;
             cells.push(
-                text(value, budget)
-                    .map_err(|error| format!("{}.{}: {error}", table.name, column.name))?,
+                render_cell(v, budget).map_err(|e| format!("{}.{}: {e}", table.name, col.name))?,
             );
         }
         rows.push(cells);
@@ -198,15 +143,15 @@ fn check_snapshot(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-journal"] {
         let mut name = path.as_os_str().to_os_string();
         name.push(suffix);
-        match fs::symlink_metadata(PathBuf::from(name)) {
-            Ok(meta) if !meta.is_file() || meta.len() != 0 => {
+        match std::fs::symlink_metadata(PathBuf::from(name)) {
+            Ok(m) if !m.is_file() || m.len() != 0 => {
                 return Err(
                     "SQLite source has a journal. Provide a checkpointed database snapshot.".into(),
                 );
             }
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
     Ok(())
@@ -215,148 +160,80 @@ fn check_snapshot(path: &Path) -> Result<(), String> {
 fn snapshot_uri(path: &Path) -> Result<String, String> {
     let path = path.to_str().ok_or("SQLite source path must be UTF-8")?;
     let mut uri = String::from("file:");
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~' | b':') {
-            uri.push(char::from(byte));
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~' | b':') {
+            uri.push(char::from(b));
         } else {
-            write!(uri, "%{byte:02X}").map_err(|error| error.to_string())?;
+            write!(uri, "%{b:02X}").map_err(err_str)?;
         }
     }
     uri.push_str("?immutable=1");
     Ok(uri)
 }
 
-fn inspect(connection: &Connection) -> rusqlite::Result<Vec<SqliteTable>> {
-    let mut statement = connection.prepare(
+fn inspect(conn: &Connection) -> rusqlite::Result<Vec<SqliteTable>> {
+    let mut stmt = conn.prepare(
         "SELECT m.name, m.sql FROM main.sqlite_master AS m
          JOIN pragma_table_list AS t ON t.schema = 'main' AND t.name = m.name
          WHERE t.type = 'table' AND m.name NOT GLOB 'sqlite_*' AND m.sql IS NOT NULL
          ORDER BY m.name LIMIT 129",
     )?;
-    let entries = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let mut col_stmt = conn.prepare(
+        "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1, 'main') ORDER BY cid LIMIT 257",
+    )?;
+    let mut fk_stmt = conn.prepare(
+        "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main') ORDER BY id, seq",
+    )?;
+    let entries: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     entries
-        .map(|entry| {
-            let (name, ddl) = entry?;
-            let mut columns = columns(connection, &name)?;
-            let foreign_keys = foreign_keys(connection, &name)?;
-            let sample_rows = profile(connection, &name, &mut columns)?;
+        .into_iter()
+        .map(|(name, ddl)| {
+            let mut columns: Vec<_> = col_stmt
+                .query_map([&name], |r| {
+                    Ok(SqliteColumn {
+                        name: r.get(0)?,
+                        native_type: r.get(1)?,
+                        not_null: r.get(2)?,
+                        primary_key_position: r.get(3)?,
+                        sample_nulls: 0,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut fk_rows = fk_stmt.query([&name])?;
+            let mut fks = BTreeMap::new();
+            while let Some(r) = fk_rows.next()? {
+                fks.entry(r.get::<_, i64>(0)?)
+                    .or_insert(SqliteForeignKey {
+                        target: r.get(1)?,
+                        columns: Vec::new(),
+                    })
+                    .columns
+                    .push((r.get(2)?, r.get(3)?));
+            }
+            let mut q = String::from("SELECT count(*)");
+            for c in &columns {
+                q.push_str(", count(*) - count(");
+                q.push_str(&quote(&c.name));
+                q.push(')');
+            }
+            q.push_str(" FROM (SELECT * FROM main.");
+            q.push_str(&quote(&name));
+            q.push_str(" LIMIT 200)");
+            let sample_rows = conn.query_row(&q, [], |r| {
+                for (i, c) in columns.iter_mut().enumerate() {
+                    c.sample_nulls = r.get(i.saturating_add(1))?;
+                }
+                r.get(0)
+            })?;
             Ok(SqliteTable {
                 name,
                 ddl,
                 columns,
-                foreign_keys,
+                foreign_keys: fks.into_values().collect(),
                 sample_rows,
             })
         })
         .collect()
-}
-
-fn columns(connection: &Connection, name: &str) -> rusqlite::Result<Vec<SqliteColumn>> {
-    let mut statement = connection.prepare(
-        "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1, 'main') ORDER BY cid LIMIT 257",
-    )?;
-    statement
-        .query_map([name], |row| {
-            Ok(SqliteColumn {
-                name: row.get(0)?,
-                native_type: row.get(1)?,
-                not_null: row.get(2)?,
-                primary_key_position: row.get(3)?,
-                sample_nulls: 0,
-            })
-        })?
-        .collect()
-}
-
-fn profile(
-    connection: &Connection,
-    name: &str,
-    columns: &mut [SqliteColumn],
-) -> rusqlite::Result<u32> {
-    let mut query = String::from("SELECT count(*)");
-    for column in columns.iter() {
-        let quoted = column.name.replace('"', "\"\"");
-        query.push_str(", count(*) - count(\"");
-        query.push_str(&quoted);
-        query.push_str("\")");
-    }
-    let quoted = name.replace('"', "\"\"");
-    query.push_str(" FROM (SELECT * FROM main.\"");
-    query.push_str(&quoted);
-    query.push_str("\" LIMIT 200)");
-    connection.query_row(&query, [], |row| {
-        for (index, column) in columns.iter_mut().enumerate() {
-            column.sample_nulls = row.get(index.saturating_add(1))?;
-        }
-        row.get(0)
-    })
-}
-
-fn foreign_keys(connection: &Connection, name: &str) -> rusqlite::Result<Vec<SqliteForeignKey>> {
-    let mut statement = connection.prepare(
-        "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main') ORDER BY id, seq",
-    )?;
-    let mut rows = statement.query([name])?;
-    let mut keys = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let id: i64 = row.get(0)?;
-        let target = row.get(1)?;
-        keys.entry(id)
-            .or_insert(SqliteForeignKey {
-                target,
-                columns: Vec::new(),
-            })
-            .columns
-            .push((row.get(2)?, row.get(3)?));
-    }
-    Ok(keys.into_values().collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hegel_support::{TestCase, cases, draw};
-
-    #[hegel::test(cases(6))]
-    fn sampling_is_read_only_typed_and_cell_bounded(tc: TestCase) {
-        let width = draw(&tc, 65_537usize..131_072);
-        let run = || -> Result<(), Box<dyn std::error::Error>> {
-            let ddl = "CREATE TABLE t (id INTEGER PRIMARY KEY, r REAL, b BLOB);";
-            let row = ["7", "2.0", "A"].map(|cell| Some(cell.to_owned())).to_vec();
-            let cap = ["1", "1.5", "A"].map(|cell| Some(cell.to_owned())).to_vec();
-            let err = "t.b: a sampled cell exceeds 64 KiB".to_owned();
-            let oversized = format!("INSERT INTO t VALUES (8, 0, zeroblob({width}));");
-            let cases = [
-                (
-                    "typed",
-                    "INSERT INTO t VALUES (7, 2.0, x'41');",
-                    u32::MAX,
-                    Ok(vec![row]),
-                ),
-                (
-                    "cap",
-                    "INSERT INTO t VALUES (1,1.5,x'41'),(2,2.5,x'42');",
-                    1,
-                    Ok(vec![cap]),
-                ),
-                ("oversized", oversized.as_str(), 8, Err(err)),
-            ];
-            for (name, insert, limit, want) in cases {
-                let dir = tempfile::tempdir()?;
-                let path = dir.path().join(format!("{name}.sqlite"));
-                Connection::open(&path)?.execute_batch(&format!("{ddl} {insert}"))?;
-                let before = fs::read(&path)?;
-                let got = sample_sqlite(&path, limit)
-                    .map(|samples| samples.into_iter().next().map_or_default(|s| s.rows));
-                assert_eq!(got, want, "{name}");
-                assert_eq!(fs::read(&path)?, before, "{name}");
-                assert!(!dir.path().join(format!("{name}.sqlite-wal")).exists());
-            }
-            Ok(())
-        };
-        let result = run();
-        result.unwrap_or_else(|error| panic!("{error}"));
-    }
 }

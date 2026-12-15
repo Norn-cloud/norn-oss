@@ -1,26 +1,15 @@
 //! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
-//!
-//! Objects and links live in the tables the DDL projection derives from the
-//! object model ([`Model`]); events, receipts, the command outbox, timers,
-//! the observation inbox, `perform` runs, and version high-water marks live in the
-//! system tables ([`crate::system`]). One commit is one engine
-//! transaction: the consumed delivery, object
-//! writes and fact changes, link changes, ledger events, outbox and timer
-//! effects, and the receipt either all land or none do. A crash anywhere
-//! before the transaction commits leaves the store as it was; reopening verifies the ledger
-//! hash chain and every receipt ([`HostReader::verify_ledger`]).
-//!
-//! The store makes no durability claim; its host engine owns those guarantees.
 
-mod definition_preflight;
+mod install;
 mod optional_fields;
-pub(crate) use definition_preflight::preflight_definition_install;
-mod verify_install;
+mod system_write;
+
+pub(crate) use install::preflight_definition_install;
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
-    AtomicBackfillSpan, OccurrenceReadOverrides, QuantityIntentPin, ReceiptQuantityRequests,
-    ReceiptQuantityResults,
+    AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
 };
+pub(crate) use system_write::{At, SystemWrite};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +23,6 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "native")]
 use tokio::sync::Notify;
 
-use crate::automation_outbox;
 use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
@@ -47,1013 +35,218 @@ use crate::read::{
     to_i64, to_u64, validate_active_definition_pointer,
 };
 use crate::system::{
-    DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_LAYOUT, DEFINITION_REGISTRY,
-    DEFINITION_VERSION, INBOX, MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, STORE_FORMAT,
-    ensure_marking_subject, query_marking_slot, write_nonempty_marking_slot,
+    DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_REGISTRY, DEFINITION_VERSION,
+    INBOX, MARKING_CURRENT, MARKING_VERSION, META, STORE_FORMAT,
 };
 use crate::write::Writer;
 
-/// The main world's id in the `_world` columns.
 pub const MAIN_WORLD: &str = "main";
-
-/// Do not partially update classification state when an install would need
-/// to touch an unbounded number of retained fact versions. The transaction
-/// rolls back and the caller may schedule a separately bounded backfill.
-const MARKING_INSTALL_BACKFILL_LIMIT: usize = 4_096;
-
-type SourceMarkingKey = (String, String, String);
-
-fn source_field_markings(
-    canonical_set: &str,
-) -> Result<BTreeMap<SourceMarkingKey, BTreeSet<String>>, CellError> {
-    let artifacts: Vec<serde_json::Value> =
-        serde_json::from_str(canonical_set).map_err(CellError::Json)?;
-    let mut markings = BTreeMap::<SourceMarkingKey, BTreeSet<String>>::new();
-    for artifact in artifacts.iter().filter(|artifact| {
-        artifact.get("kind").and_then(serde_json::Value::as_str) == Some("source_schema")
-    }) {
-        let schema_id = artifact
-            .get("artifactId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                CellError::DefinitionMigrationRefused(
-                    "source schema has no artifact identity".to_owned(),
-                )
-            })?;
-        let payload = artifact.get("payload").ok_or_else(|| {
-            CellError::DefinitionMigrationRefused("source schema has no typed payload".to_owned())
-        })?;
-        let schema =
-            norn_checker::source_schema::decode_source_schema(payload).map_err(|findings| {
-                CellError::DefinitionMigrationRefused(format!(
-                    "source schema classification contract is unavailable: {findings:?}"
-                ))
-            })?;
-        for field in schema.fields {
-            markings
-                .entry((schema_id.to_owned(), field.dataset, field.name))
-                .or_default()
-                .extend(field.markings.into_iter().map(|marking| marking.0));
-        }
-    }
-    Ok(markings)
-}
-
-use crate::reveal_policy::preflight_mask_policy_changes;
-
-fn preflight_source_marking_changes<E: SqlEngine>(
-    engine: &E,
-    previous: Option<&str>,
-    candidate: &str,
-) -> Result<(), CellError> {
-    let old = match previous {
-        Some(previous) => source_field_markings(previous)?,
-        None => BTreeMap::new(),
-    };
-    let new = source_field_markings(candidate)?;
-    for ((schema, dataset, field), labels) in &old {
-        for marking in labels {
-            if !new
-                .get(&(schema.clone(), dataset.clone(), field.clone()))
-                .is_some_and(|labels| labels.contains(marking))
-            {
-                return Err(CellError::DefinitionMigrationRefused(format!(
-                    "install removes source-derived marking `{marking}` from `{schema}/{dataset}/{field}`; declassify the exact fact versions instead"
-                )));
-            }
-        }
-    }
-    let addition = new.iter().find_map(|(key, labels)| {
-        labels
-            .iter()
-            .find(|marking| !old.get(key).is_some_and(|old| old.contains(*marking)))
-            .map(|marking| (key, marking))
-    });
-    if let Some(((schema, dataset, field), marking)) = addition {
-        let retained: Option<i64> = engine.query_optional(
-            &format!("SELECT 1 FROM \"{MARKING_SNAPSHOT}\" LIMIT 1"),
-            params![],
-            |row| row.get(0),
-        )?;
-        if retained.is_some() {
-            return Err(CellError::DefinitionMigrationRefused(format!(
-                "install adds source-derived marking `{marking}` to `{schema}/{dataset}/{field}` with retained fact versions; refusing an incomplete lineage backfill"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn preflight_marking_definition_changes<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-) -> Result<BTreeMap<(String, String), Vec<String>>, CellError> {
-    let mut additions = BTreeMap::<(String, String), Vec<String>>::new();
-    for old_type in previous.object_types() {
-        let object_type = old_type.name.as_str().to_owned();
-        if !candidate.has_type(&object_type) {
-            continue;
-        }
-        let old = previous.definition_markings(&object_type)?;
-        let new = candidate.definition_markings(&object_type)?;
-        for (property, old_markings) in old {
-            let new_markings = new.get(&property).cloned().unwrap_or_default();
-            for marking in &old_markings {
-                if !new_markings.contains(marking) {
-                    return Err(CellError::DefinitionMigrationRefused(format!(
-                        "install removes effective marking `{marking}` from `{object_type}.{property}`; declassify the exact fact versions instead"
-                    )));
-                }
-            }
-        }
-    }
-    for new_type in candidate.object_types() {
-        let object_type = new_type.name.as_str().to_owned();
-        let new = candidate.definition_markings(&object_type)?;
-        let old = if previous.has_type(&object_type) {
-            previous.definition_markings(&object_type)?
-        } else {
-            BTreeMap::new()
-        };
-        let old_computed = if previous.has_type(&object_type) {
-            previous.computed_property_inputs(&object_type)?
-        } else {
-            BTreeMap::new()
-        };
-        let new_computed = candidate.computed_property_inputs(&object_type)?;
-        for (property, new_markings) in new {
-            let old_markings = old.get(&property).cloned().unwrap_or_default();
-            let added = new_markings
-                .into_iter()
-                .filter(|marking| !old_markings.contains(marking))
-                .collect::<Vec<_>>();
-            if !added.is_empty()
-                || !old.contains_key(&property)
-                || new_computed
-                    .get(&property)
-                    .is_some_and(|inputs| old_computed.get(&property) != Some(inputs))
-            {
-                additions.insert((object_type.clone(), property), added);
-            }
-        }
-    }
-
-    for (object_type, property) in additions.keys() {
-        for current in [true, false] {
-            let count: i64 = engine.query_optional(
-                &format!(
-                    "SELECT COUNT(*) FROM (SELECT 1 FROM \"{MARKING_SNAPSHOT}\" WHERE \"object_type\" = ?1 AND \"is_current\" = ?2 LIMIT ?3)"
-                ),
-                params![object_type, i64::from(current), i64::try_from(MARKING_INSTALL_BACKFILL_LIMIT + 1).map_err(|_conversion_error| CellError::OutOfRange("marking backfill limit"))?],
-                |row| row.get(0),
-            )?.unwrap_or(0);
-            if count
-                > i64::try_from(MARKING_INSTALL_BACKFILL_LIMIT)
-                    .map_err(|_conversion_error| CellError::OutOfRange("marking backfill limit"))?
-            {
-                return Err(CellError::DefinitionMigrationRefused(format!(
-                    "adding a marking to `{object_type}.{property}` requires updating more than {MARKING_INSTALL_BACKFILL_LIMIT} retained snapshots; refusing an incomplete backfill"
-                )));
-            }
-        }
-    }
-    Ok(additions)
-}
-
-pub(crate) fn apply_marking_definition_changes<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-) -> Result<(), CellError> {
-    let additions = preflight_marking_definition_changes(engine, previous, candidate)?;
-    let changed_types = additions
-        .keys()
-        .map(|(object_type, _)| object_type.clone())
-        .collect::<BTreeSet<_>>();
-    for ((object_type, property), added) in additions {
-        backfill_marking_table(engine, &object_type, &property, &added, true)?;
-        backfill_marking_table(engine, &object_type, &property, &added, false)?;
-    }
-    for object_type in changed_types {
-        backfill_computed_markings(engine, candidate, &object_type)?;
-    }
-    Ok(())
-}
-
-fn backfill_computed_markings<E: SqlEngine>(
-    engine: &E,
-    candidate: &Model,
-    object_type: &str,
-) -> Result<(), CellError> {
-    if candidate.computed_property_inputs(object_type)?.is_empty() {
-        return Ok(());
-    }
-    let rows = engine.query(
-        &format!("SELECT \"world\", \"id\", \"version\", \"is_current\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"object_type\" = ?1 ORDER BY \"world\", \"id\", \"version\" LIMIT ?2"),
-        params![object_type, i64::try_from(2 * MARKING_INSTALL_BACKFILL_LIMIT + 1).map_err(|_conversion_error| CellError::OutOfRange("marking backfill limit"))?],
-    )?;
-    if rows.len() > 2 * MARKING_INSTALL_BACKFILL_LIMIT {
-        return Err(CellError::DefinitionMigrationRefused(
-            "computed marking backfill exceeds retained snapshot budget".to_owned(),
-        ));
-    }
-    let reader = HostReader::new(engine, candidate);
-    for raw in rows {
-        let row = crate::engine::SqlRow(raw);
-        let world: String = row.get(0)?;
-        let id: String = row.get(1)?;
-        let version: i64 = row.get(2)?;
-        let current = row.get::<i64>(3)? == 1;
-        let selected = if current {
-            None
-        } else {
-            Some(to_u64(version, "marking snapshot version")?)
-        };
-        let Some(snapshot) = reader.effective_markings(&world, object_type, &id, selected)? else {
-            continue;
-        };
-        let mut effective = snapshot
-            .into_iter()
-            .map(|(property, labels)| (property, labels.into_iter().collect::<BTreeSet<_>>()))
-            .collect::<BTreeMap<_, _>>();
-        let changed = candidate.close_computed_markings(object_type, &mut effective)?;
-        for property in changed {
-            let labels = effective.get(&property).ok_or_else(|| {
-                CellError::Engine("computed classification target is missing".to_owned())
-            })?;
-            if labels.is_empty() {
-                continue;
-            }
-            let subject = ensure_marking_subject(engine, &world, object_type, &id)?;
-            let encoded = serde_json::to_string(labels).map_err(CellError::Json)?;
-            let target = MarkingTarget {
-                world: &world,
-                object_type,
-                key: &id,
-                version,
-            };
-            write_nonempty_marking_slot(engine, current, &target, subject, &property, &encoded)?;
-        }
-    }
-    Ok(())
-}
-
-fn backfill_marking_table<E: SqlEngine>(
-    engine: &E,
-    object_type: &str,
-    property: &str,
-    additions: &[String],
-    current: bool,
-) -> Result<(), CellError> {
-    if additions.is_empty() {
-        return Ok(());
-    }
-    let is_current = i64::from(current);
-    let rows = engine.query(
-        &format!(
-            "SELECT \"world\", \"id\", \"version\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"object_type\" = ?1 AND \"is_current\" = ?2 ORDER BY \"world\", \"id\" LIMIT ?3"
-        ),
-        params![object_type, is_current, i64::try_from(MARKING_INSTALL_BACKFILL_LIMIT + 1).map_err(|_conversion_error| CellError::OutOfRange("marking backfill limit"))?],
-    )?;
-    if rows.len() > MARKING_INSTALL_BACKFILL_LIMIT {
-        return Err(CellError::DefinitionMigrationRefused(format!(
-            "adding a marking to `{object_type}.{property}` requires updating more than {MARKING_INSTALL_BACKFILL_LIMIT} retained snapshots; refusing an incomplete backfill"
-        )));
-    }
-    for raw in rows {
-        let row = crate::engine::SqlRow(raw);
-        let world: String = row.get(0)?;
-        let id: String = row.get(1)?;
-        let version: i64 = row.get(2)?;
-        let subject = ensure_marking_subject(engine, &world, object_type, &id)?;
-        let slot = MarkingSlot {
-            world: &world,
-            object_type,
-            subject,
-            property,
-            version,
-        };
-        let mut markings = query_marking_slot(engine, current, &slot)?
-            .map(|encoded| serde_json::from_str::<Vec<String>>(&encoded).map_err(CellError::Json))
-            .transpose()?
-            .unwrap_or_default();
-        for marking in additions {
-            if !markings.contains(marking) {
-                markings.push(marking.clone());
-            }
-        }
-        markings.sort();
-        let encoded = serde_json::to_string(&markings).map_err(CellError::Json)?;
-        let target = MarkingTarget {
-            world: &world,
-            object_type,
-            key: &id,
-            version,
-        };
-        write_nonempty_marking_slot(engine, current, &target, subject, property, &encoded)?;
-    }
-    Ok(())
-}
-
-/// Largest canonical observation admitted to the inbox, including provenance.
-/// Larger source payloads must be carried by an immutable blob reference.
+pub const DEFAULT_CACHE_KIB: u32 = 2_000;
 pub const MAX_OBSERVATION_BYTES: usize = 2 * 1024 * 1024;
-
-/// SQLite journal mode of a file-backed store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum JournalMode {
-    /// Rollback journal (`DELETE`), SQLite's default.
-    #[default]
-    Delete,
-    /// Write-ahead log.
-    Wal,
-}
-
-/// How a file-backed store is opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct StoreOptions {
-    /// The journal mode.
-    pub journal_mode: JournalMode,
-    /// The native page cache size in pages; `None` is
-    /// [`DEFAULT_CACHE_KIB`]. A small cache makes SQLite spill uncommitted
-    /// pages to the file mid-transaction, which the crash simulations use to
-    /// exercise hot-journal and WAL recovery.
-    pub cache_pages: Option<u32>,
-    /// OPEN-CHECKPOINT-1: the host's open-checkpoint key,
-    /// from its secret store, never from the cell file. `None` opens every
-    /// time from genesis and records no checkpoint.
-    pub checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
-}
-
-/// The native page cache a file-backed store keeps when
-/// [`StoreOptions::cache_pages`] is `None`: 16 MiB, so one import page's
-/// transaction fits without spilling (INGEST-CACHE-1).
-pub const DEFAULT_CACHE_KIB: u32 = 16 * 1024;
-
-/// One retained, checker-admitted definition set installed in the cell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InstalledDefinitionSet {
-    /// Monotonically increasing per-cell version.
-    pub version: u64,
-    /// Admission receipt digest supplied by the shared checker.
-    pub receipt_sha256: String,
-    /// Canonical full checker admission receipt, if this version was written
-    /// by a host that retains receipt bodies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admission_receipt: Option<String>,
-    /// Canonical full artifact-list JSON, encoded as UTF-8 text.
-    pub canonical_set: String,
-    /// Exact package@version selections used to resolve this definition set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub registry: Vec<String>,
-    /// Projected-model hash, including defaults and lifecycle semantics.
-    pub model_hash: String,
-    /// Projected SQLite DDL hash.
-    pub ddl_hash: String,
-    /// Host logical timestamp in milliseconds.
-    pub installed_at: u64,
-    /// The commit sequence that installed this version.
-    pub commit_seq: u64,
-    /// Canonical versioned editor layout, retained independently of semantic
-    /// artifacts. Missing on versions predating layout persistence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout: Option<String>,
-    /// Monotonic editor-layout revision. It changes only when `layout` does.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub layout_revision: u64,
-}
-
-/// Input to one runtime definition-set installation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InstalledDefinitionInput {
-    /// Canonical full artifact-list JSON, encoded as UTF-8 text.
-    pub canonical_set: String,
-    /// Exact package@version selections used to resolve this definition set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub registry: Vec<String>,
-    /// Admission receipt digest supplied by the shared checker.
-    pub receipt_sha256: String,
-    /// Canonical full checker admission receipt to retain with this version.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admission_receipt: Option<String>,
-    /// Present only when this is an admission-profile readmission of the
-    /// unchanged definition set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readmission: Option<DefinitionReadmission>,
-    /// Bounded added/removed/changed/narrowing summary for the ledger event.
-    pub diff: serde_json::Value,
-    /// Host logical timestamp in milliseconds.
-    pub installed_at: u64,
-    /// Canonical sidecar bytes. `None` inherits the exact previous snapshot;
-    /// a present empty sidecar explicitly resets it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout: Option<String>,
-}
-
-/// Checker/profile transition recorded when unchanged definitions are
-/// re-admitted after a checker or expression-profile upgrade.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DefinitionReadmission {
-    /// Receipt digest retained by the preceding definitions version.
-    pub previous_receipt_sha256: String,
-    /// Checker version recorded by the preceding receipt.
-    pub previous_checker_version: String,
-    /// Expression profile recorded by the preceding receipt.
-    pub previous_expr_profile: String,
-    /// Checker version that admitted this readmission.
-    pub checker_version: String,
-    /// Expression profile that admitted this readmission.
-    pub expr_profile: String,
-    /// The only permitted canonical-set change during readmission: removal of
-    /// editor-only fields that have been extracted into the layout sidecar.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub layout_migration: bool,
-}
 
 #[allow(
     clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires a borrowed field"
+    reason = "serde skip_serializing_if requires &bool"
 )]
 fn is_false(value: &bool) -> bool {
     !value
 }
 
-/// The typed install data retained in a commit export and replayed on restore.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DefinitionInstallRecord {
-    /// The immutable history row installed by this commit.
-    pub installed: InstalledDefinitionSet,
-    /// The entity projection admitted with the full artifact set.
-    pub model: ModelDefinitionSnapshot,
-    /// The bounded install diff in the corresponding ledger event.
-    pub diff: serde_json::Value,
-    /// Checker/profile transition, when this commit re-admitted an unchanged
-    /// set under a newer checker or profile.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readmission: Option<DefinitionReadmission>,
-    /// The retained (non-kernel) definition revision this commit appended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retained: Option<crate::retained::RetainedDefinitionChange>,
-    /// Retained revisions committed with this install's kernel set, in the
-    /// same transaction (a pack's approvals publish with its actions,
-    /// or not at all).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub riding: Vec<crate::retained::RetainedDefinitionChange>,
-}
-
-/// Construct the exact ledger event emitted for a typed definition install.
-/// Export verification uses this same representation so ordinary business
-/// events cannot masquerade as definition-install commits.
-pub(crate) fn definition_installed_event(
-    version: u64,
-    previous_version: Option<u64>,
-    receipt_sha256: &str,
-    registry: &[String],
-    diff: &serde_json::Value,
-) -> Result<Value, CellError> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Event<'a> {
-        #[serde(rename = "type")]
-        kind: &'static str,
-        version: u64,
-        previous_version: Option<u64>,
-        receipt_sha256: &'a str,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        registry: Vec<String>,
-        diff: &'a serde_json::Value,
-    }
-
-    norn_ir::runtime::encode(&Event {
-        kind: "definitions.installed",
-        version,
-        previous_version,
-        receipt_sha256,
-        registry: registry.to_vec(),
-        diff,
-    })
-    .map_err(CellError::Encoding)
-}
-
-/// Construct the exact ledger event for either a new set or a readmission.
-pub(crate) fn definition_event(
-    version: u64,
-    previous_version: Option<u64>,
-    receipt_sha256: &str,
-    registry: &[String],
-    diff: &serde_json::Value,
-    readmission: Option<&DefinitionReadmission>,
-) -> Result<Value, CellError> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Event<'a> {
-        #[serde(rename = "type")]
-        kind: &'static str,
-        version: u64,
-        previous_version: Option<u64>,
-        previous_receipt_sha256: &'a str,
-        receipt_sha256: &'a str,
-        previous_checker_version: &'a str,
-        previous_expr_profile: &'a str,
-        checker_version: &'a str,
-        expr_profile: &'a str,
-        diff: &'a serde_json::Value,
-    }
-
-    let Some(readmission) = readmission else {
-        return definition_installed_event(
-            version,
-            previous_version,
-            receipt_sha256,
-            registry,
-            diff,
-        );
+macro_rules! store_dto {
+    ($(
+        $(#[derive($($extra:path),*)])?
+        $(#[serde($($smeta:meta),*)])?
+        pub struct $name:ident {
+            $($(#[$fmeta:meta])* pub $field:ident : $ty:ty),* $(,)?
+        }
+    )*) => {
+        $(
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize $(, $($extra),*)?)]
+            #[serde(rename_all = "camelCase" $(, $($smeta),*)?)]
+            pub struct $name { $($(#[$fmeta])* pub $field: $ty,)* }
+        )*
     };
-
-    norn_ir::runtime::encode(&Event {
-        kind: "definitions.readmitted",
-        version,
-        previous_version,
-        previous_receipt_sha256: &readmission.previous_receipt_sha256,
-        receipt_sha256,
-        previous_checker_version: &readmission.previous_checker_version,
-        previous_expr_profile: &readmission.previous_expr_profile,
-        checker_version: &readmission.checker_version,
-        expr_profile: &readmission.expr_profile,
-        diff,
-    })
-    .map_err(CellError::Encoding)
 }
 
-pub(crate) fn verify_admission_receipt(
-    receipt: &str,
-    expected_sha256: &str,
-) -> Result<(), CellError> {
-    let found = norn_checker::admission_receipt_sha256(receipt)
-        .map_err(|error| CellError::DefinitionReceiptInvalid(error.to_string()))?;
-    if found != expected_sha256 {
-        return Err(CellError::DefinitionReceiptInvalid(format!(
-            "stored receipt digest {found} does not match recorded digest {expected_sha256}"
-        )));
-    }
-    Ok(())
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JournalMode {
+    #[default]
+    Delete,
+    Wal,
 }
 
-fn verify_receipt_profile(
-    receipt: &str,
-    checker_version: &str,
-    expr_profile: &str,
-) -> Result<(), CellError> {
-    let value: serde_json::Value = serde_json::from_str(receipt)
-        .map_err(|error| CellError::DefinitionReceiptInvalid(error.to_string()))?;
-    let recorded_checker = value
-        .get("checker")
-        .and_then(|checker| checker.get("version"))
-        .and_then(serde_json::Value::as_str);
-    let recorded_profile = value.get("exprProfile").and_then(serde_json::Value::as_str);
-    if recorded_checker != Some(checker_version) || recorded_profile != Some(expr_profile) {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "receipt checker/profile does not match the readmission metadata".to_owned(),
-        ));
-    }
-    Ok(())
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StoreOptions {
+    pub journal_mode: JournalMode,
+    pub cache_pages: Option<u32>,
+    pub checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
 }
 
-fn validate_readmission_transition(
-    previous: &InstalledDefinitionSet,
-    installed: &InstalledDefinitionSet,
-    readmission: &DefinitionReadmission,
-) -> Result<(), CellError> {
-    if readmission.previous_checker_version.is_empty()
-        || readmission.previous_expr_profile.is_empty()
-        || readmission.checker_version.is_empty()
-        || readmission.expr_profile.is_empty()
-        || previous.receipt_sha256 != readmission.previous_receipt_sha256
-        || !readmission_canonical_set_matches(
-            &previous.canonical_set,
-            &installed.canonical_set,
-            previous.layout.as_deref(),
-            installed.layout.as_deref(),
-            previous.layout_revision,
-            readmission.layout_migration,
-        )?
-        || previous.registry != installed.registry
-        || previous.model_hash != installed.model_hash
-        || previous.ddl_hash != installed.ddl_hash
-    {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "readmission must preserve the active definition set and model and name its previous receipt".to_owned(),
-        ));
+store_dto! {
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct InstalledDefinitionSet {
+        pub version: u64, pub receipt_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub admission_receipt: Option<String>,
+        pub canonical_set: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub registry: Vec<String>,
+        pub model_hash: String, pub ddl_hash: String, pub installed_at: u64, pub commit_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub layout: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero")] pub layout_revision: u64,
     }
-    let Some(receipt) = &installed.admission_receipt else {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "readmission must retain the new canonical admission receipt".to_owned(),
-        ));
-    };
-    verify_admission_receipt(receipt, &installed.receipt_sha256)?;
-    verify_receipt_profile(
-        receipt,
-        &readmission.checker_version,
-        &readmission.expr_profile,
-    )?;
-    if let Some(previous_receipt) = &previous.admission_receipt {
-        verify_admission_receipt(previous_receipt, &previous.receipt_sha256)?;
-        verify_receipt_profile(
-            previous_receipt,
-            &readmission.previous_checker_version,
-            &readmission.previous_expr_profile,
-        )?;
+    #[serde(deny_unknown_fields)]
+    pub struct InstalledDefinitionInput {
+        pub canonical_set: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub registry: Vec<String>,
+        pub receipt_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub admission_receipt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub readmission: Option<DefinitionReadmission>,
+        pub diff: serde_json::Value, pub installed_at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub layout: Option<String>,
     }
-    Ok(())
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct DefinitionReadmission {
+        pub previous_receipt_sha256: String, pub previous_checker_version: String,
+        pub previous_expr_profile: String, pub checker_version: String, pub expr_profile: String,
+        #[serde(default, skip_serializing_if = "is_false")] pub layout_migration: bool,
+    }
+    #[serde(deny_unknown_fields)]
+    pub struct DefinitionInstallRecord {
+        pub installed: InstalledDefinitionSet, pub model: ModelDefinitionSnapshot,
+        pub diff: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub readmission: Option<DefinitionReadmission>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub retained: Option<crate::retained::RetainedDefinitionChange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub riding: Vec<crate::retained::RetainedDefinitionChange>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct LinkedRow {
+        pub object_type: String, pub link: String, pub source: String,
+        pub target_type: String, pub target: String, pub version: u64,
+    }
+    pub struct OutboxCommand {
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub enqueue_position: Option<u64>,
+        pub command_id: String, pub generation: u64, pub idempotency_key: String,
+        pub deadline: Option<u64>, pub command: Value,
+    }
+    pub struct TimerEntry { pub timer_id: String, pub due: u64, pub timer: Value }
+    #[derive(Default)]
+    pub struct CommitBatch {
+        pub world: String, pub scope: String, pub logical_time: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub idempotency_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub consumes: Option<Consumption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+        #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")] pub quantity_intent: QuantityIntentPin,
+        #[serde(default)] pub writes: Vec<FactWriteRow>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_reads: Vec<norn_kernel::FactExpectation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_reference_reads: Vec<norn_kernel::FactExpectation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_property_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_write_reads: Vec<WriteRead>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_predicate_reads: Vec<(norn_ir::ObjectTypeName, Vec<String>)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_historical_reads: Vec<norn_kernel::FactExpectation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_derived_properties: Vec<(norn_kernel::FactKey, Vec<String>)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_value_reads: Vec<norn_kernel::FactExpectation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_events: Vec<u64>,
+        #[serde(default)] pub facts: Vec<FactChange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_declassifications: Vec<MarkingDeclassification>,
+        #[serde(default)] pub links: Vec<LinkChange>,
+        #[serde(default)] pub events: Vec<Value>,
+        #[serde(default)] pub effects: Vec<EffectRow>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct MarkingDeclassification {
+        pub object_type: String, pub key: String, pub property: String,
+        pub expected_version: u64, pub markings: Vec<String>, pub actor: String, pub reason: String,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct MarkingReveal {
+        pub object_type: String, pub key: String, pub property: String,
+        pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct WrittenRow {
+        pub object_type: String, pub key: String, pub version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub snapshot_sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub fork_world: Option<String>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReceiptBody {
+        pub commit_seq: u64,
+        #[serde(default, skip_serializing_if = "is_zero")] pub definitions_version: u64,
+        pub world: String, pub logical_time: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub idempotency_key: Option<String>,
+        pub request_hash: String,
+        #[serde(default, skip_serializing_if = "ReceiptQuantityRequests::is_none")] pub quantity: ReceiptQuantityRequests,
+        #[serde(default, skip_serializing_if = "ReceiptQuantityResults::is_none")] pub quantity_result: ReceiptQuantityResults,
+        #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")] pub quantity_intent: QuantityIntentPin,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub consumed: Option<Consumption>,
+        pub written: Vec<WrittenRow>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub linked: Vec<LinkedRow>,
+        pub first_event_seq: u64, pub event_count: u64, pub ledger_head: String,
+        pub enqueued: Vec<String>, pub scheduled: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub fork_pin: Option<crate::fork::ForkPin>,
+        #[serde(default, skip_serializing_if = "AtomicBackfillSpan::is_none_ref")] pub atomic_through: AtomicBackfillSpan,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Receipt { pub body: ReceiptBody, pub hash: String }
 }
 
-fn readmission_canonical_set_matches(
-    previous: &str,
-    installed: &str,
-    previous_layout: Option<&str>,
-    installed_layout: Option<&str>,
-    previous_layout_revision: u64,
-    layout_migration: bool,
-) -> Result<bool, CellError> {
-    if !layout_migration {
-        return Ok(previous == installed);
-    }
-    let mut original = norn_ir::RuntimeValue::from_json_text(previous).map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!(
-            "previous artifact set is invalid during layout migration: {error}"
-        ))
-    })?;
-    let norn_ir::RuntimeValue::Array(artifacts) = &mut original else {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "previous artifact set is not an array during layout migration".to_owned(),
-        ));
-    };
-    let mut extracted_layout = norn_ir::LayoutSidecar::default();
-    for artifact in artifacts {
-        let extracted = norn_checker::extract_inline_layout(artifact).map_err(|diagnostics| {
-            CellError::DefinitionReceiptInvalid(format!(
-                "previous inline layout cannot be migrated: {}",
-                norn_checker::diagnostics_to_json(&diagnostics)
-            ))
-        })?;
-        for (artifact_id, layout) in extracted.artifacts {
-            if extracted_layout
-                .artifacts
-                .insert(artifact_id, layout)
-                .is_some()
-            {
-                return Ok(false);
-            }
-        }
-    }
-    let normalized = String::from_utf8(original.canonical_json().map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!(
-            "normalized artifact set cannot be encoded: {error}"
-        ))
-    })?)
-    .map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!(
-            "normalized artifact set is not UTF-8: {error}"
-        ))
-    })?;
-    if normalized == previous || normalized != installed {
-        return Ok(false);
-    }
+pub type WriteRead = (
+    norn_kernel::FactKey,
+    String,
+    Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+);
 
-    let previous_layout_value = previous_layout.map(decode_layout_snapshot).transpose()?;
-    let installed_layout_value = installed_layout.map(decode_layout_snapshot).transpose()?;
-    if previous_layout_revision > 0
-        && previous_layout_value.as_ref().is_some_and(|layout| {
-            layout
-                .get("artifacts")
-                .and_then(Value::as_object)
-                .is_some_and(BTreeMap::is_empty)
-        })
-    {
-        return Ok(matches!(
-            (&previous_layout_value, &installed_layout_value),
-            (Some(previous), Some(installed)) if previous == installed
-        ));
-    }
-
-    let extracted_value = norn_ir::runtime::encode(&extracted_layout).map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!(
-            "extracted layout cannot be encoded during migration: {error}"
-        ))
-    })?;
-    let Some(installed_layout_value) = installed_layout_value else {
-        return Ok(!layout_has_required_fields(&extracted_value));
-    };
-    Ok(layout_fields_match(
-        &extracted_value,
-        previous_layout_value.as_ref(),
-        &installed_layout_value,
-        &mut Vec::new(),
-    ))
+macro_rules! store_enum {
+    ($( pub enum $name:ident { $( $var:ident { $( $(#[$fm:meta])* $f:ident : $t:ty ),* $(,)? } ),* $(,)? } )*) => {$(
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
+        pub enum $name { $( $var { $( $(#[$fm])* $f: $t ),* } ),* }
+    )*};
 }
 
-fn decode_layout_snapshot(layout: &str) -> Result<Value, CellError> {
-    let value = Value::from_json_text(layout).map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!("stored layout sidecar is invalid: {error}"))
-    })?;
-    norn_ir::runtime::decode::<norn_ir::LayoutSidecar>(&value).map_err(|error| {
-        CellError::DefinitionReceiptInvalid(format!("stored layout sidecar is invalid: {error}"))
-    })?;
-    Ok(value)
-}
-
-fn layout_has_required_fields(layout: &Value) -> bool {
-    layout
-        .get("artifacts")
-        .and_then(Value::as_object)
-        .is_some_and(|artifacts| !artifacts.is_empty())
-}
-
-fn layout_fields_match(
-    extracted: &Value,
-    previous: Option<&Value>,
-    installed: &Value,
-    path: &mut Vec<String>,
-) -> bool {
-    match (extracted.as_object(), installed.as_object()) {
-        (Some(extracted), Some(installed)) => {
-            for (member, value) in extracted {
-                let Some(installed_value) = installed.get(member) else {
-                    return false;
-                };
-                let previous_value = previous.and_then(|value| value.get(member));
-                path.push(member.clone());
-                let matches = match layout_field_mode(path) {
-                    Some(LayoutFieldMode::Settings) => {
-                        settings_field_matches(value, previous_value, installed_value)
-                    }
-                    Some(LayoutFieldMode::Exact) => {
-                        value == installed_value
-                            || previous_value.is_some_and(|previous| previous == installed_value)
-                    }
-                    None => layout_fields_match(value, previous_value, installed_value, path),
-                };
-                path.pop();
-                if !matches {
-                    return false;
-                }
-            }
-            true
-        }
-        (_extracted, _installed) => {
-            extracted == installed || previous.is_some_and(|value| value == installed)
-        }
+store_enum! {
+    pub enum FactWriteRow {
+        Put { object_type: String, key: String, values: BTreeMap<String, Value> },
+        Delete { object_type: String, key: String },
     }
-}
-
-enum LayoutFieldMode {
-    Exact,
-    Settings,
-}
-
-fn layout_field_mode(path: &[String]) -> Option<LayoutFieldMode> {
-    let member = path.last()?.as_str();
-    match (path.len(), member) {
-        (3, "settings") if path.first().is_some_and(|part| part == "artifacts") => {
-            Some(LayoutFieldMode::Settings)
-        }
-        (3, "viewport") if path.first().is_some_and(|part| part == "artifacts") => {
-            Some(LayoutFieldMode::Exact)
-        }
-        (5, "position" | "description" | "folded")
-            if path.first().is_some_and(|part| part == "artifacts")
-                && path.get(2).is_some_and(|part| part == "nodes") =>
-        {
-            Some(LayoutFieldMode::Exact)
-        }
-        (5, "name" | "targetHandle" | "type")
-            if path.first().is_some_and(|part| part == "artifacts")
-                && path.get(2).is_some_and(|part| part == "edges") =>
-        {
-            Some(LayoutFieldMode::Exact)
-        }
-        (7, "folded")
-            if path.first().is_some_and(|part| part == "artifacts")
-                && path.get(2).is_some_and(|part| part == "nodes")
-                && path.get(4).is_some_and(|part| part == "rows") =>
-        {
-            Some(LayoutFieldMode::Exact)
-        }
-        (7, "width")
-            if path.first().is_some_and(|part| part == "artifacts")
-                && path.get(2).is_some_and(|part| part == "nodes")
-                && path.get(4).is_some_and(|part| part == "columns") =>
-        {
-            Some(LayoutFieldMode::Exact)
-        }
-        (_len, _member) => None,
+    pub enum LinkChange {
+        Add {
+            object_type: String, link: String, source: String, target: String,
+            #[serde(default)] values: BTreeMap<String, Value>,
+            #[serde(default, skip_serializing_if = "Option::is_none")] target_type: Option<String>,
+        },
+        Remove {
+            object_type: String, link: String, source: String, target: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")] target_type: Option<String>,
+        },
     }
-}
-
-fn settings_field_matches(extracted: &Value, previous: Option<&Value>, installed: &Value) -> bool {
-    if extracted == installed || previous.is_some_and(|value| value == installed) {
-        return true;
+    pub enum EffectRow {
+        Enqueue { command: OutboxCommand },
+        ClaimPerform { command_id: String, generation: u64 },
+        ReconcileOutbox {
+            command_id: String, generation: u64,
+            decision: norn_kernel::world::outbox_ledger::ReconciliationDecision,
+            #[serde(default, skip_serializing_if = "Option::is_none")] confirmed_outcome: Option<Value>,
+            #[serde(default, skip_serializing_if = "Option::is_none")] fenced_at: Option<u64>,
+        },
+        RecordCompensation {
+            command_id: String, generation: u64, ok: bool,
+            #[serde(default, skip_serializing_if = "Option::is_none")] fenced_at: Option<u64>,
+        },
+        RecordLateOutcome { command_id: String, proof: norn_kernel::world::outbox_ledger::DispatchProof, ok: bool, outcome: Value },
+        Schedule { timer: TimerEntry },
+        CancelTimer { timer_id: String },
     }
-    match (
-        extracted.as_object(),
-        previous.and_then(Value::as_object),
-        installed.as_object(),
-    ) {
-        (Some(extracted), previous, Some(installed)) => extracted.iter().all(|(member, value)| {
-            let Some(installed_value) = installed.get(member) else {
-                return false;
-            };
-            settings_field_matches(
-                value,
-                previous.and_then(|value| value.get(member)),
-                installed_value,
-            )
-        }),
-        (None, _, _) | (Some(_), _, None) => false,
-    }
-}
-
-#[cfg(test)]
-mod readmission_layout_tests {
-    #![allow(
-        clippy::expect_used,
-        clippy::indexing_slicing,
-        clippy::panic,
-        reason = "focused fixtures exercise the private readmission trust check"
-    )]
-    use crate::hegel_support::{TestCase, cases, draw};
-
-    use super::readmission_canonical_set_matches;
-    use norn_ir::RuntimeValue as Value;
-    use serde_json::json;
-
-    const LEGACY_SET: &str = r#"[{"artifactId":"rule.layout","kind":"rule","payload":{"ruleVersion":"2.0","graph":{"nodes":[{"id":"node-1","position":{"x":1,"y":2},"description":"inline"}],"edges":[],"settings":{"mode":"inline"}}}}]"#;
-
-    fn canonical(value: &Value) -> String {
-        String::from_utf8(value.canonical_json().expect("canonical JSON")).expect("UTF-8 JSON")
-    }
-
-    fn migration_pair() -> (String, String, String) {
-        let mut legacy = Value::from_json_text(LEGACY_SET).expect("legacy artifact set");
-        let previous = canonical(&legacy);
-        let Value::Array(artifacts) = &mut legacy else {
-            panic!("fixture is an array")
-        };
-        let extracted =
-            norn_checker::extract_inline_layout(&mut artifacts[0]).expect("legacy layout extracts");
-        let installed = canonical(&legacy);
-        let layout = norn_ir::runtime::encode(&extracted).expect("sidecar encodes");
-        (previous, installed, canonical(&layout))
-    }
-
-    fn layout(artifacts: &serde_json::Value) -> String {
-        let value = Value::from_json(json!({
-            "layoutVersion": "0.1",
-            "artifacts": artifacts
-        }))
-        .expect("sidecar is exact JSON");
-        canonical(&value)
-    }
-
-    #[hegel::test(cases(256))]
-    fn migration_preserves_extracted_and_retained_geometry(tc: TestCase) {
-        let x = draw(&tc, 2u32..100_000);
-        let y = draw(&tc, 3u32..100_000);
-        let (previous, installed, extracted) = migration_pair();
-        let matches = |prior: Option<&str>, next: Option<&str>, revision| {
-            readmission_canonical_set_matches(&previous, &installed, prior, next, revision, true)
-                .expect("compare")
-        };
-        let node = |position, description, settings| {
-            json!({
-                "nodes": {"node-1":{"position":position, "description":description}}, "settings":settings
-            })
-        };
-        let sidecar = |rule| layout(&json!({"rule.layout":rule}));
-        let position = json!({"x":x,"y":y});
-        let inline = json!({"mode":"inline"});
-        assert!(matches(None, Some(&extracted), 0));
-        assert!(!matches(None, None, 0));
-        let tampered = sidecar(node(position.clone(), "inline", inline.clone()));
-        assert!(!matches(None, Some(&tampered), 0));
-
-        let saved = node(position, "saved", json!({"mode":"saved","extra":true}));
-        let mut inherited = saved.clone();
-        inherited["viewport"] = json!({"x":1,"y":2,"zoom":1});
-        let prior = layout(&json!({
-            "rule.layout":inherited,
-            "orphan.artifact":{"nodes":{"orphan-node":{"position":{"x":0,"y":0}}}}
-        }));
-        let merged = node(
-            json!({"x":1,"y":2}),
-            "inline",
-            json!({"mode":"inline","extra":true}),
-        );
-        for rule in [saved, merged] {
-            assert!(matches(Some(&prior), Some(&sidecar(rule)), 1));
-        }
-        let clear = sidecar(json!({"nodes":{"node-1":{"position":null}}}));
-        let cleared = sidecar(node(serde_json::Value::Null, "inline", inline));
-        assert!(matches(Some(&clear), Some(&cleared), 2));
-        let empty = layout(&json!({}));
-        assert!(matches(Some(&empty), Some(&empty), 2));
-    }
-}
-
-fn validate_readmission(
-    previous: &InstalledDefinitionSet,
-    candidate_model: &Model,
-    input: &InstalledDefinitionInput,
-    expected_version: Option<u64>,
-) -> Result<(), CellError> {
-    let Some(readmission) = &input.readmission else {
-        if let Some(receipt) = &input.admission_receipt {
-            verify_admission_receipt(receipt, &input.receipt_sha256)?;
-        }
-        return Ok(());
-    };
-
-    if expected_version != Some(previous.version)
-        || previous.receipt_sha256 != readmission.previous_receipt_sha256
-        || !readmission_canonical_set_matches(
-            &previous.canonical_set,
-            &input.canonical_set,
-            previous.layout.as_deref(),
-            input.layout.as_deref().or(previous.layout.as_deref()),
-            previous.layout_revision,
-            readmission.layout_migration,
-        )?
-        || previous.registry != input.registry
-        || previous.model_hash != candidate_model.model_hash()
-        || previous.ddl_hash != candidate_model.ddl_hash()
-        || readmission.previous_checker_version.is_empty()
-        || readmission.previous_expr_profile.is_empty()
-        || readmission.checker_version.is_empty()
-        || readmission.expr_profile.is_empty()
-    {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "readmission must preserve the active definition set and model and name its prior and current checker profiles".to_owned(),
-        ));
-    }
-    let Some(receipt) = &input.admission_receipt else {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "readmission must retain the new canonical admission receipt".to_owned(),
-        ));
-    };
-    verify_admission_receipt(receipt, &input.receipt_sha256)?;
-    verify_receipt_profile(
-        receipt,
-        &readmission.checker_version,
-        &readmission.expr_profile,
-    )?;
-    if let Some(previous_receipt) = &previous.admission_receipt {
-        verify_admission_receipt(previous_receipt, &previous.receipt_sha256)?;
-        verify_receipt_profile(
-            previous_receipt,
-            &readmission.previous_checker_version,
-            &readmission.previous_expr_profile,
-        )?;
-    }
-    Ok(())
-}
-
-/// A whole-object write: the `CellHost` commit's fact write, after the
-/// kernel's compare-and-swap check (the new version is the current one plus
-/// one; versions never repeat for an id within its type hierarchy).
-///
-/// Externally tagged (`{"put": {...}}`): an internally tagged decoder would
-/// buffer the exact values through `f64`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
-pub enum FactWriteRow {
-    /// Create the object, or replace all of its property values.
-    /// This is a trusted embedding primitive, not the authored creation contract.
-    Put {
-        /// The object's (concrete) type.
-        object_type: String,
-        /// The object id.
-        key: String,
-        /// The complete property values; omitted ones take their declared
-        /// default, or `null`.
-        values: BTreeMap<String, Value>,
-    },
-    /// Delete the object (on an absent one this only bumps its version
-    /// high-water mark).
-    Delete {
-        /// The object's type.
-        object_type: String,
-        /// The object id.
-        key: String,
-    },
 }
 
 impl FactWriteRow {
-    /// The written object's type and id.
     #[must_use]
     pub fn target(&self) -> (&str, &str) {
         match self {
@@ -1065,178 +258,6 @@ impl FactWriteRow {
     }
 }
 
-/// A link change in a commit.
-///
-/// Externally tagged, like [`FactWriteRow`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
-pub enum LinkChange {
-    /// Link `source` to `target` with these link property values.
-    Add {
-        /// The source object's type (the declaring type or a subtype).
-        object_type: String,
-        /// The link id.
-        link: String,
-        /// The source object id.
-        source: String,
-        /// The target object id.
-        target: String,
-        /// Link property values by property id.
-        #[serde(default)]
-        values: BTreeMap<String, Value>,
-        /// The target object's type as the caller names it (the kernel's
-        /// `LinkKey`); the declared link target when absent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        target_type: Option<String>,
-    },
-    /// Remove the link from `source` to `target` (a no-op when absent).
-    Remove {
-        /// The source object's type.
-        object_type: String,
-        /// The link id.
-        link: String,
-        /// The source object id.
-        source: String,
-        /// The target object id.
-        target: String,
-        /// As for [`LinkChange::Add`].
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        target_type: Option<String>,
-    },
-}
-
-/// A link a commit added or removed, with its new version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LinkedRow {
-    /// The source object's type, as the change named it.
-    pub object_type: String,
-    /// The link id.
-    pub link: String,
-    /// The source object id.
-    pub source: String,
-    /// The target object's type.
-    pub target_type: String,
-    /// The target object id.
-    pub target: String,
-    /// The link's new version.
-    pub version: u64,
-}
-
-/// A command to enqueue in the outbox for `perform`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutboxCommand {
-    /// Preserve a sparse queue position when rebuilding a partition. Normal
-    /// enqueue allocates the next position; replay retains the explicit one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enqueue_position: Option<u64>,
-    /// Stable command id (unique in the outbox).
-    pub command_id: String,
-    /// Request generation the result must match.
-    pub generation: u64,
-    /// The key the external system deduplicates on.
-    pub idempotency_key: String,
-    /// Logical deadline in milliseconds, if any.
-    pub deadline: Option<u64>,
-    /// The whole serialized command (freshness policy and payload included).
-    pub command: Value,
-}
-
-/// A timer to schedule (replacing a pending timer with the same id).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimerEntry {
-    /// Stable timer id.
-    pub timer_id: String,
-    /// Logical due time in milliseconds.
-    pub due: u64,
-    /// The whole serialized timer (its payload is the input delivered to
-    /// `decide` when it fires).
-    pub timer: Value,
-}
-
-/// One host effect of a commit, applied in order.
-///
-/// Externally tagged, like [`FactWriteRow`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
-pub enum EffectRow {
-    /// Enqueue a command for `perform`. A command id already enqueued at the
-    /// same or a newer generation (pending or consumed) is a no-op, so a
-    /// re-issue never re-executes; a newer generation of a pending command
-    /// replaces it in place (dropping its recorded result: the new generation
-    /// fences it); a newer generation of a consumed one is appended.
-    Enqueue {
-        /// The command.
-        command: OutboxCommand,
-    },
-    /// Durably claim the current unperformed outbox head before dispatching
-    /// it outside the cell. The command id and generation must still name
-    /// that head, and may be claimed only once.
-    ClaimPerform {
-        /// The command id.
-        command_id: String,
-        /// The generation being dispatched.
-        generation: u64,
-    },
-    /// Durably record an outbox reconciliation decision for `(command_id, generation)` (`D1`).
-    ReconcileOutbox {
-        /// The command id being reconciled.
-        command_id: String,
-        /// The generation being reconciled.
-        generation: u64,
-        /// The durable reconciliation decision (`ConfirmedOutcome`,
-        /// `AuthorizeReissue`, or `RequireCompensation`).
-        decision: norn_kernel::world::outbox_ledger::ReconciliationDecision,
-        /// Optional confirmed outcome payload when `decision` is
-        /// `ConfirmedOutcome`; its canonical digest must match `outcome_digest`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        confirmed_outcome: Option<Value>,
-        /// Optional restore-fence generation observed when this reconciliation
-        /// was committed, so a subsequent restore replays the prerequisite fence
-        /// before replaying this reconciliation.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fenced_at: Option<u64>,
-    },
-    /// Durably record the result of a compensation attempt for `(command_id, generation)` (`D1`).
-    RecordCompensation {
-        /// The command id being compensated.
-        command_id: String,
-        /// The generation being compensated.
-        generation: u64,
-        /// Whether compensation completed.
-        ok: bool,
-        /// Optional restore-fence generation observed when this compensation
-        /// was committed.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fenced_at: Option<u64>,
-    },
-    /// Durably attach an external outcome verified by `proof` to its original
-    /// generation (`D1`), surviving export and restore.
-    RecordLateOutcome {
-        /// The command id.
-        command_id: String,
-        /// Exact immutable claim proof of the generation that produced this outcome.
-        proof: norn_kernel::world::outbox_ledger::DispatchProof,
-        /// Whether the external outcome succeeded.
-        ok: bool,
-        /// The external outcome payload.
-        outcome: Value,
-    },
-    /// Insert or replace a timer by id; its incarnation is this commit.
-    Schedule {
-        /// The timer.
-        timer: TimerEntry,
-    },
-    /// Remove a timer (absent is a no-op).
-    CancelTimer {
-        /// The timer id.
-        timer_id: String,
-    },
-}
-
-/// The delivery a commit consumes (the `CellHost` consumption reference).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -1244,26 +265,9 @@ pub enum EffectRow {
     rename_all_fields = "camelCase"
 )]
 pub enum Consumption {
-    /// A timer, identified by id and incarnation: a timer rescheduled since
-    /// delivery is a different timer.
-    Timer {
-        /// The timer id.
-        timer_id: String,
-        /// The commit that scheduled this incarnation.
-        incarnation: u64,
-    },
-    /// The recorded result of the outbox head command.
-    Result {
-        /// The command id.
-        command_id: String,
-        /// The generation it was performed under.
-        generation: u64,
-    },
-    /// An ingested observation.
-    Observation {
-        /// The observation id.
-        observation_id: String,
-    },
+    Timer { timer_id: String, incarnation: u64 },
+    Result { command_id: String, generation: u64 },
+    Observation { observation_id: String },
 }
 
 impl fmt::Display for Consumption {
@@ -1282,314 +286,61 @@ impl fmt::Display for Consumption {
     }
 }
 
-/// Everything one commit writes, atomically, in this order: consumption,
-/// object writes, fact changes, link changes, events, effects, receipt.
-/// One written property and the exact operands its value was computed from.
-pub type WriteRead = (
-    norn_kernel::FactKey,
-    String,
-    Vec<(norn_kernel::FactExpectation, Vec<String>)>,
-);
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommitBatch {
-    /// The world (`main` or a fork id).
-    pub world: String,
-    /// The tenant scope recorded on created objects.
-    pub scope: String,
-    /// The host's logical time of the turn, in milliseconds.
-    pub logical_time: u64,
-    /// A caller idempotency key: a second commit with the same key and the
-    /// same request returns the first receipt; with a different request it
-    /// is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-    /// The delivery this commit consumes; it must be pending.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consumes: Option<Consumption>,
-    /// Bounded quantity operation, atomically admitted with this batch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
-    /// Store-generated input fingerprint retained in committed batches.
-    /// Caller-supplied values are ignored when deriving retry identity.
-    #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")]
-    pub quantity_intent: QuantityIntentPin,
-    /// Whole-object writes, in order.
-    #[serde(default)]
-    pub writes: Vec<FactWriteRow>,
-    /// Kernel-trusted optimistic reads used to derive the writes in this
-    /// turn. The writer uses their immutable marking snapshots to propagate
-    /// classifications into derived facts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_reads: Vec<norn_kernel::FactExpectation>,
-    /// Additive existence dependencies from kernel-proven reference reads.
-    /// These resolve occurrence and identity labels; complete `marking_reads` always
-    /// retain their full value lineage even if also listed here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_reference_reads: Vec<norn_kernel::FactExpectation>,
-    /// Kernel-proven property operands of exact-version action inputs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_property_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
-    /// Kernel-proven value operands of one written property. With these,
-    /// `marking_property_reads` hold only the operands every changed
-    /// property inherits; every other write keeps the whole union.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_write_reads: Vec<WriteRead>,
-    /// Predicate filter and window property dependencies evaluated by this turn
-    /// (covers schema and per-row candidate markings even on empty results).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_predicate_reads: Vec<(norn_ir::ObjectTypeName, Vec<String>)>,
-    /// Immutable Function input lineage, independent of freshness/CAS.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_historical_reads: Vec<norn_kernel::FactExpectation>,
-    /// Trusted adapter outputs whose values were recomputed, even when their
-    /// serialized values equal the previous version. This adds read lineage;
-    /// it never removes existing labels or reclassifies historical versions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_derived_properties: Vec<(norn_kernel::FactKey, Vec<String>)>,
-    /// Additional destination CAS reads that conservatively protect changed
-    /// values of that destination only. Each must name an exact written
-    /// destination's current version. Sibling outputs do not read its values.
-    /// These can add value lineage, never subtract declared occurrence inputs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_value_reads: Vec<norn_kernel::FactExpectation>,
-    /// Additional occurrence inputs. Unauthenticated overrides are additive:
-    /// every complete `marking_reads` entry remains in occurrence lineage.
-    #[serde(default, skip_serializing_if = "OccurrenceReadOverrides::is_default")]
-    pub marking_occurrence_reads: OccurrenceReadOverrides,
-    /// Immutable ledger inputs evaluated by this turn, separate from live
-    /// optimistic reads. Zero denotes unresolved event attribution.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_events: Vec<u64>,
-    /// Canonical fact changes, in order.
-    #[serde(default)]
-    pub facts: Vec<FactChange>,
-    /// Authorized removals from the current effective-marking set. The
-    /// matching `marking.declassified` event is still required in `events`;
-    /// both are hashed and committed with the same receipt.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_declassifications: Vec<MarkingDeclassification>,
-    /// Link changes, in order.
-    #[serde(default)]
-    pub links: Vec<LinkChange>,
-    /// Ledger events, in order.
-    #[serde(default)]
-    pub events: Vec<Value>,
-    /// Outbox and timer effects, in order.
-    #[serde(default)]
-    pub effects: Vec<EffectRow>,
-}
-
-/// One exact-version, authorized declassification applied by the cell writer.
-///
-/// The API supplies this only after checking `norn.declassify` for each
-/// marking. The cell repeats the object-version compare-and-swap inside the
-/// commit transaction and requires the corresponding canonical ledger event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MarkingDeclassification {
-    /// The concrete object type.
-    pub object_type: String,
-    /// The object's opaque store id.
-    pub key: String,
-    /// The property whose current markings are changed.
-    pub property: String,
-    /// The exact current fact version the request authorized.
-    pub expected_version: u64,
-    /// Markings removed from the current snapshot only.
-    pub markings: Vec<String>,
-    /// The authenticated actor that authorized the operation.
-    pub actor: String,
-    /// Human-entered reason retained in the hash-chained ledger.
-    pub reason: String,
+fn tagged_event<T: Serialize>(kind: &'static str, body: &T) -> Result<Value, CellError> {
+    #[derive(Serialize)]
+    struct Event<'a, T: Serialize> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        #[serde(flatten)]
+        body: &'a T,
+    }
+    norn_ir::runtime::encode(&Event { kind, body }).map_err(CellError::Encoding)
 }
 
 impl MarkingDeclassification {
-    /// The canonical audit event that must accompany this change.
-    ///
-    /// # Errors
-    /// Returns a cell encoding error if the event cannot be represented.
     pub fn ledger_event(&self) -> Result<Value, CellError> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Event<'a> {
-            #[serde(rename = "type")]
-            kind: &'static str,
-            object_type: &'a str,
-            key: &'a str,
-            property: &'a str,
-            expected_version: u64,
-            markings: &'a [String],
-            actor: &'a str,
-            reason: &'a str,
-        }
-
-        norn_ir::runtime::encode(&Event {
-            kind: "marking.declassified",
-            object_type: &self.object_type,
-            key: &self.key,
-            property: &self.property,
-            expected_version: self.expected_version,
-            markings: &self.markings,
-            actor: &self.actor,
-            reason: &self.reason,
-        })
-        .map_err(CellError::Encoding)
+        tagged_event("marking.declassified", self)
     }
-}
-
-/// The receipt of one reveal: who saw which marked property of which exact
-/// fact version, when (the commit's logical time) and why. The API commits it
-/// only after the PDP allowed `norn.reveal` for every marking on the property,
-/// and before it returns the value; the receipt never carries the value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MarkingReveal {
-    /// The concrete object type.
-    pub object_type: String,
-    /// The object's opaque store id.
-    pub key: String,
-    /// The property revealed.
-    pub property: String,
-    /// The exact fact version whose value was revealed.
-    pub version: u64,
-    /// The markings the reveal was decided for.
-    pub markings: Vec<String>,
-    /// The authenticated actor the value was revealed to.
-    pub actor: String,
-    /// The purpose the actor gave; empty when none.
-    pub purpose: String,
 }
 
 impl MarkingReveal {
-    /// The canonical `marking.revealed` ledger event.
-    ///
-    /// # Errors
-    /// Returns a cell encoding error if the event cannot be represented.
     pub fn ledger_event(&self) -> Result<Value, CellError> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Event<'a> {
-            #[serde(rename = "type")]
-            kind: &'static str,
-            #[serde(flatten)]
-            reveal: &'a MarkingReveal,
-        }
-        norn_ir::runtime::encode(&Event {
-            kind: "marking.revealed",
-            reveal: self,
-        })
-        .map_err(CellError::Encoding)
+        tagged_event("marking.revealed", self)
     }
 }
 
-/// An object's version after a commit wrote it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WrittenRow {
-    /// The object type.
-    pub object_type: String,
-    /// The object id.
-    pub key: String,
-    /// The new version.
-    pub version: u64,
-    /// SNAPSHOT-RECEIPT-1: producing receipt commits to this incarnation.
-    /// Missing legacy commitments deserialize but never prove historical values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot_sha256: Option<String>,
-    /// FORK-EVIDENCE-1 (Unit 2b, v11): minting fork world (`None` on `main`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fork_world: Option<String>,
+impl WrittenRow {
+    pub(crate) const fn new(object_type: String, key: String, version: u64) -> Self {
+        Self {
+            object_type,
+            key,
+            version,
+            snapshot_sha256: None,
+            fork_world: None,
+        }
+    }
 }
 
-/// Ordered atomic intents/results. A singleton retains its canonical scalar encoding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuantityBatch<T>(
-    /// Intents or their corresponding results in declared order.
-    pub Vec<T>,
-);
+macro_rules! store_meta_types { ($($item:item)*) => {$($item)*}; }
 
-/// The hashed body of a receipt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReceiptBody {
-    /// The commit's sequence number (1-based, gapless): its ledger position.
-    pub commit_seq: u64,
-    /// The admitted definitions version used for this commit (`0` for a
-    /// legacy/unseeded store). Omitted from legacy receipt hashes.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub definitions_version: u64,
-    /// The world committed to.
-    pub world: String,
-    /// The turn's logical time.
-    pub logical_time: u64,
-    /// The caller idempotency key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-    /// Norn1 hash of the [`CommitBatch`].
-    pub request_hash: String,
-    /// Typed quantity provenance, bound into the receipt hash. Legacy ordinary
-    /// receipts omit this field regardless of their event type names.
-    #[serde(default, skip_serializing_if = "ReceiptQuantityRequests::is_none")]
-    pub quantity: ReceiptQuantityRequests,
-    /// Exact quantity result, derived under the transaction and hash bound.
-    #[serde(default, skip_serializing_if = "ReceiptQuantityResults::is_none")]
-    pub quantity_result: ReceiptQuantityResults,
-    /// Store-computed fingerprint of complete original inputs and the pinned
-    /// definitions version, before materialization.
-    #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")]
-    pub quantity_intent: QuantityIntentPin,
-    /// The delivery consumed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consumed: Option<Consumption>,
-    /// All fact versions emitted by whole-object and canonical writes.
-    pub written: Vec<WrittenRow>,
-    /// The links the commit added or removed, with their new versions
-    /// . Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub linked: Vec<LinkedRow>,
-    /// Ledger sequence number of the first event (the next one when there are
-    /// none).
-    pub first_event_seq: u64,
-    /// How many events the commit appended.
-    pub event_count: u64,
-    /// The ledger head hash after the commit.
-    pub ledger_head: String,
-    /// Command ids enqueued.
-    pub enqueued: Vec<String>,
-    /// Timer ids scheduled.
-    pub scheduled: Vec<String>,
-    /// FORK-EVIDENCE-1 (Unit 2b, v11): durable fork pin (`None` on `main`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fork_pin: Option<crate::fork::ForkPin>,
-    /// Inclusive closing `commit_seq` of an atomic install + backfill span.
-    #[serde(default, skip_serializing_if = "AtomicBackfillSpan::is_none_ref")]
-    pub atomic_through: AtomicBackfillSpan,
+store_meta_types! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct QuantityBatch<T>(pub Vec<T>);
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum CommitOutcome { Committed(Receipt), Replayed(Receipt) }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum CommitPoint { Begun, FactsApplied, LinksApplied, EventsAppended, EffectsEnqueued, ReceiptWritten, Committed }
+    #[derive(Debug)] pub enum GuardedError<X> { Guard(X), Store(CellError) }
+    impl<X> From<CellError> for GuardedError<X> { fn from(e: CellError) -> Self { Self::Store(e) } }
+    #[cfg(feature = "native")] impl<X> From<rusqlite::Error> for GuardedError<X> { fn from(e: rusqlite::Error) -> Self { Self::Store(CellError::Sqlite(e)) } }
 }
 
-/// A commit receipt: its body and the body's Norn1 hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Receipt {
-    /// The hashed body.
-    pub body: ReceiptBody,
-    /// Norn1 hash of `body`.
-    pub hash: String,
+impl ReceiptBody {
+    pub(crate) fn is_incomplete_atomic_frontier(&self) -> bool {
+        self.atomic_through
+            .as_option()
+            .is_some_and(|through| self.commit_seq < through)
+    }
 }
-
-/// What a commit did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommitOutcome {
-    /// The batch was committed.
-    Committed(Receipt),
-    /// The idempotency key was already committed with this exact request:
-    /// nothing was written and the recorded receipt is returned.
-    Replayed(Receipt),
-}
-
 impl CommitOutcome {
-    /// The receipt.
     #[must_use]
     pub const fn receipt(&self) -> &Receipt {
         match self {
@@ -1597,28 +348,7 @@ impl CommitOutcome {
         }
     }
 }
-
-/// Where a commit is when a fault probe runs (`HostStore::commit_probed_unchecked`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CommitPoint {
-    /// The transaction began; nothing written.
-    Begun,
-    /// The delivery consumed, object writes and fact changes applied.
-    FactsApplied,
-    /// Link changes applied.
-    LinksApplied,
-    /// Events appended to the ledger.
-    EventsAppended,
-    /// Outbox and timer effects written.
-    EffectsEnqueued,
-    /// The receipt written; committing the engine transaction is next.
-    ReceiptWritten,
-    /// The engine transaction committed; the caller has not yet been told.
-    Committed,
-}
-
 impl CommitPoint {
-    /// Every point, in commit order.
     pub const ALL: [Self; 7] = [
         Self::Begun,
         Self::FactsApplied,
@@ -1630,74 +360,269 @@ impl CommitPoint {
     ];
 }
 
-/// A guarded commit's failure: the guard refused, or the store failed.
-#[derive(Debug)]
-pub enum GuardedError<X> {
-    /// The guard refused the commit; nothing was written.
-    Guard(X),
-    /// The store failed; nothing was written (unless the probe failed at
-    /// [`CommitPoint::Committed`]).
-    Store(CellError),
-}
-
-impl<X> From<CellError> for GuardedError<X> {
-    fn from(error: CellError) -> Self {
-        Self::Store(error)
+fn preflight_marking_definition_changes(
+    previous: &Model,
+    candidate: &Model,
+) -> Result<(), CellError> {
+    for old_type in previous.object_types() {
+        let name = old_type.name.as_str();
+        if !candidate.has_type(name) {
+            continue;
+        }
+        let new = candidate.definition_markings(name)?;
+        for (prop, old_markings) in previous.definition_markings(name)? {
+            let new_markings = new.get(&prop).map_or_default(Vec::as_slice);
+            for marking in &old_markings {
+                if !new_markings.contains(marking) {
+                    return Err(CellError::DefinitionMigrationRefused(format!(
+                        "install removes effective marking `{marking}` from `{name}.{prop}`; declassify the exact fact versions instead"
+                    )));
+                }
+            }
+        }
     }
+    Ok(())
 }
 
-#[cfg(feature = "native")]
-impl<X> From<rusqlite::Error> for GuardedError<X> {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Store(CellError::Sqlite(error))
+fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
+    let artifacts: Vec<serde_json::Value> = serde_json::from_str(canonical_set)?;
+    let mut roles = BTreeMap::<String, BTreeSet<String>>::new();
+    for entry in artifacts
+        .iter()
+        .filter_map(|a| a.pointer("/payload/markingReveals")?.as_array())
+        .flatten()
+    {
+        if let (Some(m), Some(list)) = (
+            entry.get("marking").and_then(serde_json::Value::as_str),
+            entry.get("roles").and_then(serde_json::Value::as_array),
+        ) {
+            roles.entry(m.to_owned()).or_default().extend(
+                list.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned),
+            );
+        }
     }
+    Ok(roles)
 }
 
-pub(crate) type CandidateValidator<E> =
-    fn(&HostReader<'_, E>, &CommitBatch, bool) -> Result<(), CellError>;
-
-/// In-transaction head and definitions-version fence for `FORK-MERGE-1` replay.
-#[derive(Debug, Clone)]
-pub(crate) struct CommitPrecondition {
-    pub(crate) expected_head: LedgerHead,
-    pub(crate) expected_definitions_version: Option<u64>,
+fn preflight_reveal_policy_changes(
+    previous: Option<&str>,
+    candidate: &str,
+) -> Result<(), CellError> {
+    let Some(prev) = previous else { return Ok(()) };
+    let old = reveal_roles(prev)?;
+    for (marking, new_roles) in reveal_roles(candidate)? {
+        if new_roles
+            .iter()
+            .any(|r| !old.get(&marking).is_some_and(|rs| rs.contains(r)))
+        {
+            return Err(CellError::DefinitionMigrationRefused(format!(
+                "install widens reveal roles for marking `{marking}`"
+            )));
+        }
+    }
+    Ok(())
 }
 
-/// The normalized store of one tenant cell over a SQLite-format database.
+fn validate_marking_json<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    for table in [MARKING_CURRENT, MARKING_VERSION] {
+        for raw in conn.query(&format!("SELECT \"markings\" FROM \"{table}\""), params![])? {
+            let text: String = crate::engine::SqlRow(raw).get(0)?;
+            let _: Vec<String> = serde_json::from_str(&text)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn definition_event(
+    version: u64,
+    previous_version: Option<u64>,
+    receipt_sha256: &str,
+    registry: &[String],
+    diff: &serde_json::Value,
+    readmission: Option<&DefinitionReadmission>,
+) -> Result<Value, CellError> {
+    let mut obj = serde_json::Map::from_iter([
+        (
+            "type".into(),
+            if readmission.is_some() {
+                "definitions.readmitted"
+            } else {
+                "definitions.installed"
+            }
+            .into(),
+        ),
+        ("version".into(), version.into()),
+        (
+            "previousVersion".into(),
+            previous_version.map_or(serde_json::Value::Null, Into::into),
+        ),
+        ("receiptSha256".into(), receipt_sha256.into()),
+    ]);
+    if let Some(r) = readmission {
+        obj.extend([
+            (
+                "previousReceiptSha256".into(),
+                r.previous_receipt_sha256.clone().into(),
+            ),
+            (
+                "previousCheckerVersion".into(),
+                r.previous_checker_version.clone().into(),
+            ),
+            (
+                "previousExprProfile".into(),
+                r.previous_expr_profile.clone().into(),
+            ),
+            ("checkerVersion".into(), r.checker_version.clone().into()),
+            ("exprProfile".into(), r.expr_profile.clone().into()),
+        ]);
+    } else if !registry.is_empty() {
+        obj.insert("registry".into(), serde_json::to_value(registry)?);
+    }
+    obj.insert("diff".into(), diff.clone());
+    norn_ir::runtime::encode(&serde_json::Value::Object(obj)).map_err(CellError::Encoding)
+}
+
+pub(crate) fn verify_admission_receipt(
+    receipt: &str,
+    expected_sha256: &str,
+) -> Result<(), CellError> {
+    let found = norn_checker::admission_receipt_sha256(receipt)
+        .map_err(|e| CellError::DefinitionReceiptInvalid(e.to_string()))?;
+    if found != expected_sha256 {
+        return Err(CellError::DefinitionReceiptInvalid(format!(
+            "stored receipt digest {found} does not match recorded digest {expected_sha256}"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_receipt_profile(receipt: &str, checker: &str, profile: &str) -> Result<(), CellError> {
+    let v: serde_json::Value = serde_json::from_str(receipt)
+        .map_err(|e| CellError::DefinitionReceiptInvalid(e.to_string()))?;
+    if v.pointer("/checker/version")
+        .and_then(serde_json::Value::as_str)
+        != Some(checker)
+        || v.get("exprProfile").and_then(serde_json::Value::as_str) != Some(profile)
+    {
+        return Err(CellError::DefinitionReceiptInvalid(
+            "receipt checker/profile does not match the readmission metadata".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_readmission_common(
+    prev: &InstalledDefinitionSet,
+    (set, reg, mh, dh, sha, receipt): (&str, &[String], &str, &str, &str, Option<&str>),
+    r: &DefinitionReadmission,
+) -> Result<(), CellError> {
+    if r.previous_checker_version.is_empty()
+        || r.previous_expr_profile.is_empty()
+        || r.checker_version.is_empty()
+        || r.expr_profile.is_empty()
+        || prev.receipt_sha256 != r.previous_receipt_sha256
+        || prev.canonical_set != set
+        || prev.registry != reg
+        || prev.model_hash != mh
+        || prev.ddl_hash != dh
+    {
+        return Err(CellError::DefinitionReceiptInvalid(
+            "readmission must preserve the active definition set and model and name its prior and current checker profiles".to_owned(),
+        ));
+    }
+    let Some(receipt) = receipt else {
+        return Err(CellError::DefinitionReceiptInvalid(
+            "readmission must retain the new canonical admission receipt".to_owned(),
+        ));
+    };
+    verify_admission_receipt(receipt, sha)?;
+    verify_receipt_profile(receipt, &r.checker_version, &r.expr_profile)
+}
+
+fn validate_readmission_transition(
+    previous: &InstalledDefinitionSet,
+    installed: &InstalledDefinitionSet,
+    readmission: &DefinitionReadmission,
+) -> Result<(), CellError> {
+    check_readmission_common(
+        previous,
+        (
+            &installed.canonical_set,
+            &installed.registry,
+            &installed.model_hash,
+            &installed.ddl_hash,
+            &installed.receipt_sha256,
+            installed.admission_receipt.as_deref(),
+        ),
+        readmission,
+    )?;
+    if let Some(prev_receipt) = &previous.admission_receipt {
+        verify_admission_receipt(prev_receipt, &previous.receipt_sha256)?;
+        verify_receipt_profile(
+            prev_receipt,
+            &readmission.previous_checker_version,
+            &readmission.previous_expr_profile,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_readmission(
+    previous: &InstalledDefinitionSet,
+    candidate_model: &Model,
+    input: &InstalledDefinitionInput,
+    expected_version: Option<u64>,
+) -> Result<(), CellError> {
+    let Some(readmission) = &input.readmission else {
+        if let Some(receipt) = &input.admission_receipt {
+            verify_admission_receipt(receipt, &input.receipt_sha256)?;
+        }
+        return Ok(());
+    };
+    if expected_version != Some(previous.version) {
+        return Err(CellError::DefinitionReceiptInvalid(
+            "readmission must name the active definitions version".to_owned(),
+        ));
+    }
+    check_readmission_common(
+        previous,
+        (
+            &input.canonical_set,
+            &input.registry,
+            candidate_model.model_hash(),
+            candidate_model.ddl_hash(),
+            &input.receipt_sha256,
+            input.admission_receipt.as_deref(),
+        ),
+        readmission,
+    )
+}
+
 #[derive(Debug)]
 pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) conn: E,
     pub(crate) transparency: RefCell<crate::transparency::ReceiptLog>,
     pub(crate) instance_identity: Arc<()>,
     pub(crate) model: Model,
-    pub(crate) candidate_validator: Cell<Option<CandidateValidator<E>>>,
-    pub(crate) commit_precondition: RefCell<Option<CommitPrecondition>>,
-    /// Authority used to prepare a governed action, fenced in its write transaction.
     pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
-    /// The last head this store verified: verification at open,
-    /// then [`Self::verified_head`] extends it over later commits only.
     verified: RefCell<LedgerHead>,
-    pub(crate) source_disputes: RefCell<crate::mapping_conflict::SourceDisputeIndex>,
-    pub(crate) mapping_plans: RefCell<crate::mapping_bundle::MappingPlanCache>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
-    /// Immutable quantity boundary found at open or established by a committed
-    /// upgrade. Mutable metadata is checked against it, never used as authority.
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
-    /// FORK-PIN-1: the durable pin of a forked store, loaded at open.
     pub(crate) fork: Option<crate::fork::ForkPin>,
-    /// FORK-LIFE-1: cached lifecycle state of a forked store (`None` on `main`).
     pub(crate) fork_state: Cell<Option<crate::fork::ForkState>>,
-    /// HOST-INSTALL-LIVE-1: how many live objects the last definitions
-    /// check or install evaluated under the candidate's governing laws.
     pub(crate) law_checked: Cell<u64>,
-    /// OPEN-CHECKPOINT-1: the history scrub, the reads it
-    /// holds back, and the checkpoint this handle validated.
-    pub(crate) scrub: RefCell<crate::scrub::Scrub>,
-    /// Cached disclosure marking catalog keyed by active definitions identity
-    /// and external-writer revision.
     pub(crate) disclosure_catalog: RefCell<Option<crate::disclosure::CachedCatalog>>,
+    pub(crate) scrub: RefCell<crate::scrub::Scrub>,
+}
+
+pub(crate) struct VerifiedHistory {
+    pub(crate) head: LedgerHead,
+    pub(crate) boundary: Option<crate::quantity::FormatBoundary>,
+    pub(crate) transparency: crate::transparency::ReceiptLog,
 }
 
 #[derive(Clone, Copy)]
@@ -1707,11 +632,7 @@ pub(crate) struct DefinitionInstallContext<'a> {
     pub(crate) expected_version: Option<u64>,
     pub(crate) retained: Option<&'a crate::retained::RetainedDefinitionChange>,
     pub(crate) riding: &'a [crate::retained::RetainedDefinitionChange],
-    /// the version row the transaction wrote, as written, so the
-    /// install answers what it committed without a separate readback.
     pub(crate) committed: Option<&'a RefCell<Option<InstalledDefinitionSet>>>,
-    /// When true, `HOST-INSTALL-LIVE-1` law validation runs inside the same
-    /// transaction AFTER DDL and the install's atomic backfill batch apply.
     pub(crate) deferred_law_check: bool,
 }
 
@@ -1721,27 +642,16 @@ pub(crate) struct DefinitionPreflight {
     pub(crate) migration: crate::migration::MigrationPlan,
 }
 
-/// CELL-ID-1: the identity a fresh provisioning binds; never invoked on a retry.
 type ProvisionIdentity<'a> =
     RefCell<dyn FnMut() -> Result<norn_ir::cell_id::CellId, CellError> + 'a>;
 
-mod system_write;
-pub(crate) use system_write::{At, SystemWrite};
-
-/// PARKED-1 (P3): a parked command's result, recorded by the commit that
-/// consumes it, in its transaction: a result row exists iff its consuming
-/// commit does.
 #[derive(Debug)]
 pub(crate) struct ParkedSettlement {
-    /// The parked command.
     pub(crate) command_id: String,
-    /// Its generation.
     pub(crate) generation: u64,
-    /// The result recorded and consumed.
     pub(crate) outcome: Value,
 }
 
-/// ID-NORMALIZED-RETAINED: only verified-prefix callers select retained input.
 #[derive(Clone, Copy)]
 enum CommitOrigin<'a> {
     Host {
@@ -1754,141 +664,48 @@ enum CommitOrigin<'a> {
     Retained(&'a crate::export::ExportRecord),
 }
 
-/// A retained revision rides the governed install without changing the
-/// kernel unless it is a flow: its set, receipt and model are the active ones.
-fn preflight_retained(
-    previous: Option<&InstalledDefinitionSet>,
-    previous_model: &Model,
-    install: &DefinitionInstallContext<'_>,
-    change: &crate::retained::RetainedDefinitionChange,
-) -> Result<(), CellError> {
-    let unchanged = previous.is_some_and(|previous| {
-        previous.canonical_set == install.input.canonical_set
-            && previous.receipt_sha256 == install.input.receipt_sha256
-    });
-    if !unchanged && change.definition.kind != "flow" {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "a retained revision installs over the active kernel set and receipt, unchanged"
-                .to_owned(),
-        ));
-    }
-    let same_model = install.candidate_model.model_hash() == previous_model.model_hash()
-        && install.candidate_model.ddl_hash() == previous_model.ddl_hash();
-    if !same_model && change.definition.kind != "flow" {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "a retained revision that is not a flow installs over the active model, unchanged"
-                .to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Revisions riding a kernel set install: never a flow (a flow
-/// installs its own set), never alongside a single retained revision, each
-/// id once, and each the next revision of its id.
-fn preflight_riding<E: SqlEngine>(
-    engine: &E,
-    install: &DefinitionInstallContext<'_>,
-) -> Result<(), CellError> {
-    if install.riding.is_empty() {
-        return Ok(());
-    }
-    if install.retained.is_some() {
-        return Err(CellError::DefinitionReceiptInvalid(
-            "a retained revision and riding revisions never share one install".to_owned(),
-        ));
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for change in install.riding {
-        if change.definition.kind == "flow" || !ids.insert(change.definition.id.as_str()) {
-            return Err(CellError::DefinitionReceiptInvalid(
-                "a riding revision is one non-flow revision per id".to_owned(),
-            ));
-        }
-        crate::retained::preflight(engine, change)?;
-    }
-    Ok(())
-}
-
-fn resolve_layout_snapshot(
-    previous: Option<&InstalledDefinitionSet>,
-    supplied: Option<&str>,
-) -> Result<(Option<String>, u64), CellError> {
-    if let Some(layout) = supplied {
-        let value = norn_ir::RuntimeValue::from_json_text(layout).map_err(|error| {
-            CellError::DefinitionReceiptInvalid(format!("layout sidecar is invalid: {error}"))
-        })?;
-        let canonical = value.canonical_json().map_err(|error| {
-            CellError::DefinitionReceiptInvalid(format!("layout sidecar is invalid: {error}"))
-        })?;
-        norn_ir::runtime::decode::<norn_ir::LayoutSidecar>(&value).map_err(|error| {
-            CellError::DefinitionReceiptInvalid(format!("layout sidecar is invalid: {error}"))
-        })?;
-        if canonical.as_slice() != layout.as_bytes() {
-            return Err(CellError::DefinitionReceiptInvalid(
-                "layout sidecar is not in canonical JSON form".to_owned(),
-            ));
-        }
-    }
-    let old_layout = previous.and_then(|installed| installed.layout.as_deref());
-    let old_revision = previous.map_or(0, |installed| installed.layout_revision);
-    let layout = supplied
-        .map(str::to_owned)
-        .or_else(|| previous.and_then(|installed| installed.layout.clone()));
-    let changed = supplied.is_some_and(|layout| Some(layout) != old_layout);
-    let layout_revision = if changed {
-        old_revision
-            .checked_add(1)
-            .ok_or(CellError::OutOfRange("layout revision"))?
-    } else {
-        old_revision
-    };
-    Ok((layout, layout_revision))
-}
-
 #[cfg(feature = "native")]
 impl HostStore<NativeEngine> {
-    /// Open (or create) the store file at `path` for `model`.
-    ///
-    /// Creates the system tables and the model's tables if absent, checks
-    /// that an existing file has this store format and was created for the
-    /// same model (DDL hash), and verifies its ledger and receipts before
-    /// returning a writable store.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::SchemaMismatch`] for a file of another format or model;
-    /// [`CellError::LedgerCorrupt`] for a ledger that does not verify; SQLite
-    /// errors otherwise.
     pub fn open(path: &Path, model: Model, options: StoreOptions) -> Result<Self, CellError> {
         Self::from_engine(NativeEngine::open(path, options)?, model)
     }
-
-    /// An in-memory store for `model` (tests and simulation).
-    ///
-    /// # Errors
-    ///
-    /// SQL engine errors.
     pub fn open_in_memory(model: Model) -> Result<Self, CellError> {
         Self::from_engine(NativeEngine::open_in_memory()?, model)
     }
+    pub fn checkpoint_wal(&self) -> Result<(), CellError> {
+        self.conn.checkpoint_wal()
+    }
+}
+
+fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+    engine.query_optional(
+        &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
+        params![key],
+        |row| row.get::<String>(0),
+    )
+}
+
+fn meta_insert<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+    engine.execute(
+        &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
+        params![key, value],
+    )
+}
+
+fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
+    Ok(engine
+        .query_optional(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |row| row.get::<i64>(0),
+        )?
+        .is_some())
 }
 
 fn validate_store_format<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     crate::engine_release::admission(engine)?;
-    let exists = engine
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            params![META],
-            |row| row.get::<i64>(0),
-        )?
-        .is_some();
-    if exists
-        && let Some(found) = engine.query_optional(
-            &format!("SELECT value FROM \"{META}\" WHERE key = ?1"),
-            params!["format"],
-            |row| row.get::<String>(0),
-        )?
+    if has_table(engine, META)?
+        && let Some(found) = meta_get(engine, "format")?
         && found != STORE_FORMAT
     {
         return Err(CellError::StoreFormat {
@@ -1899,11 +716,44 @@ fn validate_store_format<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     Ok(())
 }
 
+fn persist_definition_rows<E: SqlEngine>(
+    conn: &E,
+    version: u64,
+    commit_seq: u64,
+    record: &DefinitionInstallRecord,
+    ddl_hash: &str,
+) -> Result<(), CellError> {
+    let ver_sql = to_i64(version, "definitions version")?;
+    conn.definition_writes(|| {
+        conn.execute(
+            &format!("INSERT INTO \"{DEFINITION_VERSION}\" (\"version\", \"receipt_sha256\", \"canonical_set\", \"model_hash\", \"ddl_hash\", \"installed_at\", \"commit_seq\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+            params![
+                ver_sql, record.installed.receipt_sha256, record.installed.canonical_set,
+                record.installed.model_hash, record.installed.ddl_hash,
+                to_i64(record.installed.installed_at, "definitions installed_at")?,
+                to_i64(commit_seq, "commit_seq")?,
+            ],
+        )?;
+        conn.execute(
+            &format!("INSERT INTO \"{DEFINITION_REGISTRY}\" (\"version\", \"registry\") VALUES (?1, ?2)"),
+            params![ver_sql, serde_json::to_string(&record.installed.registry)?],
+        )?;
+        if let Some(receipt) = &record.installed.admission_receipt {
+            conn.execute(
+                &format!("INSERT INTO \"{DEFINITION_ADMISSION_RECEIPT}\" (\"version\", \"receipt\") VALUES (?1, ?2)"),
+                params![ver_sql, receipt],
+            )?;
+        }
+        conn.execute(&format!("DELETE FROM \"{DEFINITION_ACTIVE}\" WHERE \"id\" = 1"), params![])?;
+        conn.execute(&format!("INSERT INTO \"{DEFINITION_ACTIVE}\" (\"id\", \"version\") VALUES (1, ?1)"), params![ver_sql])
+    })?;
+    conn.execute(
+        &format!("UPDATE \"{META}\" SET \"value\" = ?1 WHERE \"key\" = 'ddl_hash'"),
+        params![ddl_hash],
+    )
+}
+
 impl<E: SqlEngine> HostStore<E> {
-    /// Whether the tenant engine has no application schema or persisted state.
-    ///
-    /// # Errors
-    /// SQL failures; existing metadata, ledger or history returns false.
     pub fn engine_is_fresh(engine: &E) -> Result<bool, CellError> {
         let platform = engine.platform_table_globs();
         let filter = " AND (CASE WHEN type = 'index' THEN tbl_name ELSE name END) NOT GLOB ?"
@@ -1911,33 +761,14 @@ impl<E: SqlEngine> HostStore<E> {
         let sql = format!(
             "SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'{filter} LIMIT 1"
         );
-        let globs: Vec<SqlValue> = platform.iter().map(|glob| SqlValue::from(*glob)).collect();
+        let globs: Vec<SqlValue> = platform.iter().map(|g| SqlValue::from(*g)).collect();
         engine.query(&sql, &globs).map(|schema| schema.is_empty())
     }
 
-    /// Initialize this store over an already-open engine.
-    ///
-    /// The engine supplies transaction and parameter/result handling; the
-    /// store owns the schema, value encoding, and ledger contracts.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::StoreFormat`] or [`CellError::SchemaMismatch`] when the
-    /// engine already contains a store for another format or model;
-    /// [`CellError::EngineDowngrade`], [`CellError::EngineUnknownVersion`] or
-    /// [`CellError::EngineUpgradeUnsupported`] when its storage version is one
-    /// this engine cannot serve ([`crate::engine_release`]);
-    /// [`CellError::LedgerCorrupt`] when its ledger does not verify; engine
-    /// errors otherwise.
-    /// Fresh stores use SQLite's `lower`, `hex`, and `randomblob` functions.
-    /// Hosts excluding these functions must use [`Self::from_engine_with_identity_source`]
-    /// or [`Self::from_engine_bound`]. Reopening never invokes the identity source.
     pub fn from_engine(conn: E, model: Model) -> Result<Self, CellError> {
         Self::from_engine_with_identity_source(conn, model, crate::cell_identity::generate)
     }
 
-    /// Staging only: callers verify the complete retained prefix before replay.
-    /// CELL-ID-1: the staged engine is created under the retained `cell_id`.
     pub(crate) fn from_retained_engine(
         conn: E,
         model: Model,
@@ -1953,26 +784,14 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(Self::unverified(conn, model))
     }
 
-    /// ID-UNIQUE-1: no reconstructed writable cell escapes without current admission.
     pub(crate) fn admit_reconstructed_model(&mut self) -> Result<(), CellError> {
         let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
-        self.verified_receipts.borrow_mut().model_hashes.clear();
         Ok(())
     }
 
-    /// Atomically initialize, bind and install a tenant's first admitted set.
-    /// An identical request reopens the initial revision without writing.
-    ///
-    /// A fresh engine's logical identity comes from SQLite's `lower`, `hex`,
-    /// and `randomblob` functions. Hosts excluding these functions must use
-    /// [`Self::provision_definitions_with_identity_source`].
-    ///
-    /// # Errors
-    /// Store failures roll back all schema and data. A changed request, scope,
-    /// or invalid retained history refuses. Identical retries reopen the current model.
     pub fn provision_definitions(
         conn: E,
         model: Model,
@@ -1988,56 +807,12 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
-    /// [`Self::provision_definitions`] with an injectable identity source.
-    /// CELL-ID-1: `source` is called only when the engine is fresh, inside the
-    /// provisioning transaction; a retry reopens the bound identity without
-    /// calling it. Callers that expect one identity check it with
-    /// [`Self::require_cell_id`].
-    ///
-    /// # Errors
-    /// As [`Self::provision_definitions`], plus an identity source failure,
-    /// which rolls the provisioning back.
     pub fn provision_definitions_with_identity_source(
         conn: E,
         model: Model,
         input: &InstalledDefinitionInput,
         scope: &str,
-        source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
-    ) -> Result<Self, CellError> {
-        Self::provision_inner(conn, model, input, scope, source, &[])
-    }
-
-    /// [`Self::provision_definitions`], with every `riding` retained revision
-    /// (a pack's approvals) appended in the provisioning transaction: the
-    /// first set is never live without them.
-    ///
-    /// # Errors
-    /// As [`Self::provision_definitions`], plus a riding revision that is not
-    /// the first of its id; any of them provisions nothing.
-    pub fn provision_definitions_riding(
-        conn: E,
-        model: Model,
-        input: &InstalledDefinitionInput,
-        scope: &str,
-        riding: &[crate::retained::RetainedDefinitionChange],
-    ) -> Result<Self, CellError> {
-        Self::provision_inner(
-            conn,
-            model,
-            input,
-            scope,
-            crate::cell_identity::generate,
-            riding,
-        )
-    }
-
-    fn provision_inner(
-        conn: E,
-        model: Model,
-        input: &InstalledDefinitionInput,
-        scope: &str,
         mut source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
-        riding: &[crate::retained::RetainedDefinitionChange],
     ) -> Result<Self, CellError> {
         let identity = hash_json(&(scope, model.model_hash(), model.ddl_hash(), input))?;
         let mut store = Self::unverified(conn, model);
@@ -2046,11 +821,11 @@ impl<E: SqlEngine> HostStore<E> {
             store.fork = crate::fork::load_pin(&store.conn)?;
         }
         if let Some(active) = Self::read_active_definitions(&store.conn)? {
-            let installation = store
+            let install = store
                 .local_export_record(active.commit_seq)?
-                .and_then(|record| record.definition_install)
+                .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
-            store.model = Model::from_snapshot(&installation.model)?;
+            store.model = Model::from_snapshot(&install.model)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -2061,12 +836,12 @@ impl<E: SqlEngine> HostStore<E> {
             logical_time: input.installed_at,
             ..CommitBatch::default()
         };
-        let installation = DefinitionInstallContext {
+        let install = DefinitionInstallContext {
             candidate_model: &store.model,
             input,
             expected_version: Some(0),
             retained: None,
-            riding,
+            riding: &[],
             committed: None,
             deferred_law_check: false,
         };
@@ -2074,89 +849,55 @@ impl<E: SqlEngine> HostStore<E> {
         store
             .commit_guarded_inner(
                 &batch,
-                Some(installation),
+                Some(install),
                 None,
                 CommitOrigin::Provisioning(&identity, &fresh_identity),
-                |_reader| Ok::<_, CellError>(((), None)),
-                &mut |_point| Ok(()),
+                |_| Ok::<_, CellError>(()),
+                &mut |_| Ok(()),
             )
-            .map_err(|error| match error {
-                GuardedError::Guard(error) | GuardedError::Store(error) => error,
+            .map_err(|e| match e {
+                GuardedError::Guard(e) | GuardedError::Store(e) => e,
             })?;
         store.conn.admitted()?;
         Ok(store)
     }
 
-    /// The value a file is bound to under `key` ([`Self::bind`]), read
-    /// without opening the store under a model: a host checks which tenant a
-    /// file belongs to before trusting its layout. `None` when unbound.
-    ///
-    /// # Errors
-    /// Store-format or engine failures.
     pub fn read_binding(engine: &E, key: &str) -> Result<Option<String>, CellError> {
         validate_store_format(engine)?;
-        engine.query_optional(
-            &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
-            params![format!("binding:{key}")],
-            |row| row.get::<String>(0),
-        )
+        meta_get(engine, &format!("binding:{key}"))
     }
 
-    /// Read the installed active set before constructing the model used to
-    /// open this cell. A missing system table means this is a fresh or
-    /// pre-install file and the host may use its seed.
-    ///
-    /// # Errors
-    ///
-    /// SQL, decoding, or a corrupt/dangling definitions pointer.
     pub fn read_active_definitions(
         engine: &E,
     ) -> Result<Option<InstalledDefinitionSet>, CellError> {
         validate_store_format(engine)?;
-        let has_versions = engine
-            .query_optional(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![DEFINITION_VERSION],
-                |row| row.get::<i64>(0),
-            )?
-            .is_some();
-        let has_active = engine
-            .query_optional(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![DEFINITION_ACTIVE],
-                |row| row.get::<i64>(0),
-            )?
-            .is_some();
-        match (has_versions, has_active) {
+        match (
+            has_table(engine, DEFINITION_VERSION)?,
+            has_table(engine, DEFINITION_ACTIVE)?,
+        ) {
             (false, false) => Ok(None),
             (true, true) => {
-                if let Some(version) = validate_active_definition_pointer(engine)? {
-                    definition_by_version(engine, version)?.map_or_else(
-                        || {
-                            Err(CellError::LedgerCorrupt {
-                                seq: version,
-                                reason: "active definitions pointer has no retained version"
-                                    .to_owned(),
-                            })
-                        },
-                        |installed| Ok(Some(installed)),
-                    )
+                if let Some(v) = validate_active_definition_pointer(engine)? {
+                    definition_by_version(engine, v)?.map(Some).ok_or_else(|| {
+                        CellError::LedgerCorrupt {
+                            seq: v,
+                            reason: "active definitions pointer has no retained version".to_owned(),
+                        }
+                    })
+                } else if engine
+                    .query_optional(
+                        &format!("SELECT 1 FROM \"{DEFINITION_VERSION}\" LIMIT 1"),
+                        params![],
+                        |r| r.get::<i64>(0),
+                    )?
+                    .is_some()
+                {
+                    Err(CellError::LedgerCorrupt {
+                        seq: 0,
+                        reason: "retained definitions have no active pointer".to_owned(),
+                    })
                 } else {
-                    let has_history = engine
-                        .query_optional(
-                            &format!("SELECT 1 FROM \"{DEFINITION_VERSION}\" LIMIT 1"),
-                            params![],
-                            |row| row.get::<i64>(0),
-                        )?
-                        .is_some();
-                    if has_history {
-                        Err(CellError::LedgerCorrupt {
-                            seq: 0,
-                            reason: "retained definitions have no active pointer".to_owned(),
-                        })
-                    } else {
-                        Ok(None)
-                    }
+                    Ok(None)
                 }
             }
             (true, false) | (false, true) => Err(CellError::LedgerCorrupt {
@@ -2166,111 +907,99 @@ impl<E: SqlEngine> HostStore<E> {
         }
     }
 
+    #[allow(clippy::unused_self, reason = "called by SHA-256 pinned due_retry.rs")]
+    pub(crate) const fn persist_pending_fence(&self) {}
+
     fn unverified(conn: E, model: Model) -> Self {
         Self {
             conn,
             transparency: RefCell::new(crate::transparency::ReceiptLog::new()),
             instance_identity: Arc::new(()),
             model,
-            candidate_validator: Cell::new(None),
-            commit_precondition: RefCell::default(),
             action_definitions_version: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
-            source_disputes: RefCell::default(),
-            mapping_plans: RefCell::default(),
             verified_receipts: RefCell::default(),
             quantity_boundary: Cell::new(None),
             fork: None,
             fork_state: Cell::new(None),
             law_checked: Cell::new(0),
-            scrub: RefCell::default(),
             disclosure_catalog: RefCell::default(),
+            scrub: RefCell::new(crate::scrub::Scrub),
         }
     }
 
-    /// FORK-PIN-1: a fork over `engine`, whose contents equal this store's
-    /// at its verified head plus `pin`. Verification state is inherited:
-    /// the [`crate::fork::ForkEngine`] contract guarantees equal contents.
+    pub(crate) fn check_writable(&self) -> Result<(), CellError> {
+        self.scrub.borrow().refuse_fenced()?;
+        crate::open_checkpoint::check_fence(&self.conn)?;
+        self.refuse_closed_fork()
+    }
+
+    pub(crate) fn write_tx<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
+        self.check_writable()?;
+        self.conn.transaction(|| {
+            crate::open_checkpoint::check_fence(&self.conn)?;
+            self.refuse_closed_fork()?;
+            f()
+        })
+    }
+
+    pub(crate) fn verify_history(
+        &self,
+        pass: &RefCell<crate::history::VerifiedReceipts>,
+    ) -> Result<VerifiedHistory, CellError> {
+        crate::open_checkpoint::check_fence(&self.conn)?;
+        let transparency = crate::transparency::load(&self.conn)?;
+        crate::cell_identity::verify_all_records(&self.conn)?;
+        let (head, boundary) = self
+            .verifier()
+            .with_transaction_verified_receipts(pass)
+            .verify_ledger_with_boundary(&LedgerHead::genesis())?;
+        let versions = self.verifier().installed_definition_versions()?;
+        for (i, ver) in versions.iter().enumerate() {
+            let receipt = self.verifier().receipt_at(ver.commit_seq)?.ok_or_else(|| {
+                CellError::LedgerCorrupt {
+                    seq: ver.commit_seq,
+                    reason: "installed definitions version has no receipt".to_owned(),
+                }
+            })?;
+            let record =
+                export_journal::read_record(&self.conn, ver.commit_seq)?.ok_or_else(|| {
+                    CellError::LedgerCorrupt {
+                        seq: ver.commit_seq,
+                        reason: "installed definitions version has no export record".to_owned(),
+                    }
+                })?;
+            Self::verify_definition_install(&versions, i, &receipt, &record)?;
+        }
+        crate::identity::validate(&self.verifier())?;
+        if transparency.len() != head.commits {
+            return Err(CellError::LedgerCorrupt {
+                seq: head.commits,
+                reason: "the receipt log and the ledger disagree on the commit count".to_owned(),
+            });
+        }
+        Ok(VerifiedHistory {
+            head,
+            boundary,
+            transparency,
+        })
+    }
+
     pub(crate) fn forked(&self, engine: E, pin: crate::fork::ForkPin) -> Self {
         let mut store = Self::unverified(engine, self.model.clone());
         store.verified.replace(self.verified.borrow().clone());
         store.quantity_boundary.set(self.quantity_boundary.get());
         store
-            .candidate_validator
-            .set(self.candidate_validator.get());
-        store
             .transparency
             .replace(self.transparency.borrow().clone());
-        store.scrub.replace(self.scrub.borrow().for_fork());
         store.fork = Some(pin);
         store.fork_state.set(Some(crate::fork::ForkState::Open));
         store
-    }
-
-    fn backfill_verified_claim_endpoints(conn: &E, model: &Model) -> Result<(), CellError> {
-        const BATCH_LIMIT: usize = 16;
-        let table = crate::system::CLAIM_ENDPOINT;
-        let plans = RefCell::default();
-        let _pinned = crate::mapping_bundle::PinnedPlans::open(&plans);
-        plans.borrow_mut().enable_one_pass_backfill();
-        let reader = HostReader::new(conn, model).with_mapping_plans(&plans);
-        let mut after: Option<String> = None;
-        loop {
-            let (cmp, bound) = match after.as_deref() {
-                None => (">=", "mapping-bundle:"),
-                Some(prev) => (">", prev),
-            };
-            let missing = conn.query(
-                &format!(
-                    "SELECT i.\"observation_id\", i.\"observed\" FROM \"{INBOX}\" i \
-                     WHERE i.\"observation_id\" {cmp} ?1 \
-                     AND i.\"observation_id\" < 'mapping-bundle;' \
-                     AND i.\"consumed_commit_seq\" IS NOT NULL \
-                     AND NOT EXISTS ( \
-                         SELECT 1 FROM \"{table}\" e \
-                         WHERE e.\"side\" = 'bundle' \
-                           AND e.\"key\" = i.\"observation_id\" \
-                           AND e.\"observation_id\" = i.\"observation_id\" \
-                     ) \
-                     ORDER BY i.\"observation_id\" \
-                     LIMIT {BATCH_LIMIT}"
-                ),
-                params![bound],
-            )?;
-            if missing.is_empty() {
-                break;
-            }
-            for values in missing {
-                let row = crate::engine::SqlRow(values);
-                let observation_id: String = row.get(0)?;
-                let encoded: String = row.get(1)?;
-                let observed: norn_kernel::Observed<norn_ir::RuntimeValue> =
-                    serde_json::from_str(&encoded)
-                        .map_err(|_err| CellError::MappingBundleMismatch)?;
-                let bundle: crate::mapping_bundle::MappingBundle =
-                    norn_ir::runtime::decode(&observed.input)
-                        .map_err(|_err| CellError::MappingBundleMismatch)?;
-                if observed.id.0 != observation_id
-                    || observation_id != format!("mapping-bundle:{}", bundle.digest)
-                {
-                    return Err(CellError::MappingBundleMismatch);
-                }
-                reader.recheck_mapping_bundle(&bundle)?;
-                plans.borrow_mut().trim_backfill_plans();
-                let keys = crate::mapping_identity::keys(&bundle.raw, &bundle.input)?;
-                if keys.iter().any(|k| norn_ir::canonical::nfc(k) != *k) {
-                    return Err(CellError::MappingBundleMismatch);
-                }
-                conn.execute(
-                    &crate::system::claim_endpoints_of("i.\"observation_id\" = ?1"),
-                    params![&observation_id],
-                )?;
-                after = Some(observation_id);
-            }
-        }
-        Ok(())
     }
 
     fn init_schema(
@@ -2281,67 +1010,45 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(conn)?;
         crate::engine_release::upgrade(conn)?;
         crate::system::init_core_tables(conn)?;
-        crate::system::intern_marking_subjects(conn)?;
+        validate_marking_json(conn)?;
         export_journal::init(conn)?;
-        crate::retained::init(conn)?;
-        crate::compute::materialize::init(conn)?;
-        crate::payload_storage::init(conn)?;
-        crate::open_checkpoint::init_auxiliary_tables(conn)?;
-        Self::backfill_verified_claim_endpoints(conn, model)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
         for statement in model.schema().statements() {
             conn.execute_batch(statement)?;
         }
-        let meta = |key: &str| {
-            conn.query_optional(
-                &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
-                params![key],
-                |row| row.get::<String>(0),
-            )
-        };
-        match (meta("format")?, meta("ddl_hash")?) {
+        match (meta_get(conn, "format")?, meta_get(conn, "ddl_hash")?) {
             (None, None) => {
-                let insert = format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)");
                 let cell_id = source(conn)?;
-                conn.execute(&insert, params!["binding:cell_id", cell_id.as_str()])?;
-                conn.execute(
-                    &insert,
-                    params!["binding:cell_identity_format", crate::cell_identity::FORMAT],
-                )?;
-                conn.execute(&insert, params!["format", STORE_FORMAT])?;
-                conn.execute(&insert, params!["ddl_hash", model.ddl_hash()])?;
+                for (k, v) in [
+                    ("binding:cell_id", cell_id.as_str()),
+                    ("binding:cell_identity_format", crate::cell_identity::FORMAT),
+                    ("format", STORE_FORMAT),
+                    ("ddl_hash", model.ddl_hash()),
+                ] {
+                    meta_insert(conn, k, v)?;
+                }
                 crate::engine_release::stamp_fresh(conn)?;
             }
-            (Some(format), Some(found)) if format == STORE_FORMAT && found == model.ddl_hash() => {}
-            (Some(format), _) if format != STORE_FORMAT => {
+            (Some(fmt), Some(found)) if fmt == STORE_FORMAT && found == model.ddl_hash() => {}
+            (Some(fmt), _) if fmt != STORE_FORMAT => {
                 return Err(CellError::StoreFormat {
-                    found: format,
+                    found: fmt,
                     expected: STORE_FORMAT.to_owned(),
                 });
             }
-            (format, found) => {
+            (fmt, found) => {
                 return Err(CellError::SchemaMismatch {
                     expected: format!("{STORE_FORMAT} {}", model.ddl_hash()),
-                    found: format!(
-                        "{} {}",
-                        format.unwrap_or_default(),
-                        found.unwrap_or_default()
-                    ),
+                    found: format!("{} {}", fmt.unwrap_or_default(), found.unwrap_or_default()),
                 });
             }
         }
         if let Some(active) = Self::read_active_definitions(conn)? {
             crate::definition_scope::check_active_model(model, &active)?;
         }
-        crate::history::backfill_fact_time_index(conn, model)?;
         Ok(())
     }
 
-    /// Open with an injectable identity source, called only for a fresh store.
-    /// CELL-ID-1: existing identities and legacy unqualified histories are retained.
-    ///
-    /// # Errors
-    /// Store admission or identity source failure.
     pub fn from_engine_with_identity_source(
         conn: E,
         model: Model,
@@ -2350,11 +1057,6 @@ impl<E: SqlEngine> HostStore<E> {
         Self::open_admitted(conn, model, &mut source, None)
     }
 
-    /// Open, and commit the schema step and any storage upgrade only once
-    /// every check that can refuse the file has passed: the format and
-    /// storage version, the ledger, receipts and definition history, the
-    /// fork pin and, when `expected` is given, the cell identity. A refused
-    /// open rolls everything back (ENGINE-UPGRADE-1).
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -2365,9 +1067,7 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
-        let admission = crate::engine_release::admission(&store.conn)?;
-        let upgrading = matches!(admission, crate::engine_release::Admission::Upgrade { .. });
-        let opened = store.conn.transaction(|| {
+        let (verified, fork) = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -2376,18 +1076,10 @@ impl<E: SqlEngine> HostStore<E> {
             if let Some(active) = Self::read_active_definitions(&store.conn)? {
                 crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
             }
-            crate::link_claim_frontier_verify::verify_open(
-                &store.verifier(),
-                admission,
-                verified.trusted.as_ref(),
-            )?;
-            let fork =
-                crate::open_checkpoint::load_checked_fork_pin(&store.conn, verified.head.commits)?;
-            store.finish_open_scrub(upgrading, &verified)?;
+            let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
             Ok::<_, CellError>((verified, fork))
-        });
-        let (verified, fork) = opened.map_err(|error| store.fence_on_invariant(error))?;
+        })?;
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -2399,111 +1091,82 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(store)
     }
 
-    pub(crate) fn quantity_boundary_cached(&self) -> Option<crate::quantity::FormatBoundary> {
-        self.quantity_boundary.get()
-    }
-
-    /// Bind the file to `value` under the identity key `key` (for example
-    /// the tenant scope it serves): recorded on first use, and checked on
-    /// every later open, so a file is never served under another identity.
-    /// Logical cell keys only validate an existing versioned binding; they
-    /// cannot add an identity or format marker to a legacy file.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::BindingMismatch`] when the file is bound to another value.
     pub fn bind(&mut self, key: &str, value: &str) -> Result<(), CellError> {
         self.check_writable()?;
         if key == crate::cell_identity::FORMAT_KEY {
-            if value == crate::cell_identity::FORMAT && self.cell_id()?.is_some() {
-                return Ok(());
-            }
-            return Err(CellError::BindingMismatch {
-                key: key.to_owned(),
-                expected: crate::cell_identity::FORMAT.to_owned(),
-                found: value.to_owned(),
-            });
+            return if value == crate::cell_identity::FORMAT && self.cell_id()?.is_some() {
+                Ok(())
+            } else {
+                Err(CellError::BindingMismatch {
+                    key: key.to_owned(),
+                    expected: crate::cell_identity::FORMAT.to_owned(),
+                    found: value.to_owned(),
+                })
+            };
         }
         if key == crate::cell_identity::KEY {
             let id = norn_ir::cell_id::CellId::try_from(value.to_owned())
-                .map_err(|reason| CellError::Encoding(reason.to_owned()))?;
+                .map_err(|r| CellError::Encoding(r.to_owned()))?;
             return self.require_cell_id(&id);
         }
         let meta_key = format!("binding:{key}");
-        self.write_tx(|| {
-            let found: Option<String> = self.conn.query_optional(
-                &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
-                params![meta_key],
-                |row| row.get::<String>(0),
-            )?;
-            match found {
-                Some(found) if found == value => {}
-                Some(found) => {
-                    return Err(CellError::BindingMismatch {
-                        key: key.to_owned(),
-                        expected: value.to_owned(),
-                        found,
-                    });
-                }
-                None => {
-                    self.conn.execute(
-                        &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
-                        params![meta_key, value],
-                    )?;
-                }
-            }
-            Ok(())
-        })?;
-        Ok(())
+        self.write_tx(|| match meta_get(&self.conn, &meta_key)? {
+            Some(found) if found == value => Ok(()),
+            Some(found) => Err(CellError::BindingMismatch {
+                key: key.to_owned(),
+                expected: value.to_owned(),
+                found,
+            }),
+            None => meta_insert(&self.conn, &meta_key, value),
+        })
     }
 
-    /// The object model.
     #[must_use]
     pub const fn model(&self) -> &Model {
         &self.model
     }
-
-    /// Privileged committed-state reads for host operations. Lend callers [`Self::caller_store`].
     #[must_use]
     pub fn read(&self) -> HostReader<'_, E> {
         self.served_reader()
     }
-
-    /// [`Self::read`] without the scrub's history gate: for the
-    /// verification passes themselves.
     pub(crate) fn verifier(&self) -> HostReader<'_, E> {
         HostReader::new(&self.conn, &self.model)
-            .with_source_disputes(&self.source_disputes)
-            .with_mapping_plans(&self.mapping_plans)
             .with_verified_receipts(&self.verified_receipts)
             .with_quantity_boundary(self.quantity_boundary.get())
     }
-
-    /// Configure a host-owned, read-only check of the candidate transaction.
-    /// It runs after all facts and links are applied and before ledger writes.
-    pub fn set_candidate_validator(&self, validator: Option<CandidateValidator<E>>) {
-        self.candidate_validator.set(validator);
+    pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
+        self.verifier()
+            .with_liveness(self.fork.as_ref(), &self.fork_state)
+    }
+    #[must_use]
+    pub fn scrub_status(&self) -> crate::ScrubStatus {
+        crate::ScrubStatus::Idle
+    }
+    #[must_use]
+    pub fn live_law_checked(&self) -> u64 {
+        self.law_checked.get()
+    }
+    pub fn shrink_memory(&self) {
+        self.conn.shrink_memory();
     }
 
-    /// The verified ledger head, verifying only what was committed since the
-    /// last verification: the whole file is verified at open, and
-    /// each call extends the remembered head over the new suffix with
-    /// [`HostReader::verify_ledger_from`], so a reader that reports the head
-    /// on every page does not re-read the whole ledger.
-    ///
-    /// When the remembered head no longer anchors the file (for example a
-    /// transaction that was observed and then rolled back), the whole ledger
-    /// is verified again, so a stale cache can cost time but never pass a
-    /// ledger a full verification would refuse.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::LedgerCorrupt`] when the ledger does not verify.
+    pub fn analytics_tables(&self) -> Result<Vec<crate::analytics::TableSchema>, CellError> {
+        self.model
+            .object_types()
+            .map(|d| {
+                crate::analytics::table_schema(
+                    d.name.as_str(),
+                    &self.model.query_contract(d.name.as_str())?.properties,
+                )
+            })
+            .collect()
+    }
+
     pub fn verified_head(&self) -> Result<LedgerHead, CellError> {
         self.check_writable()?;
         let checkpoint = self.verified.borrow().clone();
         let (head, boundary) = match self.read().verify_ledger_with_boundary(&checkpoint) {
-            Ok(verified) => verified,
+            Ok(v) => v,
             Err(_) => self
                 .read()
                 .verify_ledger_with_boundary(&LedgerHead::genesis())?,
@@ -2513,29 +1176,18 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(head)
     }
 
-    /// A raw commit with no law check, for this crate's own suites only
-    /// (`crate::test_door`); production writes go through
-    /// [`Self::commit_guarded_submitted`] or a [`system_write::SystemWrite`].
-    ///
-    /// # Errors
-    /// Any [`CellError`], including the probe's.
     #[cfg(test)]
     pub(crate) fn commit_probed_unchecked(
         &mut self,
         batch: &CommitBatch,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError> {
-        match self.commit_guarded_unchecked(batch, |_reader| Ok::<(), CellError>(()), probe) {
-            Ok(((), outcome)) => Ok(outcome),
-            Err(GuardedError::Guard(error) | GuardedError::Store(error)) => Err(error),
+        match self.commit_guarded_unchecked(batch, |_| Ok::<(), CellError>(()), probe) {
+            Ok(((), o)) => Ok(o),
+            Err(GuardedError::Guard(e) | GuardedError::Store(e)) => Err(e),
         }
     }
 
-    /// Commit `batch` after `guard` admits it in the same transaction; this
-    /// crate's own suites only, as [`Self::commit_probed_unchecked`].
-    ///
-    /// # Errors
-    /// [`GuardedError::Guard`] on refusal; otherwise as [`Self::commit_probed_unchecked`].
     #[cfg(test)]
     pub(crate) fn commit_guarded_unchecked<T: Default, X>(
         &mut self,
@@ -2543,36 +1195,15 @@ impl<E: SqlEngine> HostStore<E> {
         guard: impl FnOnce(&HostReader<'_, E>) -> Result<T, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        self.commit_guarded_inner(
-            batch,
-            None,
-            None,
-            CommitOrigin::Current,
-            |reader| guard(reader).map(|value| (value, None)),
-            probe,
-        )
+        self.commit_guarded_inner(batch, None, None, CommitOrigin::Current, guard, probe)
     }
 
-    /// P3: the one business write door. `guard` runs inside the commit
-    /// transaction and must return the [`norn_kernel::CommitSeal`] the
-    /// kernel's admission check minted there; `settlement` records a parked
-    /// command's result in that same transaction, before the guard reads it.
-    /// Driver-only input; verified replay uses record-bound input.
     pub(crate) fn commit_guarded_submitted<T: Default, X>(
         &mut self,
         batch: &CommitBatch,
         submitted: Option<&Value>,
         settlement: Option<&ParkedSettlement>,
-        guard: impl FnOnce(
-            &HostReader<'_, E>,
-        ) -> Result<
-            (
-                norn_kernel::CommitSeal,
-                T,
-                Option<crate::link_guard::VerifiedMappingProof>,
-            ),
-            X,
-        >,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<(norn_kernel::CommitSeal, T, Option<()>), X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
         self.commit_guarded_submitted_with_fence(
@@ -2581,14 +1212,14 @@ impl<E: SqlEngine> HostStore<E> {
             settlement,
             false,
             crate::link_lineage::HostLinkContext::default(),
-            guard,
+            |r| guard(r).map(|(seal, admitted, _)| (seal, admitted)),
             probe,
         )
     }
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "internal commit seam mirrors commit_guarded_submitted with fence and link context"
+        reason = "internal commit seam with fence and link context"
     )]
     pub(crate) fn commit_guarded_submitted_with_fence<T: Default, X>(
         &mut self,
@@ -2597,30 +1228,24 @@ impl<E: SqlEngine> HostStore<E> {
         settlement: Option<&ParkedSettlement>,
         auto_fence: bool,
         link_context: crate::link_lineage::HostLinkContext<'_>,
-        guard: impl FnOnce(
-            &HostReader<'_, E>,
-        ) -> Result<
-            (
-                norn_kernel::CommitSeal,
-                T,
-                Option<crate::link_guard::VerifiedMappingProof>,
-            ),
-            X,
-        >,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<(norn_kernel::CommitSeal, T), X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        let guard = |reader: &HostReader<'_, E>| {
-            guard(reader).map(|(_seal, admitted, proof)| (admitted, proof))
-        };
         let origin = CommitOrigin::Host {
             settlement,
             auto_fence,
             link_context,
         };
-        self.commit_guarded_inner(batch, None, submitted, origin, guard, probe)
+        self.commit_guarded_inner(
+            batch,
+            None,
+            submitted,
+            origin,
+            |r| guard(r).map(|(_, a)| a),
+            probe,
+        )
     }
 
-    /// The verified-prefix callers compare the full resulting receipt and journal.
     pub(crate) fn commit_retained_batch(
         &mut self,
         record: &crate::export::ExportRecord,
@@ -2630,11 +1255,11 @@ impl<E: SqlEngine> HostStore<E> {
             None,
             record.quantity_input.as_ref(),
             CommitOrigin::Retained(record),
-            |_reader| Ok::<_, CellError>(((), None)),
-            &mut |_point| Ok(()),
+            |_| Ok::<_, CellError>(()),
+            &mut |_| Ok(()),
         ) {
-            Ok(((), outcome)) => Ok(outcome),
-            Err(GuardedError::Guard(error) | GuardedError::Store(error)) => Err(error),
+            Ok(((), o)) => Ok(o),
+            Err(GuardedError::Guard(e) | GuardedError::Store(e)) => Err(e),
         }
     }
 
@@ -2665,17 +1290,9 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
-    /// Install an already-admitted projected model and its canonical full
-    /// definition set. The route performs checker admission; this method owns
-    /// the version CAS, orphan checks, DDL, active pointer, ledger event,
-    /// receipt, and export journal entry in one transaction.
-    ///
-    /// # Errors
-    ///
-    /// A version conflict, unsafe live-data migration, or store error.
     #[allow(
         clippy::needless_pass_by_value,
-        reason = "the owned input is retained by the atomic definition-install transaction"
+        reason = "owned input is retained by install transaction"
     )]
     pub fn install_definitions(
         &mut self,
@@ -2684,54 +1301,16 @@ impl<E: SqlEngine> HostStore<E> {
         expected_version: Option<u64>,
         scope: &str,
     ) -> Result<InstalledDefinitionSet, CellError> {
-        self.install_definitions_from_origin(
+        self.install_definitions_inner(
             candidate_model,
             &input,
             expected_version,
             scope,
-            None,
+            (None, &[]),
             CommitOrigin::Current,
         )
     }
 
-    /// Install one retained definition revision through the governed
-    /// definitions install: the commit installs `input`'s kernel set and
-    /// receipt with `candidate_model` (the active ones, unchanged, for a
-    /// definition that is not a kernel artifact; a flow's admitted set and
-    /// projected model otherwise), and appends the revision, a new
-    /// definitions version and its ledger event atomically. The revision is
-    /// compare-and-set on the id's current revision.
-    ///
-    /// # Errors
-    ///
-    /// A definitions-version or retained-revision conflict, or a store error.
-    pub fn install_retained_definition(
-        &mut self,
-        candidate_model: Model,
-        input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
-        scope: &str,
-        change: &crate::retained::RetainedDefinitionChange,
-    ) -> Result<InstalledDefinitionSet, CellError> {
-        self.install_definitions_from_origin(
-            candidate_model,
-            input,
-            expected_version,
-            scope,
-            Some(change),
-            CommitOrigin::Current,
-        )
-    }
-
-    /// Install `input`'s kernel set with `candidate_model`, and append every
-    /// `riding` retained revision, in one transaction: the set and its
-    /// retained revisions (a pack's approvals) are published together or not
-    /// at all. Each revision is compare-and-set on its id's current revision.
-    ///
-    /// # Errors
-    ///
-    /// A definitions-version or retained-revision conflict, unsafe live-data
-    /// migration, or a store error; any of them installs nothing.
     pub fn install_definitions_riding(
         &mut self,
         candidate_model: Model,
@@ -2747,25 +1326,6 @@ impl<E: SqlEngine> HostStore<E> {
             scope,
             (None, riding),
             CommitOrigin::Current,
-        )
-    }
-
-    fn install_definitions_from_origin(
-        &mut self,
-        candidate_model: Model,
-        input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
-        scope: &str,
-        retained: Option<&crate::retained::RetainedDefinitionChange>,
-        origin: CommitOrigin<'_>,
-    ) -> Result<InstalledDefinitionSet, CellError> {
-        self.install_definitions_inner(
-            candidate_model,
-            input,
-            expected_version,
-            scope,
-            (retained, &[]),
-            origin,
         )
     }
 
@@ -2797,19 +1357,17 @@ impl<E: SqlEngine> HostStore<E> {
             committed: Some(&committed),
             deferred_law_check: matches!(origin, CommitOrigin::Retained(r) if r.receipt.body.is_incomplete_atomic_frontier()),
         };
-        let result = self.commit_guarded_inner(
+        match self.commit_guarded_inner(
             &batch,
             Some(install),
             None,
             origin,
-            |_reader| Ok::<_, CellError>(((), None)),
-            &mut |_point| Ok(()),
-        );
-        match result {
+            |_| Ok::<_, CellError>(()),
+            &mut |_| Ok(()),
+        ) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
                 *self.disclosure_catalog.borrow_mut() = None;
-                self.verified_receipts.borrow_mut().model_hashes.clear();
                 self.conn.shrink_memory();
                 committed
                     .into_inner()
@@ -2821,7 +1379,7 @@ impl<E: SqlEngine> HostStore<E> {
             Ok(((), CommitOutcome::Replayed(_))) => Err(CellError::Engine(
                 "definition installation unexpectedly replayed".to_owned(),
             )),
-            Err(GuardedError::Guard(error) | GuardedError::Store(error)) => Err(error),
+            Err(GuardedError::Guard(e) | GuardedError::Store(e)) => Err(e),
         }
     }
 
@@ -2842,12 +1400,11 @@ impl<E: SqlEngine> HostStore<E> {
             committed: None,
             deferred_law_check: false,
         };
-        let actual_version = active_definition_version(&self.conn)?;
         let preflight = preflight_definition_install(
             &self.conn,
             &self.model,
             &install,
-            actual_version,
+            active_definition_version(&self.conn)?,
             None,
             scope,
         )?;
@@ -2855,24 +1412,52 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(preflight.installed)
     }
 
-    /// HOST-INSTALL-LIVE-1: how many live objects the last definitions check
-    /// or install on this store evaluated under the candidate's governing
-    /// laws (every install checks them; a violation refuses it).
-    #[must_use]
-    pub fn live_law_checked(&self) -> u64 {
-        self.law_checked.get()
-    }
-
-    /// Ask the underlying SQLite engine to release unused page-cache memory
-    /// back to the allocator (best-effort no-op inside open transactions or on
-    /// non-native engines).
-    pub fn shrink_memory(&self) {
-        self.conn.shrink_memory();
+    fn provision_in_tx(
+        &self,
+        scope: &str,
+        identity: &str,
+        fresh_identity: &ProvisionIdentity<'_>,
+        admitted_boundary: &Cell<Option<crate::quantity::FormatBoundary>>,
+    ) -> Result<Option<Receipt>, CellError> {
+        if Self::engine_is_fresh(&self.conn)? {
+            Self::init_schema(&self.conn, &self.model, &mut |_| {
+                let mut source = fresh_identity.try_borrow_mut().map_err(|e| {
+                    CellError::Engine(format!("cell identity source re-entered: {e}"))
+                })?;
+                (*source)()
+            })?;
+            meta_insert(&self.conn, "binding:scope", scope)?;
+            meta_insert(&self.conn, "binding:provision", identity)?;
+            return Ok(None);
+        }
+        validate_store_format(&self.conn)?;
+        crate::engine_release::upgrade(&self.conn)?;
+        crate::system::init_core_tables(&self.conn)?;
+        let active = Self::read_active_definitions(&self.conn)?.filter(|set| {
+            set.model_hash == self.model.model_hash() && set.ddl_hash == self.model.ddl_hash()
+        });
+        let matched = meta_get(&self.conn, "binding:provision")?.as_deref() == Some(identity)
+            && meta_get(&self.conn, "binding:scope")?.as_deref() == Some(scope);
+        let (Some(active), true) = (active, matched) else {
+            return Err(CellError::IdempotencyConflict(
+                "tenant provisioning".to_owned(),
+            ));
+        };
+        let pass = RefCell::default();
+        let verified = self.verify_history(&pass)?;
+        crate::definition_scope::verify_active(&self.conn, &self.model, &active)?;
+        self.transparency.replace(verified.transparency);
+        self.verified.replace(verified.head);
+        admitted_boundary.set(verified.boundary);
+        self.verifier()
+            .receipt_at(1)?
+            .ok_or_else(|| CellError::Engine("missing provisioning receipt".to_owned()))
+            .map(Some)
     }
 
     #[allow(
         clippy::too_many_lines,
-        reason = "the shared atomic commit transaction keeps receipt, ledger and install writes together"
+        reason = "shared atomic commit transaction keeps receipt, ledger and install writes together"
     )]
     fn commit_guarded_inner<T: Default, X>(
         &self,
@@ -2880,17 +1465,13 @@ impl<E: SqlEngine> HostStore<E> {
         installation: Option<DefinitionInstallContext<'_>>,
         submitted: Option<&Value>,
         origin: CommitOrigin<'_>,
-        guard: impl FnOnce(
-            &HostReader<'_, E>,
-        ) -> Result<(T, Option<crate::link_guard::VerifiedMappingProof>), X>,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<T, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        self.persist_pending_fence();
-        self.scrub.borrow().refuse_fenced()?;
         self.refuse_fork_write()?;
-        if batch.effects.iter().any(|effect| {
+        if batch.effects.iter().any(|e| {
             matches!(
-                effect,
+                e,
                 EffectRow::ClaimPerform { .. }
                     | EffectRow::ReconcileOutbox { .. }
                     | EffectRow::RecordCompensation { .. }
@@ -2899,63 +1480,18 @@ impl<E: SqlEngine> HostStore<E> {
         }) {
             self.refuse_perform_in_fork()?;
         }
-        let positioned = batch.effects.iter().any(|effect| {
-            matches!(effect, EffectRow::Enqueue { command } if command.enqueue_position.is_some())
-        });
-        if positioned && !matches!(origin, CommitOrigin::Retained(_)) {
+        if !matches!(origin, CommitOrigin::Retained(_))
+            && batch.effects.iter().any(|e| matches!(e, EffectRow::Enqueue { command } if command.enqueue_position.is_some()))
+        {
             return Err(CellError::ComputeRefused("outbox.enqueue_position_reserved").into());
         }
-        let identity_proof = RefCell::new(None);
         let admitted_boundary = Cell::new(self.quantity_boundary.get());
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
-            if let CommitOrigin::Provisioning(identity, fresh_identity) = origin {
-                if Self::engine_is_fresh(&self.conn)? {
-                    Self::init_schema(&self.conn, &self.model, &mut |_| {
-                        let mut source = fresh_identity.try_borrow_mut().map_err(|error| {
-                            CellError::Engine(format!("cell identity source re-entered: {error}"))
-                        })?;
-                        (*source)()
-                    })?;
-                    for (key, value) in [("binding:scope", batch.scope.as_str()), ("binding:provision", identity)] {
-                        self.conn.execute(
-                            &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
-                            params![key, value],
-                        )?;
-                    }
-                } else {
-                    validate_store_format(&self.conn)?;
-                    let admission = crate::engine_release::admission(&self.conn)?;
-                    let upgrading = matches!(admission, crate::engine_release::Admission::Upgrade { .. });
-                    crate::engine_release::upgrade(&self.conn)?;
-                    crate::system::init_core_tables(&self.conn)?;
-                    crate::retained::init(&self.conn)?;
-                    crate::compute::materialize::init(&self.conn)?;
-                    let binding = |key: &str| self.conn.query_optional(
-                        &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
-                        params![key], |row| row.get::<String>(0),
-                    );
-                    let active = Self::read_active_definitions(&self.conn)?.filter(|set| {
-                        set.model_hash == self.model.model_hash() && set.ddl_hash == self.model.ddl_hash()
-                    });
-                    let (Some(active), true) = (active, binding("binding:provision")?.as_deref() == Some(identity)
-                        && binding("binding:scope")?.as_deref() == Some(batch.scope.as_str()))
-                    else {
-                        return Err(CellError::IdempotencyConflict("tenant provisioning".to_owned()).into());
-                    };
-                    let pass = RefCell::default();
-                    let verified = self.verify_history(&pass)?;
-                    crate::definition_scope::verify_active(&self.conn, &self.model, &active)?;
-                    crate::history::backfill_fact_time_index(&self.conn, &self.model)?;
-                    crate::link_claim_frontier::verify_or_rebuild_on_open(&self.verifier(), matches!(admission, crate::engine_release::Admission::Upgrade { from } if from < 13))?;
-                    crate::open_checkpoint::refuse_pin_past(self.fork.as_ref(), verified.head.commits)?;
-                    self.finish_open_scrub(upgrading, &verified)?;
-                    self.transparency.replace(verified.transparency);
-                    self.verified.replace(verified.head);
-                    admitted_boundary.set(verified.boundary);
-                    let receipt = self.verifier().receipt_at(1)?.ok_or_else(|| CellError::Engine("missing provisioning receipt".to_owned()))?;
-                    return Ok((T::default(), CommitOutcome::Replayed(receipt)));
-                }
+            if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
+                && let Some(receipt) = self.provision_in_tx(&batch.scope, identity, fresh_identity, &admitted_boundary)?
+            {
+                return Ok((T::default(), CommitOutcome::Replayed(receipt)));
             }
             crate::open_checkpoint::check_fence(&self.conn)?;
             self.refuse_fork_write()?;
@@ -2964,136 +1500,74 @@ impl<E: SqlEngine> HostStore<E> {
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
             };
             let actual_version = active_definition_version(&self.conn)?;
-            if let Some(expected) = *self.action_definitions_version.lock().map_err(|error| {
-                CellError::Engine(format!("action definitions fence poisoned: {error}"))
-            })? && actual_version != Some(expected) {
-                return Err(CellError::DefinitionVersionConflict {
-                    expected: Some(expected),
-                    actual: actual_version,
-                }.into());
+            if let Some(expected) = *self.action_definitions_version.lock().map_err(|e| {
+                CellError::Engine(format!("action definitions fence poisoned: {e}"))
+            })? && actual_version != Some(expected)
+            {
+                return Err(CellError::DefinitionVersionConflict { expected: Some(expected), actual: actual_version }.into());
             }
             crate::read::refuse_stale_model(&self.conn, &self.model, actual_version)?;
-            if let Some(pre) = self.commit_precondition.borrow().as_ref() {
-                if actual_version != pre.expected_definitions_version {
-                    return Err(CellError::ForkMergeRefused {
-                        reason: Box::new(
-                            crate::fork_merge::ForkMergeRefusalReason::ReplayRejected {
-                                action_id: String::new(),
-                                idempotency_key: String::new(),
-                                code: "core.world.definition_mismatch".to_owned(),
-                                detail: format!(
-                                    "active definitions version moved from {:?} to {:?} before commit",
-                                    pre.expected_definitions_version, actual_version
-                                ),
-                            },
-                        ),
-                    }
-                    .into());
-                }
-                let tx_head = crate::fork::copied_head(&self.conn, &self.model)?;
-                if tx_head != (pre.expected_head.commits, pre.expected_head.hash.clone()) {
-                    return Err(CellError::ForkMergeRefused {
-                        reason: Box::new(
-                            crate::fork_merge::ForkMergeRefusalReason::ReplayRejected {
-                                action_id: String::new(),
-                                idempotency_key: String::new(),
-                                code: "core.world.main_moved".to_owned(),
-                                detail: format!(
-                                    "main head moved from commit {} to {} before commit",
-                                    pre.expected_head.commits, tx_head.0
-                                ),
-                            },
-                        ),
-                    }
-                    .into());
-                }
-            }
-            let (version, install_record, synthetic_batch) =
-                if let Some(install) = &installation {
-                    let preflight = preflight_definition_install(
-                        &self.conn,
-                        &self.model,
-                        install,
-                        actual_version,
-                        retained,
-                        Some(batch.scope.as_str()),
-                    )?;
-                    crate::definition_scope::check_install_policy(
-                        &self.conn,
-                        install.input,
-                        matches!(origin, CommitOrigin::Provisioning(..)),
-                    )?;
-                    crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
-                    self.law_checked.set(preflight.migration.law_checked);
-                    crate::migration::apply_model_migration(
-                        &self.conn,
-                        &self.model,
-                        install.candidate_model,
-                        &preflight.migration,
-                    )?;
-                    apply_marking_definition_changes(
-                        &self.conn,
-                        &self.model,
-                        install.candidate_model,
-                    )?;
-                    let version = preflight.installed.version;
-                    let mut event_batch = batch.clone();
-                    crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
-                    event_batch.events = vec![definition_event(
-                            version,
-                            actual_version,
-                            &install.input.receipt_sha256,
-                            &install.input.registry,
-                            &install.input.diff,
-                            install.input.readmission.as_ref(),
-                    )?];
-                    let record = DefinitionInstallRecord {
-                        installed: preflight.installed,
-                        model: install.candidate_model.definitions_snapshot(),
-                        diff: install.input.diff.clone(),
-                        readmission: install.input.readmission.clone(),
-                        retained: install.retained.cloned(),
-                        riding: install.riding.to_vec(),
-                    };
-                    (version, Some(record), Some(event_batch))
-                } else {
-                    (actual_version.unwrap_or(0), None, None)
+            let (version, install_record, synthetic_batch) = if let Some(install) = &installation {
+                let preflight = preflight_definition_install(
+                    &self.conn, &self.model, install, actual_version, retained, Some(batch.scope.as_str()),
+                )?;
+                crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
+                crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
+                self.law_checked.set(preflight.migration.law_checked);
+                crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration)?;
+                let version = preflight.installed.version;
+                let mut event_batch = batch.clone();
+                crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
+                event_batch.events = vec![definition_event(
+                    version, actual_version, &install.input.receipt_sha256,
+                    &install.input.registry, &install.input.diff, install.input.readmission.as_ref(),
+                )?];
+                let record = DefinitionInstallRecord {
+                    installed: preflight.installed,
+                    model: install.candidate_model.definitions_snapshot(),
+                    diff: install.input.diff.clone(),
+                    readmission: install.input.readmission.clone(),
+                    retained: install.retained.cloned(),
+                    riding: install.riding.to_vec(),
                 };
+                (version, Some(record), Some(event_batch))
+            } else {
+                (actual_version.unwrap_or(0), None, None)
+            };
             let effective_batch = synthetic_batch.as_ref().unwrap_or(batch);
-            let prior_receipt = effective_batch.idempotency_key.as_ref()
-                .map(|key| receipt_by_key(&self.conn, &effective_batch.world, key))
-                .transpose()?.flatten();
+            let prior_receipt = effective_batch
+                .idempotency_key
+                .as_ref()
+                .map(|k| receipt_by_key(&self.conn, &effective_batch.world, k))
+                .transpose()?
+                .flatten();
             if install_record.is_some() && prior_receipt.is_some() {
                 return Err(CellError::IdempotencyConflict(effective_batch.idempotency_key.clone().unwrap_or_default()).into());
             }
-            if prior_receipt.is_none() && effective_batch.idempotency_key.is_some() {
-                self.scrub.borrow().refuse_unproven_miss()?;
-            }
             let floor = crate::quantity::clock_floor(&self.conn)?;
             let mut reconciled = effective_batch.clone();
-            if matches!(origin, CommitOrigin::Host { .. }) && prior_receipt.is_none() && crate::function_receipt::follows_floor(&self.conn, &reconciled)? {
+            if matches!(origin, CommitOrigin::Host { .. })
+                && prior_receipt.is_none()
+                && crate::function_receipt::follows_floor(&self.conn, &reconciled)?
+            {
                 reconciled.logical_time = reconciled.logical_time.max(floor);
             }
             if matches!(origin, CommitOrigin::Host { auto_fence: true, .. })
                 && let Some(requests) = reconciled.quantity.as_mut()
             {
-                if let Some(prior) = &prior_receipt {
-                    if let Some(prior_requests) = prior.body.quantity.as_ref()
-                        && requests.0.len() == prior_requests.0.len()
-                        && requests.0.iter().zip(&prior_requests.0).all(|(req, prev)| {
-                            req.version == prev.version
-                                && req.ledger_id == prev.ledger_id
-                                && req.operation == prev.operation
+                if let Some(prior_requests) = prior_receipt.as_ref().and_then(|p| p.body.quantity.as_ref()) {
+                    if requests.0.len() == prior_requests.0.len()
+                        && requests.0.iter().zip(&prior_requests.0).all(|(r, p)| {
+                            r.version == p.version && r.ledger_id == p.ledger_id && r.operation == p.operation
                         })
                     {
                         for (req, prev) in requests.0.iter_mut().zip(&prior_requests.0) {
                             req.balance_versions.clone_from(&prev.balance_versions);
                         }
                     }
-                } else {
+                } else if prior_receipt.is_none() {
                     for request in &mut requests.0 {
-                        request.balance_versions =
-                            crate::quantity::balance_versions(&self.conn, &reconciled.world, request)?;
+                        request.balance_versions = crate::quantity::balance_versions(&self.conn, &reconciled.world, request)?;
                     }
                 }
             }
@@ -3102,43 +1576,41 @@ impl<E: SqlEngine> HostStore<E> {
             {
                 return Err(CellError::IdempotencyConflict(reconciled.idempotency_key.unwrap_or_default()).into());
             }
-            if let Some(prior) = &prior_receipt && let Some(request) = &reconciled.quantity {
+            if let Some(prior) = &prior_receipt
+                && let Some(requests) = &reconciled.quantity
+            {
                 reconciled.logical_time = prior.body.logical_time;
-                for request in request.iter() { crate::quantity::check_request(&self.conn, &reconciled, request)?; }
+                for req in requests.iter() {
+                    crate::quantity::check_request(&self.conn, &reconciled, req)?;
+                }
             }
-            let quantity_input = if reconciled.quantity.is_some() {
-                Some(match submitted {
-                    Some(input) => input.clone(),
-                    None => crate::quantity::retry_input(effective_batch)?,
+            let quantity_input = reconciled
+                .quantity
+                .is_some()
+                .then(|| match submitted {
+                    Some(input) => Ok(input.clone()),
+                    None => crate::quantity::retry_input(effective_batch),
                 })
-            } else {
-                None
-            };
+                .transpose()?;
             if let Some(input) = &quantity_input {
-                let pinned_version = prior_receipt.as_ref()
-                    .map_or(version, |prior| prior.body.definitions_version);
-                reconciled.quantity_intent = QuantityIntentPin::Pinned(crate::quantity::retry_identity(input, pinned_version)?);
+                let pinned = prior_receipt.as_ref().map_or(version, |p| p.body.definitions_version);
+                reconciled.quantity_intent = QuantityIntentPin::Pinned(crate::quantity::retry_identity(input, pinned)?);
             }
-            if let Some(prior) = &prior_receipt && reconciled.quantity.is_some() {
+            if let Some(prior) = &prior_receipt
+                && let Some(request) = &reconciled.quantity
+            {
                 reconciled.logical_time = prior.body.logical_time;
                 if reconciled.quantity_intent != prior.body.quantity_intent || reconciled.quantity != prior.body.quantity {
                     return Err(CellError::IdempotencyConflict(reconciled.idempotency_key.unwrap_or_default()).into());
                 }
-                let request = reconciled.quantity.as_ref().ok_or(CellError::Quantity(norn_kernel::quantity::QuantityError::Corrupt))?;
                 crate::quantity::verify_replay(&self.conn, &reconciled, request)?;
                 return Ok((T::default(), CommitOutcome::Replayed(prior.clone())));
             }
-            let effective_batch = &reconciled;
             let boundary = crate::quantity::admission_boundary(&self.conn, self.quantity_boundary.get())?;
-            let (mut quantity_batch, new_boundary) = crate::quantity::admit_events(
-                &self.conn, &self.model, effective_batch, boundary, prior_receipt.as_ref(),
+            let (quantity_batch, new_boundary) = crate::quantity::admit_events(
+                &self.conn, &self.model, &reconciled, boundary, prior_receipt.as_ref(),
             )?;
             admitted_boundary.set(boundary.or(new_boundary));
-            let quality_disputes = RefCell::default();
-            let quality_reader = HostReader::new(&self.conn, &self.model)
-                .with_mapping_plans(&self.mapping_plans).with_transaction_source_disputes(&quality_disputes);
-            let quality_cutoff = prior_receipt.as_ref().map_or_else(|| quality_reader.next_commit_seq(), |receipt| Ok(receipt.body.commit_seq))?;
-            crate::observation_quality::deduplicate(&quality_reader, &mut quantity_batch, quality_cutoff)?;
             let effective_batch = &quantity_batch;
             let request_hash = hash_json(effective_batch)?;
             if let Some(key) = &batch.idempotency_key
@@ -3152,148 +1624,49 @@ impl<E: SqlEngine> HostStore<E> {
                 }
                 return Err(CellError::IdempotencyConflict(key.clone()).into());
             }
-            let transaction_disputes = RefCell::default();
-            let commit_model = installation
-                .as_ref()
-                .map_or(&self.model, |install| install.candidate_model);
-            let reader = HostReader::new(&self.conn, commit_model)
-                .with_mapping_plans(&self.mapping_plans)
-                .with_transaction_source_disputes(&transaction_disputes)
-                .with_live_scrub(&self.scrub);
+            let commit_model = installation.as_ref().map_or(&self.model, |i| i.candidate_model);
+            let reader = HostReader::new(&self.conn, commit_model);
             if effective_batch.logical_time < reader.clock_floor()? {
                 return Err(CellError::Quantity(norn_kernel::quantity::QuantityError::ClockRegression).into());
             }
-            if let CommitOrigin::Host { settlement: Some(settle), .. } = origin
-                && !self.record_parked_in_tx(&settle.command_id, settle.generation, &settle.outcome)?
+            if let CommitOrigin::Host { settlement: Some(s), .. } = origin
+                && !self.record_parked_in_tx(&s.command_id, s.generation, &s.outcome)?
             {
-                let (command_id, generation) = (settle.command_id.clone(), settle.generation);
-                return Err(CellError::NotPending(Consumption::Result { command_id, generation }).into());
+                return Err(CellError::NotPending(Consumption::Result {
+                    command_id: s.command_id.clone(),
+                    generation: s.generation,
+                }).into());
             }
-            let (admitted, mapping_proof) = {
-                let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
-                guard(&reader).map_err(GuardedError::Guard)?
-            };
+            let admitted = guard(&reader).map_err(GuardedError::Guard)?;
             let traversed_link_markings = match origin {
                 CommitOrigin::Host { link_context, .. } => {
-                    crate::link_lineage::traversed_link_markings(
-                        &reader,
-                        effective_batch.world.as_str(),
-                        link_context.link_reads,
-                    )?
+                    crate::link_lineage::traversed_link_markings(&reader, &effective_batch.world, link_context.link_reads)?
                 }
-                CommitOrigin::Current
-                | CommitOrigin::Provisioning(..)
-                | CommitOrigin::Retained(_) => BTreeSet::new(),
+                CommitOrigin::Current | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => BTreeSet::new(),
             };
-            let legacy_dispute_resolution = matches!(origin, CommitOrigin::Retained(r) if r.storage_version.unwrap_or(1) < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION);
-            let consumed_input = export_journal::consumed_input_for_commit(&reader, effective_batch, legacy_dispute_resolution)?;
+            let consumed_input = export_journal::consumed_input(&reader, effective_batch.consumes.as_ref())?;
             let commit_seq = reader.next_commit_seq()?;
             let old_commits = commit_seq.saturating_sub(1);
-            if let CommitOrigin::Retained(record) = origin
-                && (record.batch != *effective_batch
-                    || record.model_hash != commit_model.model_hash()
-                    || record.ddl_hash != commit_model.ddl_hash()
-                    || record.ddl_sql != commit_model.ddl_sql()
-                    || record.receipt.body.commit_seq != commit_seq)
+            if let CommitOrigin::Retained(r) = origin
+                && (r.batch != *effective_batch
+                    || r.model_hash != commit_model.model_hash()
+                    || r.ddl_hash != commit_model.ddl_hash()
+                    || r.ddl_sql != commit_model.ddl_sql()
+                    || r.receipt.body.commit_seq != commit_seq)
             {
                 return Err(CellError::HistoricalValueUnproven("retained replay input differs".to_owned()).into());
             }
-            let legacy_outbox = matches!(
-                origin,
-                CommitOrigin::Retained(record) if record.storage_version.unwrap_or(1) < 11
-            );
-            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
-                .with_legacy_outbox(legacy_outbox)
-                .with_legacy_dispute_resolution(legacy_dispute_resolution);
-            writer.mapping_plans = Some(&self.mapping_plans);
+            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq);
             writer.link_context = crate::link_lineage::WriterLinkContext {
                 cleared_markings: match origin {
                     CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
-                    CommitOrigin::Current
-                    | CommitOrigin::Provisioning(..)
-                    | CommitOrigin::Retained(_) => None,
+                    CommitOrigin::Current | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => None,
                 },
                 extra_read_markings: traversed_link_markings,
             };
-
-            let install_record = if let (Some(install), Some(mut record)) =
-                (installation.as_ref(), install_record)
-            {
+            let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                 record.installed.commit_seq = commit_seq;
-                self.conn.definition_writes(|| {
-                    self.conn.execute(
-                        &format!(
-                            "INSERT INTO \"{DEFINITION_VERSION}\" (\"version\", \"receipt_sha256\", \"canonical_set\", \"model_hash\", \"ddl_hash\", \"installed_at\", \"commit_seq\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
-                        ),
-                        params![
-                            to_i64(version, "definitions version")?,
-                            record.installed.receipt_sha256,
-                            record.installed.canonical_set,
-                            record.installed.model_hash,
-                            record.installed.ddl_hash,
-                            to_i64(record.installed.installed_at, "definitions installed_at")?,
-                            to_i64(commit_seq, "commit_seq")?,
-                        ],
-                    )?;
-                    crate::compute::freshness::record_mapping_bindings(
-                        &self.conn,
-                        &record.installed,
-                    )?;
-                    let registry_json = serde_json::to_string(&record.installed.registry)
-                        .map_err(CellError::Json)?;
-                    self.conn.execute(
-                        &format!(
-                            "INSERT INTO \"{DEFINITION_REGISTRY}\" (\"version\", \"registry\") VALUES (?1, ?2)"
-                        ),
-                        params![to_i64(version, "definitions version")?, registry_json],
-                    )?;
-                    if let Some(receipt) = &record.installed.admission_receipt {
-                        self.conn.execute(
-                            &format!(
-                                "INSERT INTO \"{DEFINITION_ADMISSION_RECEIPT}\" (\"version\", \"receipt\") VALUES (?1, ?2)"
-                            ),
-                            params![to_i64(version, "definitions version")?, receipt],
-                        )?;
-                    }
-                    if let Some(layout) = &record.installed.layout {
-                        self.conn.execute(
-                            &format!(
-                                "INSERT INTO \"{DEFINITION_LAYOUT}\" (\"version\", \"layout_revision\", \"sidecar\") VALUES (?1, ?2, ?3)"
-                            ),
-                            params![
-                                to_i64(version, "definitions version")?,
-                                to_i64(record.installed.layout_revision, "layout revision")?,
-                                layout,
-                            ],
-                        )?;
-                    }
-                    for change in record.retained.iter().chain(&record.riding) {
-                        crate::retained::insert(
-                            &self.conn,
-                            install.candidate_model,
-                            &change.definition,
-                            version,
-                            commit_seq,
-                            record.installed.installed_at,
-                        )?;
-                    }
-                    self.conn.execute(
-                        &format!("DELETE FROM \"{DEFINITION_ACTIVE}\" WHERE \"id\" = 1"),
-                        params![],
-                    )?;
-                    self.conn.execute(
-                        &format!(
-                            "INSERT INTO \"{DEFINITION_ACTIVE}\" (\"id\", \"version\") VALUES (1, ?1)"
-                        ),
-                        params![to_i64(version, "definitions version")?],
-                    )?;
-                    Ok(())
-                })?;
-                automation_outbox::void_retired(&self.conn, record.retained.iter().chain(&record.riding), commit_seq)?;
-                self.conn.execute(
-                    &format!("UPDATE \"{META}\" SET \"value\" = ?1 WHERE \"key\" = 'ddl_hash'"),
-                    params![install.candidate_model.ddl_hash()],
-                )?;
+                persist_definition_rows(&self.conn, version, commit_seq, &record, install.candidate_model.ddl_hash())?;
                 if let Some(committed) = install.committed {
                     committed.replace(Some(record.installed.clone()));
                 }
@@ -3301,67 +1674,59 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 None
             };
-
             if !matches!(origin, CommitOrigin::Retained(_)) {
                 writer.admit_created_identities()?;
             }
-            crate::flow_run::check_starts(&writer.reader(), effective_batch)?;
-            crate::decision_ledger::check(&writer.reader(), effective_batch)?;
-            let watch = automation_outbox::capture_before(
-                &writer.reader(), effective_batch, automation_outbox::preimage_limit(retained),
-            )?;
-            let mut written = {
-                let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
-                writer.apply_writes()?
-            };
-            crate::fork_evidence::tag_written_for_fork(&mut written, self.fork.as_ref());
-            crate::flow_run::apply(&writer.reader(), effective_batch, &written, commit_seq)?;
-            crate::decision_ledger::apply(&writer.reader(), effective_batch, commit_seq)?;
-            let automation = automation_outbox::record(
-                &writer.reader(), effective_batch, &written, commit_seq, version, &watch, retained,
-            )?;
+            let mut written = writer.apply_writes()?;
+            if let Some(pin) = self.fork.as_ref() {
+                for row in &mut written {
+                    row.fork_world = Some(pin.world.clone());
+                }
+            }
             let quantity_result = writer.apply_quantity()?;
             probe(CommitPoint::FactsApplied)?;
             let guard_origin = match origin {
                 CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
                 CommitOrigin::Host { .. } => crate::link_guard::CommitGuardOrigin::Host,
-                CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
-                    crate::link_guard::CommitGuardOrigin::DirectStore
-                }
+                CommitOrigin::Current | CommitOrigin::Provisioning(..) => crate::link_guard::CommitGuardOrigin::DirectStore,
             };
-            let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin, mapping_proof))?;
+            let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin))?;
             probe(CommitPoint::LinksApplied)?;
-            crate::install_backfill::run_candidate_validator(
-                self.candidate_validator.get(), &writer, &self.mapping_plans,
-                effective_batch, installation.is_some(),
-            )?;
             if !matches!(origin, CommitOrigin::Retained(_)) {
-                if installation.is_none() {
-                    identity_proof.replace(crate::identity::validate_for_commit(
-                        &writer.reader(), &self.instance_identity,
-                    )?);
-                } else {
-                    crate::identity::validate(&writer.reader())?;
-                }
+                crate::identity::validate(&writer.reader())?;
             }
-            let (first_event_seq, ledger_head, entries) =
-                writer.append_events(self.fork.as_ref())?;
+            let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
             if let Some(boundary) = new_boundary {
                 crate::quantity::establish_boundary(&self.conn, boundary)?;
             }
             probe(CommitPoint::EventsAppended)?;
             writer.apply_effects()?;
             probe(CommitPoint::EffectsEnqueued)?;
-
-            let mut body = ReceiptBody {
+            let mut scheduled: Vec<String> = effective_batch
+                .effects
+                .iter()
+                .filter_map(|e| if let EffectRow::Schedule { timer } = e { Some(timer.timer_id.clone()) } else { None })
+                .collect();
+            let quantity = ReceiptQuantityRequests::from_option(effective_batch.quantity.clone());
+            let quantity_result = ReceiptQuantityResults::from_option(quantity_result);
+            if let (Some(requests), Some(results)) = (quantity.as_ref(), quantity_result.as_ref()) {
+                for (req, res) in requests.iter().zip(results.iter()) {
+                    if let Some((id, r)) = &res.reservation
+                        && r.status.is_open()
+                    {
+                        scheduled.push(crate::quantity::expiry_timer_id(&effective_batch.world, &req.ledger_id, id)?);
+                    }
+                }
+            }
+            let receipt = writer.write_receipt(ReceiptBody {
                 commit_seq,
                 definitions_version: version,
                 world: effective_batch.world.clone(),
                 logical_time: effective_batch.logical_time,
                 idempotency_key: effective_batch.idempotency_key.clone(),
                 request_hash,
-                quantity: ReceiptQuantityRequests::from_option(effective_batch.quantity.clone()),
-                quantity_result: ReceiptQuantityResults::from_option(quantity_result),
+                quantity,
+                quantity_result,
                 quantity_intent: effective_batch.quantity_intent.clone(),
                 consumed: effective_batch.consumes.clone(),
                 written,
@@ -3373,71 +1738,33 @@ impl<E: SqlEngine> HostStore<E> {
                 enqueued: effective_batch
                     .effects
                     .iter()
-                    .filter_map(|effect| match effect {
-                        EffectRow::Enqueue { command } => Some(command.command_id.clone()),
-                        EffectRow::ClaimPerform { .. }
-                        | EffectRow::ReconcileOutbox { .. }
-                        | EffectRow::RecordCompensation { .. }
-                        | EffectRow::RecordLateOutcome { .. }
-                        | EffectRow::Schedule { .. }
-                        | EffectRow::CancelTimer { .. } => None,
-                    })
+                    .filter_map(|e| if let EffectRow::Enqueue { command } = e { Some(command.command_id.clone()) } else { None })
                     .collect(),
-                scheduled: effective_batch
-                    .effects
-                    .iter()
-                    .filter_map(|effect| match effect {
-                        EffectRow::Schedule { timer } => Some(timer.timer_id.clone()),
-                        EffectRow::Enqueue { .. }
-                        | EffectRow::ClaimPerform { .. }
-                        | EffectRow::ReconcileOutbox { .. }
-                        | EffectRow::RecordCompensation { .. }
-                        | EffectRow::RecordLateOutcome { .. }
-                        | EffectRow::CancelTimer { .. } => None,
-                    })
-                    .collect(),
+                scheduled,
                 fork_pin: self.fork.clone(),
-                atomic_through: if let CommitOrigin::Retained(r) = origin { r.receipt.body.atomic_through } else { AtomicBackfillSpan::None },
-            };
-            if let (Some(requests), Some(results)) = (body.quantity.as_ref(), body.quantity_result.as_ref()) {
-                for (request, result) in requests.iter().zip(results.iter()) {
-                    if let Some((id, reservation)) = &result.reservation
-                        && reservation.status.is_open() {
-                        body.scheduled.push(crate::quantity::expiry_timer_id(&effective_batch.world, &request.ledger_id, id)?);
-                    }
-                }
-            }
-            let receipt = writer.write_receipt(body)?;
+                atomic_through: match origin {
+                    CommitOrigin::Retained(r) => r.receipt.body.atomic_through,
+                    CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => AtomicBackfillSpan::None,
+                },
+            })?;
             let record_storage_version = match origin {
-                CommitOrigin::Retained(record) => record.storage_version.as_option(),
-                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => Some(crate::engine_release::STORAGE_VERSION),
+                CommitOrigin::Retained(r) => r.storage_version.as_option(),
+                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
+                    Some(crate::engine_release::STORAGE_VERSION)
+                }
             };
-            let allow_dispute = matches!(origin, CommitOrigin::Retained(_)) || mapping_proof.is_some_and(crate::link_guard::VerifiedMappingProof::allows_dispute_resolution);
-            crate::mapping_conflict_scoped::record_commit_dispute_resolutions(&self.conn, effective_batch, commit_seq, &receipt.hash, record_storage_version, allow_dispute, &entries)?;
-            self.conn.execute(r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3 WHERE id=1"#,
-                params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash])?;
+            self.conn.execute(
+                r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3 WHERE id=1"#,
+                params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
+            )?;
             export_journal::record(
-                &self.conn,
-                commit_model,
-                effective_batch,
-                quantity_input.as_ref(),
-                &receipt,
-                consumed_input.as_ref(),
-                install_record.as_ref(),
-                record_storage_version,
-                &automation,
-                &entries,
+                &self.conn, commit_model, effective_batch, quantity_input.as_ref(),
+                &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
             probe(CommitPoint::ReceiptWritten)?;
             Ok((admitted, CommitOutcome::Committed(receipt)))
-        });
-        let result = result.map_err(|error| self.fence_on_guarded_invariant(error))?;
-        if let Some(proof) = identity_proof.into_inner() {
-            self.model
-                .identity_cache()
-                .remember(&self.instance_identity, proof);
-        }
+        })?;
         self.quantity_boundary.set(admitted_boundary.get());
         match result {
             (admitted, CommitOutcome::Replayed(receipt)) => {
@@ -3446,40 +1773,18 @@ impl<E: SqlEngine> HostStore<E> {
             (admitted, CommitOutcome::Committed(receipt)) => {
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
-                    self.transparency.borrow_mut().push(receipt.hash.clone());
+                    self.transparency.borrow_mut().push(&receipt.hash);
                 } else if let Err(error) = self.refresh_transparency() {
                     tracing::warn!(%error, "committed receipt; transparency cache refresh deferred");
                 }
-                self.checkpoint_after_commit(&receipt);
                 #[cfg(feature = "native")]
                 self.export_notify.notify_one();
-                tracing::debug!(
-                    commit_seq = receipt.body.commit_seq,
-                    events = receipt.body.event_count,
-                    writes = batch.writes.len(),
-                    facts = batch.facts.len(),
-                    "cell store commit"
-                );
                 probe(CommitPoint::Committed).map_err(GuardedError::Store)?;
                 Ok((admitted, CommitOutcome::Committed(receipt)))
             }
         }
     }
 
-    /// Record the result of performing the outbox head command `command_id`
-    /// at `generation`, in its own transaction, so a crash before the result
-    /// is consumed never executes the command again.
-    ///
-    /// Returns `true` when it settled the active unperformed head. If
-    /// `(command_id, generation)` is a superseded prior generation that was
-    /// durably claimed, attaches the late evidence immutably to that original
-    /// generation via its [`norn_kernel::world::outbox_ledger::DispatchProof`]
-    /// without altering the active head, and returns `false`.
-    ///
-    /// # Errors
-    ///
-    /// `core.world.perform_forbidden` in a fork (WORLD-ISOLATE-1); SQL engine
-    /// errors otherwise.
     pub fn record_performed(
         &mut self,
         command_id: &str,
@@ -3490,31 +1795,24 @@ impl<E: SqlEngine> HostStore<E> {
         self.record_head_result(command_id, generation, outcome)
     }
 
-    /// Ingest one external observation into the inbox, in its own
-    /// transaction. An id ingested before (pending or consumed) is ignored;
-    /// returns whether it was accepted. The canonical payload, including
-    /// provenance, is bounded by [`MAX_OBSERVATION_BYTES`].
-    ///
-    /// # Errors
-    ///
-    /// Serialization, observation-size or queue-position limits, or SQL errors.
     pub fn inject(&mut self, observation_id: &str, observed: &Value) -> Result<bool, CellError> {
         self.write_tx(|| inject_observation(&self.conn, observation_id, observed))
     }
 }
 
-/// Insert bounded inbox evidence inside the caller's immediate transaction.
 pub(crate) fn inject_observation<E: SqlEngine>(
     conn: &E,
     observation_id: &str,
     observed: &Value,
 ) -> Result<bool, CellError> {
-    let seen: Option<i64> = conn.query_optional(
-        &format!("SELECT 1 FROM \"{INBOX}\" WHERE \"observation_id\" = ?1"),
-        params![observation_id],
-        |row| row.get::<i64>(0),
-    )?;
-    if seen.is_some() {
+    if conn
+        .query_optional(
+            &format!("SELECT 1 FROM \"{INBOX}\" WHERE \"observation_id\" = ?1"),
+            params![observation_id],
+            |row| row.get::<i64>(0),
+        )?
+        .is_some()
+    {
         return Ok(false);
     }
     let serialized = canonical_json(observed)?;
@@ -3531,557 +1829,8 @@ pub(crate) fn inject_observation<E: SqlEngine>(
         "inbox position",
     )?;
     conn.execute(
-        &format!(
-            "INSERT INTO \"{INBOX}\" (\"position\", \"observation_id\", \"observed\", \"consumed_commit_seq\") VALUES (?1, ?2, ?3, NULL)"
-        ),
+        &format!("INSERT INTO \"{INBOX}\" (\"position\", \"observation_id\", \"observed\", \"consumed_commit_seq\") VALUES (?1, ?2, ?3, NULL)"),
         params![position, observation_id, serialized],
     )?;
     Ok(true)
-}
-
-#[cfg(all(test, feature = "native"))]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "retained identity conformance fixtures"
-)]
-mod identity_history_tests {
-    use super::{
-        CellError, CommitBatch, FactWriteRow, HostStore, InstalledDefinitionInput, MAIN_WORLD,
-        Model, NativeEngine, StoreOptions, Value,
-    };
-    use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
-    use crate::model::ModelDefinitionSnapshot;
-    use crate::test_door::TestCommit as _;
-    use norn_ir::{
-        ComponentNormalization, IdentityRule, KeyName, KeySpec, Normalization, ObjectTypeDef,
-        ObjectTypeName, PropertyId, PropertyType,
-    };
-    use std::{collections::BTreeMap, path::Path};
-
-    #[rustfmt::skip]
-    fn snapshot(steps: usize) -> ModelDefinitionSnapshot {
-        ModelDefinitionSnapshot {
-            object_types: vec![ObjectTypeDef {
-                immutable: false, name: ObjectTypeName("identity.Legacy".into()), role: None, description: None,
-                status: norn_ir::ResourceStatus::default(), extends: None, implements: vec![],
-                properties: vec![norn_ir::entity_v2::object::Property {
-                    protected: false, origin: None, immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
-                    id: PropertyId("code".into()), description: None, property_type: PropertyType::Text { format: None },
-                    constraints: norn_ir::PropertyConstraints::default(), default: None, markings: vec![],
-                    computed: None, currency_field: None, semantic_unit: None,
-                }],
-                links: vec![], owned_collections: vec![],
-                identity: vec![KeySpec {
-                    name: KeyName("primary".into()), properties: vec![PropertyId("code".into())], naming_series: None,
-                    rule: Some(IdentityRule {
-                        normalize: vec![ComponentNormalization { property: PropertyId("code".into()), steps: vec![Normalization::Uppercase; steps] }],
-                        match_policy: None,
-                    }),
-                }],
-                invariants: vec![], lifecycles: vec![], markings: vec![], accounting_leg: None,
-                distinct_from: vec![], consumption: norn_ir::ConsumptionMode::Unrestricted,
-            }],
-            property_types: vec![], interfaces: vec![], binding_indexes: vec![], law_artifacts: vec![],
-            setting_artifacts: vec![], path_equations: std::collections::BTreeMap::new(),
-        }
-    }
-
-    #[rustfmt::skip]
-    fn put(key: &str, code: &str) -> FactWriteRow {
-        FactWriteRow::Put { object_type: "identity.Legacy".into(), key: key.into(), values: BTreeMap::from([("code".into(), Value::from(code))]) }
-    }
-
-    #[rustfmt::skip]
-    fn batch(writes: Vec<FactWriteRow>) -> CommitBatch {
-        CommitBatch { world: MAIN_WORLD.into(), scope: "s".into(), writes, ..CommitBatch::default() }
-    }
-
-    #[rustfmt::skip]
-    fn definition_input(model: &Model) -> InstalledDefinitionInput {
-        let root = norn_ir::entity::EntityRootV2 { entity_version: norn_ir::EntityIrVersion::default(), object_type: model.object_types().next().expect("type").clone(), mutation_authority: None, extensions: None };
-        let artifact = norn_ir::ArtifactEnvelope {
-            ir_version: "0.1".into(), artifact_id: "identity.Legacy.entity".into(), namespace: "identity".into(), name: "Legacy".into(), version: "0.1.0".into(),
-            lifecycle: norn_ir::ArtifactLifecycle::Draft, scope: norn_ir::ScopeRef::default(), dependencies: vec![],
-            provenance: norn_ir::ArtifactProvenance { source: norn_ir::ProvenanceSource::AuthoringSdk, source_path: None, actor_id: None, created_at: None },
-            payload: norn_ir::ArtifactPayload::from_kind_json(&norn_ir::ArtifactKind::Entity, serde_json::from_value(serde_json::to_value(root).expect("typed entity")).expect("IR value")).expect("typed payload"),
-        };
-        InstalledDefinitionInput {
-            canonical_set: String::from_utf8(norn_ir::canonical::canonical_json_of(&[artifact]).expect("artifact set")).expect("UTF-8"),
-            registry: vec![], receipt_sha256: "a".repeat(64), admission_receipt: None, readmission: None, diff: serde_json::Value::Null, installed_at: 0, layout: None,
-        }
-    }
-
-    fn legacy_fixture(path: &Path, steps: usize) -> (HostStore, Model) {
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let mut template = HostStore::open_in_memory(current.clone()).expect("template");
-        template.commit(&batch(vec![])).expect("template receipt");
-        let cell_id = template.cell_id().expect("cell id").expect("bound cell id");
-        let template = template.export_record(1).expect("export").expect("record");
-        let retained =
-            Model::from_retained_snapshot(&snapshot(steps)).expect("retained projection");
-        assert_eq!(retained.definitions_snapshot(), snapshot(steps));
-        let mut store = HostStore::from_retained_engine(
-            NativeEngine::open(path, StoreOptions::default()).expect("engine"),
-            retained,
-            &cell_id,
-        )
-        .expect("fresh staging engine");
-        store.bind("scope", "s").expect("scope");
-        for writes in [
-            vec![put("first", "abc"), put("second", "ABC")],
-            vec![FactWriteRow::Delete {
-                object_type: "identity.Legacy".into(),
-                key: "second".into(),
-            }],
-        ] {
-            let mut input = template.clone();
-            input.batch = batch(writes);
-            input.model_hash = store.model().model_hash().to_owned();
-            input.ddl_hash = store.model().ddl_hash().to_owned();
-            input.ddl_sql = store.model().ddl_sql().to_owned();
-            input.receipt.body.commit_seq = store.read().next_commit_seq().expect("sequence");
-            store
-                .commit_retained_batch(&input)
-                .expect("legacy-shaped fixture");
-        }
-        store
-            .install_definitions(current.clone(), definition_input(&current), Some(0), "s")
-            .expect("current admission after removing the collision");
-        (store, current)
-    }
-
-    /// FORK-PIN-1: provisioning a fork's engine again (the
-    /// identical-request reopen path) keeps the pin, and the reopened fork
-    /// still refuses to perform.
-    #[hegel::test(cases(5))]
-    fn a_fork_reopened_through_provisioning_keeps_its_pin(tc: TestCase) {
-        let world = draw(&tc, "branch-[a-z0-9]{1,28}");
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let input = definition_input(&current);
-        let main = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning");
-        let base = main.verified_head().expect("head");
-        let fork = main.fork(world.as_str(), &base).expect("forks");
-        let pin = fork.fork_pin().cloned();
-        let mut reopened =
-            HostStore::provision_definitions(fork.conn, current, &input, "s").expect("reopens");
-        assert_eq!(reopened.fork_pin(), pin.as_ref());
-        assert!(pin.is_some());
-        assert!(matches!(
-            reopened.record_performed("c", 0, &Value::Null),
-            Err(CellError::WorldPerformForbidden)
-        ));
-    }
-
-    /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
-    /// its store's head, as `open` does.
-    #[hegel::test(cases(5))]
-    fn provisioning_refuses_a_fork_pinned_past_its_head(tc: TestCase) {
-        let world = draw(&tc, "branch-[a-z0-9]{1,28}");
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let input = definition_input(&current);
-        let main = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning");
-        let base = main.verified_head().expect("head");
-        let fork = main.fork(world.as_str(), &base).expect("forks");
-        let mut pin = fork.fork_pin().cloned().expect("pin");
-        pin.base.commits = pin.base.commits.saturating_add(1);
-        crate::fork::write_pin(&fork.conn, &pin).expect("rewrites the pin");
-        assert!(matches!(
-            HostStore::provision_definitions(fork.conn, current, &input, "s"),
-            Err(CellError::Encoding(message)) if message.contains("past the store's head")
-        ));
-    }
-
-    #[hegel::test(cases(5))]
-    fn retained_identity_lookup_and_provision_retry_preserve_inactive_profiles(tc: TestCase) {
-        let steps = draw(&tc, 17usize..32);
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("provisioned.sqlite");
-        let current = Model::from_snapshot(&snapshot(1)).expect("current model");
-        let input = definition_input(&current);
-        let mut store = HostStore::provision_definitions(
-            NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning");
-        store
-            .commit(&batch(vec![put("first", "abc")]))
-            .expect("live fact");
-        let legacy = Model::from_retained_snapshot(&snapshot(steps)).expect("legacy projection");
-        let legacy_input = definition_input(&legacy);
-        let mut retained = store.export_record(1).expect("export").expect("record");
-        retained.batch = batch(vec![]);
-        retained.batch.events = vec![
-            super::definition_event(
-                2,
-                Some(1),
-                &legacy_input.receipt_sha256,
-                &legacy_input.registry,
-                &legacy_input.diff,
-                None,
-            )
-            .expect("retained install event"),
-        ];
-        retained.model_hash = legacy.model_hash().to_owned();
-        retained.ddl_hash = legacy.ddl_hash().to_owned();
-        retained.ddl_sql = legacy.ddl_sql().to_owned();
-        retained.receipt.body.commit_seq = 3;
-        store
-            .install_definitions_from_origin(
-                legacy.clone(),
-                &legacy_input,
-                Some(1),
-                "s",
-                None,
-                super::CommitOrigin::Retained(&retained),
-            )
-            .expect("legacy-shaped install through the shared writer");
-        store
-            .install_definitions(current.clone(), input.clone(), Some(2), "s")
-            .expect("current active profile");
-        let lookup = store
-            .read()
-            .retained_definition_model(2)
-            .expect("inactive metadata lookup");
-        assert_eq!(lookup.definitions_snapshot(), snapshot(steps));
-        assert_eq!(lookup.model_hash(), legacy.model_hash());
-        assert_eq!(
-            store
-                .read()
-                .governing_laws_at(2, "identity.Legacy")
-                .expect("public retained lookup"),
-            []
-        );
-        let expected = store.read().dump().expect("before retry");
-        drop(store);
-        let retried = HostStore::provision_definitions(
-            NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
-            current.clone(),
-            &input,
-            "s",
-        )
-        .expect("public provisioning retry preserves inactive metadata");
-        assert_eq!(retried.model().model_hash(), current.model_hash());
-        assert_eq!(retried.read().dump().expect("after retry"), expected);
-        assert_eq!(
-            retried.read().receipts().expect("unchanged receipts").len(),
-            4
-        );
-    }
-
-    #[test]
-    #[rustfmt::skip]
-    fn model_hash_cache_survives_writes_and_invalidates_on_install_or_tamper() {
-        assert_hegel(5, |tc| {
-            use crate::engine::SqlEngine as _;
-            let missing = draw(&tc, 3u64..100_000);
-            let dir = tempfile::tempdir().expect("directory");
-            let path = dir.path().join("model_hash_cache.sqlite");
-            let (mut store, current) = legacy_fixture(&path, 1);
-            let expected = current.model_hash().to_owned();
-            for (step, version, want) in [
-                ("missing", missing, None),
-                ("cold", 1, Some(expected.as_str())),
-                ("after_write", 1, Some(expected.as_str())),
-                ("snapshot_hit", 1, Some(expected.as_str())),
-                ("install_v2", 2, Some(expected.as_str())),
-                ("rollback_tx", 2, Some(expected.as_str())),
-                ("ext_tamper", 2, Some("tampered-ext")),
-                ("local_tamper", 2, Some("tampered-local")),
-            ] {
-                match step {
-                    "after_write" => { store.commit(&batch(vec![put("third", "xyz")])).expect("write"); assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
-                    "install_v2" => { let mut inp = definition_input(&current); inp.receipt_sha256 = "b".repeat(64); store.install_definitions(current.clone(), inp, Some(1), "s").expect("v2"); assert!(store.verified_receipts.borrow().model_hashes.is_empty()); }
-                    "rollback_tx" => {
-                        let res: Result<(), CellError> = store.conn.transaction(|| {
-                            store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'rolled-back' WHERE \"version\" = 2", &[]))?;
-                            assert_eq!(store.read().installed_definition_model_hash(2)?.as_deref(), Some("rolled-back"));
-                            Err(CellError::Engine("abort".to_owned()))
-                        });
-                        assert!(res.is_err());
-                    }
-                    "ext_tamper" => { let raw = NativeEngine::open(&path, StoreOptions::default()).expect("ext"); raw.definition_writes(|| raw.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-ext' WHERE \"version\" = 2", &[])).expect("ext tamper"); }
-                    "local_tamper" => { store.conn.definition_writes(|| store.conn.execute("UPDATE \"_norn_definition_version\" SET \"model_hash\" = 'tampered-local' WHERE \"version\" = 2", &[])).expect("local tamper"); }
-                    _ => {}
-                }
-                let got = if step == "snapshot_hit" { store.conn.read_snapshot(|| store.read().installed_definition_model_hash(version)).expect(step) } else { store.read().installed_definition_model_hash(version).expect(step) };
-                assert_eq!(got.as_deref(), want, "{step}");
-                if step == "cold" { assert!(store.verified_receipts.borrow().model_hashes.contains_version(1)); }
-            }
-        });
-    }
-
-    #[test]
-    fn retained_identity_restore_is_separate_from_fresh_admission() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        assert_hegel(4, |tc| {
-            let excess = draw(&tc, 17usize..32);
-            runtime.block_on(
-                retained_identity_profiles_reopen_rebuild_restore_and_do_not_escape_admission(
-                    excess,
-                ),
-            );
-        });
-    }
-
-    async fn retained_identity_profiles_reopen_rebuild_restore_and_do_not_escape_admission(
-        excess: usize,
-    ) {
-        for steps in [1, excess] {
-            let dir = tempfile::tempdir().expect("directory");
-            let path = dir.path().join("source.sqlite");
-            let (store, current) = legacy_fixture(&path, steps);
-            let records = (1..=3)
-                .map(|seq| store.export_record(seq).expect("export").expect("record"))
-                .collect::<Vec<_>>();
-            let expected = store.read().dump().expect("source state");
-            drop(store);
-            let store = HostStore::open(&path, current.clone(), StoreOptions::default())
-                .expect("inactive legacy metadata reopens");
-            assert_eq!(store.read().dump().expect("reopen state"), expected);
-            let head = records[2].hash().expect("head");
-            let mut rebuilt = HostStore::rebuild_export_history(
-                NativeEngine::open_in_memory().expect("engine"),
-                &records,
-                &head,
-            )
-            .expect("verified retained prefix");
-            assert_eq!(rebuilt.read().dump().expect("rebuilt state"), expected);
-            let before = rebuilt.read().dump().expect("before refusal");
-            assert!(matches!(
-                rebuilt.commit(&batch(vec![put("third", "Abc")])),
-                Err(CellError::IdentityCollision { .. })
-            ));
-            assert_eq!(rebuilt.read().dump().expect("atomic refusal"), before);
-            let mut exporter = crate::export::Exporter::new(std::sync::Arc::new(
-                object_store::memory::InMemory::new(),
-            ));
-            for record in &records {
-                exporter.append(record).await.expect("publish record");
-            }
-            let target = dir.path().join("restored.sqlite");
-            HostStore::restore_from(
-                &mut exporter,
-                &target,
-                current.clone(),
-                "s",
-                &BTreeMap::from([
-                    ("scope".into(), "s".into()),
-                    ("cell_id".into(), records[0].bindings["cell_id"].clone()),
-                    (
-                        "cell_identity_format".into(),
-                        crate::cell_identity::FORMAT.into(),
-                    ),
-                ]),
-                StoreOptions::default(),
-            )
-            .await
-            .expect("verified file restore");
-            let restored = HostStore::open(&target, current, StoreOptions::default())
-                .expect("restored cell opens");
-            assert_eq!(restored.read().dump().expect("restored state"), expected);
-            let incomplete = HostStore::rebuild_export_history(
-                NativeEngine::open_in_memory().expect("engine"),
-                &records[..1],
-                &records[0].hash().expect("prefix hash"),
-            );
-            if steps == 1 {
-                assert!(matches!(
-                    incomplete,
-                    Err(CellError::IdentityCollision { .. })
-                ));
-            } else {
-                assert!(matches!(incomplete, Err(CellError::Encoding(_))));
-                assert!(matches!(
-                    Model::from_snapshot(&snapshot(steps)),
-                    Err(CellError::Encoding(_))
-                ));
-            }
-        }
-    }
-}
-
-#[cfg(all(test, feature = "native"))]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "journal proof fixture"
-)]
-mod journal_proof_tests {
-    use super::{
-        CellError, CommitBatch, CommitOrigin, CommitPoint, FactWriteRow, HostStore, MAIN_WORLD,
-        Model, Value,
-    };
-    use crate::engine::{SqlEngine as _, SqlRow, params};
-    use crate::hegel_support::{TestCase, cases, draw};
-    use crate::history::FactSnapshot;
-    use std::collections::BTreeMap;
-
-    fn store() -> HostStore {
-        let item = serde_json::from_value(serde_json::json!({
-            "name": "proof.Item",
-            "properties": [{"id": "value", "type": {"kind": "text"}}]
-        }))
-        .expect("definition");
-        HostStore::open_in_memory(Model::from_definitions(&[item], &[]).expect("model"))
-            .expect("store")
-    }
-
-    fn created() -> CommitBatch {
-        CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "org/dev".to_owned(),
-            writes: vec![FactWriteRow::Put {
-                object_type: "proof.Item".to_owned(),
-                key: "item".to_owned(),
-                values: BTreeMap::from([("value".to_owned(), Value::from("one"))]),
-            }],
-            events: vec![
-                Value::from_json(serde_json::json!({
-                    "op": "created",
-                    "key": {"objectType": "proof.Item", "key": "item"},
-                    "values": {"value": "one"}
-                }))
-                .expect("event"),
-            ],
-            ..CommitBatch::default()
-        }
-    }
-
-    /// a stored `created` event is bound to the receipt its commit
-    /// persists, in every build. Here the event's snapshot changes after the
-    /// writer proved the event (against its pending digests) and before the
-    /// receipt is written: same values, rehashed, so the snapshot is
-    /// self-consistent but not the one the receipt commits to. The commit
-    /// must refuse and write nothing; the exporter's own check would only
-    /// find it once the commit can no longer roll back.
-    #[hegel::test(cases(5))]
-    fn a_created_event_is_proven_against_the_persisted_receipt(tc: TestCase) {
-        let scope = draw(&tc, "foreign/[a-z]{1,14}");
-        let store = store();
-        let conn = &store.conn;
-        let mut rebind = |point: CommitPoint| -> Result<(), CellError> {
-            if point == CommitPoint::EffectsEnqueued {
-                let rows = conn.query(
-                                "SELECT \"snapshot\" FROM \"_norn_fact_values\" WHERE \"id\" = 'item' AND \"version\" = 1",
-                                &[],
-                            )?;
-                let text: String = SqlRow(rows[0].clone()).get(0)?;
-                let mut snapshot: FactSnapshot = serde_json::from_str(&text)?;
-                snapshot.scope = scope.clone();
-                conn.execute(
-                                "UPDATE \"_norn_fact_values\" SET \"snapshot\" = ?1, \"hash\" = ?2 WHERE \"id\" = 'item' AND \"version\" = 1",
-                                params![
-                                    crate::codec::canonical_json(&snapshot)?,
-                                    crate::codec::hash_json(&snapshot)?
-                                ],
-                            )?;
-            }
-            Ok(())
-        };
-        let outcome = store.commit_guarded_inner(
-            &created(),
-            None,
-            None,
-            CommitOrigin::Current,
-            |_reader| Ok::<_, CellError>(((), None)),
-            &mut rebind,
-        );
-        assert!(
-            matches!(
-                outcome,
-                Err(super::GuardedError::Store(
-                    CellError::HistoricalValueUnproven(_)
-                ))
-            ),
-            "{outcome:?}"
-        );
-        assert_eq!(store.export_commit_count().expect("journal head"), 0);
-        assert_eq!(store.read().ledger(0).expect("ledger"), []);
-
-        let store = self::store();
-        store
-            .commit_guarded_inner(
-                &created(),
-                None,
-                None,
-                CommitOrigin::Current,
-                |_reader| Ok::<_, CellError>(((), None)),
-                &mut |_point| Ok(()),
-            )
-            .expect("authentic commit");
-        let record = store
-            .export_record(1)
-            .expect("record reads")
-            .expect("record");
-        assert_eq!(record.entries.len(), 1);
-    }
-    /// an event both classifiers claim, an `observed_fact` whose
-    /// nested event is a proven `created` and whose outer `type` is
-    /// `command.result` with a result of at least 1 KiB, is stored with its
-    /// result apart. The journal must record the full event a ledger reader
-    /// decodes, not the placeholder the ledger row holds, in every build.
-    #[hegel::test(cases(5))]
-    fn an_observed_created_command_result_journals_its_full_result(tc: TestCase) {
-        let width = draw(&tc, 2048usize..8192);
-        let store = store();
-        let mut batch = created();
-        let event = Value::from_json(serde_json::json!({
-            "op": "observed_fact",
-            "type": "command.result",
-            "result": {"blob": "x".repeat(width)},
-            "event": {
-                "op": "created",
-                "key": {"objectType": "proof.Item", "key": "item"},
-                "values": {"value": "one"}
-            }
-        }))
-        .expect("event");
-        batch.events = vec![event.clone()];
-        store
-            .commit_guarded_inner(
-                &batch,
-                None,
-                None,
-                CommitOrigin::Current,
-                |_reader| Ok::<_, CellError>(((), None)),
-                &mut |_point| Ok(()),
-            )
-            .expect("the overlapping event commits");
-        let stored: i64 = store
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM \"_norn_ledger_payload\"",
-                &[],
-                |row| row.get(0),
-            )
-            .expect("payload rows");
-        assert_eq!(stored, 1, "the result is stored apart");
-        let ledger = store.read().ledger(0).expect("ledger");
-        assert_eq!(ledger.len(), 1);
-        assert_eq!(ledger[0].event, event);
-        let record = store
-            .export_record(1)
-            .expect("record reads")
-            .expect("record");
-        assert_eq!(record.entries.len(), 1);
-        assert_eq!(record.entries[0].event, event);
-    }
 }

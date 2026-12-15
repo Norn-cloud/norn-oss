@@ -13,17 +13,17 @@ fn declarations(set: &str) -> Result<BTreeMap<String, QuantityRequest>, CellErro
     for artifact in &artifacts {
         let Some(root) =
             norn_checker::quantity_ledger::bound_declaration(artifact, &artifacts, &[])
-                .map_err(|error| CellError::DefinitionMigrationRefused(error.message))?
+                .map_err(|e| CellError::DefinitionMigrationRefused(e.message))?
         else {
             continue;
         };
-        norn_checker::quantity_ledger::seal_ledger_pack(&root.ledger).map_err(|error| {
+        norn_checker::quantity_ledger::seal_ledger_pack(&root.ledger).map_err(|e| {
             CellError::DefinitionMigrationRefused(format!(
                 "invalid ledger {}: {:?}",
-                root.pack_id, error.diagnostics
+                root.pack_id, e.diagnostics
             ))
         })?;
-        let request = QuantityRequest {
+        let req = QuantityRequest {
             version: QUANTITY_CELL_VERSION.into(),
             ledger_id: root.pack_id.clone(),
             balance_versions: vec![],
@@ -33,7 +33,7 @@ fn declarations(set: &str) -> Result<BTreeMap<String, QuantityRequest>, CellErro
                 unrestricted_accounts: root.unrestricted_accounts,
             },
         };
-        if ledgers.insert(root.pack_id.clone(), request).is_some() {
+        if ledgers.insert(root.pack_id.clone(), req).is_some() {
             return Err(CellError::DefinitionMigrationRefused(format!(
                 "duplicate ledger {}",
                 root.pack_id
@@ -48,8 +48,8 @@ pub(crate) fn additions(
     candidate: &str,
 ) -> Result<Option<QuantityBatch<QuantityRequest>>, CellError> {
     let mut next = declarations(candidate)?;
-    if let Some(previous) = previous {
-        for (id, prior) in declarations(previous)? {
+    if let Some(prev) = previous {
+        for (id, prior) in declarations(prev)? {
             if next.remove(&id).as_ref() != Some(&prior) {
                 return Err(CellError::DefinitionMigrationRefused(format!(
                     "installed ledger {id} is immutable"
@@ -84,7 +84,6 @@ pub(crate) fn pin_retry_input(
     Ok(Some(input))
 }
 
-/// Rebuild the exclusive install batch from its definition event and admitted requests.
 pub(crate) fn verify_record(
     record: &crate::export::ExportRecord,
     event: norn_ir::RuntimeValue,
@@ -121,8 +120,8 @@ pub(crate) fn verify_record(
         {
             expected.events.insert(0, super::boundary_event(boundary)?);
         }
-        for request in requests.iter() {
-            expected.events.push(super::transition_event(request)?);
+        for req in requests.iter() {
+            expected.events.push(super::transition_event(req)?);
         }
     }
     Ok(record.batch == expected)

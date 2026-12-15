@@ -1,5 +1,4 @@
 //! Predicate reads over the normalized store (split from `host`): the
-//! bounded enumeration a [`norn_kernel::PredicateQuery`] admits against.
 
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{FactKey, FactVersion, PredicateObject, PredicateQuery};
@@ -10,20 +9,12 @@ use crate::reactive::{DecodeBudget, ReactiveLimits};
 use crate::read::HostReader;
 use crate::store::MAIN_WORLD;
 
-/// The slice profile's canonical byte ceiling, the read bound for a predicate
-/// no caller narrowed.
 pub(crate) fn slice_bytes() -> u64 {
     norn_ir::ResourceLimitProfile::norn_limits_v1()
         .slice
         .max_canonical_bytes
 }
 
-/// The live objects of `predicate`'s type that match it, in key order, at
-/// most `limit` ([`norn_kernel::predicate_read`]). The cell has no property
-/// index for arbitrary predicates, so it examines at most the slice
-/// profile's record count of objects of the type, and at most `max_bytes`
-/// of stored candidate bytes; a larger type is an incomplete enumeration
-/// (`None`), which fails the read closed.
 pub(crate) fn predicate_objects<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     predicate: &PredicateQuery,

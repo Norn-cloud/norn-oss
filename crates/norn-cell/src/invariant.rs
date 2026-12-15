@@ -1,22 +1,10 @@
-//! Always-on cell-scoped invariant enforcement and quarantine fencing.
-//!
-//! Workspace policy forbids raw `panic!` in production code (`clippy::panic = "deny"`).
-//! When a cell-level invariant fails in debug or release builds,
-//! [`crate::norn_cell_invariant!`] and [`HostStore::enforce_invariant`] fence only
-//! that single tenant cell and return [`CellError::InvariantViolation`] so one broken
-//! tenant cell never crashes a shared host isolate and never silently degrades.
+//! Always-on cell-scoped invariant enforcement.
 
 use crate::engine::{SqlEngine, params};
 use crate::read::to_u64;
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, RECEIPT};
-use crate::{CellError, GuardedError, HostStore, Model, Receipt};
+use crate::{CellError, HostStore, Model, Receipt};
 
-/// Always-on cell invariant check evaluated in both debug and release builds.
-///
-/// When `$cond` is `false`, this fences only `$store` (in memory and durably in
-/// `_norn_meta` when outside an active transaction) and returns
-/// `Err(CellError::InvariantViolation { .. }.into())` via `?` without panicking
-/// the host isolate.
 #[macro_export]
 macro_rules! norn_cell_invariant {
     ($store:expr, $cond:expr, $id:expr $(,)?) => {
@@ -32,27 +20,6 @@ macro_rules! norn_cell_invariant {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Always-on invariant check for this tenant cell.
-    ///
-    /// Evaluated unconditionally in both debug and release builds. When
-    /// `condition` is `false`, fences only this cell and returns
-    /// [`CellError::InvariantViolation`] without panicking the host isolate.
-    ///
-    /// # Errors
-    /// [`CellError::InvariantViolation`] when `condition` is `false`.
-    pub fn enforce_invariant(
-        &self,
-        condition: bool,
-        id: &'static str,
-        detail: impl Into<String>,
-    ) -> Result<(), CellError> {
-        if condition {
-            return Ok(());
-        }
-        Err(self.quarantine_invariant_violation(id, detail.into()))
-    }
-
-    /// Cold failure entry point used by [`crate::norn_cell_invariant!`].
     #[cold]
     #[inline(never)]
     pub fn enforce_invariant_failed(
@@ -60,10 +27,9 @@ impl<E: SqlEngine> HostStore<E> {
         id: &'static str,
         detail: impl Into<String>,
     ) -> Result<(), CellError> {
-        Err(self.quarantine_invariant_violation(id, detail.into()))
+        Err(Self::quarantine_invariant_violation(id, detail.into()))
     }
 
-    /// Cold formatted failure entry point used by [`crate::norn_cell_invariant!`].
     #[cold]
     #[inline(never)]
     pub fn enforce_invariant_failed_fmt(
@@ -71,77 +37,20 @@ impl<E: SqlEngine> HostStore<E> {
         id: &'static str,
         args: std::fmt::Arguments<'_>,
     ) -> Result<(), CellError> {
-        Err(self.quarantine_invariant_violation(id, std::fmt::format(args)))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn record_fence(&self, id: &'static str, detail: &str, context: &str) {
-        let finding = format!("invariant violation [{id}]: {detail}");
-        match crate::open_checkpoint::fence_durably(&self.conn, &finding) {
-            Ok(()) => {
-                if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
-                    scrub.record_durable_fence(finding);
-                }
-            }
-            Err(fence_error) => {
-                tracing::warn!(invariant_id = id, %fence_error, "{context}");
-                if let Ok(mut scrub) = self.scrub.try_borrow_mut() {
-                    scrub.fence_pending(finding);
-                }
-            }
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn quarantine_invariant_violation(&self, id: &'static str, detail: String) -> CellError {
-        tracing::error!(
-            invariant_id = id,
-            %detail,
-            "cell invariant violated; fencing cell"
-        );
-        self.record_fence(
+        Err(Self::quarantine_invariant_violation(
             id,
-            &detail,
-            "cell invariant: immediate durable fence write deferred",
-        );
+            std::fmt::format(args),
+        ))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quarantine_invariant_violation(id: &'static str, detail: String) -> CellError {
+        tracing::error!(invariant_id = id, %detail, "cell invariant violated");
         CellError::InvariantViolation { id, detail }
-    }
-
-    /// Persist a durable fence after a rolling-back transaction aborted on
-    /// [`CellError::InvariantViolation`].
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn persist_invariant_fence(&self, id: &'static str, detail: &str) {
-        self.record_fence(
-            id,
-            detail,
-            "cell invariant: durable fence persistence failed after rollback",
-        );
-    }
-
-    /// Persist the durable fence outside a rolled-back transaction when a cell
-    /// operation aborts with [`CellError::InvariantViolation`].
-    pub(crate) fn fence_on_invariant(&self, error: CellError) -> CellError {
-        if let CellError::InvariantViolation { id, ref detail } = error {
-            self.persist_invariant_fence(id, detail);
-        }
-        error
-    }
-
-    /// Persist the durable fence outside the rolled-back transaction when a
-    /// guarded commit aborts with [`CellError::InvariantViolation`].
-    pub(crate) fn fence_on_guarded_invariant<X>(&self, error: GuardedError<X>) -> GuardedError<X> {
-        if let GuardedError::Store(CellError::InvariantViolation { id, ref detail }) = error {
-            self.persist_invariant_fence(id, detail);
-        }
-        error
     }
 }
 
-/// Paired post-open invariant checks ensuring the opened store's active
-/// definitions and commit head agree with the loaded model.
 pub(crate) fn check_open<E: SqlEngine>(
     store: &HostStore<E>,
     verified_commits: u64,
@@ -169,8 +78,6 @@ pub(crate) fn check_open<E: SqlEngine>(
     Ok(())
 }
 
-/// Paired post-commit invariant checks ensuring commit sequence advances
-/// monotonically by 1 and active definitions agree with the commit model.
 pub(crate) fn check_commit<E: SqlEngine>(
     store: &HostStore<E>,
     commit_model: &Model,

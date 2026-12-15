@@ -1,5 +1,4 @@
-//! A `store` body, current or from a cell replaying a pre-law store: the
-//! body of [`super::AnalyticalEngine::store_dataset`], so it is decoded on every target.
+//! A `store` body, current or from a cell replaying a pre-law store.
 
 use std::collections::BTreeMap;
 
@@ -11,8 +10,6 @@ use super::{
     StoreRequest, StoredObject, ValidRange,
 };
 
-/// A store body from either the current cell or a cell replaying a
-/// pre-law store. Legacy bodies can only replay a legacy receipt.
 #[derive(Deserialize)]
 #[serde(try_from = "Box<RawValue>")]
 pub struct StoreBody {
@@ -21,13 +18,10 @@ pub struct StoreBody {
 }
 
 impl StoreBody {
-    /// The decoded request, including the scope and object digests.
     #[must_use]
     pub const fn request(&self) -> &StoreRequest {
         &self.request
     }
-
-    /// Whether this body decoded from the pre-law legacy store shape.
     #[must_use]
     pub const fn is_legacy(&self) -> bool {
         self.legacy
@@ -36,7 +30,6 @@ impl StoreBody {
 
 impl TryFrom<Box<RawValue>> for StoreBody {
     type Error = serde_json::Error;
-
     fn try_from(body: Box<RawValue>) -> Result<Self, Self::Error> {
         match serde_json::from_str(body.get()) {
             Ok(request) => Ok(Self {
@@ -48,32 +41,26 @@ impl TryFrom<Box<RawValue>> for StoreBody {
                     request,
                     legacy: true,
                 })
-                .map_err(|_old_shape_error| error),
+                .map_err(|_old| error),
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyLanding {
-    load: LoadRequest,
-    pins: crate::dataset_manifest::ManifestPins,
-    #[serde(default)]
-    landing: String,
-    #[serde(default)]
-    attempt: String,
+macro_rules! legacy_dto {
+    ($( $(#[serde($($s:meta),+)])? struct $n:ident { $( $(#[$fm:meta])* $f:ident : $t:ty ),* $(,)? } )*) => {$(
+        #[derive(Deserialize)]
+        $(#[serde($($s),+)])?
+        struct $n { $( $(#[$fm])* $f: $t ),* }
+    )*};
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyLandingAnswer {
-    landing: String,
-    attempt: String,
-    load: LoadResponse,
-    data: LandedFile,
-    held: LandedFile,
-    valid_time: Vec<ValidRange>,
-    stored: Option<String>,
+legacy_dto! {
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LegacyLanding { load: LoadRequest, pins: crate::dataset_manifest::ManifestPins, #[serde(default)] landing: String, #[serde(default)] attempt: String }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LegacyLandingAnswer { landing: String, attempt: String, load: LoadResponse, data: LandedFile, held: LandedFile, valid_time: Vec<ValidRange>, stored: Option<String> }
+    #[serde(deny_unknown_fields)]
+    struct LegacyStore { land: LegacyLanding, landed: LegacyLandingAnswer, data: StoredObject, held: StoredObject }
 }
 
 impl From<LegacyLandingAnswer> for LandResponse {
@@ -94,27 +81,12 @@ impl From<LegacyLandingAnswer> for LandResponse {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyStore {
-    land: LegacyLanding,
-    landed: LegacyLandingAnswer,
-    data: StoredObject,
-    held: StoredObject,
-}
-
 /// Decode a legacy landing answer payload into a [`LandResponse`].
-///
-/// # Errors
-/// Returns a JSON error if `raw` does not match the legacy landing answer shape.
 pub fn legacy_land_response(raw: &RawValue) -> serde_json::Result<LandResponse> {
     serde_json::from_str::<LegacyLandingAnswer>(raw.get()).map(Into::into)
 }
 
 /// Decode a legacy store request payload into a [`StoreRequest`].
-///
-/// # Errors
-/// Returns a JSON error if `raw` does not match the legacy store shape.
 pub fn legacy_store_request(raw: &RawValue) -> serde_json::Result<StoreRequest> {
     let old: LegacyStore = serde_json::from_str(raw.get())?;
     Ok(StoreRequest {
