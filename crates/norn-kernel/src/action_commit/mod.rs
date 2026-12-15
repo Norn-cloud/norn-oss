@@ -89,9 +89,8 @@ pub use types::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,
     ActionDenial, ActionDerivedValue, ActionInputPreparation, ActionOutcome, ActionParameterPin,
     ActionPreconditionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-    ActionReferenceReads, ActionRefusal, ActionWriteLineage, CONFIDENTIAL_REFUSED_EFFECT,
-    ClaimBinding, NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, WriteValueReads,
-    owned_rows_manifest_key,
+    ActionReferenceReads, ActionRefusal, ActionWriteLineage, ClaimBinding,
+    NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, WriteValueReads, owned_rows_manifest_key,
 };
 
 use input::{build_action_commands, check_action_record_size};

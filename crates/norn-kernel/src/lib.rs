@@ -188,18 +188,18 @@ pub use action_commit::trace::{
     ActionDecisionTrace, ApprovalTrace, DecisionObserver, ImmutableRefusalTrace, LawOutcome,
     LawTrace, LifecycleTrace, LifecycleTransitionVerdict, NoopObserver, PreconditionTrace,
 };
+pub use action_commit::v2_exec::CONFIDENTIAL_REFUSED_EFFECT;
 pub use action_commit::{
     ACTION_CALL_TYPE, ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS, ActionArtifactAttribution,
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,
     ActionDenial, ActionDerivedValue, ActionInputPreparation, ActionOutcome, ActionParameterPin,
     ActionPreconditionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
-    AutomationInputViolation, CONFIDENTIAL_REFUSED_EFFECT, ClaimBinding,
-    NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, Prepared, PreparedIntent, action_reads_clock,
-    actor_derived_fields, clock_derived_fields, commit_action, commit_action_with_limits,
-    commit_action_with_meter, commit_action_with_preparation, independent_accountable_people,
-    owned_rows_manifest_key, prepare_action_input, prepare_action_input_for_call,
-    prepare_action_intent, retained_person_matches, validate_accountable_person,
-    validate_automation_static_input,
+    AutomationInputViolation, ClaimBinding, NamingSeriesInspectionRequest, OWNED_ROWS_TYPE,
+    Prepared, PreparedIntent, action_reads_clock, actor_derived_fields, clock_derived_fields,
+    commit_action, commit_action_with_limits, commit_action_with_meter,
+    commit_action_with_preparation, independent_accountable_people, owned_rows_manifest_key,
+    prepare_action_input, prepare_action_input_for_call, prepare_action_intent,
+    retained_person_matches, validate_accountable_person, validate_automation_static_input,
 };
 pub use agent_capability::{
     AgentCapabilityKind, AgentCapabilityRefusal, AgentInvocationRequest,

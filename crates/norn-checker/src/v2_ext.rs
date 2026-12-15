@@ -72,6 +72,13 @@ pub mod codes {
 /// Markings a policy lets some role reveal, each with the roles that may.
 type Grants = BTreeMap<String, BTreeSet<String>>;
 
+type ProgramScope<'a> = (
+    &'a BTreeMap<String, String>,
+    &'a [ImplicitRead],
+    &'a [(String, LabelSet)],
+    Option<&'a LabelSet>,
+);
+
 /// The fuel a v2 program may spend.
 const BUDGET: u64 = 1_000_000;
 /// The JSON pointer of the extension slot in a payload.
@@ -477,12 +484,7 @@ impl World {
         &self,
         site: &mut Site<'_>,
         (action_id, core_env, audit): (&str, &CoreEnv, &Audit<'_>),
-        (aliases, governing, laws, outcome): (
-            &BTreeMap<String, String>,
-            &[ImplicitRead],
-            &[(String, LabelSet)],
-            Option<&LabelSet>,
-        ),
+        (aliases, governing, laws, outcome): ProgramScope<'_>,
         program: &Program<'_>,
         sites: Option<&mut Vec<ActionEndorsement>>,
         state: &mut confidential_outcome::ActionIfc,

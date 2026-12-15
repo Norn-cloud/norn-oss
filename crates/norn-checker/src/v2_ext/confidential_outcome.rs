@@ -408,7 +408,12 @@ fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bo
     let Some(object) = world.objects.get(object_type) else {
         return false;
     };
-    if !at(object, "/lifecycle").is_null() && property == "status" {
+    if !at(object, "/lifecycle").is_null()
+        && at(object, "/lifecycle/property")
+            .as_str()
+            .unwrap_or("status")
+            == property
+    {
         return true;
     }
     array(at(object, "/lifecycles"))

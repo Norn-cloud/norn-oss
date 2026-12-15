@@ -23,6 +23,7 @@ use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
 use super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
+pub use super::types::CONFIDENTIAL_REFUSED_EFFECT;
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
     ActionDenial, ActionOutcome, ActionRefusal,
@@ -545,8 +546,8 @@ where
     if let Some(refusal) = contradicted {
         return Err(refusal);
     }
-    clauses.check_makers(&call.actor, &bound)?;
     let staged_turn = (|| -> Result<_, Refused<H::Error>> {
+        clauses.check_makers(&call.actor, &bound)?;
         let subject = format!(
             "{}/{}",
             trigger_row.key.object_type.as_str(),
