@@ -199,6 +199,25 @@ export function collectDownstreamAcrossChain(state: ResourceState): readonly FQN
 }
 
 /**
+ * Collect every persisted attribute snapshot across a resource row, its `updating.old`
+ * baseline, and every generation in its `replacing`/`replaced` `.old` chain.
+ */
+export function collectResourceAttrsAcrossChain(
+  state: ResourceState,
+): readonly { readonly resourceType: string; readonly attr: Record<string, unknown> }[] {
+  const out: { readonly resourceType: string; readonly attr: Record<string, unknown> }[] = []
+  for (const gen of collectOldChain(state)) {
+    if (gen.attr !== undefined) {
+      out.push({ resourceType: gen.resourceType, attr: gen.attr })
+    }
+    if (gen.status === "updating" && gen.old.attr !== undefined) {
+      out.push({ resourceType: gen.resourceType, attr: gen.old.attr })
+    }
+  }
+  return out
+}
+
+/**
  * Pick the newest old generation in a `replacing` or `replaced` row whose `instanceId`
  * is not already in `inProgress` (from an earlier `DeleteInProgress`).
  */

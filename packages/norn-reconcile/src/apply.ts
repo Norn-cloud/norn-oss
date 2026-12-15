@@ -50,6 +50,7 @@ import {
 import { withDeployRetry, type DeployRetryOptions } from "./retry.ts"
 import {
   collectOldChain,
+  collectResourceAttrsAcrossChain,
   generateDistinctInstanceId,
   generateInstanceId,
   isActionState,
@@ -73,15 +74,17 @@ import {
   type UpdatedResourceState,
   type UpdatingResourceState,
 } from "./state.ts"
-import type {
-  CreatePlanNode,
-  NoopPlanNode,
-  Plan,
-  PlanActionNode,
-  PlanDeleteNode,
-  PlanResourceNode,
-  ReplacePlanNode,
-  UpdatePlanNode,
+import {
+  DeclarationCycleError,
+  RefCycleError,
+  type CreatePlanNode,
+  type NoopPlanNode,
+  type Plan,
+  type PlanActionNode,
+  type PlanDeleteNode,
+  type PlanResourceNode,
+  type ReplacePlanNode,
+  type UpdatePlanNode,
 } from "./plan.ts"
 
 // ---------------------------------------------------------------------------
@@ -273,6 +276,108 @@ export function applyPlan(
     }
 
     const outputsMap = new Map<FQN, unknown>()
+    const stableReadyFqns = new Set<FQN>()
+    const waitingOn = new Map<FQN, Map<FQN, number>>()
+    const staticPendingEdges = new Map<FQN, Set<FQN>>()
+
+    for (const fqn of allNodeFqns) {
+      const deps = new Set<FQN>()
+      const resNode = plan.resources[fqn]
+      if (resNode !== undefined) {
+        const scc = plan.cycles.get(fqn)
+        for (const up of collectUpstream(resNode.props)) {
+          if (up !== fqn && readyMap.has(up) && !(scc?.has(up) ?? false)) {
+            deps.add(up)
+          }
+        }
+        for (const b of resNode.bindings) {
+          for (const up of collectUpstream(b.data)) {
+            if (up !== fqn && readyMap.has(up) && !(scc?.has(up) ?? false)) {
+              deps.add(up)
+            }
+          }
+        }
+      }
+      const actNode = plan.actions[fqn]
+      if (actNode !== undefined) {
+        for (const up of collectUpstream(actNode.input)) {
+          if (up !== fqn && readyMap.has(up)) {
+            deps.add(up)
+          }
+        }
+      }
+      if (deps.size > 0) {
+        staticPendingEdges.set(fqn, deps)
+      }
+    }
+
+    const addWaitEdge = (from: FQN, to: FQN): void => {
+      let edges = waitingOn.get(from)
+      if (edges === undefined) {
+        edges = new Map<FQN, number>()
+        waitingOn.set(from, edges)
+      }
+      edges.set(to, (edges.get(to) ?? 0) + 1)
+    }
+
+    const removeWaitEdge = (from: FQN, to: FQN): void => {
+      const edges = waitingOn.get(from)
+      if (edges === undefined) return
+      const next = (edges.get(to) ?? 0) - 1
+      if (next <= 0) {
+        edges.delete(to)
+        if (edges.size === 0) {
+          waitingOn.delete(from)
+        }
+      } else {
+        edges.set(to, next)
+      }
+    }
+
+    const findWaitCycle = (from: FQN, to: FQN): readonly FQN[] | undefined => {
+      if (from === to) return [from]
+      const visited = new Set<FQN>([to])
+      const dfs = (cur: FQN, path: readonly FQN[]): readonly FQN[] | undefined => {
+        const active = waitingOn.get(cur)
+        if (active !== undefined) {
+          for (const [next, count] of active) {
+            if (count <= 0) continue
+            if (next === from) return path
+            if (!visited.has(next)) {
+              visited.add(next)
+              const found = dfs(next, [...path, next])
+              if (found !== undefined) return found
+            }
+          }
+        }
+        const pending = staticPendingEdges.get(cur)
+        if (pending !== undefined) {
+          for (const next of pending) {
+            if (stableReadyFqns.has(next)) continue
+            if (next === from) return path
+            if (!visited.has(next)) {
+              visited.add(next)
+              const found = dfs(next, [...path, next])
+              if (found !== undefined) return found
+            }
+          }
+        }
+        return undefined
+      }
+      return dfs(to, [from, to])
+    }
+
+    const makeDynamicCycleError = (cycle: readonly FQN[], fromRef: boolean) =>
+      fromRef
+        ? new RefCycleError({
+            cycle,
+            message: `Dynamic reference cycle detected during apply: ${cycle.join(" -> ")}.`,
+          })
+        : new DeclarationCycleError({
+            cycle,
+            message: `Dynamic dependency cycle detected during apply: ${cycle.join(" -> ")}.`,
+          })
+
     const tracker = new Map<
       FQN,
       {
@@ -305,6 +410,9 @@ export function applyPlan(
     const signalBoth = (fqn: FQN, value: unknown): Effect.Effect<void> =>
       Effect.gen(function* () {
         outputsMap.set(fqn, value)
+        stableReadyFqns.add(fqn)
+        staticPendingEdges.delete(fqn)
+        waitingOn.delete(fqn)
         const d1 = readyMap.get(fqn)
         const d2 = readyStableMap.get(fqn)
         if (d1 !== undefined) yield* Deferred.succeed(d1, value)
@@ -313,6 +421,8 @@ export function applyPlan(
 
     const failBoth = (fqn: FQN, cause: Cause.Cause<unknown>): Effect.Effect<void> =>
       Effect.gen(function* () {
+        staticPendingEdges.delete(fqn)
+        waitingOn.delete(fqn)
         const d1 = readyMap.get(fqn)
         const d2 = readyStableMap.get(fqn)
         if (d1 !== undefined) yield* Deferred.failCause(d1, cause)
@@ -339,6 +449,50 @@ export function applyPlan(
         }
       })
 
+    const awaitStableWithCycleCheck = (
+      ownerFqn: FQN | undefined,
+      targetFqn: FQN,
+      fromRef: boolean,
+    ): Effect.Effect<unknown, unknown> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          if (ownerFqn !== undefined && targetFqn === ownerFqn) {
+            return Effect.fail(makeDynamicCycleError([ownerFqn], fromRef))
+          }
+          if (stableReadyFqns.has(targetFqn)) {
+            return Effect.succeed(outputsMap.get(targetFqn))
+          }
+          const target = readyStableMap.get(targetFqn)
+          if (target === undefined) {
+            if (outputsMap.has(targetFqn)) {
+              return Effect.succeed(outputsMap.get(targetFqn))
+            }
+            return Effect.fail(
+              new UnresolvedOutputError({
+                fqn: targetFqn,
+                message: `Cannot evaluate output: dependency '${targetFqn}' has not produced attributes.`,
+              }),
+            )
+          }
+          if (ownerFqn !== undefined) {
+            const cycle = findWaitCycle(ownerFqn, targetFqn)
+            if (cycle !== undefined) {
+              return Effect.fail(makeDynamicCycleError(cycle, fromRef))
+            }
+            addWaitEdge(ownerFqn, targetFqn)
+            return restore(Deferred.await(target)).pipe(
+              Effect.map(() => outputsMap.get(targetFqn)),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  removeWaitEdge(ownerFqn, targetFqn)
+                }),
+              ),
+            )
+          }
+          return restore(Deferred.await(target)).pipe(Effect.map(() => outputsMap.get(targetFqn)))
+        }),
+      )
+
     const waitForDeps = (
       downstreamFqn: FQN,
       deps: ReadonlySet<FQN>,
@@ -350,8 +504,11 @@ export function applyPlan(
         list,
         (up) => {
           const sameCycle = !forceStable && scc !== undefined && scc.has(up)
-          const target = sameCycle ? readyMap.get(up) : readyStableMap.get(up)
-          return target === undefined ? Effect.void : Deferred.await(target).pipe(Effect.asVoid)
+          if (sameCycle) {
+            const target = readyMap.get(up)
+            return target === undefined ? Effect.void : Deferred.await(target).pipe(Effect.asVoid)
+          }
+          return awaitStableWithCycleCheck(downstreamFqn, up, false).pipe(Effect.asVoid)
         },
         { concurrency: "unbounded" },
       ).pipe(Effect.asVoid)
@@ -360,26 +517,35 @@ export function applyPlan(
     const resolveApplyResourceFqn = (
       ownerFqn: FQN | undefined,
       targetFqn: FQN,
-    ): Effect.Effect<unknown, unknown> =>
-      Effect.gen(function* () {
+      fromRef: boolean,
+    ): Effect.Effect<unknown, unknown> => {
+      if (ownerFqn !== undefined && targetFqn === ownerFqn) {
+        return Effect.fail(makeDynamicCycleError([ownerFqn], fromRef))
+      }
+      if (readyMap.has(targetFqn)) {
+        const scc = ownerFqn !== undefined ? plan.cycles.get(ownerFqn) : undefined
+        const sameCycle = scc !== undefined && scc.has(targetFqn)
+        if (!sameCycle) {
+          return awaitStableWithCycleCheck(ownerFqn, targetFqn, fromRef)
+        }
         if (outputsMap.has(targetFqn)) {
-          return outputsMap.get(targetFqn)
+          return Effect.succeed(outputsMap.get(targetFqn))
         }
-        if (targetFqn !== ownerFqn && readyMap.has(targetFqn)) {
-          const scc = ownerFqn !== undefined ? plan.cycles.get(ownerFqn) : undefined
-          const sameCycle = scc !== undefined && scc.has(targetFqn)
-          const target = sameCycle ? readyMap.get(targetFqn) : readyStableMap.get(targetFqn)
-          if (target !== undefined) {
-            return yield* Deferred.await(target)
-          }
+        const target = readyMap.get(targetFqn)
+        if (target !== undefined) {
+          return Deferred.await(target).pipe(Effect.map(() => outputsMap.get(targetFqn)))
         }
-        return yield* Effect.fail(
-          new UnresolvedOutputError({
-            fqn: targetFqn,
-            message: `Cannot evaluate output: dependency '${targetFqn}' has not produced attributes.`,
-          }),
-        )
-      })
+      }
+      if (outputsMap.has(targetFqn)) {
+        return Effect.succeed(outputsMap.get(targetFqn))
+      }
+      return Effect.fail(
+        new UnresolvedOutputError({
+          fqn: targetFqn,
+          message: `Cannot evaluate output: dependency '${targetFqn}' has not produced attributes.`,
+        }),
+      )
+    }
 
     const evalApplyExpr = (
       ownerFqn: FQN | undefined,
@@ -390,10 +556,10 @@ export function applyPlan(
         case "literal":
           return evaluateForApply(ownerFqn, expr.value)
         case "resource":
-          return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+          return resolveApplyResourceFqn(ownerFqn, expr.fqn, false)
         case "ref": {
           if (expr.bound === true) {
-            return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+            return resolveApplyResourceFqn(ownerFqn, expr.fqn, true)
           }
           const targetStack = expr.stack ?? plan.stack
           const targetStage = expr.stage ?? plan.stage
@@ -402,7 +568,7 @@ export function applyPlan(
             targetStage === plan.stage &&
             (outputsMap.has(expr.fqn) || readyMap.has(expr.fqn))
           ) {
-            return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+            return resolveApplyResourceFqn(ownerFqn, expr.fqn, true)
           }
           return stateStore
             .get({ stack: targetStack, stage: targetStage, fqn: expr.fqn })
@@ -521,16 +687,18 @@ export function applyPlan(
               { concurrency: "unbounded" },
             )
             for (const row of rows) {
-              if (row === undefined || !isResourceState(row) || row.attr === undefined) continue
-              if (!matchingTypes.has(row.resourceType)) continue
-              if (matchesManagedResourceAttr(row.attr, found, expr.identityKeys)) {
-                return yield* Effect.fail(
-                  new LookupOfManagedResourceError({
-                    fqn: row.fqn,
-                    resourceType: row.resourceType,
-                    message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${plan.stack}/${plan.stage}'. Use refOutput('${row.fqn}') instead.`,
-                  }),
-                )
+              if (row === undefined || !isResourceState(row)) continue
+              for (const candidate of collectResourceAttrsAcrossChain(row)) {
+                if (!matchingTypes.has(candidate.resourceType)) continue
+                if (matchesManagedResourceAttr(candidate.attr, found, expr.identityKeys)) {
+                  return yield* Effect.fail(
+                    new LookupOfManagedResourceError({
+                      fqn: row.fqn,
+                      resourceType: candidate.resourceType,
+                      message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${plan.stack}/${plan.stage}'. Use refOutput('${row.fqn}') instead.`,
+                    }),
+                  )
+                }
               }
             }
             return found

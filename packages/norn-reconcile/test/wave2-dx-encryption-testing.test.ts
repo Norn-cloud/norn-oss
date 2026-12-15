@@ -25,11 +25,15 @@ import {
   makeArtifactStore,
   makeBindingServiceLayer,
   makeDestroyPlan,
+  makeFaultInjectingStateStore,
   makeInMemoryStateStore,
   makePassphraseEncryption,
   makePlan,
   makeWorktreeStageName,
   mapEffectOutput,
+  matchesManagedResourceAttr,
+  MAX_PBKDF2_ITERATIONS,
+  outputEncryptionContext,
   outputProxy,
   PassphraseEncryptionLayer,
   physicalName,
@@ -40,9 +44,12 @@ import {
   refOutput,
   repairDrift,
   resourceOutput,
+  rowEncryptionContext,
+  secretEncryptionContext,
   Secrets,
   simulateCheckpointCrashes,
   stackOutputRef,
+  StateEncryptionError,
   StateStore,
   stripEffects,
   stripUnresolved,
@@ -51,8 +58,10 @@ import {
   withScratchStack,
   withStateEncryption,
   type AnyProviderService,
+  type EncryptedEnvelope,
   type ReconcileOperation,
   type ResourceState,
+  type StackSpec,
 } from "../src/index.ts"
 
 // ---------------------------------------------------------------------------
@@ -723,7 +732,9 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
 
   test("Secrets stage-aware ConfigProvider resolves stage overrides, encrypted entries, defaults, and fallback provider", async () => {
     const enc = await Effect.runPromise(makePassphraseEncryption("stage-key", { iterations: 1000 }))
-    const encryptedProdStripe = await Effect.runPromise(enc.encrypt("sk_live_999"))
+    const encryptedProdStripe = await Effect.runPromise(
+      Secrets.encrypt(enc, { stage: "prod", key: "STRIPE_KEY", value: "sk_live_999" }),
+    )
 
     const fallback = ConfigProvider.fromEnvRecord({
       EXTERNAL_TOKEN: "from-env-fallback",
@@ -1300,5 +1311,1053 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     ]) {
       expect(allObserved.has(status)).toBe(true)
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 6. Security, Concurrency, Cycle, Lookup, Proxy & Polish Regression Suite
+// ---------------------------------------------------------------------------
+
+describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, cycles, lookup, proxy & polish", () => {
+  test("Blocking #1: GCM AAD binds header metadata and scope — cross-row, cross-stage, cross-stack, cross-output, cross-secret-key, and tampered-keyId swaps fail with StateEncryptionError", async () => {
+    const enc = await Effect.runPromise(
+      makePassphraseEncryption("aad-master-pass", { keyId: "k-aad", iterations: 1000 }),
+    )
+    const mem = await Effect.runPromise(makeInMemoryStateStore)
+    const store = withStateEncryption(mem.store, enc)
+
+    const prodScope = { stack: "app", stage: "prod" }
+    const devScope = { stack: "app", stage: "dev" }
+    const otherStackScope = { stack: "other", stage: "prod" }
+
+    const makeRow = (fqn: string, secret: string): ResourceState => ({
+      kind: "resource",
+      status: "created",
+      fqn,
+      logicalId: fqn,
+      resourceType: "kv:store",
+      instanceId: `inst-${fqn}`,
+      providerVersion: 1,
+      downstream: [],
+      props: { name: fqn, secret: Redacted.make(secret) },
+      bindings: [],
+      attr: { id: `id-${fqn}`, secret: Redacted.make(secret) },
+    })
+
+    await Effect.runPromise(store.set({ ...prodScope, fqn: "dbA", value: makeRow("dbA", "secret-A") }))
+    await Effect.runPromise(store.set({ ...prodScope, fqn: "dbB", value: makeRow("dbB", "secret-B") }))
+
+    const rawProdSnap = await Effect.runPromise(mem.snapshot(prodScope))
+    const rawRowA = rawProdSnap.get("dbA") as ResourceState
+    const rawRowB = rawProdSnap.get("dbB") as ResourceState
+    const envA = (rawRowA.props as Record<string, unknown>).secret as EncryptedEnvelope
+    expect(isEncryptedEnvelope(envA)).toBe(true)
+
+    const expectEncryptionFailure = (exit: Exit.Exit<unknown, unknown>) => {
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        const err = Cause.squash(exit.cause) as { readonly _tag?: string; readonly cause?: { readonly _tag?: string; readonly cause?: { readonly _tag?: string } } }
+        const tags = [err._tag, err.cause?._tag, err.cause?.cause?._tag]
+        expect(tags).toContain("StateEncryptionError")
+      }
+    }
+
+    // 1. Cross-row swap within same stack/stage
+    await Effect.runPromise(
+      mem.seed(prodScope, [
+        {
+          ...rawRowB,
+          props: { ...(rawRowB.props as Record<string, unknown>), secret: envA },
+        },
+      ]),
+    )
+    expectEncryptionFailure(
+      await Effect.runPromise(Effect.exit(store.get({ ...prodScope, fqn: "dbB" }))),
+    )
+
+    // 2. Cross-stage swap (prod -> dev)
+    await Effect.runPromise(mem.seed(devScope, [rawRowA]))
+    expectEncryptionFailure(
+      await Effect.runPromise(Effect.exit(store.get({ ...devScope, fqn: "dbA" }))),
+    )
+
+    // 3. Cross-stack swap (app -> other)
+    await Effect.runPromise(mem.seed(otherStackScope, [rawRowA]))
+    expectEncryptionFailure(
+      await Effect.runPromise(Effect.exit(store.get({ ...otherStackScope, fqn: "dbA" }))),
+    )
+
+    // 4. Tampered keyId fails GCM authentication
+    const tamperedKeyId: EncryptedEnvelope = { ...envA, keyId: "k-tampered" }
+    const removedKeyId: EncryptedEnvelope = {
+      __nornEncrypted: envA.__nornEncrypted,
+      v: envA.v,
+      alg: envA.alg,
+      iv: envA.iv,
+      ct: envA.ct,
+      salt: envA.salt,
+      iterations: envA.iterations,
+    }
+    const rowCtxA = rowEncryptionContext({ ...prodScope, fqn: "dbA" })
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(tamperedKeyId, rowCtxA))))
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(removedKeyId, rowCtxA))))
+    // Genuine context + untouched header succeeds
+    expect(await Effect.runPromise(enc.decrypt(envA, rowCtxA))).toBe("secret-A")
+
+    // 5. Output key & stage swap fails
+    await Effect.runPromise(
+      store.setOutput({
+        ...prodScope,
+        value: { apiKey: Redacted.make("api-secret"), dbPass: Redacted.make("db-secret") },
+      }),
+    )
+    const rawOut = (await Effect.runPromise(mem.store.getOutput(prodScope))) as Record<string, EncryptedEnvelope>
+    const apiEnv = rawOut.apiKey!
+    expect(isEncryptedEnvelope(apiEnv)).toBe(true)
+    // Transplant output.apiKey into output.dbPass
+    await Effect.runPromise(
+      mem.store.setOutput({ ...prodScope, value: { apiKey: apiEnv, dbPass: apiEnv } }),
+    )
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(store.getOutput(prodScope))))
+    // Direct output context mismatch
+    expectEncryptionFailure(
+      await Effect.runPromise(
+        Effect.exit(enc.decrypt(apiEnv, outputEncryptionContext({ ...devScope, key: "apiKey" }))),
+      ),
+    )
+
+    // 6. Secrets cross-stage and cross-key ciphertext swaps fail with StateEncryptionError
+    const prodApiEnv = await Effect.runPromise(
+      Secrets.encrypt(enc, { stage: "prod", key: "API_TOKEN", value: "prod-only-token" }),
+    )
+    // Swap prod -> dev
+    const devSwapLayer = Secrets.layer({
+      stage: "dev",
+      encryption: enc,
+      secrets: { stages: { dev: { API_TOKEN: prodApiEnv } } },
+    })
+    expectEncryptionFailure(
+      await Effect.runPromise(Effect.exit(Secrets.string("API_TOKEN").pipe(Effect.provide(devSwapLayer)))),
+    )
+    // Swap API_TOKEN -> OTHER_TOKEN within prod
+    const keySwapLayer = Secrets.layer({
+      stage: "prod",
+      encryption: enc,
+      secrets: { stages: { prod: { OTHER_TOKEN: prodApiEnv } } },
+    })
+    expectEncryptionFailure(
+      await Effect.runPromise(
+        Effect.exit(Secrets.string("OTHER_TOKEN").pipe(Effect.provide(keySwapLayer))),
+      ),
+    )
+    // Direct secretEncryptionContext check
+    expectEncryptionFailure(
+      await Effect.runPromise(
+        Effect.exit(
+          enc.decrypt(prodApiEnv, secretEncryptionContext({ stage: "dev", key: "API_TOKEN" })),
+        ),
+      ),
+    )
+  })
+
+  test("Blocking #2: fallbackPassphrases rotation without keyId change, keyId removal, and iterations change trigger storedInOldForm lazy re-encryption", async () => {
+    const kv = makeKvCloudProvider()
+    const mem = await Effect.runPromise(makeInMemoryStateStore)
+    const providerLayer = ProviderRegistryLayer([kv.provider])
+    const scope = { stack: "rot", stage: "prod" }
+    const spec: StackSpec = {
+      ...scope,
+      resources: [
+        {
+          logicalId: "vault",
+          type: "kv:store",
+          props: { name: "vault", secret: Redacted.make("top-secret-rotation") },
+        },
+      ],
+    }
+
+    // 1. Encrypt under pass-1 with NO keyId
+    const enc1 = await Effect.runPromise(makePassphraseEncryption("pass-1", { iterations: 1000 }))
+    const store1 = withStateEncryption(mem.store, enc1)
+    await Effect.runPromise(
+      makePlan(spec).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(Layer.merge(Layer.succeed(StateStore, store1), providerLayer)),
+      ),
+    )
+    expect(kv.getReconcileCount()).toBe(1)
+
+    // 2. Rotate to pass-2 with fallbackPassphrases: ["pass-1"] WITHOUT changing keyId (both undefined!)
+    const enc2 = await Effect.runPromise(
+      makePassphraseEncryption("pass-2", { iterations: 1000, fallbackPassphrases: ["pass-1"] }),
+    )
+    const store2 = withStateEncryption(mem.store, enc2)
+    const readViaFallback = await Effect.runPromise(store2.get({ ...scope, fqn: "vault" }))
+    expect(readViaFallback?.storedInOldForm).toBe(true)
+
+    // Noop apply lazily re-encrypts under pass-2 without touching cloud provider
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const plan = yield* makePlan(spec)
+        expect(plan.resources.vault?.action).toBe("noop")
+        yield* applyPlan(plan, { retry: false })
+      }).pipe(Effect.provide(Layer.merge(Layer.succeed(StateStore, store2), providerLayer))),
+    )
+    expect(kv.getReconcileCount()).toBe(1)
+
+    // 3. Removing old passphrase ("pass-1") completely still decrypts cleanly!
+    const enc2Only = await Effect.runPromise(makePassphraseEncryption("pass-2", { iterations: 1000 }))
+    const store2Only = withStateEncryption(mem.store, enc2Only)
+    const afterCutover = (await Effect.runPromise(store2Only.get({ ...scope, fqn: "vault" }))) as ResourceState
+    expect(afterCutover.storedInOldForm).toBeUndefined()
+    expect(Redacted.value((afterCutover.props as Record<string, unknown>).secret as Redacted.Redacted<string>)).toBe(
+      "top-secret-rotation",
+    )
+
+    // 4. Changing iterations (1000 -> 1200) triggers storedInOldForm and re-encrypts on noop apply
+    const encIter = await Effect.runPromise(
+      makePassphraseEncryption("pass-2", { keyId: "k-iter", iterations: 1200 }),
+    )
+    const storeIter = withStateEncryption(mem.store, encIter)
+    expect((await Effect.runPromise(storeIter.get({ ...scope, fqn: "vault" })))?.storedInOldForm).toBe(true)
+    await Effect.runPromise(
+      makePlan(spec).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(Layer.merge(Layer.succeed(StateStore, storeIter), providerLayer)),
+      ),
+    )
+    expect(kv.getReconcileCount()).toBe(1)
+    const rawAfterIter = (await Effect.runPromise(mem.snapshot(scope))).get("vault") as ResourceState
+    expect(((rawAfterIter.props as Record<string, unknown>).secret as EncryptedEnvelope).iterations).toBe(1200)
+    expect(((rawAfterIter.props as Record<string, unknown>).secret as EncryptedEnvelope).keyId).toBe("k-iter")
+
+    // 5. Removing keyId ("k-iter" -> undefined) triggers storedInOldForm symmetrically!
+    const encNoKeyId = await Effect.runPromise(makePassphraseEncryption("pass-2", { iterations: 1200 }))
+    const storeNoKeyId = withStateEncryption(mem.store, encNoKeyId)
+    expect((await Effect.runPromise(storeNoKeyId.get({ ...scope, fqn: "vault" })))?.storedInOldForm).toBe(true)
+    await Effect.runPromise(
+      makePlan(spec).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(Layer.merge(Layer.succeed(StateStore, storeNoKeyId), providerLayer)),
+      ),
+    )
+    const rawAfterRemoveKeyId = (await Effect.runPromise(mem.snapshot(scope))).get("vault") as ResourceState
+    expect(((rawAfterRemoveKeyId.props as Record<string, unknown>).secret as EncryptedEnvelope).keyId).toBeUndefined()
+    expect(kv.getReconcileCount()).toBe(1)
+  })
+
+  test("Blocking #3: corrupted base64, invalid IV/salt length, excessive iterations DoS, and circular/non-serializable plaintext return typed StateEncryptionError (never untyped defect)", async () => {
+    const enc = await Effect.runPromise(makePassphraseEncryption("bounds-pass", { iterations: 1000 }))
+    const validEnv = await Effect.runPromise(enc.encrypt("hello"))
+
+    const expectTypedFail = (exit: Exit.Exit<unknown, StateEncryptionError>) => {
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        // Must be a typed failure in the Error channel, NOT a Die/Defect!
+        expect(Cause.hasDies(exit.cause)).toBe(false)
+        const err = Cause.squash(exit.cause)
+        expect(err).toBeInstanceOf(StateEncryptionError)
+      }
+    }
+
+    // Corrupted base64
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iv: "!!!not-base64!!!" }))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, salt: "@@@bad@@@" }))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, ct: "***bad***" }))))
+
+    // Invalid IV length (4 bytes != 12) and short salt (4 bytes < 16)
+    const shortB64 = btoa("1234")
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iv: shortB64 }))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, salt: shortB64 }))))
+
+    // Excessive PBKDF2 iterations DoS envelope rejected immediately before deriveKey
+    expectTypedFail(
+      await Effect.runPromise(
+        Effect.exit(enc.decrypt({ ...validEnv, iterations: MAX_PBKDF2_ITERATIONS + 1 })),
+      ),
+    )
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iterations: 0 }))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iterations: 1.5 }))))
+    expectTypedFail(
+      await Effect.runPromise(
+        Effect.exit(makePassphraseEncryption("bounds-pass", { iterations: MAX_PBKDF2_ITERATIONS + 1 })),
+      ),
+    )
+
+    // Circular and non-serializable plaintext rejected cleanly as typed StateEncryptionError
+    const circular: Record<string, unknown> = { name: "loop" }
+    circular.self = circular
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(circular))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(123n))))
+    expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(() => "fn"))))
+
+    // Nested Redacted values round-trip safely inside encrypted envelopes
+    const nestedEnv = await Effect.runPromise(
+      enc.encrypt({ outer: "ok", inner: Redacted.make("nested-secret-value") }),
+    )
+    const decodedNested = (await Effect.runPromise(enc.decrypt(nestedEnv))) as {
+      readonly outer: string
+      readonly inner: Redacted.Redacted<string>
+    }
+    expect(decodedNested.outer).toBe("ok")
+    expect(Redacted.isRedacted(decodedNested.inner)).toBe(true)
+    expect(Redacted.value(decodedNested.inner)).toBe("nested-secret-value")
+  })
+
+  test("Blocking #4: ArtifactStore.getOrCompute deduplicates concurrent callers and never deadlocks or poisons retries when leader fiber is interrupted", async () => {
+    const artifactHandle = await Effect.runPromise(makeArtifactStore)
+    const store = artifactHandle.store
+
+    // 1. Concurrent callers run compute() exactly once
+    let dedupRuns = 0
+    const releaseDedup = await Effect.runPromise(Deferred.make<void>())
+    const dedupStarted = await Effect.runPromise(Deferred.make<void>())
+    const f1 = Effect.runFork(
+      store.getOrCompute("dedup-key", () =>
+        Effect.gen(function* () {
+          dedupRuns += 1
+          yield* Deferred.succeed(dedupStarted, undefined)
+          yield* Deferred.await(releaseDedup)
+          return "shared-value"
+        }),
+      ),
+    )
+    await Effect.runPromise(Deferred.await(dedupStarted))
+    const f2 = Effect.runFork(
+      store.getOrCompute("dedup-key", () =>
+        Effect.sync(() => {
+          dedupRuns += 1
+          return "should-not-run"
+        }),
+      ),
+    )
+    await Effect.runPromise(Deferred.succeed(releaseDedup, undefined))
+    const [r1, r2] = await Effect.runPromise(Effect.all([Fiber.join(f1), Fiber.join(f2)]))
+    expect(r1).toBe("shared-value")
+    expect(r2).toBe("shared-value")
+    expect(dedupRuns).toBe(1)
+
+    // 2. Interrupting leader fiber wakes waiters without deadlock and allows clean retry
+    let attempts = 0
+    const leaderEntered = await Effect.runPromise(Deferred.make<void>())
+    const leaderFiber = Effect.runFork(
+      store.getOrCompute("interrupt-key", () =>
+        Effect.gen(function* () {
+          attempts += 1
+          yield* Deferred.succeed(leaderEntered, undefined)
+          return yield* Effect.never
+        }),
+      ),
+    )
+    await Effect.runPromise(Deferred.await(leaderEntered))
+
+    const waiterFiber = Effect.runFork(
+      store.getOrCompute("interrupt-key", () =>
+        Effect.sync(() => {
+          attempts += 1
+          return "waiter-compute"
+        }),
+      ),
+    )
+    await Effect.runPromise(Effect.sleep(Duration.millis(10)))
+    await Effect.runPromise(Fiber.interrupt(leaderFiber))
+
+    // Waiter completes promptly (no deadlock!)
+    const waiterExit = await Effect.runPromise(Fiber.await(waiterFiber))
+    expect(Exit.isFailure(waiterExit)).toBe(true)
+
+    // Subsequent call retries compute() cleanly and succeeds!
+    const recovered = await Effect.runPromise(
+      store.getOrCompute("interrupt-key", () =>
+        Effect.sync(() => {
+          attempts += 1
+          return "recovered-value"
+        }),
+      ),
+    )
+    expect(recovered).toBe("recovered-value")
+    expect(attempts).toBe(2)
+  })
+
+  test("Blocking #5: ProviderLayer.dual memoizeLazyProvider does not deadlock after factory interruption", async () => {
+    let factoryCalls = 0
+    const factoryEntered = await Effect.runPromise(Deferred.make<void>())
+
+    const dual = ProviderLayer.dual({
+      type: "dual:interrupt-test",
+      local: Effect.gen(function* () {
+        factoryCalls += 1
+        if (factoryCalls === 1) {
+          yield* Deferred.succeed(factoryEntered, undefined)
+          return yield* Effect.never
+        }
+        return {
+          reconcile: ({ news }) => Effect.succeed({ id: "local-ok", ...news }),
+          delete: () => Effect.void,
+        }
+      }),
+      live: Effect.succeed({
+        reconcile: ({ news }) => Effect.succeed({ id: "live-ok", ...news }),
+        delete: () => Effect.void,
+      }),
+    })
+
+    const localFactory = dual.typedProvider.modes!.local
+    const leader = Effect.runFork(localFactory)
+    await Effect.runPromise(Deferred.await(factoryEntered))
+    const waiter = Effect.runFork(localFactory)
+    await Effect.runPromise(Effect.sleep(Duration.millis(10)))
+    await Effect.runPromise(Fiber.interrupt(leader))
+
+    const waiterExit = await Effect.runPromise(Fiber.await(waiter))
+    expect(Exit.isFailure(waiterExit)).toBe(true)
+
+    // Next lookup retries cleanly and caches the resolved provider
+    const resolved1 = await Effect.runPromise(localFactory)
+    const resolved2 = await Effect.runPromise(localFactory)
+    expect(resolved1.type).toBe("dual:interrupt-test")
+    expect(resolved2).toBe(resolved1)
+    expect(factoryCalls).toBe(2)
+  })
+
+  test("Blocking #6: dynamic flatMapOutput cycles fail cleanly in makePlan & applyPlan, and non-cycle consumers await readyStableMap", async () => {
+    const kv = makeKvCloudProvider()
+    const mem = await Effect.runPromise(makeInMemoryStateStore)
+    const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
+
+    // 1. Seed a settled trigger resource `seed` so `flatMapOutput` executes during `makePlan`
+    await Effect.runPromise(
+      makePlan({
+        stack: "cyc",
+        stage: "prod",
+        resources: [{ logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } }],
+      }).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(layer),
+      ),
+    )
+
+    const seedProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("seed"))
+    const aProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("a"))
+    const cProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("c"))
+
+    // 1a. makePlan self-cycle via flatMapOutput -> DeclarationCycleError
+    const planSelfExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          stack: "cyc",
+          stage: "prod",
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+            {
+              logicalId: "a",
+              type: "kv:store",
+              props: {
+                name: "a",
+                refId: flatMapOutput(seedProxy.tier, () => aProxy.id),
+              },
+            },
+          ],
+        }).pipe(Effect.provide(layer)),
+      ),
+    )
+    expect(Exit.isFailure(planSelfExit)).toBe(true)
+    if (Exit.isFailure(planSelfExit)) {
+      const err = Cause.squash(planSelfExit.cause) as { readonly _tag?: string }
+      expect(err._tag).toBe("DeclarationCycleError")
+    }
+
+    // 1b. makePlan 2-node dynamic cycle (a -> c -> a) when a & c are NEW
+    const planTwoCycleExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          stack: "cyc",
+          stage: "prod",
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+            {
+              logicalId: "a",
+              type: "kv:store",
+              props: {
+                name: "a",
+                refId: flatMapOutput(seedProxy.tier, () => cProxy.id),
+              },
+            },
+            {
+              logicalId: "c",
+              type: "kv:store",
+              props: {
+                name: "c",
+                refId: flatMapOutput(seedProxy.tier, () => prop(refOutput<KvAttr>("a"), "id")),
+              },
+            },
+          ],
+        }).pipe(Effect.provide(layer)),
+      ),
+    )
+    expect(Exit.isFailure(planTwoCycleExit)).toBe(true)
+    if (Exit.isFailure(planTwoCycleExit)) {
+      const err = Cause.squash(planTwoCycleExit.cause) as { readonly _tag?: string }
+      expect(err._tag).toBe("RefCycleError")
+    }
+
+    // 1c. makePlan 2-node dynamic cycle (a -> c -> a) when a & c are ALREADY PERSISTED
+    //     (exercises exposureInFlight / resolving stack cycle detection!)
+    await Effect.runPromise(
+      makePlan({
+        stack: "cyc-persisted",
+        stage: "prod",
+        resources: [
+          { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+          { logicalId: "a", type: "kv:store", props: { name: "a" } },
+          { logicalId: "c", type: "kv:store", props: { name: "c" } },
+        ],
+      }).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(layer),
+      ),
+    )
+    const planPersistedCycleExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          stack: "cyc-persisted",
+          stage: "prod",
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+            {
+              logicalId: "a",
+              type: "kv:store",
+              props: { name: "a", refId: flatMapOutput(seedProxy.tier, () => cProxy.id) },
+            },
+            {
+              logicalId: "c",
+              type: "kv:store",
+              props: { name: "c", refId: flatMapOutput(seedProxy.tier, () => aProxy.id) },
+            },
+          ],
+        }).pipe(Effect.provide(layer)),
+      ),
+    )
+    expect(Exit.isFailure(planPersistedCycleExit)).toBe(true)
+    if (Exit.isFailure(planPersistedCycleExit)) {
+      const err = Cause.squash(planPersistedCycleExit.cause) as { readonly _tag?: string }
+      expect(err._tag).toBe("DeclarationCycleError")
+    }
+
+    // 2. applyPlan dynamic cycles on a FRESH stage (flatMapOutput stays unresolved during makePlan)
+    const freshScope = { stack: "cyc-apply", stage: "fresh" }
+    const freshSeed = outputProxy<KvAttr>(resourceOutput<KvAttr>("seed"))
+    const freshA = outputProxy<KvAttr>(resourceOutput<KvAttr>("a"))
+    const freshC = outputProxy<KvAttr>(resourceOutput<KvAttr>("c"))
+
+    // 2a. applyPlan mutual dynamic cycle (a -> c & c -> a)
+    const applyMutualExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          ...freshScope,
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+            {
+              logicalId: "a",
+              type: "kv:store",
+              props: { name: "a", refId: flatMapOutput(freshSeed.tier, () => freshC.id) },
+            },
+            {
+              logicalId: "c",
+              type: "kv:store",
+              props: { name: "c", refId: flatMapOutput(freshSeed.tier, () => freshA.id) },
+            },
+          ],
+        }).pipe(
+          Effect.flatMap((p) => applyPlan(p, { retry: false })),
+          Effect.provide(layer),
+        ),
+      ),
+    )
+    expect(Exit.isFailure(applyMutualExit)).toBe(true)
+    if (Exit.isFailure(applyMutualExit)) {
+      const err = Cause.squash(applyMutualExit.cause) as { readonly _tag?: string }
+      expect(err._tag).toBe("DeclarationCycleError")
+    }
+
+    // 2b. applyPlan dynamic-plus-static cycle (a dynamically awaits c; c statically waits on a)
+    const freshScope2 = { stack: "cyc-apply-2", stage: "fresh" }
+    const applyDynStaticExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          ...freshScope2,
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "seed", tier: "go" } },
+            {
+              logicalId: "a",
+              type: "kv:store",
+              props: { name: "a", refId: flatMapOutput(freshSeed.tier, () => freshC.id) },
+            },
+            {
+              logicalId: "c",
+              type: "kv:store",
+              props: { name: "c", refId: freshA.id },
+            },
+          ],
+        }).pipe(
+          Effect.flatMap((p) => applyPlan(p, { retry: false })),
+          Effect.provide(layer),
+        ),
+      ),
+    )
+    expect(Exit.isFailure(applyDynStaticExit)).toBe(true)
+    if (Exit.isFailure(applyDynStaticExit)) {
+      const err = Cause.squash(applyDynStaticExit.cause) as { readonly _tag?: string }
+      expect(err._tag).toBe("DeclarationCycleError")
+    }
+
+    // 3. Non-cycle consumer reading a cycle member via flatMapOutput awaits readyStableMap (NEVER reads unfinished precreate output!)
+    const precreateDone = await Effect.runPromise(Deferred.make<void>())
+    const releaseW1Reconcile = await Effect.runPromise(Deferred.make<void>())
+    let observedByConsumer: unknown = undefined
+
+    const cycleProvider = defineProvider<
+      { readonly name: string; readonly observed?: unknown },
+      { readonly id: string; readonly phase: string; readonly observed?: unknown },
+      never
+    >({
+      type: "cyc:node",
+      precreate: ({ fqn }) =>
+        Effect.gen(function* () {
+          if (fqn === "w1") {
+            yield* Deferred.succeed(precreateDone, undefined)
+          }
+          return { id: `${fqn}-pre`, phase: "precreate" }
+        }),
+      reconcile: ({ fqn, news }) =>
+        Effect.gen(function* () {
+          if (fqn === "w1") {
+            yield* Deferred.await(releaseW1Reconcile)
+          }
+          if (fqn === "consumer") {
+            observedByConsumer = news.observed
+          }
+          return { id: `${fqn}-final`, phase: "reconciled", observed: news.observed }
+        }),
+      delete: () => Effect.void,
+    })
+
+    const cycMem = await Effect.runPromise(makeInMemoryStateStore)
+    const cycLayer = Layer.merge(cycMem.layer, ProviderRegistryLayer([cycleProvider]))
+
+    const w1Out = outputProxy<{ readonly id: string; readonly phase: string }>(resourceOutput("w1"))
+    const w2Out = outputProxy<{ readonly id: string; readonly phase: string }>(resourceOutput("w2"))
+    const triggerOut = outputProxy<{ readonly id: string; readonly phase: string }>(
+      resourceOutput("trigger"),
+    )
+
+    const applyFiber = Effect.runFork(
+      makePlan({
+        stack: "stable-order",
+        stage: "prod",
+        resources: [
+          { logicalId: "trigger", type: "cyc:node", props: { name: "trigger" } },
+          {
+            logicalId: "w1",
+            type: "cyc:node",
+            props: { name: "w1" },
+            bindings: [{ sid: "b-w2", tag: "peer", data: { peerId: w2Out.id } }],
+          },
+          {
+            logicalId: "w2",
+            type: "cyc:node",
+            props: { name: "w2" },
+            bindings: [{ sid: "b-w1", tag: "peer", data: { peerId: w1Out.id } }],
+          },
+          {
+            logicalId: "consumer",
+            type: "cyc:node",
+            props: {
+              name: "consumer",
+              // Dynamic flatMapOutput reads w1 AFTER trigger finishes, while w1 is mid-precreate!
+              observed: flatMapOutput(triggerOut.id, () => w1Out.phase),
+            },
+          },
+        ],
+      }).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(cycLayer),
+      ),
+    )
+
+    // Wait until w1 has published its precreate output into outputsMap/readyMap,
+    // and give consumer plenty of time to attempt reading w1 BEFORE w1 finishes reconcile.
+    await Effect.runPromise(Deferred.await(precreateDone))
+    await Effect.runPromise(Effect.sleep(Duration.millis(25)))
+    expect(observedByConsumer).toBeUndefined()
+
+    // Release w1 reconcile -> w1 reaches readyStableMap -> consumer sees "reconciled"!
+    await Effect.runPromise(Deferred.succeed(releaseW1Reconcile, undefined))
+    const stableRes = await Effect.runPromise(Fiber.join(applyFiber))
+    expect(observedByConsumer).toBe("reconciled")
+    expect((stableRes.outputs.consumer as { readonly observed: string }).observed).toBe("reconciled")
+  })
+
+  test("Blocking #7: LookupOfManagedResourceError inspects updating.old and replacing .old chains, and ignores null/empty identity fields", async () => {
+    // 1. matchesManagedResourceAttr rejects null/empty optional identity matches
+    expect(
+      matchesManagedResourceAttr(
+        { id: "id-1", arn: null, name: "alpha" },
+        { id: "id-2", arn: null, name: "beta" },
+      ),
+    ).toBe(false)
+    expect(
+      matchesManagedResourceAttr(
+        { id: "", arn: "arn-1" },
+        { id: "", arn: "arn-2" },
+      ),
+    ).toBe(false)
+    expect(
+      matchesManagedResourceAttr(
+        { arn: "" },
+        { arn: "" },
+        ["arn"],
+      ),
+    ).toBe(false)
+    expect(
+      matchesManagedResourceAttr(
+        { arn: null },
+        { arn: null },
+        ["arn"],
+      ),
+    ).toBe(false)
+    expect(
+      matchesManagedResourceAttr(
+        { arn: "arn:aws:s3:::bucket-a" },
+        { arn: "arn:aws:s3:::bucket-a" },
+        ["arn"],
+      ),
+    ).toBe(true)
+
+    // 2. End-to-end lookupOutput during in-flight `updating` (attr: undefined, old.attr matches)
+    //    and `replacing` (attr: undefined, old chain matches), in BOTH makePlan and applyPlan!
+    const managedRecord: KvAttr = {
+      id: "kv-managed-1",
+      name: "owned-inflight",
+      tier: "standard",
+      endpoint: { host: "owned-inflight.internal", port: 5432 },
+    }
+    const distinctExternal: Record<string, unknown> = {
+      id: "ext-distinct",
+      arn: null,
+      name: "external-distinct",
+      tier: "standard",
+      endpoint: { host: "ext.internal", port: 5432 },
+    }
+    const kv = makeKvCloudProvider({
+      externalRecords: {
+        "kv-managed-1": managedRecord,
+        "ext-distinct": distinctExternal as unknown as KvAttr,
+      },
+    })
+    const mem = await Effect.runPromise(makeInMemoryStateStore)
+    const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
+    const scope = { stack: "lkp", stage: "prod" }
+
+    // Seed an in-flight `updating` row with attr: undefined and old.attr matching managedRecord
+    await Effect.runPromise(
+      mem.seed(scope, [
+        {
+          kind: "resource",
+          status: "updating",
+          fqn: "inflightDb",
+          logicalId: "inflightDb",
+          resourceType: "kv:store",
+          instanceId: "inst-upd",
+          providerVersion: 1,
+          downstream: [],
+          props: { name: "owned-inflight", tier: "v2" },
+          bindings: [],
+          attr: undefined,
+          old: {
+            props: { name: "owned-inflight", tier: "standard" },
+            bindings: [],
+            attr: managedRecord,
+          },
+        },
+      ]),
+    )
+
+    const updatingPlanExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          ...scope,
+          resources: [
+            {
+              logicalId: "reader",
+              type: "kv:store",
+              props: {
+                name: "reader",
+                refId: lookupOutput<KvAttr>("kv:store", { name: "owned-inflight" }).id,
+              },
+            },
+          ],
+        }).pipe(Effect.provide(layer)),
+      ),
+    )
+    expect(Exit.isFailure(updatingPlanExit)).toBe(true)
+    if (Exit.isFailure(updatingPlanExit)) {
+      const err = Cause.squash(updatingPlanExit.cause) as { readonly _tag?: string; readonly fqn?: string }
+      expect(err._tag).toBe("LookupOfManagedResourceError")
+      expect(err.fqn).toBe("inflightDb")
+    }
+
+    // Seed an in-flight `replacing` row with attr: undefined and `.old` matching managedRecord,
+    // and test applyPlan path via unresolved query (depends on a resource created during apply)
+    const scopeRep = { stack: "lkp-rep", stage: "prod" }
+    await Effect.runPromise(
+      mem.seed(scopeRep, [
+        {
+          kind: "resource",
+          status: "replacing",
+          fqn: "replacingDb",
+          logicalId: "replacingDb",
+          resourceType: "kv:store",
+          instanceId: "inst-rep-new",
+          providerVersion: 1,
+          downstream: [],
+          props: { name: "owned-inflight-v2" },
+          bindings: [],
+          attr: undefined,
+          deleteFirst: false,
+          old: {
+            kind: "resource",
+            status: "created",
+            fqn: "replacingDb",
+            logicalId: "replacingDb",
+            resourceType: "kv:store",
+            instanceId: "inst-rep-old",
+            providerVersion: 1,
+            downstream: [],
+            props: { name: "owned-inflight" },
+            bindings: [],
+            attr: managedRecord,
+          },
+        },
+      ]),
+    )
+
+    const seedRes = outputProxy<KvAttr>(resourceOutput<KvAttr>("seed"))
+    const replacingApplyExit = await Effect.runPromise(
+      Effect.exit(
+        makePlan({
+          ...scopeRep,
+          resources: [
+            { logicalId: "seed", type: "kv:store", props: { name: "owned-inflight" } },
+            {
+              logicalId: "reader",
+              type: "kv:store",
+              props: {
+                name: "reader",
+                // Query depends on `seed.name`, so lookup evaluates inside `applyPlan`!
+                refId: lookupOutput<KvAttr>("kv:store", { name: seedRes.name }).id,
+              },
+            },
+          ],
+        }).pipe(
+          Effect.flatMap((p) => applyPlan(p, { retry: false })),
+          Effect.provide(layer),
+        ),
+      ),
+    )
+    expect(Exit.isFailure(replacingApplyExit)).toBe(true)
+    if (Exit.isFailure(replacingApplyExit)) {
+      const err = Cause.squash(replacingApplyExit.cause) as { readonly _tag?: string; readonly fqn?: string }
+      expect(err._tag).toBe("LookupOfManagedResourceError")
+      expect(err.fqn).toBe("replacingDb")
+    }
+
+    // Distinct resource with matching `arn: null` does NOT false-positive!
+    const scopeNull = { stack: "lkp-null", stage: "prod" }
+    await Effect.runPromise(
+      mem.seed(scopeNull, [
+        {
+          kind: "resource",
+          status: "created",
+          fqn: "managedNullArn",
+          logicalId: "managedNullArn",
+          resourceType: "kv:store",
+          instanceId: "inst-null",
+          providerVersion: 1,
+          downstream: [],
+          props: { name: "managed-null" },
+          bindings: [],
+          attr: { id: "kv-other", arn: null, name: "managed-null" },
+        },
+      ]),
+    )
+    const nullArnRes = await Effect.runPromise(
+      makePlan({
+        ...scopeNull,
+        resources: [
+          {
+            logicalId: "reader",
+            type: "kv:store",
+            props: {
+              name: "reader",
+              refId: lookupOutput<KvAttr>("kv:store", { name: "external-distinct" }).id,
+            },
+          },
+        ],
+      }).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(layer),
+      ),
+    )
+    expect((nullArnRes.outputs.reader as KvAttr).refId).toBe("ext-distinct")
+  })
+
+  test("Blocking #8 & Polish items: outputProxy Object.prototype methods, Secrets strict/nested/hasOwn, physicalName non-finite guard, and testing.ts polish", async () => {
+    // 1. Blocking #8: outputProxy preserves Object.prototype methods
+    const p = outputProxy<KvAttr>(resourceOutput<KvAttr>("db"))
+    expect(Object.prototype.hasOwnProperty.call(p, "kind")).toBe(true)
+    expect(p.hasOwnProperty("kind")).toBe(true)
+    expect(p.hasOwnProperty("nonexistent")).toBe(false)
+    expect(p.propertyIsEnumerable("kind")).toBe(true)
+    expect(p.isPrototypeOf({})).toBe(false)
+    expect(typeof p.toLocaleString()).toBe("string")
+
+    // 2. Polish #1: Secrets fails closed on non-string decrypted secret, guards Object.hasOwn on stage, and discovers `/` & uppercase `_` nested prefixes
+    const enc = await Effect.runPromise(makePassphraseEncryption("polish-sec", { iterations: 1000 }))
+    const nonStringEnv = await Effect.runPromise(
+      enc.encrypt({ notAString: 42 }, secretEncryptionContext({ stage: "prod", key: "OBJ_SECRET" })),
+    )
+    const nonStringLayer = Secrets.layer({
+      stage: "prod",
+      encryption: enc,
+      secrets: { stages: { prod: { OBJ_SECRET: nonStringEnv } } },
+    })
+    const nonStringExit = await Effect.runPromise(
+      Effect.exit(Secrets.string("OBJ_SECRET").pipe(Effect.provide(nonStringLayer))),
+    )
+    expect(Exit.isFailure(nonStringExit)).toBe(true)
+
+    // Stage named "toString" does not read Object.prototype
+    const protoStageLayer = Secrets.layer({
+      stage: "toString",
+      secrets: { defaults: { SAFE: "ok" }, stages: { prod: { SAFE: "prod" } } },
+    })
+    const protoSafe = await Effect.runPromise(Secrets.string("SAFE").pipe(Effect.provide(protoStageLayer)))
+    expect(protoSafe).toBe("ok")
+
+    // Nested prefix discovery supports `/` and uppercase `_`
+    const nestedProvider = Secrets.makeProvider({
+      stage: "prod",
+      secrets: {
+        stages: {
+          prod: {
+            "svc/host": "slash.internal",
+            "SVC_PORT": "8080",
+          },
+        },
+      },
+    })
+    const slashChild = await Effect.runPromise(nestedProvider.load(["svc"]))
+    expect(slashChild?._tag).toBe("Record")
+    if (slashChild?._tag === "Record") {
+      expect(slashChild.keys.has("host")).toBe(true)
+      expect(slashChild.keys.has("PORT")).toBe(true)
+    }
+
+    // 3. Polish #3: physicalName guards NaN / Infinity maxLength & hashLength
+    const nanName = physicalName({
+      stack: "app",
+      stage: "prod",
+      fqn: "db",
+      maxLength: Number.NaN,
+      hashLength: Number.POSITIVE_INFINITY,
+    })
+    expect(nanName.length).toBeGreaterThanOrEqual(8)
+    expect(nanName.length).toBeLessThanOrEqual(63)
+    expect(nanName).toMatch(/^app-prod-db-[0-9a-f]{8}$/)
+
+    // 4. Polish #2: testing.ts — sync throw in body still runs teardown, `{ stack: undefined }` keeps defaultStack,
+    //    fault-injecting store traces/faults setOutput & deleteStack, simulateCheckpointCrashes decodes encrypted rows
+    const kv = makeKvCloudProvider()
+    const harness = await Effect.runPromise(
+      createTestHarness({
+        providers: [kv.provider],
+        defaultStack: "preserved-default",
+      }),
+    )
+
+    // { stack: undefined } does not clobber defaultStack
+    const resolvedStack = await Effect.runPromise(
+      harness.withScratchStack(
+        (scratch) => Effect.succeed(scratch.stack),
+        { stack: undefined, testName: "keep-default" },
+      ),
+    )
+    expect(resolvedStack).toBe("preserved-default")
+
+    // Sync throw inside body(handle) triggers teardown cleanly
+    const syncThrowExit = await Effect.runPromise(
+      Effect.exit(
+        harness.withScratchStack((_scratch) => {
+          throw new Error("sync-body-boom")
+        }),
+      ),
+    )
+    expect(Exit.isFailure(syncThrowExit)).toBe(true)
+
+    // makeFaultInjectingStateStore traces & faults setOutput and deleteStack
+    const rawMem = await Effect.runPromise(makeInMemoryStateStore)
+    const faultStore = await Effect.runPromise(makeFaultInjectingStateStore(rawMem.store))
+    await Effect.runPromise(
+      faultStore.store.setOutput({ stack: "s", stage: "d", value: { ok: true } }),
+    )
+    await Effect.runPromise(faultStore.store.deleteStack({ stack: "s", stage: "d" }))
+    const trace = await Effect.runPromise(faultStore.trace)
+    expect(trace.map((e) => e.op)).toEqual(["setOutput", "deleteStack"])
+
+    await Effect.runPromise(faultStore.setPolicy({ onStatus: "output", phase: "before-write" }))
+    const outputFaultExit = await Effect.runPromise(
+      Effect.exit(faultStore.store.setOutput({ stack: "s", stage: "d", value: { fail: true } })),
+    )
+    expect(Exit.isFailure(outputFaultExit)).toBe(true)
+
+    // simulateCheckpointCrashes decodes encrypted rows and verifies settled status + props + outputs
+    const encSim = await Effect.runPromise(makePassphraseEncryption("sim-enc", { iterations: 1000 }))
+    const encSimReport = await Effect.runPromise(
+      simulateCheckpointCrashes({
+        stack: "sim-enc",
+        stage: "test",
+        phases: ["after-write"],
+        createEnv: () =>
+          Effect.sync(() => ({
+            providerLayer: ProviderRegistryLayer([makeKvCloudProvider().provider]),
+            encryption: encSim,
+          })),
+        operation: Effect.gen(function* () {
+          const plan = yield* makePlan({
+            stack: "sim-enc",
+            stage: "test",
+            resources: [
+              {
+                logicalId: "secretDb",
+                type: "kv:store",
+                props: { name: "vault", secret: Redacted.make("sim-secret-value") },
+              },
+            ],
+            output: { dbName: "vault" },
+          })
+          return yield* applyPlan(plan, { retry: false })
+        }),
+        verify: ({ snapshot }) =>
+          Effect.sync(() => {
+            const row = snapshot.get("secretDb") as ResourceState
+            const decodedSecret = (row.props as Record<string, unknown>).secret
+            expect(Redacted.isRedacted(decodedSecret)).toBe(true)
+            expect(Redacted.value(decodedSecret as Redacted.Redacted<string>)).toBe("sim-secret-value")
+          }),
+      }),
+    )
+    expect(encSimReport.allRecovered).toBe(true)
+    expect(encSimReport.observedStatuses).toContain("output")
   })
 })

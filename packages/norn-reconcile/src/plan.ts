@@ -77,6 +77,7 @@ import {
 } from "./provider.ts"
 import {
   collectDownstreamAcrossChain,
+  collectResourceAttrsAcrossChain,
   generateInstanceId,
   hasModeSwitched,
   isActionState,
@@ -437,7 +438,7 @@ function extractPersistedRefs(
 // ---------------------------------------------------------------------------
 
 interface ExposureResolveContext {
-  readonly resolveResource: (fqn: FQN) => Effect.Effect<unknown, PlanError>
+  readonly resolveResource: (fqn: FQN, fromRef: boolean) => Effect.Effect<unknown, PlanError>
   readonly resolveUnboundRef: (ref: RefExpr<unknown>) => Effect.Effect<unknown, PlanError>
   readonly resolveStackRef: (ref: StackRefExpr<unknown>) => Effect.Effect<unknown, PlanError>
   readonly resolveEffect: (
@@ -507,10 +508,10 @@ function resolveExprWithExposures(
     case "literal":
       return resolveValueWithExposures(expr.value, ctx)
     case "resource":
-      return ctx.resolveResource(expr.fqn)
+      return ctx.resolveResource(expr.fqn, false)
     case "ref":
       if (expr.bound === true) {
-        return ctx.resolveResource(expr.fqn)
+        return ctx.resolveResource(expr.fqn, true)
       }
       return ctx.resolveUnboundRef(expr)
     case "stackRef":
@@ -1214,22 +1215,25 @@ export function makePlan(
         }
 
         // Reject lookup of a physical resource already managed by this stack/stage
+        // (including in-flight `updating.old` and `replacing`/`replaced` `.old` chains).
         const matchingTypes = new Set<string>([
           expr.resourceType,
           provider.type,
           ...(regOpt.value.aliases ?? []),
         ])
         for (const row of persistedRows.values()) {
-          if (!isResourceState(row) || row.attr === undefined) continue
-          if (!matchingTypes.has(row.resourceType)) continue
-          if (matchesManagedResourceAttr(row.attr, found, expr.identityKeys)) {
-            return yield* Effect.fail(
-              new LookupOfManagedResourceError({
-                fqn: row.fqn,
-                resourceType: row.resourceType,
-                message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${spec.stack}/${spec.stage}'. Use refOutput('${row.fqn}') instead.`,
-              }),
-            )
+          if (!isResourceState(row)) continue
+          for (const candidate of collectResourceAttrsAcrossChain(row)) {
+            if (!matchingTypes.has(candidate.resourceType)) continue
+            if (matchesManagedResourceAttr(candidate.attr, found, expr.identityKeys)) {
+              return yield* Effect.fail(
+                new LookupOfManagedResourceError({
+                  fqn: row.fqn,
+                  resourceType: candidate.resourceType,
+                  message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${spec.stack}/${spec.stage}'. Use refOutput('${row.fqn}') instead.`,
+                }),
+              )
+            }
           }
         }
         return found
@@ -1238,13 +1242,72 @@ export function makePlan(
     const exposureCache = new Map<FQN, Exposure>()
     const firstPassReplaces = new Map<FQN, ReplaceDiff>()
     const settledActionReruns = new Set<FQN>()
+    const planWaitingOn = new Map<FQN, Map<FQN, number>>()
+
+    const addPlanWaitEdge = (from: FQN, to: FQN): void => {
+      let edges = planWaitingOn.get(from)
+      if (edges === undefined) {
+        edges = new Map<FQN, number>()
+        planWaitingOn.set(from, edges)
+      }
+      edges.set(to, (edges.get(to) ?? 0) + 1)
+    }
+
+    const removePlanWaitEdge = (from: FQN, to: FQN): void => {
+      const edges = planWaitingOn.get(from)
+      if (edges === undefined) return
+      const next = (edges.get(to) ?? 0) - 1
+      if (next <= 0) {
+        edges.delete(to)
+        if (edges.size === 0) {
+          planWaitingOn.delete(from)
+        }
+      } else {
+        edges.set(to, next)
+      }
+    }
+
+    const findPlanWaitCycle = (from: FQN, to: FQN): readonly FQN[] | undefined => {
+      if (from === to) return [from]
+      const visited = new Set<FQN>([to])
+      const dfs = (cur: FQN, path: readonly FQN[]): readonly FQN[] | undefined => {
+        const edges = planWaitingOn.get(cur)
+        if (edges === undefined) return undefined
+        for (const [next, count] of edges) {
+          if (count <= 0) continue
+          if (next === from) {
+            return path
+          }
+          if (!visited.has(next)) {
+            visited.add(next)
+            const found = dfs(next, [...path, next])
+            if (found !== undefined) return found
+          }
+        }
+        return undefined
+      }
+      return dfs(to, [from, to])
+    }
+
+    const makeDynamicCycleError = (cycle: readonly FQN[], fromRef: boolean): PlanError =>
+      fromRef
+        ? new RefCycleError({
+            cycle,
+            message: `Dynamic reference cycle detected: ${cycle.join(" -> ")}.`,
+          })
+        : new DeclarationCycleError({
+            cycle,
+            message: `Dynamic dependency cycle detected: ${cycle.join(" -> ")}.`,
+          })
 
     const computeExposureForNode = (
       fqn: FQN,
       peerExposures: ReadonlyMap<FQN, Exposure> | undefined,
       blind: boolean,
+      resolving: readonly FQN[],
     ): Effect.Effect<Exposure, PlanError> =>
       Effect.gen(function* () {
+        const nextResolving = resolving.includes(fqn) ? resolving : [...resolving, fqn]
         const res = resourceDecls.get(fqn)
         if (res === undefined) {
           // Action exposure
@@ -1262,7 +1325,14 @@ export function makePlan(
           ) {
             return { value: resourceOutput(fqn), extent: "nothing" as const }
           }
-          const resolvedInput = yield* resolveInputForFqn(act.input, peerExposures, blind)
+          const resolvedInput = yield* resolveInputForFqn(
+            fqn,
+            act.input,
+            peerExposures,
+            blind,
+            nextResolving,
+            fqn,
+          )
           if (!isResolved(resolvedInput) || hashInput(resolvedInput) !== persisted.inputHash) {
             return { value: resourceOutput(fqn), extent: "nothing" as const }
           }
@@ -1287,11 +1357,18 @@ export function makePlan(
         const oldBindings = dedupeBindings(
           oldState.status === "updating" ? oldState.old.bindings : oldState.bindings,
         )
-        const resolvedProps = yield* resolveInputForFqn(res.props, peerExposures, blind)
+        const resolvedProps = yield* resolveInputForFqn(
+          fqn,
+          res.props,
+          peerExposures,
+          blind,
+          nextResolving,
+          fqn,
+        )
         const resolvedBindings = blind
           ? res.bindings
           : yield* Effect.forEach(res.bindings, (b) =>
-              resolveInputForFqn(b.data, peerExposures, false).pipe(
+              resolveInputForFqn(fqn, b.data, peerExposures, false, nextResolving, fqn).pipe(
                 Effect.map((data): BindingEntry => ({ ...b, data })),
               ),
             )
@@ -1359,12 +1436,23 @@ export function makePlan(
       })
 
     const resolveInputForFqn = (
+      ownerFqn: FQN | undefined,
       value: unknown,
       peerExposures: ReadonlyMap<FQN, Exposure> | undefined,
       blind: boolean,
+      resolving: readonly FQN[],
+      recordWaitFrom?: FQN | undefined,
     ): Effect.Effect<unknown, PlanError> =>
       resolveValueWithExposures(value, {
-        resolveResource: (targetFqn) => {
+        resolveResource: (targetFqn, fromRef) => {
+          if (fromRef && ownerFqn !== undefined) {
+            let set = refPropEdges.get(ownerFqn)
+            if (set === undefined) {
+              set = new Set<FQN>()
+              refPropEdges.set(ownerFqn, set)
+            }
+            set.add(targetFqn)
+          }
           if (selectedFqns !== undefined && !selectedFqns.has(targetFqn)) {
             return Effect.fail(
               new UnsafeSelectionBoundary({
@@ -1373,13 +1461,40 @@ export function makePlan(
               }),
             )
           }
+          if (ownerFqn !== undefined && targetFqn === ownerFqn) {
+            return Effect.fail(makeDynamicCycleError([ownerFqn], fromRef))
+          }
           if (peerExposures !== undefined && peerExposures.has(targetFqn)) {
             return Effect.succeed(peerExposures.get(targetFqn)?.value ?? resourceOutput(targetFqn))
           }
           if (blind && combinedCycles.has(targetFqn)) {
             return Effect.succeed(resourceOutput(targetFqn))
           }
-          return getExposure(targetFqn).pipe(Effect.map((exp) => exp.value))
+          const stackIdx = resolving.indexOf(targetFqn)
+          if (stackIdx !== -1) {
+            return Effect.fail(makeDynamicCycleError(resolving.slice(stackIdx), fromRef))
+          }
+          if (recordWaitFrom !== undefined) {
+            return Effect.uninterruptibleMask((restore) =>
+              Effect.suspend(() => {
+                const waitCycle = findPlanWaitCycle(recordWaitFrom, targetFqn)
+                if (waitCycle !== undefined) {
+                  return Effect.fail(makeDynamicCycleError(waitCycle, fromRef))
+                }
+                addPlanWaitEdge(recordWaitFrom, targetFqn)
+                return restore(
+                  getExposure(targetFqn, resolving).pipe(Effect.map((exp) => exp.value)),
+                ).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      removePlanWaitEdge(recordWaitFrom, targetFqn)
+                    }),
+                  ),
+                )
+              }),
+            )
+          }
+          return getExposure(targetFqn, resolving).pipe(Effect.map((exp) => exp.value))
         },
         resolveUnboundRef,
         resolveStackRef,
@@ -1398,101 +1513,128 @@ export function makePlan(
     const sccInFlight = new Map<ReadonlySet<FQN>, Deferred.Deferred<void, PlanError>>()
     const exposureInFlight = new Map<FQN, Deferred.Deferred<Exposure, PlanError>>()
 
-    const settleScc = (scc: ReadonlySet<FQN>): Effect.Effect<void, PlanError> =>
-      Effect.gen(function* () {
-        const existing = sccInFlight.get(scc)
-        if (existing !== undefined) {
-          return yield* Deferred.await(existing)
-        }
-        const gate = yield* Deferred.make<void, PlanError>()
-        sccInFlight.set(scc, gate)
-
-        const run = Effect.gen(function* () {
-          const members = [...scc].sort()
-          const peerMap = new Map<FQN, Exposure>()
-
-          // Pass 1 (blind within SCC)
-          const pass1 = yield* Effect.forEach(
-            members,
-            (m) =>
-              computeExposureForNode(m, undefined, true).pipe(
-                Effect.map((exp) => [m, exp] as const),
-              ),
-            { concurrency: "unbounded" },
-          )
-          for (const [m, exp] of pass1) {
-            peerMap.set(m, exp)
-            if (exp.replace !== undefined) {
-              firstPassReplaces.set(m, exp.replace)
-            }
+    const settleScc = (
+      scc: ReadonlySet<FQN>,
+      resolving: readonly FQN[],
+    ): Effect.Effect<void, PlanError> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          const existing = sccInFlight.get(scc)
+          if (existing !== undefined) {
+            return restore(Deferred.await(existing))
           }
+          const gate = Deferred.makeUnsafe<void, PlanError>()
+          sccInFlight.set(scc, gate)
 
-          // Pass 2: iterative fixpoint over bindings & extent shrinkage (up to 2 * members.length)
-          const maxRounds = Math.max(1, 2 * members.length)
-          for (let round = 0; round < maxRounds; round += 1) {
-            let changed = false
-            for (const m of members) {
-              const prev = peerMap.get(m)
-              const next = yield* computeExposureForNode(m, peerMap, false)
-              if (next.replace !== undefined && !firstPassReplaces.has(m)) {
-                firstPassReplaces.set(m, next.replace)
+          const run = Effect.gen(function* () {
+            const members = [...scc].sort()
+            const peerMap = new Map<FQN, Exposure>()
+
+            // Pass 1 (blind within SCC)
+            const pass1 = yield* Effect.forEach(
+              members,
+              (m) =>
+                computeExposureForNode(m, undefined, true, [m]).pipe(
+                  Effect.map((exp) => [m, exp] as const),
+                ),
+              { concurrency: "unbounded" },
+            )
+            for (const [m, exp] of pass1) {
+              peerMap.set(m, exp)
+              if (exp.replace !== undefined) {
+                firstPassReplaces.set(m, exp.replace)
               }
-              if (
-                prev === undefined ||
-                extentRank(next.extent) < extentRank(prev.extent) ||
-                prev.extent !== next.extent
-              ) {
-                peerMap.set(m, next)
-                changed = true
-                if (actionDecls.has(m) && next.extent === "nothing") {
-                  settledActionReruns.add(m)
+            }
+
+            // Pass 2: iterative fixpoint over bindings & extent shrinkage (up to 2 * members.length)
+            const maxRounds = Math.max(1, 2 * members.length)
+            for (let round = 0; round < maxRounds; round += 1) {
+              let changed = false
+              for (const m of members) {
+                const prev = peerMap.get(m)
+                const memberResolving = resolving.filter((f) => !scc.has(f))
+                const next = yield* computeExposureForNode(m, peerMap, false, [
+                  ...memberResolving,
+                  m,
+                ])
+                if (next.replace !== undefined && !firstPassReplaces.has(m)) {
+                  firstPassReplaces.set(m, next.replace)
+                }
+                if (
+                  prev === undefined ||
+                  extentRank(next.extent) < extentRank(prev.extent) ||
+                  prev.extent !== next.extent
+                ) {
+                  peerMap.set(m, next)
+                  changed = true
+                  if (actionDecls.has(m) && next.extent === "nothing") {
+                    settledActionReruns.add(m)
+                  }
                 }
               }
+              if (!changed) break
             }
-            if (!changed) break
+
+            for (const [m, exp] of peerMap) {
+              exposureCache.set(m, exp)
+            }
+          })
+
+          return restore(run).pipe(
+            Effect.onExit((exit) => {
+              if (sccInFlight.get(scc) === gate) {
+                sccInFlight.delete(scc)
+              }
+              if (Exit.isSuccess(exit)) {
+                return Deferred.succeed(gate, undefined).pipe(Effect.asVoid)
+              }
+              return Deferred.failCause(gate, exit.cause).pipe(Effect.asVoid)
+            }),
+          )
+        }),
+      )
+
+    const getExposure = (
+      fqn: FQN,
+      resolving: readonly FQN[],
+    ): Effect.Effect<Exposure, PlanError> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          const cached = exposureCache.get(fqn)
+          if (cached !== undefined) return Effect.succeed(cached)
+
+          const scc = combinedCycles.get(fqn)
+          if (scc !== undefined) {
+            return restore(
+              settleScc(scc, resolving).pipe(
+                Effect.map(
+                  () => exposureCache.get(fqn) ?? { value: resourceOutput(fqn), extent: "nothing" },
+                ),
+              ),
+            )
           }
 
-          for (const [m, exp] of peerMap) {
-            exposureCache.set(m, exp)
+          const existing = exposureInFlight.get(fqn)
+          if (existing !== undefined) {
+            return restore(Deferred.await(existing))
           }
-        })
+          const gate = Deferred.makeUnsafe<Exposure, PlanError>()
+          exposureInFlight.set(fqn, gate)
 
-        const exit = yield* Effect.exit(run)
-        if (Exit.isSuccess(exit)) {
-          yield* Deferred.succeed(gate, undefined)
-          return
-        }
-        yield* Deferred.failCause(gate, exit.cause)
-        return yield* Effect.failCause(exit.cause)
-      })
-
-    const getExposure = (fqn: FQN): Effect.Effect<Exposure, PlanError> =>
-      Effect.gen(function* () {
-        const cached = exposureCache.get(fqn)
-        if (cached !== undefined) return cached
-
-        const scc = combinedCycles.get(fqn)
-        if (scc !== undefined) {
-          yield* settleScc(scc)
-          return exposureCache.get(fqn) ?? { value: resourceOutput(fqn), extent: "nothing" }
-        }
-
-        const existing = exposureInFlight.get(fqn)
-        if (existing !== undefined) {
-          return yield* Deferred.await(existing)
-        }
-        const gate = yield* Deferred.make<Exposure, PlanError>()
-        exposureInFlight.set(fqn, gate)
-
-        const exit = yield* Effect.exit(computeExposureForNode(fqn, undefined, false))
-        if (Exit.isSuccess(exit)) {
-          exposureCache.set(fqn, exit.value)
-          yield* Deferred.succeed(gate, exit.value)
-          return exit.value
-        }
-        yield* Deferred.failCause(gate, exit.cause)
-        return yield* Effect.failCause(exit.cause)
-      })
+          return restore(computeExposureForNode(fqn, undefined, false, resolving)).pipe(
+            Effect.onExit((exit) => {
+              if (exposureInFlight.get(fqn) === gate) {
+                exposureInFlight.delete(fqn)
+              }
+              if (Exit.isSuccess(exit)) {
+                exposureCache.set(fqn, exit.value)
+                return Deferred.succeed(gate, exit.value).pipe(Effect.asVoid)
+              }
+              return Deferred.failCause(gate, exit.cause).pipe(Effect.asVoid)
+            }),
+          )
+        }),
+      )
 
     // -----------------------------------------------------------------------
     // 7. Per-Resource Diff & Recovery (`diffResource`)
@@ -1528,12 +1670,15 @@ export function makePlan(
           claimantExists
 
         // Resolve applyProps & applyBindings via two-view exposure lookup
-        const applyProps = (yield* resolveInputForFqn(res.props, undefined, false)) as Record<
-          string,
-          unknown
-        >
+        const applyProps = (yield* resolveInputForFqn(
+          fqn,
+          res.props,
+          undefined,
+          false,
+          [fqn],
+        )) as Record<string, unknown>
         const applyBindings = yield* Effect.forEach(res.bindings, (b) =>
-          resolveInputForFqn(b.data, undefined, false).pipe(
+          resolveInputForFqn(fqn, b.data, undefined, false, [fqn]).pipe(
             Effect.map((data): BindingEntry => ({ ...b, data })),
           ),
         )
@@ -1934,7 +2079,7 @@ export function makePlan(
     for (const [fqn, act] of actionDecls) {
       const priorRow = persistedRows.get(fqn)
       const priorAction = isActionState(priorRow) ? priorRow : undefined
-      const resolvedInput = yield* resolveInputForFqn(act.input, undefined, false)
+      const resolvedInput = yield* resolveInputForFqn(fqn, act.input, undefined, false, [fqn])
       const canNoop =
         priorAction !== undefined &&
         priorAction.status === "ran" &&
@@ -1974,18 +2119,73 @@ export function makePlan(
     // -----------------------------------------------------------------------
     // 10. Apply-Graph Cycle & Precreate Validation
     // -----------------------------------------------------------------------
+    const applyPropEdges = new Map<FQN, Set<FQN>>()
+    const applyPropRefEdges = new Map<FQN, Set<FQN>>()
     const applyEdges = new Map<FQN, Set<FQN>>()
     for (const [fqn, node] of Object.entries(resourceNodes)) {
+      const pDeps = new Set<FQN>()
       const deps = new Set<FQN>()
       for (const up of collectUpstream(node.props)) {
+        if (up in resourceNodes) pDeps.add(up)
         if (up in resourceNodes || up in actionNodes) deps.add(up)
+      }
+      for (const ref of collectRefs(node.props)) {
+        if (ref.bound === true && ref.fqn in resourceNodes) {
+          let set = applyPropRefEdges.get(fqn)
+          if (set === undefined) {
+            set = new Set<FQN>()
+            applyPropRefEdges.set(fqn, set)
+          }
+          set.add(ref.fqn)
+        }
       }
       for (const b of node.bindings) {
         for (const up of collectUpstream(b.data)) {
           if (up in resourceNodes || up in actionNodes) deps.add(up)
         }
       }
+      applyPropEdges.set(fqn, pDeps)
       applyEdges.set(fqn, deps)
+    }
+    const applyPropCycles = findCycles(applyPropEdges)
+    if (applyPropCycles.size > 0) {
+      const firstCycleSet = applyPropCycles.values().next().value
+      const members = firstCycleSet !== undefined ? [...firstCycleSet].sort() : []
+      let hasRefEdge = false
+      for (const m of members) {
+        const refs = applyPropRefEdges.get(m)
+        const staticOrDynamicRefs = refPropEdges.get(m)
+        if (refs !== undefined) {
+          for (const target of refs) {
+            if (firstCycleSet?.has(target)) {
+              hasRefEdge = true
+              break
+            }
+          }
+        }
+        if (!hasRefEdge && staticOrDynamicRefs !== undefined) {
+          for (const target of staticOrDynamicRefs) {
+            if (firstCycleSet?.has(target)) {
+              hasRefEdge = true
+              break
+            }
+          }
+        }
+      }
+      if (hasRefEdge) {
+        return yield* Effect.fail(
+          new RefCycleError({
+            cycle: members,
+            message: `Dynamic reference prop cycle detected: ${members.join(" -> ")}.`,
+          }),
+        )
+      }
+      return yield* Effect.fail(
+        new DeclarationCycleError({
+          cycle: members,
+          message: `Dynamic prop dependency cycle detected: ${members.join(" -> ")}.`,
+        }),
+      )
     }
     for (const [fqn, act] of Object.entries(actionNodes)) {
       const deps = new Set<FQN>()

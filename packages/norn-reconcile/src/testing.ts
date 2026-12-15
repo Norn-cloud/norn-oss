@@ -91,7 +91,11 @@ export function makeWorktreeStageName(
   options: WorktreeStageNameOptions = {},
 ): Effect.Effect<string> {
   return Effect.gen(function* () {
-    const maxLength = Math.max(16, Math.floor(options.maxLength ?? 48))
+    const rawMaxLength =
+      options.maxLength !== undefined && Number.isFinite(options.maxLength)
+        ? options.maxLength
+        : 48
+    const maxLength = Math.max(16, Math.floor(rawMaxLength))
     const prefix = sanitizeStageSegment(options.prefix ?? "scratch") || "scratch"
     const wtHash = shortHash(options.worktree ?? "default-worktree", 6)
     const randInt = yield* Random.nextIntBetween(0, 0x100000000)
@@ -323,7 +327,7 @@ export function withScratchStack<A, E, R>(
     const teardownCauseRef = yield* Ref.make<Cause.Cause<unknown> | undefined>(undefined)
 
     const bodyExit = yield* Effect.uninterruptibleMask((restore) =>
-      Effect.exit(restore(body(handle))).pipe(
+      Effect.exit(restore(Effect.suspend(() => body(handle)))).pipe(
         Effect.ensuring(
           Effect.exit(teardown).pipe(
             Effect.flatMap((tdExit) => {
@@ -370,11 +374,21 @@ export class SimulatedCrashError extends Data.TaggedError("SimulatedCrashError")
   readonly message: string
 }> {}
 
+export type CheckpointTraceOp = "set" | "delete" | "setOutput" | "deleteStack"
+
+export type CheckpointTraceStatus =
+  | ResourceStatus
+  | "running"
+  | "ran"
+  | "deleted"
+  | "output"
+  | "stack-deleted"
+
 export interface CheckpointTraceEntry {
   readonly seq: number
-  readonly op: "set" | "delete"
+  readonly op: CheckpointTraceOp
   readonly fqn: FQN
-  readonly status: ResourceStatus | "running" | "ran" | "deleted"
+  readonly status: CheckpointTraceStatus
   readonly row?: StageStateRow | undefined
 }
 
@@ -382,7 +396,7 @@ export interface FaultInjectionPolicy {
   /** Inject crash at this 1-based write sequence number. */
   readonly atSeq?: number | undefined
   /** Inject crash when a write matches this status (paired with optional `fqn` & 1-based `occurrence`). */
-  readonly onStatus?: ResourceStatus | "running" | "ran" | "deleted" | undefined
+  readonly onStatus?: CheckpointTraceStatus | undefined
   readonly fqn?: FQN | undefined
   readonly occurrence?: number | undefined
   /** Crash before persisting the checkpoint or immediately after persisting it (default: `"after-write"`). */
@@ -420,7 +434,7 @@ export function makeFaultInjectingStateStore(
     const shouldTrip = (
       seq: number,
       fqn: FQN,
-      status: ResourceStatus | "running" | "ran" | "deleted",
+      status: CheckpointTraceStatus,
     ): Effect.Effect<{ readonly trip: boolean; readonly phase: CrashPhase }> =>
       Effect.gen(function* () {
         const alreadyFired = yield* Ref.get(firedRef)
@@ -473,8 +487,6 @@ export function makeFaultInjectingStateStore(
       get: inner.get,
       getReplacedResources: inner.getReplacedResources,
       getOutput: inner.getOutput,
-      setOutput: inner.setOutput,
-      deleteStack: inner.deleteStack,
 
       set: (args) =>
         Effect.gen(function* () {
@@ -508,6 +520,42 @@ export function makeFaultInjectingStateStore(
           yield* inner.delete(args)
           if (decision.trip && decision.phase === "after-write") {
             return yield* Effect.fail(makeCrashError(seq, "after-write", args.fqn, "deleted"))
+          }
+        }),
+
+      setOutput: (args) =>
+        Effect.gen(function* () {
+          const seq = yield* Ref.updateAndGet(seqRef, (n) => n + 1)
+          const fqn = "$output"
+          yield* Ref.update(traceRef, (prev) => [
+            ...prev,
+            { seq, op: "setOutput" as const, fqn, status: "output" as const },
+          ])
+          const decision = yield* shouldTrip(seq, fqn, "output")
+          if (decision.trip && decision.phase === "before-write") {
+            return yield* Effect.fail(makeCrashError(seq, "before-write", fqn, "output"))
+          }
+          yield* inner.setOutput(args)
+          if (decision.trip && decision.phase === "after-write") {
+            return yield* Effect.fail(makeCrashError(seq, "after-write", fqn, "output"))
+          }
+        }),
+
+      deleteStack: (scope) =>
+        Effect.gen(function* () {
+          const seq = yield* Ref.updateAndGet(seqRef, (n) => n + 1)
+          const fqn = "$stack"
+          yield* Ref.update(traceRef, (prev) => [
+            ...prev,
+            { seq, op: "deleteStack" as const, fqn, status: "stack-deleted" as const },
+          ])
+          const decision = yield* shouldTrip(seq, fqn, "stack-deleted")
+          if (decision.trip && decision.phase === "before-write") {
+            return yield* Effect.fail(makeCrashError(seq, "before-write", fqn, "stack-deleted"))
+          }
+          yield* inner.deleteStack(scope)
+          if (decision.trip && decision.phase === "after-write") {
+            return yield* Effect.fail(makeCrashError(seq, "after-write", fqn, "stack-deleted"))
           }
         }),
     }
@@ -592,6 +640,103 @@ function isSimulatedCrashCause(cause: Cause.Cause<unknown>): boolean {
   return false
 }
 
+function readDecodedSnapshot(
+  store: StateStoreShape,
+  scope: StateScope,
+): Effect.Effect<ReadonlyMap<FQN, StageStateRow>, StateStoreError> {
+  return Effect.gen(function* () {
+    const fqns = yield* store.list(scope)
+    const entries = yield* Effect.forEach(
+      fqns,
+      (fqn) => store.get({ ...scope, fqn }).pipe(Effect.map((row) => [fqn, row] as const)),
+      { concurrency: "unbounded" },
+    )
+    const out = new Map<FQN, StageStateRow>()
+    for (const [fqn, row] of entries) {
+      if (row !== undefined) {
+        out.set(fqn, row)
+      }
+    }
+    return out
+  })
+}
+
+function isSettledRow(row: StageStateRow): boolean {
+  if (isActionState(row)) {
+    return row.status === "ran"
+  }
+  return (row.status === "created" || row.status === "updated") && row.attr !== undefined
+}
+
+function recoveredStateMatchesBaseline(
+  baselineSnapshot: ReadonlyMap<FQN, StageStateRow>,
+  recoveredSnapshot: ReadonlyMap<FQN, StageStateRow>,
+  baselineResult: ApplyResult,
+  recoveryResult: ApplyResult,
+  recoveredStackOutput: unknown,
+): boolean {
+  const baseKeys = [...baselineSnapshot.keys()].sort()
+  const recKeys = [...recoveredSnapshot.keys()].sort()
+  if (!deepEqual(baseKeys, recKeys)) {
+    return false
+  }
+  const baseOutputKeys = Object.keys(baselineResult.outputs).sort()
+  const recOutputKeys = Object.keys(recoveryResult.outputs).sort()
+  if (!deepEqual(baseOutputKeys, recOutputKeys)) {
+    return false
+  }
+  if (
+    recoveryResult.stackOutput !== undefined &&
+    !deepEqual(recoveredStackOutput, recoveryResult.stackOutput)
+  ) {
+    return false
+  }
+  if (baselineSnapshot.size === 0 && recoveredStackOutput !== undefined) {
+    return false
+  }
+
+  for (const fqn of baseKeys) {
+    const baseRow = baselineSnapshot.get(fqn)
+    const recRow = recoveredSnapshot.get(fqn)
+    if (baseRow === undefined || recRow === undefined) return false
+    if (!isSettledRow(recRow)) return false
+
+    if (isActionState(baseRow) && isActionState(recRow)) {
+      if (
+        baseRow.actionType !== recRow.actionType ||
+        !deepEqual(baseRow.input, recRow.input) ||
+        !deepEqual(baseRow.output, recRow.output)
+      ) {
+        return false
+      }
+      if (fqn in recoveryResult.outputs && !deepEqual(recoveryResult.outputs[fqn], recRow.output)) {
+        return false
+      }
+    } else if (isResourceState(baseRow) && isResourceState(recRow)) {
+      if (
+        baseRow.resourceType !== recRow.resourceType ||
+        !deepEqual(baseRow.props, recRow.props) ||
+        !deepEqual(baseRow.bindings, recRow.bindings)
+      ) {
+        return false
+      }
+      if (recRow.attr === undefined) return false
+      if (
+        baseRow.attr !== undefined &&
+        !deepEqual(Object.keys(baseRow.attr).sort(), Object.keys(recRow.attr).sort())
+      ) {
+        return false
+      }
+      if (fqn in recoveryResult.outputs && !deepEqual(recoveryResult.outputs[fqn], recRow.attr)) {
+        return false
+      }
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Exhaustively simulate deterministic crashes across EVERY recorded `ResourceState`
  * checkpoint transition (`creating`, `created`, `updating`, `updated`, `replacing`,
@@ -620,7 +765,7 @@ export function simulateCheckpointCrashes(
     }
     const baselineResult = yield* options.operation.pipe(Effect.provide(baseLayer))
     const baselineTrace = yield* baseFault.trace
-    const baselineSnapshot = yield* baseMem.snapshot(scope)
+    const baselineSnapshot = yield* readDecodedSnapshot(baseStore, scope)
 
     const observedStatuses = [...new Set(baselineTrace.map((entry) => entry.status))].sort()
     const cases: CrashSimulationCaseResult[] = []
@@ -665,12 +810,16 @@ export function simulateCheckpointCrashes(
         let recovered = false
 
         if (Exit.isSuccess(recoveryExit)) {
-          const recoveredSnapshot = yield* mem.snapshot(scope)
-          const sameKeys = deepEqual(
-            [...baselineSnapshot.keys()].sort(),
-            [...recoveredSnapshot.keys()].sort(),
+          const recoveredSnapshot = yield* readDecodedSnapshot(wrappedStore, scope)
+          const recoveredStackOutput = yield* wrappedStore.getOutput(scope)
+          const convergedCleanly = recoveredStateMatchesBaseline(
+            baselineSnapshot,
+            recoveredSnapshot,
+            baselineResult,
+            recoveryExit.value,
+            recoveredStackOutput,
           )
-          if (sameKeys) {
+          if (convergedCleanly) {
             if (options.verify !== undefined) {
               const maybeVerify = options.verify({
                 seq: entry.seq,
@@ -778,16 +927,25 @@ export function createTestHarness(options: TestHarnessOptions): Effect.Effect<Te
           }
           return out
         }),
-      withScratchStack: (body, scratchOpts) =>
-        withScratchStack(
+      withScratchStack: (body, scratchOpts) => {
+        const definedScratchOpts: Record<string, unknown> = {}
+        if (scratchOpts !== undefined) {
+          for (const [k, v] of Object.entries(scratchOpts)) {
+            if (v !== undefined) {
+              definedScratchOpts[k] = v
+            }
+          }
+        }
+        return withScratchStack(
           {
+            ...(definedScratchOpts as ScratchStackOptions),
             stack: scratchOpts?.stack ?? options.defaultStack ?? "harness-stack",
             worktree: scratchOpts?.worktree ?? options.worktree,
             applyOptions: scratchOpts?.applyOptions ?? options.applyOptions,
-            ...scratchOpts,
           },
           body,
-        ).pipe(Effect.provide(baseLayer)),
+        ).pipe(Effect.provide(baseLayer))
+      },
     }
   })
 }

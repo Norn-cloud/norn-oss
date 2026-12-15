@@ -587,36 +587,39 @@ function memoizeLazyProvider<P, A extends Record<string, unknown>, E>(
   let cached: ProviderService<P, A, E> | undefined = undefined
   let inflight: Deferred.Deferred<ProviderService<P, A, E>> | undefined = undefined
 
-  return Effect.suspend(() => {
-    if (cached !== undefined) {
-      return Effect.succeed(cached)
-    }
-    if (inflight !== undefined) {
-      return Deferred.await(inflight)
-    }
-    const gate = Deferred.makeUnsafe<ProviderService<P, A, E>>()
-    inflight = gate
-    return Effect.exit(factory).pipe(
-      Effect.flatMap((exit) => {
-        if (Exit.isSuccess(exit)) {
-          const impl = exit.value
-          const full: ProviderService<P, A, E> = {
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.suspend(() => {
+      if (cached !== undefined) {
+        return Effect.succeed(cached)
+      }
+      if (inflight !== undefined) {
+        return restore(Deferred.await(inflight))
+      }
+      const gate = Deferred.makeUnsafe<ProviderService<P, A, E>>()
+      inflight = gate
+      return restore(factory).pipe(
+        Effect.map(
+          (impl): ProviderService<P, A, E> => ({
             ...impl,
             type: meta.type,
             ...(meta.aliases !== undefined ? { aliases: meta.aliases } : {}),
             ...(meta.version !== undefined ? { version: meta.version } : {}),
             ...(meta.stables !== undefined ? { stables: meta.stables } : {}),
+          }),
+        ),
+        Effect.onExit((exit) => {
+          if (inflight === gate) {
+            inflight = undefined
           }
-          cached = full
-          return Deferred.succeed(gate, full).pipe(Effect.as(full))
-        }
-        inflight = undefined
-        return Deferred.failCause(gate, exit.cause).pipe(
-          Effect.andThen(Effect.failCause(exit.cause)),
-        )
-      }),
-    )
-  })
+          if (Exit.isSuccess(exit)) {
+            cached = exit.value
+            return Deferred.succeed(gate, exit.value).pipe(Effect.asVoid)
+          }
+          return Deferred.failCause(gate, exit.cause).pipe(Effect.asVoid)
+        }),
+      )
+    }),
+  )
 }
 
 /**
@@ -732,8 +735,16 @@ function sanitizeSlug(raw: string, separator: string, lowercase: boolean): strin
 export function physicalName(options: PhysicalNameOptions): string {
   const separator = options.separator ?? "-"
   const lowercase = options.lowercase ?? true
-  const maxLength = Math.max(8, Math.floor(options.maxLength ?? 63))
-  const hashLength = Math.max(4, Math.min(32, Math.floor(options.hashLength ?? 8)))
+  const rawMaxLength =
+    options.maxLength !== undefined && Number.isFinite(options.maxLength)
+      ? options.maxLength
+      : 63
+  const rawHashLength =
+    options.hashLength !== undefined && Number.isFinite(options.hashLength)
+      ? options.hashLength
+      : 8
+  const maxLength = Math.max(8, Math.floor(rawMaxLength))
+  const hashLength = Math.max(4, Math.min(32, Math.floor(rawHashLength)))
 
   const digest = hashInput({
     stack: options.stack,

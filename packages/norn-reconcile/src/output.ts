@@ -67,26 +67,31 @@ export const makeArtifactStore: Effect.Effect<ArtifactStoreHandle> = Effect.sync
       key: string,
       compute: () => Effect.Effect<A, E>,
     ): Effect.Effect<A, E> =>
-      Effect.gen(function* () {
-        if (values.has(key)) {
-          return values.get(key) as A
-        }
-        const existing = inflight.get(key)
-        if (existing !== undefined) {
-          return yield* (Deferred.await(existing) as Effect.Effect<A, E>)
-        }
-        const gate = yield* Deferred.make<unknown, unknown>()
-        inflight.set(key, gate)
-        const exit = yield* Effect.exit(compute())
-        if (Exit.isSuccess(exit)) {
-          values.set(key, exit.value)
-          yield* Deferred.succeed(gate, exit.value)
-          return exit.value
-        }
-        inflight.delete(key)
-        yield* Deferred.failCause(gate, exit.cause)
-        return yield* Effect.failCause(exit.cause)
-      }),
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          if (values.has(key)) {
+            return Effect.succeed(values.get(key) as A)
+          }
+          const existing = inflight.get(key)
+          if (existing !== undefined) {
+            return restore(Deferred.await(existing) as Effect.Effect<A, E>)
+          }
+          const gate = Deferred.makeUnsafe<unknown, unknown>()
+          inflight.set(key, gate)
+          return restore(Effect.suspend(compute)).pipe(
+            Effect.onExit((exit) => {
+              if (inflight.get(key) === gate) {
+                inflight.delete(key)
+              }
+              if (Exit.isSuccess(exit)) {
+                values.set(key, exit.value)
+                return Deferred.succeed(gate, exit.value).pipe(Effect.asVoid)
+              }
+              return Deferred.failCause(gate, exit.cause).pipe(Effect.asVoid)
+            }),
+          )
+        }),
+      ),
 
     get: (key) => Effect.sync(() => values.get(key)),
     has: (key) => Effect.sync(() => values.has(key)),
@@ -255,6 +260,10 @@ type ReservedExprKey =
   | "toJSON"
   | "valueOf"
   | "toString"
+  | "toLocaleString"
+  | "hasOwnProperty"
+  | "isPrototypeOf"
+  | "propertyIsEnumerable"
   | "constructor"
   | "__proto__"
 
@@ -308,6 +317,7 @@ export function outputProxy<A, E extends OutputExpr<A> = OutputExpr<A>>(
       }
       if (
         NON_CHAINABLE_PROPERTIES.has(propKey) ||
+        propKey in Object.prototype ||
         Object.prototype.hasOwnProperty.call(target, propKey)
       ) {
         return Reflect.get(target, propKey, receiver)
@@ -509,6 +519,12 @@ export function effectExprCacheKey(expr: EffectExpr<unknown, unknown>, resolvedB
 
 const DEFAULT_PRIMARY_IDENTITY_KEYS: readonly string[] = ["id", "arn", "urn", "physicalId"]
 
+function isNonEmptyIdentityValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  if (typeof value === "string") return value.length > 0
+  return true
+}
+
 /**
  * Determine whether a read-only `lookup` result refers to the same physical resource
  * as an existing managed row's persisted `attr`.
@@ -518,16 +534,14 @@ export function matchesManagedResourceAttr(
   lookupResult: Record<string, unknown>,
   identityKeys?: readonly string[] | undefined,
 ): boolean {
-  if (deepEqual(persistedAttr, lookupResult)) {
-    return true
-  }
   const explicitKeys = identityKeys
   if (explicitKeys !== undefined && explicitKeys.length > 0) {
     for (const key of explicitKeys) {
       if (
         key in persistedAttr &&
         key in lookupResult &&
-        persistedAttr[key] !== undefined &&
+        isNonEmptyIdentityValue(persistedAttr[key]) &&
+        isNonEmptyIdentityValue(lookupResult[key]) &&
         deepEqual(persistedAttr[key], lookupResult[key])
       ) {
         return true
@@ -540,7 +554,7 @@ export function matchesManagedResourceAttr(
   for (const key of DEFAULT_PRIMARY_IDENTITY_KEYS) {
     const a = persistedAttr[key]
     const b = lookupResult[key]
-    if (a !== undefined && b !== undefined) {
+    if (isNonEmptyIdentityValue(a) && isNonEmptyIdentityValue(b)) {
       comparedPrimary = true
       if (a === b) return true
     }
@@ -549,6 +563,12 @@ export function matchesManagedResourceAttr(
     const aName = persistedAttr.name
     const bName = lookupResult.name
     if (typeof aName === "string" && aName.length > 0 && aName === bName) {
+      return true
+    }
+    if (
+      Object.values(persistedAttr).some(isNonEmptyIdentityValue) &&
+      deepEqual(persistedAttr, lookupResult)
+    ) {
       return true
     }
   }
