@@ -1,5 +1,5 @@
 use norn_testkit::hegel::generators as gs;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 #[test]
 fn marked_treasury_writes_require_a_reveal_grant() {
     crate::checker_fixture::hegel(256, |tc| {
@@ -34,6 +34,11 @@ fn patch_hi(v: &mut Value, hi: i64) {
 fn ptr_str<'a>(op: &'a Value, p: &str) -> Result<&'a str, &'static str> {
     op.pointer(p).and_then(Value::as_str).ok_or("str")
 }
+fn ptr_obj<'a>(d: &'a mut Value, op: &Value) -> Result<&'a mut Map<String, Value>, &'static str> {
+    d.pointer_mut(ptr_str(op, "/0")?)
+        .and_then(Value::as_object_mut)
+        .ok_or("obj")
+}
 fn apply_case(
     spec: &Value,
     case: &Value,
@@ -41,17 +46,12 @@ fn apply_case(
 ) -> Result<Vec<norn_ir::ArtifactEnvelope>, Box<dyn std::error::Error>> {
     let mut doc = spec.get("base").ok_or("base")?.clone();
     let arr = |k| case.get(k).and_then(Value::as_array);
-    let obj = |d: &mut Value, op: &Value| -> Result<_, &'static str> {
-        d.pointer_mut(ptr_str(op, "/0")?)
-            .and_then(Value::as_object_mut)
-            .ok_or("obj")
-    };
     for op in arr("remove").into_iter().flatten() {
-        obj(&mut doc, op)?.remove(ptr_str(op, "/1")?);
+        ptr_obj(&mut doc, op)?.remove(ptr_str(op, "/1")?);
     }
     for op in arr("insert").into_iter().flatten() {
         let v = op.pointer("/2").ok_or("val")?.clone();
-        obj(&mut doc, op)?.insert(ptr_str(op, "/1")?.into(), v);
+        ptr_obj(&mut doc, op)?.insert(ptr_str(op, "/1")?.into(), v);
     }
     for op in arr("set").into_iter().flatten() {
         *doc.pointer_mut(ptr_str(op, "/0")?).ok_or("set")? = op.pointer("/1").ok_or("v")?.clone();
