@@ -1,0 +1,20 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    options:
+      cache: false
+  test:
+    command: "bun scripts/ci/reconcile-tests.ts"
+    inputs:
+      - "group://typescript"
+      - "/scripts/ci/reconcile-tests.ts"
+      - "/scripts/ci/test-tiers.ts"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
+    deps:
+      - "~:install"
+    options:
+      runFromWorkspaceRoot: true
