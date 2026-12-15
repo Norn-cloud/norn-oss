@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./fqn": "./src/fqn.ts",
+    "./output": "./src/output.ts",
     "./state": "./src/state.ts",
     "./policies": "./src/policies.ts",
     "./diff": "./src/diff.ts",
@@ -15,7 +17,10 @@
     "./plan": "./src/plan.ts",
     "./apply": "./src/apply.ts",
     "./drift": "./src/drift.ts",
-    "./actor": "./src/actor.ts"
+    "./actor": "./src/actor.ts",
+    "./encryption": "./src/encryption.ts",
+    "./builders": "./src/builders.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "test": "bun test",
