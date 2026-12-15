@@ -3,7 +3,7 @@
 mod v2_creators;
 mod v2_guard;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
@@ -135,30 +135,13 @@ fn collect_sod_entity_facts(
         }
         for lc in effective_object_lifecycles(set, ty) {
             let lc_prop = lc.property.as_str();
-            for state in &lc.immutable {
+            let v2 = set.entity_v2_extensions.contains_key(type_name);
+            for (state, _) in sensitive_states(lc, v2) {
                 push_fact(
                     facts,
                     "sensitive_state",
                     vec![s(type_name), s(lc_prop), s(state)],
                 );
-            }
-            for ending in &lc.endings {
-                if matches!(ending.outcome, LifecycleOutcome::Completed) {
-                    push_fact(
-                        facts,
-                        "sensitive_state",
-                        vec![s(type_name), s(lc_prop), s(&ending.state)],
-                    );
-                }
-            }
-            if set.entity_v2_extensions.contains_key(type_name) {
-                for state in &lc.terminal {
-                    push_fact(
-                        facts,
-                        "sensitive_state",
-                        vec![s(type_name), s(lc_prop), s(state)],
-                    );
-                }
             }
             for tr in &lc.transitions {
                 push_fact(
@@ -444,7 +427,7 @@ fn sod_reachability_program() -> Program {
             pred("transition_has_action", 3, RelationKind::Derived),
             pred("edge_without_sod", 4, RelationKind::Derived),
             pred("reaches_sensitive_without_sod", 3, RelationKind::Derived),
-            pred("self_ratifiable", 4, RelationKind::Derived),
+            pred("self_ratifiable", 6, RelationKind::Derived),
         ],
         rules: vec![
             Rule {
@@ -494,7 +477,7 @@ fn sod_reachability_program() -> Program {
             Rule {
                 id: "self_ratifiable_rule".to_owned(),
                 mode: Mode::Validation,
-                head: atom("self_ratifiable", &["R", "A", "T", "Tr"]),
+                head: atom("self_ratifiable", &["R", "A", "T", "Tr", "L", "S"]),
                 body: vec![
                     Literal::Positive(atom("protected_creator", &["T"])),
                     Literal::Positive(atom("create_grant", &["R", "T"])),
@@ -540,23 +523,188 @@ pub(super) fn run_sod_reachability(
             return Vec::new();
         }
     };
-    let mut out: Vec<SelfRatifiableFinding> = eval
-        .relations
-        .into_iter()
-        .find(|rel| rel.predicate == "self_ratifiable")
-        .into_iter()
-        .flat_map(|rel| rel.tuples)
-        .filter_map(|tuple| match tuple.as_slice() {
-            [r, a, t, tr] => Some(SelfRatifiableFinding {
-                role: as_str(r).to_owned(),
-                action_id: as_str(a).to_owned(),
-                object_type: as_str(t).to_owned(),
-                transition_id: as_str(tr).to_owned(),
-            }),
-            _ => None,
-        })
-        .collect();
+    if eval.tuples("self_ratifiable").is_empty() {
+        return Vec::new();
+    }
+    let paths = LifecyclePaths::new(set, &eval);
+    let mut out = Vec::new();
+    for row in eval.tuples("self_ratifiable") {
+        let [r, a, t, tr, l, target] = row.as_slice() else {
+            eval_errors.push("sod_reachability: invalid finding".to_owned());
+            continue;
+        };
+        let start = (as_str(t), as_str(l), as_str(target));
+        let (state_path, sensitivity) = trace_path(&paths.suffix, start);
+        let unguarded_prefix = paths.approach(start.0, start.1, as_str(tr));
+        out.push(SelfRatifiableFinding {
+            role: as_str(r).to_owned(),
+            action_id: as_str(a).to_owned(),
+            object_type: as_str(t).to_owned(),
+            transition_id: as_str(tr).to_owned(),
+            lifecycle: as_str(l).to_owned(),
+            unguarded_prefix,
+            state_path,
+            sensitivity,
+        });
+    }
     out.sort();
-    out.dedup();
+    out.dedup_by(|a, b| {
+        a.role == b.role
+            && a.action_id == b.action_id
+            && a.object_type == b.object_type
+            && a.transition_id == b.transition_id
+    });
     out
+}
+
+fn sensitive_states(
+    lc: &norn_ir::Lifecycle,
+    v2: bool,
+) -> impl Iterator<Item = (&str, &'static str)> {
+    let completed = lc
+        .endings
+        .iter()
+        .filter(|ending| matches!(ending.outcome, LifecycleOutcome::Completed))
+        .map(|ending| (ending.state.as_str(), "completed"));
+    let immutable = lc
+        .immutable
+        .iter()
+        .map(|state| (state.as_str(), "immutable"));
+    let terminal = lc
+        .terminal
+        .iter()
+        .filter(move |_| v2)
+        .map(|state| (state.as_str(), "v2 terminal"));
+    immutable.chain(completed).chain(terminal)
+}
+
+type State<'a> = (&'a str, &'a str, &'a str);
+type Paths<'a> = BTreeMap<State<'a>, (Option<&'a str>, &'static str)>;
+
+type Edges<'a> = BTreeMap<State<'a>, BTreeSet<&'a str>>;
+
+struct LifecyclePaths<'a> {
+    prefix: Paths<'a>,
+    suffix: Paths<'a>,
+    sources: Edges<'a>,
+}
+
+impl<'a> LifecyclePaths<'a> {
+    fn new(set: &'a ExtractedSet, eval: &'a norn_datalog::Evaluation) -> Self {
+        let mut prefix = Paths::new();
+        let mut suffix = Paths::new();
+        let mut sources = Edges::new();
+        for (name, ty) in &set.object_types {
+            let v2 = set.entity_v2_extensions.contains_key(name);
+            let name = name.as_str();
+            for lc in effective_object_lifecycles(set, ty) {
+                let property = lc.property.as_str();
+                for state in &lc.initial {
+                    prefix.insert((name, property, state.as_str()), (None, "initial"));
+                }
+                for (state, reason) in sensitive_states(lc, v2) {
+                    suffix
+                        .entry((name, property, state))
+                        .or_insert((None, reason));
+                }
+                for tr in &lc.transitions {
+                    sources
+                        .entry((name, property, tr.id.as_str()))
+                        .or_default()
+                        .extend(tr.from.iter().map(String::as_str));
+                }
+            }
+        }
+        let mut incoming = Edges::new();
+        let mut outgoing = Edges::new();
+        for row in eval.tuples("edge_without_sod") {
+            if let [t, l, from, to] = row.as_slice() {
+                let (ty, lc) = (as_str(t), as_str(l));
+                incoming
+                    .entry((ty, lc, as_str(to)))
+                    .or_default()
+                    .insert(as_str(from));
+                outgoing
+                    .entry((ty, lc, as_str(from)))
+                    .or_default()
+                    .insert(as_str(to));
+            }
+        }
+        Self {
+            prefix: expand_paths(prefix, &outgoing),
+            suffix: expand_paths(suffix, &incoming),
+            sources,
+        }
+    }
+
+    fn approach(&self, ty: &'a str, lc: &'a str, tr: &'a str) -> Option<Vec<String>> {
+        let from = self
+            .sources
+            .get(&(ty, lc, tr))?
+            .iter()
+            .copied()
+            .find(|state| self.prefix.contains_key(&(ty, lc, *state)))?;
+        let (mut states, _) = trace_path(&self.prefix, (ty, lc, from));
+        states.reverse();
+        Some(states)
+    }
+}
+
+/// Multi-source breadth-first search over only the edges derived by the checker.
+/// Store one step toward the nearest seed per reachable state, even in cycles.
+fn expand_paths<'a>(mut paths: Paths<'a>, edges: &Edges<'a>) -> Paths<'a> {
+    let mut queue: VecDeque<_> = paths
+        .iter()
+        .map(|(&key, &(_, reason))| (key, reason))
+        .collect();
+    while let Some(((ty, lc, to), reason)) = queue.pop_front() {
+        for &from in edges.get(&(ty, lc, to)).into_iter().flatten() {
+            let key = (ty, lc, from);
+            if let std::collections::btree_map::Entry::Vacant(slot) = paths.entry(key) {
+                slot.insert((Some(to), reason));
+                queue.push_back((key, reason));
+            }
+        }
+    }
+    paths
+}
+
+fn trace_path<'a>(paths: &Paths<'a>, (ty, lc, start): State<'a>) -> (Vec<String>, &'static str) {
+    let mut states = vec![start.to_owned()];
+    let mut current = start;
+    while let Some(&(next, reason)) = paths.get(&(ty, lc, current)) {
+        let Some(next) = next else {
+            return (states, reason);
+        };
+        states.push(next.to_owned());
+        current = next;
+    }
+    (states, "unknown sensitivity")
+}
+
+#[cfg(test)]
+#[test]
+fn shortest_sensitive_path_stays_in_its_lifecycle_and_terminates_on_cycles() {
+    crate::hegel(32, |tc| {
+        let direct = tc.draw(norn_testkit::hegel::generators::booleans());
+        let key = |state| ("object", "status", state);
+        let seeds = Paths::from([(key("end"), (None, "immutable"))]);
+        let mut edges = Edges::from([
+            (key("end"), BTreeSet::from(["b"])),
+            (key("b"), BTreeSet::from(["a"])),
+            (key("a"), BTreeSet::from(["b"])),
+            (("object", "other", "end"), BTreeSet::from(["a"])),
+        ]);
+        if direct {
+            edges.entry(key("end")).or_default().insert("a");
+        }
+        let paths = expand_paths(seeds, &edges);
+        let expected = if direct {
+            vec!["a", "end"]
+        } else {
+            vec!["a", "b", "end"]
+        };
+        assert_eq!(trace_path(&paths, key("a")).0, expected);
+        assert!(!paths.contains_key(&("object", "other", "a")));
+    });
 }
