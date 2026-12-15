@@ -7,6 +7,7 @@
 //! one pattern for the source-order evaluator.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use norn_ir::v2::matching::{MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy};
@@ -14,6 +15,19 @@ use norn_ir::v2::ty::{CoreType, DecimalTy};
 use crate::abs::Abs;
 use crate::num::{self, Num};
 use crate::value::Value;
+
+/// A match-table pattern with decimal interval bounds pre-parsed once at
+/// admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CompiledPat {
+    Wild,
+    Bool(bool),
+    IntRange { lo: i64, hi: i64 },
+    DecInterval(Option<(Num, Num)>),
+    TextIn(BTreeSet<String>),
+    None,
+    Some(Box<CompiledPat>),
+}
 
 fn dec_interval(scale: u8, lo: &str, hi: &str) -> Option<(Num, Num)> {
     if scale > num::MAX_SCALE {
@@ -24,31 +38,51 @@ fn dec_interval(scale: u8, lo: &str, hi: &str) -> Option<(Num, Num)> {
     (lo <= hi).then_some((Num { m: lo, s: scale }, Num { m: hi, s: scale }))
 }
 
-/// Whether `value` matches `pat`.
-pub(crate) fn matches(pat: &Pat, value: &Value) -> bool {
-    match (pat, value) {
-        (Pat::Wild, _) | (Pat::None, Value::None) => true,
-        (Pat::Bool { value: want }, Value::Bool(got)) => want == got,
-        (Pat::IntRange(range), Value::Int(n)) => (range.lo..=range.hi).contains(n),
-        (Pat::DecInterval { scale, lo, hi }, value) => {
-            match (dec_interval(*scale, lo.as_str(), hi.as_str()), value.num()) {
-                (Some((lo, hi)), Some(got)) => {
+impl CompiledPat {
+    /// Pre-parse `pat` once at admission.
+    pub(crate) fn compile(pat: &Pat) -> Self {
+        match pat {
+            Pat::Wild => Self::Wild,
+            Pat::Bool { value } => Self::Bool(*value),
+            Pat::IntRange(range) => Self::IntRange {
+                lo: range.lo,
+                hi: range.hi,
+            },
+            Pat::DecInterval { scale, lo, hi } => {
+                Self::DecInterval(dec_interval(*scale, lo.as_str(), hi.as_str()))
+            }
+            Pat::EnumIn { values } | Pat::TextIn { values } => Self::TextIn(values.clone()),
+            Pat::None => Self::None,
+            Pat::Some { inner } => Self::Some(Box::new(Self::compile(inner))),
+        }
+    }
+
+    /// Whether `value` matches this pre-compiled pattern.
+    pub(crate) fn matches(&self, value: &Value) -> bool {
+        match (self, value) {
+            (Self::Wild, _) | (Self::None, Value::None) => true,
+            (Self::Bool(want), Value::Bool(got)) => want == got,
+            (Self::IntRange { lo, hi }, Value::Int(n)) => (lo..=hi).contains(&n),
+            (Self::DecInterval(Some((lo, hi))), value) => {
+                let Some(got) = value.num() else {
+                    return false;
+                };
+                if lo.s == got.s && hi.s == got.s {
+                    (lo.m..=hi.m).contains(&got.m)
+                } else {
                     matches!(
-                        num::compare(lo, got),
+                        num::compare(*lo, got),
                         Some(Ordering::Less | Ordering::Equal)
                     ) && matches!(
-                        num::compare(got, hi),
+                        num::compare(got, *hi),
                         Some(Ordering::Less | Ordering::Equal)
                     )
                 }
-                _ => false,
             }
+            (Self::TextIn(values), Value::Text(text)) => values.contains(text),
+            (Self::Some(inner), Value::Some(value)) => inner.matches(value),
+            _ => false,
         }
-        (Pat::EnumIn { values } | Pat::TextIn { values }, Value::Text(text)) => {
-            values.contains(text)
-        }
-        (Pat::Some { inner }, Value::Some(value)) => matches(inner, value),
-        _ => false,
     }
 }
 

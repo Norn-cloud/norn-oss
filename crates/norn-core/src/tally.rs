@@ -33,6 +33,7 @@ use norn_ir::v2::row::RowComparison;
 use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, Fault};
+use crate::compiled::{CompiledTallyFilter, CompiledTallyMeasure};
 use crate::num::{self, MAX_MANTISSA, Num};
 use crate::ops::{self, Traps};
 use crate::value::Value;
@@ -169,7 +170,7 @@ fn project<'a>(item: &'a Value, field: &str) -> Result<&'a Value, Fault> {
     fields.get(field).ok_or(Fault::Shape)
 }
 
-fn passes(item: &Value, filter: Option<(&TallyFilter, &Value)>) -> Result<bool, Fault> {
+fn passes(item: &Value, filter: Option<(&CompiledTallyFilter, &Value)>) -> Result<bool, Fault> {
     let Some((filter, rhs)) = filter else {
         return Ok(true);
     };
@@ -182,8 +183,8 @@ fn passes(item: &Value, filter: Option<(&TallyFilter, &Value)>) -> Result<bool, 
 /// The tally of `list`, borrowing every item and projected member.
 pub(crate) fn evaluate(
     list: &Value,
-    filter: Option<(&TallyFilter, &Value)>,
-    (measure, measure_rhs): (&TallyMeasure, Option<&Value>),
+    filter: Option<(&CompiledTallyFilter, &Value)>,
+    (measure, measure_rhs): (&CompiledTallyMeasure, Option<&Value>),
 ) -> Result<Value, Fault> {
     let Value::List(items) = list else {
         return Err(Fault::Shape);
@@ -192,7 +193,7 @@ pub(crate) fn evaluate(
         return Err(Fault::Shape);
     }
     match (measure, measure_rhs) {
-        (TallyMeasure::Count {}, None) => {
+        (CompiledTallyMeasure::Count, None) => {
             let mut count = 0_i64;
             for item in items {
                 if passes(item, filter)? {
@@ -201,7 +202,7 @@ pub(crate) fn evaluate(
             }
             Ok(Value::Int(count))
         }
-        (TallyMeasure::SumCompare { field, cmp, .. }, Some(rhs)) => {
+        (CompiledTallyMeasure::SumCompare { field, cmp, .. }, Some(rhs)) => {
             let bound = rhs.num().ok_or(Fault::Shape)?;
             let mut total = 0_i128;
             let mut scale: Option<u8> = None;
@@ -226,8 +227,7 @@ pub(crate) fn evaluate(
             let order = num::compare(sum, bound).ok_or(Fault::Shape)?;
             Ok(Value::Bool(holds(*cmp, order)))
         }
-        (TallyMeasure::Count {}, Some(_)) | (TallyMeasure::SumCompare { .. }, None) => {
-            Err(Fault::Shape)
-        }
+        (CompiledTallyMeasure::Count, Some(_))
+        | (CompiledTallyMeasure::SumCompare { .. }, None) => Err(Fault::Shape),
     }
 }
