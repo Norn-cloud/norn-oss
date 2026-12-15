@@ -27,7 +27,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -1719,9 +1718,13 @@ impl LiveIntrospectRunner {
             let mut sql = format!("SELECT COUNT(*) AS {row_count_ident}");
             for col in chunk {
                 let quoted_col = dialect.quote_ident(&col.name)?;
-                let _ = write!(sql, ", COUNT({quoted_col}) AS {quoted_col}");
+                sql.push_str(", COUNT(");
+                sql.push_str(&quoted_col);
+                sql.push_str(") AS ");
+                sql.push_str(&quoted_col);
             }
-            let _ = write!(sql, " FROM {quoted_table}");
+            sql.push_str(" FROM ");
+            sql.push_str(&quoted_table);
 
             let result = self.run_guarded_query(driver, &sql)?;
             let Some(row) = result.rows.first() else {
@@ -2455,6 +2458,7 @@ mod tests {
         assert!(matches!(bad_cell_err, DriverError::QueryFailed { .. }));
     }
 
+    #[cfg(feature = "native")]
     #[test]
     fn active_timeout_aborts_pending_future_within_budget() {
         let err = run_future_with_timeout(

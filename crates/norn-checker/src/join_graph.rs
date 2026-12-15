@@ -1038,11 +1038,12 @@ fn finalize_target_paths(
 }
 
 fn format_step_chain(source: &str, steps: &[JoinStep]) -> String {
-    use std::fmt::Write as _;
-
     let mut out = source.to_owned();
     for step in steps {
-        let _ = write!(out, " --{}--> {}", step.role, step.to);
+        out.push_str(" --");
+        out.push_str(&step.role);
+        out.push_str("--> ");
+        out.push_str(&step.to);
     }
     out
 }
