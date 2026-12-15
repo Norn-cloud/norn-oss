@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::hint::black_box;
-use std::io::{self, Write};
+use std::io::{self, Write as _};
 use std::time::Instant;
 
 use norn_checker::formal::octagon::{OctagonConstraint, OctagonDomain, VarId};
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let setup_start = Instant::now();
     for _ in 0..OCTAGON_DOMAINS {
         let domain = OctagonDomain::with_vars(&name_refs)
-            .map_err(|_| invalid("octagon variable setup failed"))?;
+            .map_err(|error| format!("octagon variable setup failed: {error:?}"))?;
         if domain.var_count() != VARIABLES {
             return Err(invalid("octagon variable setup returned an unexpected count").into());
         }
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut satisfiable = 0_u64;
     for _ in 0..OCTAGON_DOMAINS {
         let mut domain = OctagonDomain::with_vars(&name_refs)
-            .map_err(|_| invalid("octagon variable setup failed"))?;
+            .map_err(|error| format!("octagon variable setup failed: {error:?}"))?;
         let mut constraints = Vec::with_capacity(CONSTRAINTS);
         for index in 0..VARIABLES {
             let var = VarId(index);
@@ -178,7 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for constraint in constraints.iter().copied() {
             domain
                 .add_constraint(constraint)
-                .map_err(|_| invalid("octagon constraint insertion failed"))?;
+                .map_err(|error| format!("octagon constraint insertion failed: {error:?}"))?;
         }
         if !domain.is_satisfiable() {
             return Err(invalid("mixed relational octagon workload must be satisfiable").into());

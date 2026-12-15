@@ -6,7 +6,6 @@
 use std::error::Error;
 use std::fs;
 use std::io::Write as _;
-use std::num::TryFromIntError;
 use std::time::{Duration, Instant};
 
 use norn_cell::LedgerHead;

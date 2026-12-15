@@ -35,7 +35,7 @@ fn program() -> Result<CoreProgram, Box<dyn std::error::Error>> {
             let pair_base = pair
                 .checked_mul(4)
                 .ok_or_else(|| invalid("let id overflow"))?;
-            let offset = u32::try_from(offset).map_err(|_| invalid("let offset overflow"))?;
+            let offset = u32::try_from(offset)?;
             let offset_base = offset
                 .checked_mul(2)
                 .ok_or_else(|| invalid("let id overflow"))?;
