@@ -319,10 +319,10 @@ fn owned_rows_touches_lineage(obj: &JsonValue, lineage: &BTreeSet<&str>) -> bool
     })
 }
 
-struct LineageTouch {
-    any: bool,
-    writes: bool,
-    opaque: bool,
+enum LineageTouch {
+    None,
+    Opaque,
+    Direct { writes_lineage: bool },
 }
 
 fn touches_lineage(action: &ActionRoot, lineage: &BTreeSet<&str>) -> LineageTouch {
@@ -349,10 +349,14 @@ fn touches_lineage(action: &ActionRoot, lineage: &BTreeSet<&str>) -> LineageTouc
             state_transitions_touch_lineage(obj, lineage)
                 || owned_rows_touches_lineage(obj, lineage)
         });
-    LineageTouch {
-        any: writes || touches_effect || touches_v2 || opaque,
-        writes,
-        opaque,
+    if opaque {
+        LineageTouch::Opaque
+    } else if writes || touches_effect || touches_v2 {
+        LineageTouch::Direct {
+            writes_lineage: writes,
+        }
+    } else {
+        LineageTouch::None
     }
 }
 
@@ -491,14 +495,14 @@ fn collect_action_effects(
     seeds: &mut BTreeSet<String>,
     edges: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> bool {
-    let touch = touches_lineage(other, &ctx.lineage);
-    if !touch.any {
-        return true;
-    }
+    let writes_lineage = match touches_lineage(other, &ctx.lineage) {
+        LineageTouch::None => return true,
+        LineageTouch::Opaque => return false,
+        LineageTouch::Direct { writes_lineage } => writes_lineage,
+    };
     if !other.commands.is_empty()
         || other.effect_program.is_some()
         || other.synchronous_rule.is_some()
-        || touch.opaque
     {
         return false;
     }
@@ -511,7 +515,7 @@ fn collect_action_effects(
     if accept_receipt_writes_status(other, decl, &binding_map, &ctx.lineage, ctx.property) {
         return false;
     }
-    if touch.writes
+    if writes_lineage
         && !binding_map
             .values()
             .any(|&(binding_obj, _)| BTreeSet::contains(&ctx.lineage, binding_obj))
@@ -543,12 +547,8 @@ fn collect_action_effects(
             }
         }
     }
-    if !action_v2_commands(other).is_empty()
-        && !record_command_seeds(ctx, decl, &binding_map, &status_writes, seeds)
-    {
-        return false;
-    }
-    true
+    action_v2_commands(other).is_empty()
+        || record_command_seeds(ctx, decl, &binding_map, &status_writes, seeds)
 }
 
 struct DispatchGraph {
