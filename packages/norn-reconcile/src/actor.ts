@@ -239,6 +239,8 @@ const TERMINAL_DOMAIN_ERROR_TAGS: ReadonlySet<string> = new Set([
   "DeleteResourceHasDownstreamDependencies",
   "MissingProviderError",
   "LookupOfManagedResourceError",
+  "LookupNotFoundError",
+  "StateEncryptionError",
   "RenameConflictError",
   "RenameCycleError",
   "RenameTypeMismatchError",
@@ -385,6 +387,16 @@ export function createReconcilePerformer(config: ReconcilePerformerConfig): {
                 recreatedCount: res.recreatedCount,
                 eventCount: events.length,
               } satisfies ReconcilePerformerSummary
+            }
+            default: {
+              const unknownOp: never = input.op
+              return yield* Effect.fail(
+                new ReconcilePerformerError({
+                  code: "reconcile.InvalidOperation",
+                  detail: { op: unknownOp },
+                  message: `Unsupported reconcile operation '${String(unknownOp)}'.`,
+                }),
+              )
             }
           }
         }).pipe(Effect.provide(collector.layer))
@@ -556,30 +568,31 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
       body: Effect.Effect<A, E, R>,
     ): Effect.Effect<A, E | FencingMismatchError, Exclude<R, EventSink>> =>
       mutex.withPermit(
-        Effect.gen(function* () {
-          yield* verifyFencing(fencing)
-          yield* Ref.update(statusRef, (prev) => ({
-            ...prev,
-            busy: true,
-            currentOp: op,
-          }))
-          return yield* body.pipe(
-            Effect.provide(fanoutSinkLayer),
-            Effect.ensuring(
-              Clock.currentTimeMillis.pipe(
-                Effect.flatMap((now) =>
-                  Ref.update(statusRef, (prev) => ({
-                    ...prev,
-                    busy: false,
-                    currentOp: undefined,
-                    lastCompletedAtMillis: now,
-                    totalRuns: prev.totalRuns + 1,
-                  })),
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            yield* verifyFencing(fencing)
+            yield* Ref.update(statusRef, (prev) => ({
+              ...prev,
+              busy: true,
+              currentOp: op,
+            }))
+            return yield* restore(body.pipe(Effect.provide(fanoutSinkLayer))).pipe(
+              Effect.ensuring(
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((now) =>
+                    Ref.update(statusRef, (prev) => ({
+                      ...prev,
+                      busy: false,
+                      currentOp: undefined,
+                      lastCompletedAtMillis: now,
+                      totalRuns: prev.totalRuns + 1,
+                    })),
+                  ),
                 ),
               ),
-            ),
-          )
-        }),
+            )
+          }),
+        ),
       )
 
     return {

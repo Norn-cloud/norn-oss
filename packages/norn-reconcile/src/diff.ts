@@ -143,6 +143,19 @@ function isPreservedOpaque(value: unknown): boolean {
   )
 }
 
+function defineOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function isPlainObject(value: object): value is Record<string, unknown> {
   const proto: unknown = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
@@ -184,7 +197,7 @@ function stripWalk(
   for (const [key, item] of Object.entries(value)) {
     const cleaned = stripWalk(item, mode, nextAncestors)
     if (cleaned !== undefined) {
-      out[key] = cleaned
+      defineOwnProperty(out, key, cleaned)
     }
   }
   return out
@@ -275,7 +288,7 @@ function canonicalWalk(
     const raw = (value as Record<string, unknown>)[key]
     const normalized = canonicalWalk(raw, stripNullish, nextAncestors)
     if (normalized !== undefined) {
-      out[key] = normalized
+      defineOwnProperty(out, key, normalized)
     }
   }
   return out

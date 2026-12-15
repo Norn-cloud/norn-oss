@@ -36,6 +36,8 @@ export interface ResourceStateBase {
   readonly providerMode?: ProviderMode | undefined
   /** Persisted upstream reference paths used by `Drift` to patch recreated references. */
   readonly refs?: PersistedRefs | undefined
+  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
+  readonly storedInOldForm?: true | undefined
 }
 
 export interface UpdatingOldSnapshot {
@@ -115,6 +117,8 @@ export interface ActionStateBase {
   readonly downstream: readonly FQN[]
   readonly inputHash: string
   readonly input: unknown
+  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
+  readonly storedInOldForm?: true | undefined
 }
 
 export interface RunningActionState extends ActionStateBase {
@@ -192,6 +196,25 @@ export function collectDownstreamAcrossChain(state: ResourceState): readonly FQN
     }
   }
   return [...merged].sort()
+}
+
+/**
+ * Collect every persisted attribute snapshot across a resource row, its `updating.old`
+ * baseline, and every generation in its `replacing`/`replaced` `.old` chain.
+ */
+export function collectResourceAttrsAcrossChain(
+  state: ResourceState,
+): readonly { readonly resourceType: string; readonly attr: Record<string, unknown> }[] {
+  const out: { readonly resourceType: string; readonly attr: Record<string, unknown> }[] = []
+  for (const gen of collectOldChain(state)) {
+    if (gen.attr !== undefined) {
+      out.push({ resourceType: gen.resourceType, attr: gen.attr })
+    }
+    if (gen.status === "updating" && gen.old.attr !== undefined) {
+      out.push({ resourceType: gen.resourceType, attr: gen.old.attr })
+    }
+  }
+  return out
 }
 
 /**
