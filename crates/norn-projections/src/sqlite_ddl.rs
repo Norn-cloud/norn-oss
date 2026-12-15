@@ -115,10 +115,18 @@ pub struct LinkTable {
     pub statements: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Eq, Default)]
 pub struct SqliteSchema {
     pub object_tables: Vec<ObjectTable>,
     pub link_tables: Vec<LinkTable>,
+    object_table_index: BTreeMap<String, usize>,
+    link_table_index: BTreeMap<(String, String), usize>,
+}
+
+impl PartialEq for SqliteSchema {
+    fn eq(&self, other: &Self) -> bool {
+        self.object_tables == other.object_tables && self.link_tables == other.link_tables
+    }
 }
 
 impl SqliteSchema {
@@ -147,6 +155,12 @@ impl SqliteSchema {
 
     #[must_use]
     pub fn object_table(&self, object_type: &str) -> Option<&ObjectTable> {
+        if let Some(&idx) = self.object_table_index.get(object_type)
+            && let Some(table) = self.object_tables.get(idx)
+            && table.object_type.as_str() == object_type
+        {
+            return Some(table);
+        }
         self.object_tables
             .iter()
             .find(|table| table.object_type.as_str() == object_type)
@@ -154,6 +168,15 @@ impl SqliteSchema {
 
     #[must_use]
     pub fn link_table(&self, source: &str, link: &str) -> Option<&LinkTable> {
+        if let Some(&idx) = self
+            .link_table_index
+            .get(&(source.to_owned(), link.to_owned()))
+            && let Some(table) = self.link_tables.get(idx)
+            && table.source.as_str() == source
+            && table.link.as_str() == link
+        {
+            return Some(table);
+        }
         self.link_tables
             .iter()
             .find(|table| table.source.as_str() == source && table.link.as_str() == link)
@@ -333,6 +356,10 @@ fn project(
             &mut names,
             &schema.object_tables,
         )?;
+        let idx = schema.object_tables.len();
+        schema
+            .object_table_index
+            .insert(table.object_type.as_str().to_owned(), idx);
         schema.object_tables.push(table);
     }
 
@@ -353,12 +380,19 @@ fn project(
         }
     }
     links.sort_by(|a, b| (&a.source, &a.link).cmp(&(&b.source, &b.link)));
-    for link in &links {
+    for (idx, link) in links.iter().enumerate() {
         names.claim(&link.table)?;
         names.claim(&link_index_name(&link.table, "target"))?;
         if link.cardinality.to == Multiplicity::One {
             names.claim(&link_index_name(&link.table, "source"))?;
         }
+        schema.link_table_index.insert(
+            (
+                link.source.as_str().to_owned(),
+                link.link.as_str().to_owned(),
+            ),
+            idx,
+        );
     }
     schema.link_tables = links;
     Ok(schema)

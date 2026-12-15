@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
-use datafusion::execution::memory_pool::{FairSpillPool, MemoryPool};
-use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::logical_expr::Expr;
 use serde_json::value::RawValue;
 
+use crate::shared_runtime::{self, MemoryAdmission};
 use catalog::Catalog;
 use norn_cell::analytics::backend::{AnalyticalEngineId, EngineCapabilities, StoreBody};
 use norn_cell::analytics::{
@@ -94,11 +94,59 @@ fn parse_memory(limit: &str) -> std::io::Result<usize> {
         .ok_or_else(|| std::io::Error::other("an unreadable memory limit"))
 }
 
+const MAX_OPEN_TENANTS: usize = 128;
+
+#[derive(Default)]
+struct TenantCache {
+    clock: u64,
+    entries: BTreeMap<TenantId, (u64, Arc<TenantSlot>)>,
+}
+
+impl TenantCache {
+    fn get_or_insert(&mut self, tenant: &TenantId) -> Arc<TenantSlot> {
+        self.clock = self.clock.saturating_add(1);
+        let now = self.clock;
+        if let Some((touched, slot)) = self.entries.get_mut(tenant) {
+            *touched = now;
+            return Arc::clone(slot);
+        }
+        if self.entries.len() >= MAX_OPEN_TENANTS {
+            self.evict_idle(tenant);
+        }
+        let slot = Arc::new(TenantSlot::default());
+        self.entries
+            .insert(tenant.clone(), (now, Arc::clone(&slot)));
+        slot
+    }
+
+    fn evict_idle(&mut self, protect: &TenantId) {
+        let mut oldest: Option<(u64, TenantId)> = None;
+        for (id, (touched, slot)) in &self.entries {
+            if id == protect || Arc::strong_count(slot) > 1 {
+                continue;
+            }
+            let Ok(guard) = slot.0.try_lock() else {
+                continue;
+            };
+            let idle = guard
+                .as_ref()
+                .is_none_or(|open| Arc::strong_count(open) == 1 && open.try_lock().is_ok());
+            if idle && oldest.as_ref().is_none_or(|(t, _)| *touched < *t) {
+                oldest = Some((*touched, id.clone()));
+            }
+        }
+        if let Some((_, id)) = oldest {
+            self.entries.remove(&id);
+        }
+    }
+}
+
 pub struct Engine {
     settings: Settings,
     memory: usize,
-    pool: Arc<dyn MemoryPool>,
-    tenants: Mutex<BTreeMap<TenantId, Arc<TenantSlot>>>,
+    runtime: Arc<RuntimeEnv>,
+    admission: Arc<MemoryAdmission>,
+    tenants: Mutex<TenantCache>,
     attempts: Mutex<ingest::Attempts>,
     attempt_ttl: std::time::Duration,
 }
@@ -109,12 +157,24 @@ struct TenantSlot(Mutex<Option<Arc<Mutex<Tenant>>>>);
 impl Engine {
     pub fn new(settings: Settings) -> std::io::Result<Self> {
         std::fs::create_dir_all(settings.root.join("tmp"))?;
+        let spill_dir = settings.root.join("spill");
+        std::fs::create_dir_all(&spill_dir)?;
         let memory = parse_memory(&settings.memory_limit)?;
+        let pool = shared_runtime::new_bounded_pool(memory);
+        let disk = DiskManagerBuilder::default()
+            .with_mode(DiskManagerMode::Directories(vec![spill_dir]))
+            .with_max_temp_directory_size(u64::try_from(memory).unwrap_or(u64::MAX));
+        let runtime = RuntimeEnvBuilder::new()
+            .with_memory_pool(pool)
+            .with_disk_manager_builder(disk)
+            .build_arc()
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         Ok(Self {
-            pool: Arc::new(FairSpillPool::new(memory)),
+            runtime,
+            admission: MemoryAdmission::new(memory),
             memory,
             settings,
-            tenants: Mutex::new(BTreeMap::new()),
+            tenants: Mutex::new(TenantCache::default()),
             attempts: Mutex::new(BTreeMap::new()),
             attempt_ttl: ingest::ATTEMPT_TTL,
         })
@@ -138,7 +198,7 @@ impl Engine {
     fn tenant(&self, tenant: &TenantId) -> Outcome<Arc<Mutex<Tenant>>> {
         let slot = {
             let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(tenants.entry(tenant.clone()).or_default())
+            tenants.get_or_insert(tenant)
         };
         let mut guard = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = guard.as_ref() {
@@ -146,17 +206,10 @@ impl Engine {
         }
         let dir = self.private(tenant)?;
         let catalog = Catalog::open(&dir.join(catalog::FILE_NAME))?;
-        let disk = DiskManagerBuilder::default()
-            .with_mode(DiskManagerMode::Directories(vec![dir.join("spill")]))
-            .with_max_temp_directory_size(u64::try_from(self.memory).unwrap_or(u64::MAX));
-        let runtime = df(RuntimeEnvBuilder::new()
-            .with_memory_pool(Arc::clone(&self.pool))
-            .with_disk_manager_builder(disk)
-            .build_arc())?;
         let open = Arc::new(Mutex::new(Tenant {
             dir,
             catalog,
-            runtime,
+            runtime: Arc::clone(&self.runtime),
             verified: Mutex::new(BTreeSet::new()),
         }));
         *guard = Some(Arc::clone(&open));
@@ -192,7 +245,15 @@ impl Engine {
         columns: Option<Vec<String>>,
     ) -> Outcome<Vec<RecordBatch>> {
         let threads = usize::try_from(self.settings.threads.max(1)).unwrap_or(1);
-        storage::scan_parquet(tenant, threads, self.memory, files, filter, columns)
+        storage::scan_parquet(
+            tenant,
+            threads,
+            &self.admission,
+            self.memory,
+            files,
+            filter,
+            columns,
+        )
     }
 
     pub fn frontier(&self, request: &FrontierRequest) -> Outcome<FrontierResponse> {

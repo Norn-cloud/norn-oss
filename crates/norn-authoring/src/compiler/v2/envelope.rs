@@ -41,7 +41,9 @@ const DEFAULT_VERSION: &str = "0.1.0";
 struct Module<'a> {
     domains: BTreeMap<&'a str, &'a DomainDecl>,
     objects: Vec<&'a ObjectDecl>,
+    objects_by_name: BTreeMap<&'a str, &'a ObjectDecl>,
     actions: Vec<&'a ActionDecl>,
+    actions_by_id: BTreeMap<&'a str, &'a ActionDecl>,
     refusals: BTreeMap<&'a str, &'a RefusalDecl>,
     settings: Vec<&'a SettingDecl>,
     ledgers: Vec<&'a LedgerDecl>,
@@ -168,8 +170,16 @@ impl<'a> Module<'a> {
                 (Payload::Domain(domain), _) => {
                     module.domains.insert(&domain.namespace, domain);
                 }
-                (Payload::Object(object), _) => module.objects.push(object),
-                (Payload::ActionDecl(action), _) => module.actions.push(action),
+                (Payload::Object(object), _) => {
+                    module.objects_by_name.insert(&object.name.0, object);
+                    module.objects.push(object);
+                }
+                (Payload::ActionDecl(action), _) => {
+                    module
+                        .actions_by_id
+                        .insert(&action.contract.action_id, action);
+                    module.actions.push(action);
+                }
                 (Payload::Refusal(refusal), _) => {
                     module.refusals.insert(&refusal.code, refusal);
                 }
@@ -521,7 +531,7 @@ impl<'a> Module<'a> {
             return Vec::new();
         };
         let mut targets: BTreeSet<(&str, &str)> = BTreeSet::new();
-        if let Some(object) = self.objects.iter().find(|object| object.name.0 == id) {
+        if let Some(object) = self.objects_by_name.get(id).copied() {
             if let Some(parent) = &object.extends {
                 targets.insert((parent.0.as_str(), "entity"));
             }
@@ -532,11 +542,7 @@ impl<'a> Module<'a> {
                     .map(|link| (link.target.0.as_str(), "entity")),
             );
         }
-        if let Some(action) = self
-            .actions
-            .iter()
-            .find(|action| action.contract.action_id == id)
-        {
+        if let Some(action) = self.actions_by_id.get(id).copied() {
             targets.extend(
                 action
                     .contract
@@ -546,11 +552,6 @@ impl<'a> Module<'a> {
             );
             targets.insert((action.access.as_str(), "policy"));
         }
-        let versions: BTreeMap<&str, &str> = self
-            .objects
-            .iter()
-            .map(|object| (object.name.0.as_str(), object.version.as_str()))
-            .collect();
         targets
             .into_iter()
             .filter(|(target, _)| modules.get(*target).is_some_and(|other| other != file))
@@ -558,10 +559,12 @@ impl<'a> Module<'a> {
                 let version = if kind == "policy" {
                     self.policy_version(target)
                 } else {
-                    versions
+                    self.objects_by_name
                         .get(target)
-                        .copied()
-                        .unwrap_or_else(|| self.version(namespace_of(target)))
+                        .map_or_else(
+                            || self.version(namespace_of(target)),
+                            |object| object.version.as_str(),
+                        )
                         .to_owned()
                 };
                 json!({ "artifactId": format!("{target}.{kind}"), "kind": kind, "version": version, "required": true })

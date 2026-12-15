@@ -7,6 +7,7 @@ pub mod compose;
 pub mod datafusion;
 pub mod datalog_bridge;
 pub mod live_introspect;
+pub(crate) mod shared_runtime;
 pub mod snapshot_bus;
 pub mod sql_guard;
 pub mod telemetry;

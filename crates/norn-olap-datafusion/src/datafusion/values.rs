@@ -85,19 +85,40 @@ impl Dec {
     }
 
     pub(super) fn text(self) -> String {
-        let (digits, sign) = (
-            self.m.unsigned_abs().to_string(),
-            if self.m < 0 { "-" } else { "" },
-        );
+        use std::fmt::Write as _;
         let scale = usize::try_from(self.s).unwrap_or(0);
+        let mag = self.m.unsigned_abs();
+        let neg = self.m < 0;
         if scale == 0 {
-            return format!("{sign}{digits}");
+            let mut out = String::with_capacity(40);
+            if neg {
+                out.push('-');
+            }
+            let _written = write!(out, "{mag}");
+            return out;
         }
-        let padded = format!("{digits:0>width$}", width = scale.saturating_add(1));
-        let (w, f) = padded
-            .split_at_checked(padded.len().saturating_sub(scale))
-            .unwrap_or((&padded, ""));
-        format!("{sign}{w}.{f}")
+        let mut digits = String::with_capacity(40);
+        let _written = write!(digits, "{mag}");
+        let mut out =
+            String::with_capacity(digits.len().max(scale.saturating_add(1)).saturating_add(2));
+        if neg {
+            out.push('-');
+        }
+        if digits.len() <= scale {
+            out.push_str("0.");
+            for _ in 0..scale.saturating_sub(digits.len()) {
+                out.push('0');
+            }
+            out.push_str(&digits);
+        } else {
+            let split = digits.len().saturating_sub(scale);
+            if let (Some(w), Some(f)) = (digits.get(..split), digits.get(split..)) {
+                out.push_str(w);
+                out.push('.');
+                out.push_str(f);
+            }
+        }
+        out
     }
 
     pub(super) fn canonical(self) -> String {
@@ -248,22 +269,29 @@ impl Cell {
     }
 
     pub(super) fn present(&self, kind: ColumnKind) -> Option<Value> {
-        let text = self.text()?;
-        Some(match kind {
-            ColumnKind::Integer | ColumnKind::Decimal { .. } => {
+        Some(match (kind, self) {
+            (_, Self::Null) => return None,
+            (ColumnKind::Integer | ColumnKind::Decimal { .. }, Self::Dec(d)) => {
+                Value::Number(d.canonical())
+            }
+            (ColumnKind::Integer | ColumnKind::Decimal { .. }, _) => {
+                let text = self.text()?;
                 Value::Number(norn_ir::Decimal::parse(&text).map_or(text, |d| d.canonical()))
             }
-            ColumnKind::Timestamp | ColumnKind::Date => {
-                let (secs, nanos) = self.instant()?;
+            (ColumnKind::Timestamp | ColumnKind::Date, Self::Instant { text, t, n }) => {
                 Value::Instant {
-                    text,
-                    secs,
-                    nanos: u32::try_from(nanos).ok()?,
+                    text: text.clone(),
+                    secs: *t,
+                    nanos: u32::try_from(*n).ok()?,
                 }
             }
-            ColumnKind::Boolean => Value::Bool(text == "true"),
-            ColumnKind::Text => Value::Text(text),
-            ColumnKind::Opaque => Value::Json(text),
+            (ColumnKind::Timestamp | ColumnKind::Date, _) => return None,
+            (ColumnKind::Boolean, Self::Bool(b)) => Value::Bool(*b),
+            (ColumnKind::Boolean, _) => Value::Bool(self.text()?.as_str() == "true"),
+            (ColumnKind::Text, Self::Text(t)) => Value::Text(t.clone()),
+            (ColumnKind::Text, _) => Value::Text(self.text()?),
+            (ColumnKind::Opaque, Self::Text(t)) => Value::Json(t.clone()),
+            (ColumnKind::Opaque, _) => Value::Json(self.text()?),
         })
     }
 
@@ -487,16 +515,31 @@ pub(super) fn type_text(column: &Column, text: Option<&str>) -> Result<Cell, Str
     first_law(column, &cell).map_or(Ok(cell), |reason| Err(reason.to_owned()))
 }
 
+fn cell_text_cow(cell: &Cell) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(s) = cell.as_str() {
+        Some(std::borrow::Cow::Borrowed(s))
+    } else {
+        cell.text().map(std::borrow::Cow::Owned)
+    }
+}
+
 fn first_law(column: &Column, cell: &Cell) -> Option<&'static str> {
-    let text = cell.text()?;
+    if matches!(cell, Cell::Null) || column.laws.is_empty() {
+        return None;
+    }
     column.laws.iter().find_map(|law| match law {
         PointLaw::OneOf(vals) => {
             let ok = match cell {
-                Cell::Dec(v) => vals.iter().any(|s| {
-                    norn_ir::Decimal::parse(s).is_ok_and(|d| d.canonical() == v.canonical())
-                }),
+                Cell::Dec(v) => {
+                    let canon = v.canonical();
+                    vals.iter().any(|s| {
+                        s == &canon
+                            || norn_ir::Decimal::parse(s).is_ok_and(|d| d.canonical() == canon)
+                    })
+                }
                 Cell::Null | Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. } => {
-                    vals.contains(&text)
+                    let text = cell_text_cow(cell)?;
+                    vals.iter().any(|s| s == text.as_ref())
                 }
             };
             (!ok).then_some("bulk.not_in_enum")
@@ -508,7 +551,8 @@ fn first_law(column: &Column, cell: &Cell) -> Option<&'static str> {
             let val = match cell {
                 Cell::Dec(d) => *d,
                 Cell::Null | Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. } => {
-                    Dec::parse_at(&text, sc(&text)).ok()?
+                    let text = cell_text_cow(cell)?;
+                    Dec::parse_at(text.as_ref(), sc(text.as_ref())).ok()?
                 }
             };
             if matches!(law, PointLaw::Min(_)) {
@@ -517,10 +561,16 @@ fn first_law(column: &Column, cell: &Cell) -> Option<&'static str> {
                 val.compare(target).is_gt().then_some("bulk.above_max")
             }
         }
-        PointLaw::MinLength(n) => (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) < *n)
-            .then_some("bulk.too_short"),
-        PointLaw::MaxLength(n) => (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) > *n)
-            .then_some("bulk.too_long"),
+        PointLaw::MinLength(n) => {
+            let text = cell_text_cow(cell)?;
+            (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) < *n)
+                .then_some("bulk.too_short")
+        }
+        PointLaw::MaxLength(n) => {
+            let text = cell_text_cow(cell)?;
+            (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) > *n)
+                .then_some("bulk.too_long")
+        }
         PointLaw::Unchecked => None,
     })
 }

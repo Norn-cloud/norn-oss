@@ -7,13 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datafusion::arrow::array::Array;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::datasource::MemTable;
 use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionConfig, SessionContext, col, lit};
 use serde::{Deserialize, Serialize};
 
-use crate::arrow_conv::{TypedArray, bool_at, i64_at, text_at};
+use crate::arrow_conv::TypedArray;
 
 use super::{MAX_TELEMETRY_LABEL_BYTES, TelemetryError, telemetry_schema};
 
@@ -302,10 +301,17 @@ impl TelemetryQuerySession {
         parquet_dir: &Path,
         scope: TelemetryWorkspaceScope,
     ) -> Result<Self, TelemetryError> {
-        let config = SessionConfig::new()
+        let mut config = SessionConfig::new()
             .with_target_partitions(1)
             .with_information_schema(false);
-        let ctx = SessionContext::new_with_config(config);
+        config.options_mut().execution.parquet.pushdown_filters = true;
+        config.options_mut().execution.parquet.reorder_filters = true;
+        config.options_mut().execution.parquet.enable_page_index = true;
+        config.options_mut().execution.parquet.bloom_filter_on_read = true;
+        let ctx = crate::shared_runtime::build_context(
+            crate::shared_runtime::global_runtime_env(),
+            config,
+        );
         register_workspace_telemetry_views(&ctx, parquet_dir, &scope).await?;
         Ok(Self { ctx, scope })
     }
@@ -470,13 +476,18 @@ pub async fn query_dau_wau(ctx: &SessionContext) -> Result<Vec<DauWauRow>, Telem
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_kind = typed_col(batch, "window_kind")?;
+        let col_bucket = typed_col(batch, "window_bucket")?;
+        let col_exact = typed_col(batch, "exact_active_sessions")?;
+        let col_approx = typed_col(batch, "approx_active_sessions")?;
+        let col_events = typed_col(batch, "event_count")?;
         for row in 0..batch.num_rows() {
             rows.push(DauWauRow {
-                window_kind: req_text(batch, "window_kind", row)?,
-                window_bucket: req_i64(batch, "window_bucket", row)?,
-                exact_active_sessions: req_i64(batch, "exact_active_sessions", row)?,
-                approx_active_sessions: req_i64(batch, "approx_active_sessions", row)?,
-                event_count: req_i64(batch, "event_count", row)?,
+                window_kind: req_text_col(col_kind, "window_kind", row)?,
+                window_bucket: req_i64_col(col_bucket, "window_bucket", row)?,
+                exact_active_sessions: req_i64_col(col_exact, "exact_active_sessions", row)?,
+                approx_active_sessions: req_i64_col(col_approx, "approx_active_sessions", row)?,
+                event_count: req_i64_col(col_events, "event_count", row)?,
             });
         }
     }
@@ -524,16 +535,24 @@ async fn query_latency_sql(
     let batches = collect_sql(ctx, sql).await?;
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_kind = typed_col(batch, "event_kind")?;
+        let col_samples = typed_col(batch, "sample_count")?;
+        let exact_p50 = typed_col(batch, "p50_ms")?;
+        let exact_p95 = typed_col(batch, "p95_ms")?;
+        let exact_p99 = typed_col(batch, "p99_ms")?;
+        let approx_p50 = typed_col(batch, "approx_p50_ms")?;
+        let approx_p95 = typed_col(batch, "approx_p95_ms")?;
+        let approx_p99 = typed_col(batch, "approx_p99_ms")?;
         for row in 0..batch.num_rows() {
             rows.push(LatencyQuantileRow {
-                event_kind: req_text(batch, "event_kind", row)?,
-                sample_count: req_i64(batch, "sample_count", row)?,
-                p50_ms: req_f64(batch, "p50_ms", row)?,
-                p95_ms: req_f64(batch, "p95_ms", row)?,
-                p99_ms: req_f64(batch, "p99_ms", row)?,
-                approx_p50_ms: req_f64(batch, "approx_p50_ms", row)?,
-                approx_p95_ms: req_f64(batch, "approx_p95_ms", row)?,
-                approx_p99_ms: req_f64(batch, "approx_p99_ms", row)?,
+                event_kind: req_text_col(col_kind, "event_kind", row)?,
+                sample_count: req_i64_col(col_samples, "sample_count", row)?,
+                p50_ms: req_f64_col(exact_p50, "p50_ms", row)?,
+                p95_ms: req_f64_col(exact_p95, "p95_ms", row)?,
+                p99_ms: req_f64_col(exact_p99, "p99_ms", row)?,
+                approx_p50_ms: req_f64_col(approx_p50, "approx_p50_ms", row)?,
+                approx_p95_ms: req_f64_col(approx_p95, "approx_p95_ms", row)?,
+                approx_p99_ms: req_f64_col(approx_p99, "approx_p99_ms", row)?,
             });
         }
     }
@@ -556,16 +575,24 @@ pub async fn query_view_funnel(ctx: &SessionContext) -> Result<Vec<ViewFunnelRow
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_view = typed_col(batch, "view_id")?;
+        let col_open_sess = typed_col(batch, "opened_sessions")?;
+        let col_open_ev = typed_col(batch, "open_events")?;
+        let col_conv_sess = typed_col(batch, "converted_sessions")?;
+        let col_act_ev = typed_col(batch, "action_events")?;
+        let col_conv_rate = typed_col(batch, "conversion_rate")?;
+        let col_drop_rate = typed_col(batch, "drop_off_rate")?;
+        let col_dead = typed_col(batch, "is_dead_view")?;
         for row in 0..batch.num_rows() {
             rows.push(ViewFunnelRow {
-                view_id: req_text(batch, "view_id", row)?,
-                opened_sessions: req_i64(batch, "opened_sessions", row)?,
-                open_events: req_i64(batch, "open_events", row)?,
-                converted_sessions: req_i64(batch, "converted_sessions", row)?,
-                action_events: req_i64(batch, "action_events", row)?,
-                conversion_rate: req_f64(batch, "conversion_rate", row)?,
-                drop_off_rate: req_f64(batch, "drop_off_rate", row)?,
-                is_dead_view: req_bool(batch, "is_dead_view", row)?,
+                view_id: req_text_col(col_view, "view_id", row)?,
+                opened_sessions: req_i64_col(col_open_sess, "opened_sessions", row)?,
+                open_events: req_i64_col(col_open_ev, "open_events", row)?,
+                converted_sessions: req_i64_col(col_conv_sess, "converted_sessions", row)?,
+                action_events: req_i64_col(col_act_ev, "action_events", row)?,
+                conversion_rate: req_f64_col(col_conv_rate, "conversion_rate", row)?,
+                drop_off_rate: req_f64_col(col_drop_rate, "drop_off_rate", row)?,
+                is_dead_view: req_bool_col(col_dead, "is_dead_view", row)?,
             });
         }
     }
@@ -588,15 +615,22 @@ pub async fn query_dead_views(ctx: &SessionContext) -> Result<Vec<DeadViewRow>, 
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_view = typed_col(batch, "view_id")?;
+        let col_open_sess = typed_col(batch, "opened_sessions")?;
+        let col_open_ev = typed_col(batch, "open_events")?;
+        let col_conv_sess = typed_col(batch, "converted_sessions")?;
+        let col_act_ev = typed_col(batch, "action_events")?;
+        let col_conv_rate = typed_col(batch, "conversion_rate")?;
+        let col_drop_rate = typed_col(batch, "drop_off_rate")?;
         for row in 0..batch.num_rows() {
             rows.push(DeadViewRow {
-                view_id: req_text(batch, "view_id", row)?,
-                opened_sessions: req_i64(batch, "opened_sessions", row)?,
-                open_events: req_i64(batch, "open_events", row)?,
-                converted_sessions: req_i64(batch, "converted_sessions", row)?,
-                action_events: req_i64(batch, "action_events", row)?,
-                conversion_rate: req_f64(batch, "conversion_rate", row)?,
-                drop_off_rate: req_f64(batch, "drop_off_rate", row)?,
+                view_id: req_text_col(col_view, "view_id", row)?,
+                opened_sessions: req_i64_col(col_open_sess, "opened_sessions", row)?,
+                open_events: req_i64_col(col_open_ev, "open_events", row)?,
+                converted_sessions: req_i64_col(col_conv_sess, "converted_sessions", row)?,
+                action_events: req_i64_col(col_act_ev, "action_events", row)?,
+                conversion_rate: req_f64_col(col_conv_rate, "conversion_rate", row)?,
+                drop_off_rate: req_f64_col(col_drop_rate, "drop_off_rate", row)?,
             });
         }
     }
@@ -634,53 +668,32 @@ fn collect_parquet_files(dir: &Path) -> Result<Vec<PathBuf>, TelemetryError> {
     Ok(files)
 }
 
-fn column_ref<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a dyn Array, TelemetryError> {
-    batch
+fn typed_col<'a>(batch: &'a RecordBatch, name: &str) -> Result<TypedArray<'a>, TelemetryError> {
+    let array = batch
         .column_by_name(name)
         .map(AsRef::as_ref)
-        .ok_or_else(|| TelemetryError::Arrow(format!("missing column `{name}`")))
+        .ok_or_else(|| TelemetryError::Arrow(format!("missing column `{name}`")))?;
+    TypedArray::from_array(array)
+        .ok_or_else(|| TelemetryError::Arrow(format!("unsupported Arrow type in `{name}`")))
 }
 
-fn req_text(batch: &RecordBatch, name: &str, row: usize) -> Result<String, TelemetryError> {
-    text_at(column_ref(batch, name)?, row)
+fn req_text_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<String, TelemetryError> {
+    col.str_value(row)
+        .map(str::to_owned)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected text in `{name}` at row {row}")))
 }
 
-fn req_i64(batch: &RecordBatch, name: &str, row: usize) -> Result<i64, TelemetryError> {
-    i64_at(column_ref(batch, name)?, row)
+fn req_i64_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<i64, TelemetryError> {
+    col.i64_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected i64 in `{name}` at row {row}")))
 }
 
-fn req_bool(batch: &RecordBatch, name: &str, row: usize) -> Result<bool, TelemetryError> {
-    bool_at(column_ref(batch, name)?, row)
+fn req_bool_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<bool, TelemetryError> {
+    col.bool_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected bool in `{name}` at row {row}")))
 }
 
-fn req_f64(batch: &RecordBatch, name: &str, row: usize) -> Result<f64, TelemetryError> {
-    let array = column_ref(batch, name)?;
-    f64_at(array, row)
+fn req_f64_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<f64, TelemetryError> {
+    col.f64_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected f64 in `{name}` at row {row}")))
-}
-
-fn f64_at(array: &dyn Array, row: usize) -> Option<f64> {
-    match TypedArray::from_array(array)? {
-        TypedArray::Float64(arr) if !arr.is_null(row) => Some(arr.value(row)),
-        TypedArray::Float32(arr) if !arr.is_null(row) => Some(f64::from(arr.value(row))),
-        TypedArray::Bool(_)
-        | TypedArray::Int8(_)
-        | TypedArray::Int16(_)
-        | TypedArray::Int32(_)
-        | TypedArray::Int64(_)
-        | TypedArray::UInt8(_)
-        | TypedArray::UInt16(_)
-        | TypedArray::UInt32(_)
-        | TypedArray::UInt64(_)
-        | TypedArray::Float32(_)
-        | TypedArray::Float64(_)
-        | TypedArray::Utf8(_)
-        | TypedArray::LargeUtf8(_)
-        | TypedArray::Utf8View(_)
-        | TypedArray::Decimal128(_)
-        | TypedArray::Date32(_) => None,
-    }
 }

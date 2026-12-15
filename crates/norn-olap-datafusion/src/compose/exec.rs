@@ -9,17 +9,12 @@ use datafusion::arrow::array::{
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::catalog::{
-    CatalogProvider as _, CatalogProviderList, MemoryCatalogProvider, MemoryCatalogProviderList,
-    MemorySchemaProvider,
-};
 use datafusion::datasource::MemTable;
 use datafusion::error::DataFusionError;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
-use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
-use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
-use datafusion::prelude::{SessionConfig, SessionContext};
+use datafusion::execution::session_state::SessionStateBuilder;
+use datafusion::prelude::SessionContext;
 use datafusion::sql::parser::{DFParser, Statement as DfStatement};
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use futures::StreamExt as _;
@@ -222,6 +217,7 @@ pub async fn compose_views_async(
         catalog,
         tables,
         table_sigs,
+        mut lease,
     } = validate_and_load_inputs(inputs, limits)?;
 
     let ctx = build_sandboxed_context(tables, limits)?;
@@ -242,6 +238,13 @@ pub async fn compose_views_async(
 
     while let Some(next_batch) = stream.next().await {
         let batch = next_batch.map_err(|err| map_df_error(&err))?;
+        let batch_bytes = batch.get_array_memory_size();
+        if lease.grow(batch_bytes, None).is_err() {
+            return Err(limits_exceeded(format!(
+                "compose output exceeds global memory admission ({} bytes)",
+                crate::shared_runtime::DEFAULT_GLOBAL_MEMORY_BYTES
+            )));
+        }
         if columns.is_empty() {
             columns = batch
                 .schema()
@@ -263,6 +266,8 @@ pub async fn compose_views_async(
         append_batch_rows(&batch, &mut rows)?;
     }
 
+    drop(lease);
+
     Ok(ComposeReceipt {
         snapshot_seq,
         input_receipt_digests: digests,
@@ -280,6 +285,7 @@ struct ValidatedInputs {
     catalog: BTreeMap<String, Vec<ComposeColumnMeta>>,
     tables: Vec<(String, MemTable)>,
     table_sigs: Vec<TableSig>,
+    lease: crate::shared_runtime::MemoryLease,
 }
 
 fn validate_and_load_inputs(
@@ -369,6 +375,15 @@ fn validate_and_load_inputs(
         tables.push((view.view_name.trim().to_owned(), table));
         table_sigs.push(sig);
     }
+    let used_input_bytes = limits.max_memory_bytes.saturating_sub(remaining_bytes);
+    let lease = crate::shared_runtime::MemoryAdmission::global()
+        .try_reserve(used_input_bytes, None)
+        .map_err(|()| {
+            limits_exceeded(format!(
+                "compose input exceeds global memory admission ({} bytes)",
+                crate::shared_runtime::DEFAULT_GLOBAL_MEMORY_BYTES
+            ))
+        })?;
 
     Ok(ValidatedInputs {
         snapshot_seq: pinned_seq,
@@ -376,6 +391,7 @@ fn validate_and_load_inputs(
         catalog,
         tables,
         table_sigs,
+        lease,
     })
 }
 
@@ -457,41 +473,23 @@ fn parse_read_only_statement(sql: &str) -> Result<DfStatement, ComposeRefusal> {
     Ok(stmt)
 }
 
-fn session_state_template() -> &'static SessionState {
-    static TEMPLATE: OnceLock<SessionState> = OnceLock::new();
-    TEMPLATE.get_or_init(|| {
-        let config = SessionConfig::new()
-            .with_target_partitions(1)
-            .with_information_schema(false);
-        SessionContext::new_with_config(config).state()
-    })
-}
-
-fn fresh_catalog_list(template: &SessionState) -> Arc<dyn CatalogProviderList> {
-    let opts = &template.config().options().catalog;
-    let schema = Arc::new(MemorySchemaProvider::new());
-    let catalog = Arc::new(MemoryCatalogProvider::new());
-    let _registered = catalog.register_schema(&opts.default_schema, schema);
-    let list = Arc::new(MemoryCatalogProviderList::new());
-    let _catalog = list.register_catalog(opts.default_catalog.clone(), catalog);
-    list
-}
-
 fn build_sandboxed_context(
     tables: Vec<(String, MemTable)>,
     limits: ComposeLimits,
 ) -> Result<SessionContext, ComposeRefusal> {
     let disk = DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled);
     let runtime = RuntimeEnvBuilder::new()
-        .with_memory_pool(Arc::new(GreedyMemoryPool::new(limits.max_memory_bytes)))
+        .with_memory_pool(crate::shared_runtime::new_bounded_pool(
+            limits.max_memory_bytes,
+        ))
         .with_disk_manager_builder(disk)
         .build_arc()
         .map_err(|err| map_df_error(&err))?;
 
-    let template = session_state_template();
+    let template = crate::shared_runtime::session_state_template();
     let state = SessionStateBuilder::new_from_existing(template.clone())
         .with_runtime_env(runtime)
-        .with_catalog_list(fresh_catalog_list(template))
+        .with_catalog_list(crate::shared_runtime::fresh_catalog_list(template))
         .build();
     let ctx = SessionContext::new_with_state(state);
 

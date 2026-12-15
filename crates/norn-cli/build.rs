@@ -126,8 +126,10 @@ fn main() -> Result<(), String> {
     }
     bundle.push(b']');
 
+    let compressed = zstd::bulk::compress(&bundle, 19)
+        .map_err(|err| format!("compress foundation_artifacts.json: {err}"))?;
     let out_dir =
         PathBuf::from(std::env::var("OUT_DIR").map_err(|err| format!("missing OUT_DIR: {err}"))?);
-    let out_file = out_dir.join("foundation_artifacts.json");
-    fs::write(&out_file, bundle).map_err(|err| format!("{}: {err}", out_file.display()))
+    let out_file = out_dir.join("foundation_artifacts.json.zst");
+    fs::write(&out_file, compressed).map_err(|err| format!("{}: {err}", out_file.display()))
 }

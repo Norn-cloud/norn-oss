@@ -153,65 +153,104 @@ impl<'a> TypedArray<'a> {
             | Self::Date32(_) => None,
         }
     }
-}
 
-/// Borrow text at `row` of any Arrow string array.
-pub(crate) fn text_at(array: &dyn Array, row: usize) -> Option<String> {
-    TypedArray::from_array(array)?
-        .str_value(row)
-        .map(str::to_owned)
-}
-
-/// Read an unsigned 64-bit integer (`UInt64` or non-negative `Int64`) at `row`.
-pub(crate) fn u64_at(array: &dyn Array, row: usize) -> Option<u64> {
-    match TypedArray::from_array(array)? {
-        TypedArray::UInt64(a) if !a.is_null(row) => Some(a.value(row)),
-        TypedArray::Int64(a) if !a.is_null(row) => u64::try_from(a.value(row)).ok(),
-        TypedArray::Bool(_)
-        | TypedArray::Int8(_)
-        | TypedArray::Int16(_)
-        | TypedArray::Int32(_)
-        | TypedArray::Int64(_)
-        | TypedArray::UInt8(_)
-        | TypedArray::UInt16(_)
-        | TypedArray::UInt32(_)
-        | TypedArray::UInt64(_)
-        | TypedArray::Float32(_)
-        | TypedArray::Float64(_)
-        | TypedArray::Utf8(_)
-        | TypedArray::LargeUtf8(_)
-        | TypedArray::Utf8View(_)
-        | TypedArray::Decimal128(_)
-        | TypedArray::Date32(_) => None,
+    /// Read an unsigned 64-bit integer from an already-downcast array.
+    pub(crate) fn u64_value(self, row: usize) -> Option<u64> {
+        if self.is_null(row) {
+            return None;
+        }
+        match self {
+            Self::UInt64(a) => Some(a.value(row)),
+            Self::Int64(a) => u64::try_from(a.value(row)).ok(),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::Int16(_)
+            | Self::Int32(_)
+            | Self::UInt8(_)
+            | Self::UInt16(_)
+            | Self::UInt32(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::Utf8(_)
+            | Self::LargeUtf8(_)
+            | Self::Utf8View(_)
+            | Self::Decimal128(_)
+            | Self::Date32(_) => None,
+        }
     }
-}
 
-/// Read a Boolean at `row`.
-pub(crate) fn bool_at(array: &dyn Array, row: usize) -> Option<bool> {
-    if let Some(TypedArray::Bool(a)) = TypedArray::from_array(array)
-        && !a.is_null(row)
-    {
-        return Some(a.value(row));
+    /// Read a signed 64-bit integer from an already-downcast array.
+    pub(crate) fn i64_value(self, row: usize) -> Option<i64> {
+        if self.is_null(row) {
+            return None;
+        }
+        match self {
+            Self::Int64(a) => Some(a.value(row)),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::Int16(_)
+            | Self::Int32(_)
+            | Self::UInt8(_)
+            | Self::UInt16(_)
+            | Self::UInt32(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::Utf8(_)
+            | Self::LargeUtf8(_)
+            | Self::Utf8View(_)
+            | Self::Decimal128(_)
+            | Self::Date32(_) => None,
+        }
     }
-    None
-}
 
-/// Read a signed 64-bit integer at `row`.
-pub(crate) fn i64_at(array: &dyn Array, row: usize) -> Option<i64> {
-    if let Some(TypedArray::Int64(a)) = TypedArray::from_array(array)
-        && !a.is_null(row)
-    {
-        return Some(a.value(row));
+    /// Read a Boolean from an already-downcast array.
+    pub(crate) fn bool_value(self, row: usize) -> Option<bool> {
+        if self.is_null(row) {
+            return None;
+        }
+        match self {
+            Self::Bool(a) => Some(a.value(row)),
+            Self::Int8(_)
+            | Self::Int16(_)
+            | Self::Int32(_)
+            | Self::Int64(_)
+            | Self::UInt8(_)
+            | Self::UInt16(_)
+            | Self::UInt32(_)
+            | Self::UInt64(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::Utf8(_)
+            | Self::LargeUtf8(_)
+            | Self::Utf8View(_)
+            | Self::Decimal128(_)
+            | Self::Date32(_) => None,
+        }
     }
-    None
-}
 
-/// Read a signed 32-bit integer at `row`.
-pub(crate) fn i32_at(array: &dyn Array, row: usize) -> Option<i32> {
-    if let Some(TypedArray::Int32(a)) = TypedArray::from_array(array)
-        && !a.is_null(row)
-    {
-        return Some(a.value(row));
+    /// Read an `f64` from an already-downcast float array.
+    pub(crate) fn f64_value(self, row: usize) -> Option<f64> {
+        if self.is_null(row) {
+            return None;
+        }
+        match self {
+            Self::Float64(a) => Some(a.value(row)),
+            Self::Float32(a) => Some(f64::from(a.value(row))),
+            Self::Bool(_)
+            | Self::Int8(_)
+            | Self::Int16(_)
+            | Self::Int32(_)
+            | Self::Int64(_)
+            | Self::UInt8(_)
+            | Self::UInt16(_)
+            | Self::UInt32(_)
+            | Self::UInt64(_)
+            | Self::Utf8(_)
+            | Self::LargeUtf8(_)
+            | Self::Utf8View(_)
+            | Self::Decimal128(_)
+            | Self::Date32(_) => None,
+        }
     }
-    None
 }

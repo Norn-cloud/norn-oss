@@ -80,6 +80,38 @@ pub struct ModuleImports {
     pub needs_full_effect: bool,
 }
 
+/// Extracts static relative (`./` and `../`) module specifiers from an already-parsed
+/// `tsrs_ast::SourceFile`.
+#[must_use]
+pub(crate) fn extract_module_imports_from_sf(source_file: P<SourceFile>) -> ModuleImports {
+    let mut relative = Vec::new();
+    for &stmt in source_file.statements.nodes() {
+        let Some(specifier) = statement_module_specifier(stmt) else {
+            continue;
+        };
+        if specifier.kind() != Kind::StringLiteral {
+            continue;
+        }
+        let raw = node_text_static(source_file, specifier);
+        if !is_properly_terminated_string_literal(raw) {
+            continue;
+        }
+        let start = node_start(source_file, specifier);
+        let end = node_end(specifier);
+        if has_parse_error_in_span(source_file, start, end) {
+            continue;
+        }
+        let decoded = specifier.text();
+        if decoded.starts_with("./") || decoded.starts_with("../") {
+            relative.push(decoded.to_owned());
+        }
+    }
+    ModuleImports {
+        relative,
+        needs_full_effect: false,
+    }
+}
+
 /// Extracts static relative (`./` and `../`) module specifiers from one `TypeScript` file.
 #[must_use]
 pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
@@ -95,33 +127,7 @@ pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
         };
         let script_kind = ensure_script_kind_from_file_name(effective_name);
         let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
-
-        let mut relative = Vec::new();
-        for &stmt in source_file.statements.nodes() {
-            let Some(specifier) = statement_module_specifier(stmt) else {
-                continue;
-            };
-            if specifier.kind() != Kind::StringLiteral {
-                continue;
-            }
-            let raw = node_text_static(source_file, specifier);
-            if !is_properly_terminated_string_literal(raw) {
-                continue;
-            }
-            let start = node_start(source_file, specifier);
-            let end = node_end(specifier);
-            if has_parse_error_in_span(source_file, start, end) {
-                continue;
-            }
-            let decoded = specifier.text();
-            if decoded.starts_with("./") || decoded.starts_with("../") {
-                relative.push(decoded.to_owned());
-            }
-        }
-        ModuleImports {
-            relative,
-            needs_full_effect: false,
-        }
+        extract_module_imports_from_sf(source_file)
     }
 }
 

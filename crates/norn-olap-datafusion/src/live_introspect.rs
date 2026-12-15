@@ -770,6 +770,8 @@ impl<E: ReadOnlySqlExecutor> ReadOnlyWarehouseDriver for GenericSqlCatalogAdapte
     }
 }
 
+const MAX_EXECUTED_QUERIES_LOG: usize = 512;
+
 /// Embedded Apache `DataFusion` read-only warehouse driver supporting in-memory
 /// Arrow [`RecordBatch`] tables and Parquet files with zero external network I/O.
 pub struct DataFusionWarehouseDriver {
@@ -785,14 +787,18 @@ impl Default for DataFusionWarehouseDriver {
 }
 
 impl DataFusionWarehouseDriver {
-    /// Create a fresh sandboxed `DataFusion` read-only driver.
+    /// Create a fresh sandboxed `DataFusion` read-only driver backed by the
+    /// shared bounded `TrackConsumersPool<FairSpillPool>` runtime.
     #[must_use]
     pub fn new() -> Self {
         let config = SessionConfig::new()
             .with_target_partitions(1)
             .with_information_schema(false);
         Self {
-            ctx: SessionContext::new_with_config(config),
+            ctx: crate::shared_runtime::build_context(
+                crate::shared_runtime::global_runtime_env(),
+                config,
+            ),
             registered_tables: BTreeMap::new(),
             executed_queries: Vec::new(),
         }
@@ -924,6 +930,9 @@ impl ReadOnlyWarehouseDriver for DataFusionWarehouseDriver {
         timeout: Duration,
     ) -> Result<QueryResultSet, DriverError> {
         ensure_read_only_sql(sql)?;
+        if self.executed_queries.len() >= MAX_EXECUTED_QUERIES_LOG {
+            self.executed_queries.remove(0);
+        }
         self.executed_queries.push(sql.to_owned());
 
         let ctx = self.ctx.clone();
@@ -1014,34 +1023,11 @@ fn arrow_cell_to_scalar(
 
 fn run_future<F, T, E>(future: F) -> Result<T, String>
 where
-    F: std::future::Future<Output = Result<T, E>> + Send,
-    T: Send,
-    E: fmt::Display + Send,
+    F: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    T: Send + 'static,
+    E: fmt::Display + Send + 'static,
 {
-    #[cfg(feature = "native")]
-    {
-        let exec = || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .map_err(|err| err.to_string())?;
-            runtime.block_on(future).map_err(|err| err.to_string())
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(exec)
-                    .join()
-                    .map_err(|_panicked| "datafusion introspection worker panicked".to_owned())?
-            })
-        } else {
-            exec()
-        }
-    }
-    #[cfg(not(feature = "native"))]
-    {
-        futures::executor::block_on(future).map_err(|err| err.to_string())
-    }
+    crate::shared_runtime::block_on_static(future)?.map_err(|err| err.to_string())
 }
 
 fn timeout_error(started: Instant, timeout: Duration, query: &str) -> DriverError {
@@ -1059,42 +1045,27 @@ fn run_future_with_timeout<F, T, E>(
     query: &str,
 ) -> Result<T, DriverError>
 where
-    F: std::future::Future<Output = Result<T, E>> + Send,
-    T: Send,
-    E: fmt::Display + Send,
+    F: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    T: Send + 'static,
+    E: fmt::Display + Send + 'static,
 {
     let started = Instant::now();
     #[cfg(feature = "native")]
     {
-        let exec = move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .map_err(|err| DriverError::QueryFailed {
-                    message: err.to_string(),
-                    query: query.to_owned(),
-                })?;
-            match runtime.block_on(async move { tokio::time::timeout(timeout, future).await }) {
-                Ok(Ok(value)) if started.elapsed() <= timeout => Ok(value),
-                Ok(Ok(_)) | Err(_) => Err(timeout_error(started, timeout, query)),
-                Ok(Err(err)) => Err(DriverError::QueryFailed {
-                    message: err.to_string(),
-                    query: query.to_owned(),
-                }),
-            }
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(exec)
-                    .join()
-                    .map_err(|_panicked| DriverError::QueryFailed {
-                        message: "datafusion introspection worker panicked".to_owned(),
-                        query: query.to_owned(),
-                    })?
-            })
-        } else {
-            exec()
+        let outcome = crate::shared_runtime::block_on_static(async move {
+            tokio::time::timeout(timeout, future).await
+        })
+        .map_err(|message| DriverError::QueryFailed {
+            message,
+            query: query.to_owned(),
+        })?;
+        match outcome {
+            Ok(Ok(value)) if started.elapsed() <= timeout => Ok(value),
+            Ok(Ok(_)) | Err(_) => Err(timeout_error(started, timeout, query)),
+            Ok(Err(err)) => Err(DriverError::QueryFailed {
+                message: err.to_string(),
+                query: query.to_owned(),
+            }),
         }
     }
     #[cfg(not(feature = "native"))]

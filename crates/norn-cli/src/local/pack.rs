@@ -364,7 +364,7 @@ fn merge_extra_base_layers(
                 continue;
             }
             loaded_foundation = true;
-            let raw = crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON;
+            let raw = crate::authoring::base_packs::foundation_artifacts_json();
             let parsed =
                 parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?;
             if parsed.iter().all(|item| {
@@ -427,7 +427,7 @@ fn load_base_layers_with_budget(
                 continue;
             }
             loaded_foundation = true;
-            let raw = crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON;
+            let raw = crate::authoring::base_packs::foundation_artifacts_json();
             charge_budget(&mut budget, raw.len(), Path::new("<foundation>"))?;
             parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?
         } else {

@@ -16,13 +16,16 @@ use datafusion::logical_expr::{Expr, lit};
 use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionConfig, SessionContext};
 use futures::StreamExt as _;
 use parquet::arrow::ArrowWriter;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::WriterProperties;
+use parquet::basic::{Compression, Encoding, ZstdLevel};
+use parquet::file::metadata::SortingColumn;
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
+use parquet::schema::types::ColumnPath;
 
 use super::catalog::{self, Catalog, CatalogState, Edge, Segment};
 use super::values::{Cell, Dec, STORAGE_DIGITS};
 use super::{EXHAUSTED, Engine, Outcome, STALE, UNSUPPORTED, df, engine_error, refusal};
-pub(super) use crate::arrow_conv::{bool_at, i32_at, i64_at, text_at, u64_at};
+use crate::arrow_conv::TypedArray;
+use crate::shared_runtime::{self, MemoryAdmission};
 use norn_cell::analytics::{
     Column, ColumnKind, EngineRefusal, FrontierRequest, FrontierResponse, MirrorRow, SyncRequest,
     TableSchema,
@@ -33,6 +36,7 @@ const ROW_GROUP_BYTES: usize = 64 << 20;
 pub(super) const MAX_BATCH_BYTES: usize = 1 << 30;
 const SCAN_DEADLINE: Duration = Duration::from_secs(300);
 const COMPACT_AFTER: usize = 8;
+const MAX_VERIFIED_ENTRIES: usize = 4_096;
 
 pub(super) struct Tenant {
     pub dir: PathBuf,
@@ -50,13 +54,22 @@ impl Tenant {
     }
     pub(super) fn verify(&self, path: &Path, sha256: &str) -> Outcome<()> {
         let key = (path.to_path_buf(), sha256.to_owned());
-        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        let verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
         if verified.contains(&key) {
             return Ok(());
         }
+        drop(verified);
         catalog::verify_object(path, sha256)?;
+        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        if verified.len() >= MAX_VERIFIED_ENTRIES {
+            verified.clear();
+        }
         verified.insert(key);
         Ok(())
+    }
+    pub(super) fn forget_verified(&self, path: &Path) {
+        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        verified.retain(|(p, _)| p != path);
     }
 }
 
@@ -71,7 +84,11 @@ pub(super) fn context(tenant: &Tenant, threads: usize) -> SessionContext {
         .with_information_schema(false);
     cfg.options_mut().execution.parquet.schema_force_view_types = false;
     cfg.options_mut().execution.parquet.skip_metadata = true;
-    SessionContext::new_with_config_rt(cfg, Arc::clone(&tenant.runtime))
+    cfg.options_mut().execution.parquet.pushdown_filters = true;
+    cfg.options_mut().execution.parquet.reorder_filters = true;
+    cfg.options_mut().execution.parquet.enable_page_index = true;
+    cfg.options_mut().execution.parquet.bloom_filter_on_read = true;
+    shared_runtime::build_context(Arc::clone(&tenant.runtime), cfg)
 }
 
 pub(super) async fn read_parquet(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFrame> {
@@ -88,7 +105,22 @@ where
     T: Send,
 {
     let started = std::time::Instant::now();
-    let res = block_on(super::cancellation::interruptible(work))?;
+    let res = shared_runtime::block_on_borrowed(super::cancellation::interruptible(work))
+        .map_err(engine_error)?;
+    if started.elapsed() >= SCAN_DEADLINE {
+        return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
+    }
+    res
+}
+
+pub(super) fn run_static<F, T>(work: F) -> Outcome<T>
+where
+    F: std::future::Future<Output = Outcome<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let started = std::time::Instant::now();
+    let res = shared_runtime::block_on_static(super::cancellation::interruptible(work))
+        .map_err(engine_error)?;
     if started.elapsed() >= SCAN_DEADLINE {
         return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
     }
@@ -98,6 +130,7 @@ where
 pub(super) fn scan_parquet(
     tenant: &Tenant,
     threads: usize,
+    admission: &Arc<MemoryAdmission>,
     memory: usize,
     files: &[PathBuf],
     filter: Option<Expr>,
@@ -111,7 +144,8 @@ pub(super) fn scan_parquet(
         .map(|f| catalog::confined(f, &tenant.dir))
         .collect::<Outcome<_>>()?;
     let (ctx, started) = (context(tenant, threads), std::time::Instant::now());
-    run(async move {
+    let admission = Arc::clone(admission);
+    run_static(async move {
         let mut frame = read_parquet(&ctx, &confined).await?;
         if let Some(pred) = filter {
             frame = df(frame.filter(pred))?;
@@ -120,11 +154,14 @@ pub(super) fn scan_parquet(
             frame = df(frame.select(cols.iter().map(|c| col(c)).collect::<Vec<Expr>>()))?;
         }
         let mut stream = df(frame.execute_stream().await)?;
-        let (mut out, mut kept) = (Vec::new(), 0_usize);
+        let mut out = Vec::new();
+        let mut lease = admission
+            .try_reserve(0, Some(memory))
+            .map_err(|()| refusal(EXHAUSTED, "a scan decodes more than the memory bound"))?;
         while let Some(rec) = stream.next().await {
             let rec = df(rec)?;
-            kept = kept.saturating_add(rec.get_array_memory_size());
-            if kept > memory {
+            let batch_bytes = rec.get_array_memory_size();
+            if lease.grow(batch_bytes, Some(memory)).is_err() {
                 return Err(refusal(
                     EXHAUSTED,
                     "a scan decodes more than the memory bound",
@@ -139,41 +176,9 @@ pub(super) fn scan_parquet(
     })
 }
 
-#[cfg(feature = "native")]
-fn block_on<F: std::future::Future + Send>(future: F) -> Outcome<F::Output>
-where
-    F::Output: Send,
-{
-    std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("norn-datafusion".to_owned())
-            .spawn_scoped(s, || {
-                tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .map(|rt| rt.block_on(future))
-                    .map_err(|e| engine_error(e.to_string()))
-            })
-            .map_err(|e| engine_error(e.to_string()))?
-            .join()
-            .map_err(|_p| engine_error("a scan failed"))?
-    })
-}
-
-#[cfg(not(feature = "native"))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "matches the native block_on fallible signature"
-)]
-fn block_on<F: std::future::Future + Send>(future: F) -> Outcome<F::Output>
-where
-    F::Output: Send,
-{
-    Ok(futures::executor::block_on(future))
-}
-
 pub(super) fn column_fields(column: &Column) -> Vec<Field> {
     let dt = match column.kind {
-        ColumnKind::Integer => DataType::Decimal128(38, 0),
+        ColumnKind::Integer => DataType::Int64,
         ColumnKind::Decimal { scale } => {
             DataType::Decimal128(38, i8::try_from(scale).unwrap_or(i8::MAX))
         }
@@ -205,16 +210,24 @@ pub(super) fn storage_schema(mut fields: Vec<Field>, table: &TableSchema) -> Sch
 
 pub(super) fn column_arrays(column: &Column, cells: &[&Cell]) -> Outcome<Vec<ArrayRef>> {
     match column.kind {
-        ColumnKind::Integer | ColumnKind::Decimal { .. } => {
-            let scale = match column.kind {
-                ColumnKind::Decimal { scale } => scale,
-                ColumnKind::Integer
-                | ColumnKind::Text
-                | ColumnKind::Boolean
-                | ColumnKind::Timestamp
-                | ColumnKind::Date
-                | ColumnKind::Opaque => 0,
-            };
+        ColumnKind::Integer => {
+            let vals = cells
+                .iter()
+                .map(|c| match c {
+                    Cell::Dec(v) => v
+                        .rescale(0)
+                        .and_then(|d| i64::try_from(d.m).ok())
+                        .map(Some)
+                        .ok_or_else(|| engine_error("integer out of i64 range")),
+                    Cell::Null => Ok(None),
+                    Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. } => {
+                        Err(engine_error("wrong column cell kind"))
+                    }
+                })
+                .collect::<Outcome<Vec<_>>>()?;
+            Ok(vec![Arc::new(Int64Array::from(vals))])
+        }
+        ColumnKind::Decimal { scale } => {
             let vals = cells
                 .iter()
                 .map(|c| match c {
@@ -291,14 +304,75 @@ impl Sink {
     }
 
     pub(super) fn bounded(path: &Path, schema: &SchemaRef, bytes: usize) -> Outcome<Self> {
+        let level = ZstdLevel::try_new(3).unwrap_or_default();
         let props = WriterProperties::builder()
-            .set_compression(Compression::ZSTD(ZstdLevel::default()))
+            .set_compression(Compression::ZSTD(level))
+            .set_statistics_enabled(EnabledStatistics::Page)
             .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
             .set_max_row_group_bytes(Some(bytes.clamp(1, ROW_GROUP_BYTES)))
             .build();
         let writer =
             ArrowWriter::try_new(catalog::create_new(path)?, Arc::clone(schema), Some(props))
                 .map_err(|e| engine_error(e.to_string()))?;
+        Ok(Self { writer, rows: 0 })
+    }
+
+    pub(super) fn segment(
+        path: &Path,
+        schema: &SchemaRef,
+        table: &TableSchema,
+        compacted: bool,
+    ) -> Outcome<Self> {
+        let level = ZstdLevel::try_new(if compacted { 6 } else { 3 }).unwrap_or_default();
+        let mut builder = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(level))
+            .set_statistics_enabled(EnabledStatistics::Page)
+            .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
+            .set_max_row_group_bytes(Some(ROW_GROUP_BYTES))
+            .set_sorting_columns(Some(vec![
+                SortingColumn {
+                    column_idx: 2,
+                    descending: false,
+                    nulls_first: false,
+                },
+                SortingColumn {
+                    column_idx: 3,
+                    descending: false,
+                    nulls_first: false,
+                },
+                SortingColumn {
+                    column_idx: 1,
+                    descending: false,
+                    nulls_first: false,
+                },
+            ]))
+            .set_column_bloom_filter_enabled(ColumnPath::from(":id"), true)
+            .set_column_bloom_filter_fpp(ColumnPath::from(":id"), 0.01)
+            .set_column_bloom_filter_enabled(ColumnPath::from(":scope"), true)
+            .set_column_bloom_filter_fpp(ColumnPath::from(":scope"), 0.01);
+        for delta_col in [":seg", ":ord", ":v", ":from"] {
+            let col_path = ColumnPath::from(delta_col);
+            builder = builder
+                .set_column_dictionary_enabled(col_path.clone(), false)
+                .set_column_encoding(col_path, Encoding::DELTA_BINARY_PACKED);
+        }
+        for col_meta in &table.columns {
+            if col_meta.kind == ColumnKind::Integer {
+                let col_path = ColumnPath::from(col_meta.id.as_str());
+                builder = builder
+                    .set_column_dictionary_enabled(col_path.clone(), false)
+                    .set_column_encoding(col_path, Encoding::DELTA_BINARY_PACKED);
+            }
+        }
+        for dict_col in [":scope", ":type", ":model"] {
+            builder = builder.set_column_dictionary_enabled(ColumnPath::from(dict_col), true);
+        }
+        let writer = ArrowWriter::try_new(
+            catalog::create_new(path)?,
+            Arc::clone(schema),
+            Some(builder.build()),
+        )
+        .map_err(|e| engine_error(e.to_string()))?;
         Ok(Self { writer, rows: 0 })
     }
 
@@ -326,6 +400,10 @@ pub(super) fn named<'b>(rec: &'b RecordBatch, name: &str) -> Outcome<&'b ArrayRe
         .ok_or_else(|| engine_error(format!("a stored file has no column {name}")))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles Int64 and legacy Decimal128(38,0) integer read compatibility alongside all ColumnKinds"
+)]
 pub(super) fn column_cells(rec: &RecordBatch, column: &Column) -> Outcome<Vec<Cell>> {
     let (arr, rows) = (named(rec, &column.id)?, rec.num_rows());
     let bad = || EngineRefusal {
@@ -339,7 +417,44 @@ pub(super) fn column_cells(rec: &RecordBatch, column: &Column) -> Outcome<Vec<Ce
         )
     };
     match column.kind {
-        ColumnKind::Integer | ColumnKind::Decimal { .. } => {
+        ColumnKind::Integer => {
+            if let Some(vals) = arr.as_any().downcast_ref::<Int64Array>() {
+                Ok((0..rows)
+                    .map(|r| {
+                        if vals.is_null(r) {
+                            Cell::Null
+                        } else {
+                            Cell::Dec(Dec {
+                                m: i128::from(vals.value(r)),
+                                s: 0,
+                            })
+                        }
+                    })
+                    .collect())
+            } else if let Some(vals) = arr.as_any().downcast_ref::<Decimal128Array>() {
+                // Transparent read compatibility with existing Decimal128(38,0) segments.
+                let scale = u32::try_from(vals.scale()).map_err(|_e| bad())?;
+                if scale != 0 || vals.precision() > u8::try_from(STORAGE_DIGITS).unwrap_or(u8::MAX)
+                {
+                    return Err(bad());
+                }
+                Ok((0..rows)
+                    .map(|r| {
+                        if vals.is_null(r) {
+                            Cell::Null
+                        } else {
+                            Cell::Dec(Dec {
+                                m: vals.value(r),
+                                s: 0,
+                            })
+                        }
+                    })
+                    .collect())
+            } else {
+                Err(bad())
+            }
+        }
+        ColumnKind::Decimal { .. } => {
             let vals = arr
                 .as_any()
                 .downcast_ref::<Decimal128Array>()
@@ -367,30 +482,52 @@ pub(super) fn column_cells(rec: &RecordBatch, column: &Column) -> Outcome<Vec<Ce
         {
             Err(bad())
         }
-        ColumnKind::Boolean => Ok((0..rows)
-            .map(|r| bool_at(arr.as_ref(), r).map_or(Cell::Null, Cell::Bool))
-            .collect()),
-        ColumnKind::Text | ColumnKind::Opaque => Ok((0..rows)
-            .map(|r| text_at(arr.as_ref(), r).map_or(Cell::Null, Cell::Text))
-            .collect()),
+        ColumnKind::Boolean => {
+            let vals = arr
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .ok_or_else(bad)?;
+            Ok((0..rows)
+                .map(|r| {
+                    if vals.is_null(r) {
+                        Cell::Null
+                    } else {
+                        Cell::Bool(vals.value(r))
+                    }
+                })
+                .collect())
+        }
+        ColumnKind::Text | ColumnKind::Opaque => {
+            let typed = TypedArray::from_array(arr.as_ref()).ok_or_else(bad)?;
+            Ok((0..rows)
+                .map(|r| {
+                    typed
+                        .str_value(r)
+                        .map_or(Cell::Null, |s| Cell::Text(s.to_owned()))
+                })
+                .collect())
+        }
         ColumnKind::Timestamp | ColumnKind::Date => {
             let (ts, ns) = (
                 named(rec, &format!("{}:t", column.id))?,
                 named(rec, &format!("{}:n", column.id))?,
             );
-            if ts.data_type() != &DataType::Int64 || ns.data_type() != &DataType::Int32 {
-                return Err(bad());
-            }
+            let typed_text = TypedArray::from_array(arr.as_ref()).ok_or_else(bad)?;
+            let ts_arr = ts.as_any().downcast_ref::<Int64Array>().ok_or_else(bad)?;
+            let ns_arr = ns.as_any().downcast_ref::<Int32Array>().ok_or_else(bad)?;
             Ok((0..rows)
                 .map(|r| {
-                    match (
-                        text_at(arr.as_ref(), r),
-                        i64_at(ts.as_ref(), r),
-                        i32_at(ns.as_ref(), r),
-                    ) {
-                        (Some(text), Some(t), Some(n)) => Cell::Instant { text, t, n },
-                        (Some(text), _, _) => Cell::Text(text),
-                        (None, _, _) => Cell::Null,
+                    let Some(text) = typed_text.str_value(r) else {
+                        return Cell::Null;
+                    };
+                    if !ts_arr.is_null(r) && !ns_arr.is_null(r) {
+                        Cell::Instant {
+                            text: text.to_owned(),
+                            t: ts_arr.value(r),
+                            n: ns_arr.value(r),
+                        }
+                    } else {
+                        Cell::Text(text.to_owned())
                     }
                 })
                 .collect())
@@ -465,6 +602,11 @@ pub(super) fn frontier(tenant: &mut Tenant, req: &FrontierRequest) -> Outcome<Fr
         })?;
         let objects = tenant.objects();
         tenant.catalog.read(|s| catalog::sweep(s, &objects))?;
+        tenant
+            .verified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
     Ok(FrontierResponse {
         frontier: tenant
@@ -506,6 +648,7 @@ fn write_segment(
     seq: u64,
     mut rows: Vec<SegRow>,
     name: &str,
+    compacted: bool,
 ) -> Outcome<PathBuf> {
     rows.sort_by(|a, b| {
         (a.version.id.as_bytes(), a.version.v, a.ord).cmp(&(
@@ -543,7 +686,7 @@ fn write_segment(
     extend_table_arrays(&mut arrays, table, &rows, |r| &r.version.cells)?;
     let path = tenant.staging().join(name);
     let _stale = std::fs::remove_file(&path);
-    let mut sink = Sink::create(&path, &schema)?;
+    let mut sink = Sink::segment(&path, &schema, table, compacted)?;
     sink.write(&batch(&schema, arrays)?)?;
     let _rows = sink.finish()?;
     Ok(path)
@@ -654,6 +797,7 @@ pub(super) fn sync(
             seq,
             to_seg_rows(&table, rows)?,
             &format!("segment-{seq}.parquet"),
+            false,
         )?;
         let (path, sha256, _) = catalog::install(&staged, &tenant.objects())?;
         installed.push(((*name).to_owned(), Segment { seq, path, sha256 }));
@@ -705,36 +849,131 @@ pub(super) fn sync(
     })
 }
 
+fn select_compaction_slice(segs: &[Segment], budget_bytes: u64) -> Option<usize> {
+    if segs.len() <= COMPACT_AFTER {
+        return None;
+    }
+    let sizes: Vec<u64> = segs
+        .iter()
+        .map(|s| std::fs::metadata(&s.path).map_or(0, |m| m.len()))
+        .collect();
+    let total: u64 = sizes.iter().copied().fold(0_u64, u64::saturating_add);
+    if total <= budget_bytes {
+        return Some(0);
+    }
+    // Tiered bounded compaction: compact the largest contiguous suffix of recent
+    // segments whose cumulative size fits within `budget_bytes`.
+    let mut acc = 0_u64;
+    let mut start = segs.len();
+    for (idx, &sz) in sizes.iter().enumerate().rev() {
+        let next = acc.saturating_add(sz);
+        if next > budget_bytes && start < segs.len() {
+            break;
+        }
+        acc = next;
+        start = idx;
+    }
+    (segs.len().saturating_sub(start) >= 2).then_some(start)
+}
+
+fn compact_rows(
+    engine: &Engine,
+    tenant: &Tenant,
+    table: &TableSchema,
+    segs: &[Segment],
+    preserve_leading_tombstones: bool,
+) -> Outcome<Vec<SegRow>> {
+    for s in segs {
+        tenant.verify(&s.path, &s.sha256)?;
+    }
+    let files: Vec<PathBuf> = segs.iter().map(|s| s.path.clone()).collect();
+    let mut staged = Vec::new();
+    for rec in engine.scan(tenant, &files, None)? {
+        staged.extend(read_rows(&rec, table)?);
+    }
+    staged.sort_by(|(as_, a), (bs, b)| {
+        (as_, a.version.id.as_bytes(), a.version.v, a.ord).cmp(&(
+            bs,
+            b.version.id.as_bytes(),
+            b.version.v,
+            b.ord,
+        ))
+    });
+    let mut kept: Vec<SegRow> = Vec::new();
+    let mut open: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut start = 0_usize;
+    while let Some((first_seg, first)) = staged.get(start) {
+        let end = staged
+            .iter()
+            .skip(start)
+            .position(|(s, r)| s != first_seg || r.version.id != first.version.id)
+            .map_or(staged.len(), |o| start.saturating_add(o));
+        let group = staged.get(start..end).unwrap_or_default();
+        if let (Some(idx), Some(from)) = (
+            open.remove(&first.version.id),
+            group.iter().map(|(_, r)| r.version.from).min(),
+        ) && let Some(seg_row) = kept.get_mut(idx)
+        {
+            seg_row.version.to = Some(from);
+        }
+        let is_first_group_for_id = seen_ids.insert(first.version.id.clone());
+        for (off, (_, row)) in group.iter().enumerate() {
+            if row.kind == SegKind::Tombstone {
+                if preserve_leading_tombstones && is_first_group_for_id && off == 0 {
+                    kept.push(SegRow {
+                        ord: u64::try_from(kept.len()).unwrap_or(u64::MAX),
+                        kind: SegKind::Tombstone,
+                        version: row.version.clone(),
+                    });
+                }
+                continue;
+            }
+            let mut ver = row.version.clone();
+            if row.kind == SegKind::Staged {
+                ver.to = group
+                    .get(off.saturating_add(1))
+                    .map(|(_, n)| n.version.from);
+            }
+            if ver.to.is_none() {
+                open.insert(ver.id.clone(), kept.len());
+            }
+            kept.push(SegRow {
+                ord: u64::try_from(kept.len()).unwrap_or(u64::MAX),
+                kind: SegKind::Resolved,
+                version: ver,
+            });
+        }
+        start = end;
+    }
+    Ok(kept)
+}
+
 fn compact_if_needed(engine: &Engine, tenant: &mut Tenant, name: &str, world: &str) {
     let segs = tenant.catalog.segments(name, world);
-    let Some(last_seq) = segs
-        .last()
-        .filter(|_| segs.len() > COMPACT_AFTER)
-        .map(|s| s.seq)
-    else {
+    let budget = u64::try_from(engine.memory / 4)
+        .unwrap_or(u64::MAX)
+        .max(1 << 20);
+    let Some(start) = select_compaction_slice(&segs, budget) else {
+        return;
+    };
+    let slice = segs.get(start..).unwrap_or_default();
+    let Some(last_seq) = slice.last().map(|s| s.seq) else {
         return;
     };
     let Ok(schema) = schema_of(tenant, &format!("schema:{name}")) else {
         return;
     };
-    let Ok(all) = versions(engine, tenant, &schema, &segs, Need::History(u64::MAX)) else {
+    let Ok(res) = compact_rows(engine, tenant, &schema, slice, start > 0) else {
         return;
     };
-    let res: Vec<SegRow> = all
-        .into_iter()
-        .enumerate()
-        .map(|(ord, version)| SegRow {
-            ord: u64::try_from(ord).unwrap_or(u64::MAX),
-            kind: SegKind::Resolved,
-            version,
-        })
-        .collect();
     let Ok(staged) = write_segment(
         tenant,
         &schema,
         last_seq,
         res,
         &format!("compact-{last_seq}.parquet"),
+        true,
     ) else {
         return;
     };
@@ -746,6 +985,7 @@ fn compact_if_needed(engine: &Engine, tenant: &mut Tenant, name: &str, world: &s
         path,
         sha256,
     };
+    let preserved_prefix: Vec<Segment> = segs.get(..start).unwrap_or_default().to_vec();
     let committed = tenant.catalog.write(|tx| {
         if catalog::segments_of(tx.state, name, world) != segs {
             return Err(refusal("analytics.frontier_moved", "changed"));
@@ -753,10 +993,14 @@ fn compact_if_needed(engine: &Engine, tenant: &mut Tenant, name: &str, world: &s
         if let Some(w) = tx.state.segments.get_mut(name) {
             w.remove(world);
         }
+        for kept_seg in &preserved_prefix {
+            catalog::add_segment(tx, name, world, kept_seg)?;
+        }
         catalog::add_segment(tx, name, world, &rep)
     });
     if committed.is_ok() {
-        for s in segs.iter().filter(|s| s.path != rep.path) {
+        for s in slice.iter().filter(|s| s.path != rep.path) {
+            tenant.forget_verified(&s.path);
             remove_unnamed(tenant, &s.path);
         }
     } else {
@@ -837,40 +1081,54 @@ pub(super) fn versions(
 }
 
 fn read_rows(rec: &RecordBatch, table: &TableSchema) -> Outcome<Vec<(u64, SegRow)>> {
+    let miss = || engine_error("a segment row is incomplete");
+    let downcast_u64 = |name: &str| -> Outcome<TypedArray<'_>> {
+        TypedArray::from_array(named(rec, name)?.as_ref()).ok_or_else(miss)
+    };
+    let downcast_str = |name: &str| -> Outcome<TypedArray<'_>> {
+        TypedArray::from_array(named(rec, name)?.as_ref()).ok_or_else(miss)
+    };
+    let downcast_bool = |name: &str| -> Outcome<&BooleanArray> {
+        named(rec, name)?
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .ok_or_else(miss)
+    };
     let (seg, ord, ver, from, to) = (
-        named(rec, ":seg")?,
-        named(rec, ":ord")?,
-        named(rec, ":v")?,
-        named(rec, ":from")?,
-        named(rec, ":to")?,
+        downcast_u64(":seg")?,
+        downcast_u64(":ord")?,
+        downcast_u64(":v")?,
+        downcast_u64(":from")?,
+        downcast_u64(":to")?,
     );
     let (id, kind, scope, model) = (
-        named(rec, ":id")?,
-        named(rec, ":type")?,
-        named(rec, ":scope")?,
-        named(rec, ":model")?,
+        downcast_str(":id")?,
+        downcast_str(":type")?,
+        downcast_str(":scope")?,
+        downcast_str(":model")?,
     );
     let (resolved, bad, tomb) = (
-        named(rec, ":resolved")?,
-        named(rec, ":bad")?,
-        named(rec, ":tomb")?,
+        downcast_bool(":resolved")?,
+        downcast_bool(":bad")?,
+        downcast_bool(":tomb")?,
     );
     let cols = table
         .columns
         .iter()
         .map(|c| column_cells(rec, c))
         .collect::<Outcome<Vec<_>>>()?;
-    let miss = || engine_error("a segment row is incomplete");
+    let read_bool = |a: &BooleanArray, r: usize| -> Outcome<bool> {
+        (!a.is_null(r)).then(|| a.value(r)).ok_or_else(miss)
+    };
     (0..rec.num_rows())
         .map(|r| {
-            let u = |a: &ArrayRef| u64_at(a.as_ref(), r).ok_or_else(miss);
-            let s = |a: &ArrayRef| text_at(a.as_ref(), r).ok_or_else(miss);
-            let b = |a: &ArrayRef| bool_at(a.as_ref(), r).ok_or_else(miss);
+            let u = |a: TypedArray<'_>| a.u64_value(r).ok_or_else(miss);
+            let s = |a: TypedArray<'_>| a.str_value(r).map(str::to_owned).ok_or_else(miss);
             Ok((
                 u(seg)?,
                 SegRow {
                     ord: u(ord)?,
-                    kind: match (b(tomb)?, b(resolved)?) {
+                    kind: match (read_bool(tomb, r)?, read_bool(resolved, r)?) {
                         (true, true | false) => SegKind::Tombstone,
                         (false, true) => SegKind::Resolved,
                         (false, false) => SegKind::Staged,
@@ -880,9 +1138,9 @@ fn read_rows(rec: &RecordBatch, table: &TableSchema) -> Outcome<Vec<(u64, SegRow
                         kind: s(kind)?,
                         v: u(ver)?,
                         from: u(from)?,
-                        to: u64_at(to.as_ref(), r),
+                        to: to.u64_value(r),
                         scope: s(scope)?,
-                        bad: b(bad)?,
+                        bad: read_bool(bad, r)?,
                         model: s(model)?,
                         cells: cols
                             .iter()

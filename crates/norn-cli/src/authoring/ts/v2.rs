@@ -6,14 +6,15 @@
 //! the compiled v2 definitions.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use clap::Args;
 
 use norn_authoring::{AuthoringProgram, EnvelopeOptions, v2};
 use norn_ir::ObjectTypeName;
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -43,14 +44,44 @@ impl Drop for BaseObjectsGuard {
     }
 }
 
-fn with_base_envelopes<T>(envelopes: &[Value], run: impl FnOnce() -> T) -> T {
-    let objects = v2::base_objects_from_envelopes(envelopes);
+const MAX_BASE_OBJECT_CACHE_ENTRIES: usize = 32;
+
+#[derive(Deserialize)]
+struct ContextBaseRaw {
+    #[serde(default)]
+    base: Vec<Box<RawValue>>,
+}
+
+fn base_objects_cache() -> &'static Mutex<HashMap<String, Option<Arc<ActiveBaseObjects>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<ActiveBaseObjects>>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn extract_active_base_from_raw(raw_entries: &[Box<RawValue>]) -> Option<Arc<ActiveBaseObjects>> {
+    // Only parse envelopes that actually declare an objectType (skipping policies,
+    // actions, settings, markings, interfaces, etc.).
+    let envelopes: Vec<Value> = raw_entries
+        .iter()
+        .filter(|raw| raw.get().contains("\"objectType\""))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .collect();
+    if envelopes.is_empty() {
+        return None;
+    }
+    let objects = v2::base_objects_from_envelopes(&envelopes);
     if objects.is_empty() {
-        return run();
+        return None;
     }
     let cache_key = norn_ir::canonical::domain_hash_hex(b"norn.v2.base_objects/1\0", &objects)
         .unwrap_or_else(|_| crate::cache::sha256_hex(format!("{objects:?}").as_bytes()));
-    let active = Arc::new(ActiveBaseObjects { objects, cache_key });
+    Some(Arc::new(ActiveBaseObjects { objects, cache_key }))
+}
+
+fn with_active_base<T>(active: Option<Arc<ActiveBaseObjects>>, run: impl FnOnce() -> T) -> T {
+    let Some(active) = active else {
+        return run();
+    };
     let previous = ACTIVE_BASE_OBJECTS.with(|slot| slot.replace(Some(active)));
     let _guard = BaseObjectsGuard(previous);
     run()
@@ -59,14 +90,27 @@ fn with_base_envelopes<T>(envelopes: &[Value], run: impl FnOnce() -> T) -> T {
 /// Bind external base object schemas extracted from `context_json`'s `base`
 /// array for v2 compilation during `run`.
 pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -> T) -> T {
-    let envelopes = serde_json::from_str::<Value>(context_json)
-        .ok()
-        .and_then(|ctx| ctx.get("base").and_then(Value::as_array).cloned())
-        .unwrap_or_default();
-    if envelopes.is_empty() {
+    if !context_json.contains("\"objectType\"") {
         return run();
     }
-    with_base_envelopes(&envelopes, run)
+    let key = crate::cache::sha256_hex(context_json.as_bytes());
+    if let Ok(guard) = base_objects_cache().lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        let active = cached.clone();
+        drop(guard);
+        return with_active_base(active, run);
+    }
+    let active = serde_json::from_str::<ContextBaseRaw>(context_json)
+        .ok()
+        .and_then(|ctx| extract_active_base_from_raw(&ctx.base));
+    if let Ok(mut guard) = base_objects_cache().lock() {
+        if guard.len() >= MAX_BASE_OBJECT_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, active.clone());
+    }
+    with_active_base(active, run)
 }
 
 /// Bind external base object schemas extracted from raw base artifact envelopes
@@ -75,14 +119,36 @@ pub(crate) fn with_base_raw_artifacts<T>(
     base_artifacts: &[Box<RawValue>],
     run: impl FnOnce() -> T,
 ) -> T {
-    if base_artifacts.is_empty() {
+    if base_artifacts.is_empty()
+        || !base_artifacts
+            .iter()
+            .any(|raw| raw.get().contains("\"objectType\""))
+    {
         return run();
     }
-    let envelopes: Vec<Value> = base_artifacts
-        .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-        .collect();
-    with_base_envelopes(&envelopes, run)
+    let mut hash_input = Vec::new();
+    for raw in base_artifacts {
+        if raw.get().contains("\"objectType\"") {
+            hash_input.extend_from_slice(raw.get().as_bytes());
+            hash_input.push(0);
+        }
+    }
+    let key = crate::cache::sha256_hex(&hash_input);
+    if let Ok(guard) = base_objects_cache().lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        let active = cached.clone();
+        drop(guard);
+        return with_active_base(active, run);
+    }
+    let active = extract_active_base_from_raw(base_artifacts);
+    if let Ok(mut guard) = base_objects_cache().lock() {
+        if guard.len() >= MAX_BASE_OBJECT_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, active.clone());
+    }
+    with_active_base(active, run)
 }
 
 /// Cache key distinguishing v2 compilations with active external base objects.
