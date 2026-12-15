@@ -735,6 +735,85 @@ fn walk_non_unix_dir(
     Ok(())
 }
 
+/// Opens `final_seg` inside an already-verified `parent_dir` without following symlinks and
+/// classifies it into a [`PinnedSourceTarget`].
+pub(crate) fn open_child_target_pinned(
+    parent_dir: TrustedDir,
+    final_seg: &std::ffi::OsStr,
+    display_path: PathBuf,
+    must_be_dir: bool,
+) -> Result<PinnedSourceTarget, String> {
+    #[cfg(unix)]
+    {
+        let opened = open_entry_no_follow(parent_dir.as_fd(), final_seg, &display_path)?;
+        let kind = opened
+            .metadata()
+            .map_err(|err| format!("{}: {err}", display_path.display()))?
+            .file_type();
+        if kind.is_dir() {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::from_fd(
+                std::os::fd::OwnedFd::from(opened),
+                display_path,
+            )));
+        }
+        if kind.is_file() {
+            if must_be_dir {
+                return Err(format!("{}: not a directory", display_path.display()));
+            }
+            let file_name = final_seg.to_str().ok_or_else(|| {
+                format!(
+                    "{}: path must end with a UTF-8 file name",
+                    display_path.display()
+                )
+            })?;
+            return Ok(PinnedSourceTarget::File {
+                parent_dir,
+                file_name: file_name.to_owned(),
+                display_path,
+                opened,
+            });
+        }
+        Err(format!(
+            "{}: not a regular file or directory",
+            display_path.display()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = must_be_dir;
+        let meta = std::fs::symlink_metadata(&display_path)
+            .map_err(|err| format!("{}: {err}", display_path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: symlinks are refused", display_path.display()));
+        }
+        if meta.is_dir() {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::open(
+                &display_path,
+            )?));
+        }
+        if meta.is_file() {
+            let file_name = final_seg.to_str().ok_or_else(|| {
+                format!(
+                    "{}: path must end with a UTF-8 file name",
+                    display_path.display()
+                )
+            })?;
+            let opened = std::fs::File::open(&display_path)
+                .map_err(|err| format!("{}: {err}", display_path.display()))?;
+            return Ok(PinnedSourceTarget::File {
+                parent_dir,
+                file_name: file_name.to_owned(),
+                display_path,
+                opened,
+            });
+        }
+        Err(format!(
+            "{}: not a regular file or directory",
+            display_path.display()
+        ))
+    }
+}
+
 /// Opens and pins `path` ONCE without following symlinks, returning either a pinned
 /// [`TrustedDir`] (for directories) or a pinned parent [`TrustedDir`] plus opened regular [`std::fs::File`].
 pub(crate) fn open_source_target_pinned(path: &Path) -> Result<PinnedSourceTarget, String> {
@@ -752,35 +831,7 @@ pub(crate) fn open_source_target_pinned(path: &Path) -> Result<PinnedSourceTarge
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let parent_dir = TrustedDir::open(parent)?;
-        let opened = open_entry_no_follow(parent_dir.as_fd(), final_name, path)?;
-        let kind = opened
-            .metadata()
-            .map_err(|err| format!("{}: {err}", path.display()))?
-            .file_type();
-        if kind.is_dir() {
-            return Ok(PinnedSourceTarget::Directory(TrustedDir::from_fd(
-                std::os::fd::OwnedFd::from(opened),
-                path.to_path_buf(),
-            )));
-        }
-        if kind.is_file() {
-            if must_be_dir {
-                return Err(format!("{}: not a directory", path.display()));
-            }
-            let file_name = final_name.to_str().ok_or_else(|| {
-                format!("{}: path must end with a UTF-8 file name", path.display())
-            })?;
-            return Ok(PinnedSourceTarget::File {
-                parent_dir,
-                file_name: file_name.to_owned(),
-                display_path: path.to_path_buf(),
-                opened,
-            });
-        }
-        Err(format!(
-            "{}: not a regular file or directory",
-            path.display()
-        ))
+        open_child_target_pinned(parent_dir, final_name, path.to_path_buf(), must_be_dir)
     }
     #[cfg(not(unix))]
     {

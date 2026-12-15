@@ -488,32 +488,12 @@ impl CoreLowerer {
         scope: &Scope,
         depth: usize,
     ) -> Result<Lowered, ExprError> {
-        let mut lhs = self.lower(left, scope, depth)?;
-        let mut rhs = self.lower(right, scope, depth)?;
+        let lhs = self.lower(left, scope, depth)?;
+        let rhs = self.lower(right, scope, depth)?;
         let root = |name: &str| scope.get(name).map(super::super::expr::Binding::schema);
-        super::super::law_core_ty::cancel_rate_unit(
-            left,
-            right,
-            root,
-            &mut lhs,
-            &mut rhs,
-            |ty, op| self.bind(ty, op),
-        )?;
-        let result_ty =
-            super::super::law_core_ty::try_mul_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
-                ExprError::new(
-                    "NORN-FLOW-TYPE",
-                    "try_mul requires two exact decimal operands (at most one with a unit) whose scales sum to at most 28",
-                )
-            })?;
-        self.bind(
-            result_ty,
-            Op::Bin {
-                fun: BinOp::TryMul,
-                lhs: lhs.0,
-                rhs: rhs.0,
-            },
-        )
+        super::super::law_core_ty::finish_try_mul(left, right, root, lhs, rhs, |ty, op| {
+            self.bind(ty, op)
+        })
     }
 
     fn lower_nearest_quotients(
@@ -526,21 +506,7 @@ impl CoreLowerer {
         let lhs = self.lower(numerator, scope, depth)?;
         let rhs = self.lower(denominator, scope, depth)?;
         let (lhs, rhs) = self.align_operands(lhs, rhs)?;
-        let result_ty = super::super::law_core_ty::nearest_quotients_result_type(&lhs.1, &rhs.1)
-            .ok_or_else(|| {
-                ExprError::new(
-                    "NORN-FLOW-TYPE",
-                    "nearest_quotients requires two exact decimal operands with the same scale and unit",
-                )
-            })?;
-        self.bind(
-            result_ty,
-            Op::Bin {
-                fun: BinOp::NearestQuotients,
-                lhs: lhs.0,
-                rhs: rhs.0,
-            },
-        )
+        super::super::law_core_ty::finish_nearest_quotients(&lhs, &rhs, |ty, op| self.bind(ty, op))
     }
 
     pub(super) fn align_operands(
@@ -584,56 +550,6 @@ fn parse_static_take_count(expr: &Expr) -> Result<u32, ExprError> {
             )
         })?;
     Ok(count)
-}
-
-fn decimal_zero_text(scale: u8) -> String {
-    if scale == 0 {
-        "0".to_owned()
-    } else {
-        format!("0.{}", "0".repeat(usize::from(scale)))
-    }
-}
-
-pub(super) fn sum_accumulator_shape(elem: &CoreType) -> Option<(CoreType, Literal, CoreType)> {
-    match elem {
-        CoreType::Int(_) => Some((
-            CoreType::Int(IntRange { lo: 0, hi: 0 }),
-            Literal::Int(0),
-            CoreType::Int(IntRange {
-                lo: i64::MIN,
-                hi: i64::MAX,
-            }),
-        )),
-        CoreType::Decimal(dec) => {
-            let zero = DecimalLiteral(decimal_zero_text(dec.scale));
-            let init_ty = CoreType::Decimal(Box::new(DecimalTy {
-                scale: dec.scale,
-                lo: zero.clone(),
-                hi: zero.clone(),
-                rounding: None,
-            }));
-            let acc_ty = CoreType::Decimal(Box::new(widest_decimal(dec.scale)));
-            Some((init_ty, Literal::Decimal(zero), acc_ty))
-        }
-        CoreType::Quantity(qty) => {
-            let zero = DecimalLiteral(decimal_zero_text(qty.amount.scale));
-            let init_ty = CoreType::Quantity(Box::new(QuantityTy {
-                amount: DecimalTy {
-                    scale: qty.amount.scale,
-                    lo: zero.clone(),
-                    hi: zero.clone(),
-                    rounding: None,
-                },
-                unit: qty.unit.clone(),
-            }));
-            let acc_ty = CoreType::Quantity(Box::new(QuantityTy {
-                amount: widest_decimal(qty.amount.scale),
-                unit: qty.unit.clone(),
-            }));
-            Some((init_ty, Literal::Decimal(zero), acc_ty))
-        }
-        _ => None,
-    }
 }
 
 pub(super) fn retype_in(

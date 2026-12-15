@@ -11,13 +11,12 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use serde_json::Value;
 
-use self::calls::{
-    arith_result_type, join_blocks, join_core_types, retype_in, sum_accumulator_shape,
-};
+use self::calls::{arith_result_type, join_blocks, join_core_types, retype_in};
 use super::expr::{BinaryOp, BinderId, ClosureFn, CompareOp, Expr, ExprError, LogicalOp, Scope};
 use super::expr_render::{
     CoreLowerer, Lowered, branch_scope, default_text_max_bytes, widest_decimal,
 };
+use super::law_core_ty::sum_accumulator_shape;
 
 pub(super) fn expect_bool(ty: &CoreType) -> Result<(), ExprError> {
     if *ty == CoreType::Bool {
@@ -887,86 +886,69 @@ fn is_numeric_core_ty(ty: &CoreType) -> bool {
     )
 }
 
-/// Builds a parameter-free constant text [`CoreProgram`].
-#[must_use]
-pub(crate) fn core_const_text(text: &str) -> CoreProgram {
-    let max_bytes = u32::try_from(text.len()).unwrap_or_else(|_| default_text_max_bytes());
+fn core_single_op(ty: CoreType, op: Op) -> CoreProgram {
     CoreProgram {
         params: IdxVec::new(),
         tables: IdxVec::new(),
         body: Block {
             lets: vec![Let {
                 id: ValueId::from_raw(0),
-                ty: CoreType::Text { max_bytes },
-                op: Op::Const {
-                    value: Literal::Text(text.to_owned()),
-                },
+                ty,
+                op,
             }],
             result: ValueId::from_raw(0),
         },
     }
+}
+
+/// Builds a parameter-free constant text [`CoreProgram`].
+#[must_use]
+pub(crate) fn core_const_text(text: &str) -> CoreProgram {
+    let max_bytes = u32::try_from(text.len()).unwrap_or_else(|_| default_text_max_bytes());
+    core_single_op(
+        CoreType::Text { max_bytes },
+        Op::Const {
+            value: Literal::Text(text.to_owned()),
+        },
+    )
 }
 
 /// Builds a parameter-free constant enum [`CoreProgram`].
 #[must_use]
 pub(crate) fn core_const_enum(value: &str, allowed: &[&str]) -> CoreProgram {
     let values: BTreeSet<String> = allowed.iter().map(|s| (*s).to_owned()).collect();
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Enum { values },
-                op: Op::Const {
-                    value: Literal::Enum(value.to_owned()),
-                },
-            }],
-            result: ValueId::from_raw(0),
+    core_single_op(
+        CoreType::Enum { values },
+        Op::Const {
+            value: Literal::Enum(value.to_owned()),
         },
-    }
+    )
 }
 
 /// Builds a parameter-free constant integer [`CoreProgram`].
 #[must_use]
 pub(crate) fn core_const_int(value: i64) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Int(IntRange {
-                    lo: value,
-                    hi: value,
-                }),
-                op: Op::Const {
-                    value: Literal::Int(value),
-                },
-            }],
-            result: ValueId::from_raw(0),
+    core_single_op(
+        CoreType::Int(IntRange {
+            lo: value,
+            hi: value,
+        }),
+        Op::Const {
+            value: Literal::Int(value),
         },
-    }
+    )
 }
 
 /// Builds a parameter-free empty list [`CoreProgram`] with element type `elem`.
 #[must_use]
 pub(crate) fn core_empty_list(elem: CoreType) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::List {
-                    elem: Box::new(elem),
-                    max_len: 0,
-                },
-                op: Op::List { items: Vec::new() },
-            }],
-            result: ValueId::from_raw(0),
+    core_single_op(
+        CoreType::List {
+            elem: Box::new(elem),
+            max_len: 0,
         },
-    }
+        Op::List { items: Vec::new() },
+    )
 }
 
 fn text_or_opt_text_bytes(ty: &CoreType) -> Option<(u32, bool)> {
