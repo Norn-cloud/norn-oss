@@ -436,6 +436,55 @@ fn record_command_seeds(
     matched
 }
 
+fn accept_receipt_writes_status(
+    other: &ActionRoot,
+    decl: &JsonValue,
+    binding_map: &BTreeMap<&str, (&str, &str)>,
+    lineage: &BTreeSet<&str>,
+    property: &str,
+) -> bool {
+    for obj in [Some(decl), action_v2_ext(other)].into_iter().flatten() {
+        if v2_json_opt_array(obj, "commands").is_none() {
+            return true;
+        }
+        let Some(receipt) = v2_json_get(obj, "acceptReceipt") else {
+            continue;
+        };
+        if matches!(receipt, JsonValue::Null) {
+            continue;
+        }
+        if !matches!(receipt, JsonValue::Object(_)) {
+            return true;
+        }
+        let Some(&(binding_obj, _)) =
+            v2_json_str(receipt, "binding").and_then(|name| binding_map.get(name))
+        else {
+            return true;
+        };
+        if !BTreeSet::contains(lineage, binding_obj) {
+            continue;
+        }
+        if v2_json_str(receipt, "digestProperty").is_none_or(|prop| prop == property) {
+            return true;
+        }
+        match v2_json_get(receipt, "resultBindings") {
+            None | Some(JsonValue::Null) => {}
+            Some(JsonValue::Object(map)) => {
+                if map.contains_key(property) {
+                    return true;
+                }
+            }
+            Some(
+                JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_),
+            ) => return true,
+        }
+    }
+    false
+}
+
 fn collect_action_effects(
     ctx: &DispatchCtx<'_>,
     other: &ActionRoot,
@@ -459,6 +508,9 @@ fn collect_action_effects(
     let Some(binding_map) = parse_action_bindings(decl) else {
         return false;
     };
+    if accept_receipt_writes_status(other, decl, &binding_map, &ctx.lineage, ctx.property) {
+        return false;
+    }
     if touch.writes
         && !binding_map
             .values()

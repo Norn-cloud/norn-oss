@@ -130,6 +130,7 @@ fn check_pay(
 fn typed_local_cancellation_vs_external_settlement_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     let rcpt = "acceptReceipt: { referenceField: \"provider_ref\", manifestDigest: \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", digestProperty: \"receipt_digest\" },";
+    let rcpt_st = "acceptReceipt: { referenceField: \"provider_ref\", manifestDigest: \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", digestProperty: \"receipt_digest\", resultBindings: { status: \"provider_status\" } },";
     let cmd = "commands: [{ connector: \"bank\", operation: \"create\", doctype: \"Transfer\", fields: { transfer_id: \"ids.transfer\" } }],";
     let s4 = "\"pending\", \"dispatched\", \"settled\", \"rejected\"";
     let e4 = ", endings: { settled: \"completed\", rejected: \"cancelled\" }";
@@ -158,6 +159,7 @@ fn typed_local_cancellation_vs_external_settlement_admission()
     let pre = act("reject", "", gpq, "status: \"rejected\"");
     let rows = "export const Batch = Norn.object(pay, { name: \"Batch\", implements: [\"finance.Receivable\"], properties: { label: T.text({ maxBytes: 32 }) }, ownedRows: { items: { of: Transfer, max: 3 } } })\n\
 export const sync_batch = Norn.action(pay, { id: \"sync_batch\", pins: { batch: Batch }, ownedRows: { batch: { items: \"items\" } }, decide: (_ctx) => ({ refuse: [], write: { batch: { label: \"synced\" } } }) })";
+    let reopen = act("reopen", rcpt_st, gd, "note: \"reopened\"");
     let m4 = |e: &str, a: &[&str]| pay_mod(s4, e, "", a);
     let rej = Some("pay.reject");
     let refuse = |n: &str, src: &str| check_pay(n, src, rej, None);
@@ -182,6 +184,7 @@ export const sync_batch = Norn.action(pay, { id: \"sync_batch\", pins: { batch: 
     refuse("extra_write", &m4(e4, &[&d, &extra, &ok]))?;
     refuse("retry_loop", &m4(e4, &[&d, &retry, &r, &ok]))?;
     refuse("owned_rows", &m4(e4, &[&d, &r, &ok, rows]))?;
+    refuse("rcpt_status", &m4(e4, &[&d, &r, &reopen, &ok]))?;
     check_pay(
         "multi_pre",
         &pay_mod(sp, ep, "", &[&stage, &appr, &pre]),
