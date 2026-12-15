@@ -25,10 +25,10 @@ fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
 }
 
 fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
-    match res {
-        Err(msg) => assert!(msg.contains(needle), "expected `{needle}`, got: {msg}"),
-        Ok(_) => panic!("expected error `{needle}`, got Ok"),
-    }
+    assert!(
+        res.is_err_and(|m| m.contains(needle)),
+        "expected `{needle}`"
+    );
 }
 
 #[cfg(unix)]
@@ -37,14 +37,15 @@ fn atomic_writes_cannot_cross_links() {
     crate::test_support::assert_hegel(12, |tc| {
         let values = tc.draw(gs::vecs(gs::from_regex(".{1,50}")).min_size(2).max_size(5));
         use std::os::unix::fs::symlink;
-        let scratch = TempWorkspace::new("atomic")?;
-        let outside = TempWorkspace::new("outside")?;
+        let (scratch, outside) = (
+            TempWorkspace::new("atomic")?,
+            TempWorkspace::new("outside")?,
+        );
         let secret = outside.write("secret.txt", "original")?;
-        let dir = scratch.path().join("dir");
-        let link = scratch.path().join("link");
+        let (p, real) = (scratch.path(), scratch.path().join("file"));
+        let (dir, link) = (p.join("dir"), p.join("link"));
         symlink(outside.path(), &dir)?;
         symlink(&secret, &link)?;
-        let real = scratch.path().join("file");
         for value in values {
             for target in [dir.join("secret.txt"), link.clone()] {
                 assert_err_contains(write_file_atomic(&target, &value), "symlink");
@@ -74,13 +75,12 @@ fn invocation_budget_is_shared() {
         let mut budget = InvocationBudget::with_limits(100, 100, 64, bytes, 4096);
         for subdir in ["first", "second"] {
             scratch.write(&format!("{subdir}/a.ts"), &"x".repeat(31))?;
-            let result = dir
-                .open_subdir_rel(Path::new(subdir))?
-                .scan_top_level(&mut budget);
+            let sub = dir.open_subdir_rel(Path::new(subdir))?;
+            let res = sub.scan_top_level(&mut budget);
             if subdir == "first" {
-                assert_eq!((result?.files.len(), budget.bytes_read()), (1, 31));
+                assert_eq!((res?.files.len(), budget.bytes_read()), (1, 31));
             } else {
-                assert_err_contains(result, "byte read limit");
+                assert_err_contains(res, "byte read limit");
             }
         }
         Ok(())
@@ -101,8 +101,8 @@ fn zero_ci_fails_closed_on_github_workflows_symlinks_and_non_dirs() {
         if mode == 4 {
             scratch.write(&format!(".github/workflows/{wf}"), "name: ci\non: push\n")?;
             let out = check_source(scratch.path(), None, None, false, None);
-            assert_eq!(out.exit_code, 1);
-            assert!(out.stdout.contains(super::zero_ci::ZERO_CI_DIAGNOSTIC_CODE));
+            let z = super::zero_ci::ZERO_CI_DIAGNOSTIC_CODE;
+            assert!(out.exit_code == 1 && out.stdout.contains(z));
             return Ok(());
         }
         let needle = match mode {
@@ -160,23 +160,19 @@ fn compile_rejects_bad_manifest_sources_and_symlinks() {
         let (stem, bad_ext) = (rx(&tc, "p[a-z]{3,8}"), rx(&tc, "txt|yml|md"));
         let ts_root = tools_norn_ts_root();
         let (file, junk) = (format!("src/{stem}.ts"), format!("src/{stem}.{bad_ext}"));
-        for (tag, path, src, need_ts, needle) in [
-            (
-                "bad-file",
-                file.as_str(),
-                file.as_str(),
-                true,
-                "not a directory",
-            ),
+        let (f, j, dc) = (file.as_str(), junk.as_str(), "definitions/core");
+        let cases = [
+            ("bad-file", f, f, true, "not a directory"),
             (
                 "bad-json",
                 "definitions/core/junk.json",
-                "definitions/core",
+                dc,
                 true,
                 "unsupported JSON source",
             ),
-            ("junk", junk.as_str(), "src", false, "unsupported file"),
-        ] {
+            ("junk", j, "src", false, "unsupported file"),
+        ];
+        for (tag, path, src, need_ts, needle) in cases {
             let ws = TempWorkspace::new(tag)?;
             ws.write(path, r#"{"hello":"world"}"#)?;
             ws.write("norn.json", &manifest_json(tag, &[src], false))?;
@@ -206,23 +202,21 @@ fn compile_rejects_bad_manifest_sources_and_symlinks() {
     });
 }
 
-fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
-    CompileArgs {
-        path: path.to_path_buf(),
-        scope: crate::authoring::CompileScope {
-            org: Some("local".to_owned()),
-            env: Some("dev".to_owned()),
-            tool_root: tool_root.map(Path::to_path_buf),
-            ..crate::authoring::CompileScope::default()
-        },
-        ..CompileArgs::default()
-    }
-}
-
 fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
-    let out = execute_compile(&legacy_compile_args(path, tool_root));
-    assert_eq!(out.exit_code, 2, "{needle}: {} {}", out.stdout, out.stderr);
-    assert!(out.stderr.contains(needle), "{needle}: {}", out.stderr);
+    let scope = crate::authoring::CompileScope {
+        org: Some("local".to_owned()),
+        env: Some("dev".to_owned()),
+        tool_root: tool_root.map(Path::to_path_buf),
+        ..crate::authoring::CompileScope::default()
+    };
+    let args = CompileArgs {
+        path: path.to_path_buf(),
+        scope,
+        ..CompileArgs::default()
+    };
+    let out = execute_compile(&args);
+    let e = &out.stderr;
+    assert!(out.exit_code == 2 && e.contains(needle), "{needle}: {e}");
 }
 
 #[test]
@@ -233,20 +227,16 @@ fn bounded_json_matches_canonical_bytes() {
         let sample = json!({"payload":text,"2":-0.0,"10":1});
         let expected = format!(r#"{{"2":0,"10":1,"payload":{}}}"#, json!(text));
         let budget = || InvocationBudget::with_limits(100, 100, 1024, 4096, limit);
-        let mut buf = Vec::new();
-        let mut b = budget();
+        let (mut buf, mut b) = (Vec::new(), budget());
         let mut writer = BoundedJsonWriter::new("output", &mut buf, &mut b);
-        let result = super::fs_io::write_canonical_json_value(&mut writer, &sample);
-        assert_eq!(result.is_ok(), expected.len() <= limit);
-        assert!(buf.len() <= limit);
-        if result.is_ok() {
+        let ok = super::fs_io::write_canonical_json_value(&mut writer, &sample).is_ok();
+        assert!(ok == (expected.len() <= limit) && buf.len() <= limit);
+        if ok {
             assert_eq!(buf, expected.as_bytes());
         }
-        let mut array = BoundedJsonArray::new();
-        let mut b = budget();
-        let actual = array
-            .push_value("test", &sample, &mut b)
-            .and_then(|()| array.finish("test", &mut b));
+        let (mut array, mut b) = (BoundedJsonArray::new(), budget());
+        let pushed = array.push_value("test", &sample, &mut b);
+        let actual = pushed.and_then(|()| array.finish("test", &mut b));
         let expected = format!("[{expected}]\n");
         assert_eq!(actual.ok(), (expected.len() <= limit).then_some(expected));
         let big = json!({"big":9_007_199_254_740_993_u64});

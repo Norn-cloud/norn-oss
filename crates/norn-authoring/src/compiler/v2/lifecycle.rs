@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op};
+use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, UnOp};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::{LifecycleEnding, LifecycleOutcome};
 use serde_json::{Value, json};
 use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::names;
-use super::model::{ActionDecl, InheritedSingleton, LifecycleDecl, ObjectDecl};
+use super::model::{ActionDecl, GuardDecl, InheritedSingleton, LifecycleDecl, ObjectDecl};
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
@@ -203,24 +204,27 @@ fn derive(
             else {
                 continue;
             };
-            let from = action
-                .preconditions
-                .iter()
-                .find_map(|guard| {
-                    required_states(
-                        &guard.rule.program,
-                        &write.binding,
-                        !lifecycle.endings.is_empty(),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    lifecycle
-                        .states
-                        .iter()
-                        .filter(|state| **state != to)
-                        .cloned()
-                        .collect()
-                });
+            let from = if lifecycle.endings.is_empty() {
+                action
+                    .preconditions
+                    .iter()
+                    .find_map(|guard| required_states(&guard.rule.program, &write.binding))
+            } else {
+                admitted_from_states(
+                    &action.preconditions,
+                    &write.binding,
+                    &lifecycle.states,
+                    &to,
+                )
+            }
+            .unwrap_or_else(|| {
+                lifecycle
+                    .states
+                    .iter()
+                    .filter(|state| **state != to)
+                    .cloned()
+                    .collect()
+            });
             let id = local_name(&action.contract.action_id).to_owned();
             transitions.entry(id).or_insert((from, to));
         }
@@ -348,46 +352,225 @@ fn enum_constant(op: Option<&Op>) -> Option<String> {
     }
 }
 
-/// A refusal of the form `status !== A && status !== B` admits only A or B.
-/// Keep the old projection for lifecycles without explicit endings.
-fn required_states(core: &CoreProgram, binding: &str, multiple: bool) -> Option<Vec<String>> {
+/// Keep the legacy projection for lifecycles without explicit endings.
+fn required_states(core: &CoreProgram, binding: &str) -> Option<Vec<String>> {
     let ops: BTreeMap<_, _> = core.body.lets.iter().map(|b| (b.id, &b.op)).collect();
-    let mut pending = vec![core.body.result];
-    let mut visited = BTreeSet::new();
-    let mut states = BTreeSet::new();
     let is_status = |op: &Op| {
         matches!(op, Op::Read { path }
             if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
     };
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
+    let Op::Bin {
+        fun: BinOp::Ne,
+        lhs,
+        rhs,
+    } = *ops.get(&core.body.result)?
+    else {
+        return None;
+    };
+    let (left, right) = (*ops.get(lhs)?, *ops.get(rhs)?);
+    let value = if is_status(left) {
+        right
+    } else if is_status(right) {
+        left
+    } else {
+        return None;
+    };
+    Some(vec![enum_constant(Some(value))?])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusVal<'a> {
+    Enum(&'a str),
+    Bool(bool),
+}
+
+fn eval_status_bin<'a>(
+    fun: BinOp,
+    left: StatusVal<'a>,
+    right: StatusVal<'a>,
+) -> Option<StatusVal<'a>> {
+    match fun {
+        BinOp::Eq | BinOp::Ne => {
+            let eq = match (left, right) {
+                (StatusVal::Enum(a), StatusVal::Enum(b)) => a == b,
+                (StatusVal::Bool(a), StatusVal::Bool(b)) => a == b,
+                (StatusVal::Enum(_), StatusVal::Bool(_))
+                | (StatusVal::Bool(_), StatusVal::Enum(_)) => return None,
+            };
+            Some(StatusVal::Bool(if fun == BinOp::Eq { eq } else { !eq }))
         }
-        match *ops.get(&id)? {
-            Op::Bin {
-                fun: BinOp::And,
-                lhs,
-                rhs,
-            } if multiple => pending.extend([*lhs, *rhs]),
-            Op::Bin {
-                fun: BinOp::Ne,
-                lhs,
-                rhs,
-            } => {
-                let (left, right) = (*ops.get(lhs)?, *ops.get(rhs)?);
-                let value = if is_status(left) {
-                    right
-                } else if is_status(right) {
-                    left
+        BinOp::And | BinOp::Or => match (left, right) {
+            (StatusVal::Bool(a), StatusVal::Bool(b)) => {
+                Some(StatusVal::Bool(if fun == BinOp::And {
+                    a && b
                 } else {
-                    return None;
-                };
-                states.insert(enum_constant(Some(value))?);
+                    a || b
+                }))
             }
-            _ => return None,
+            (StatusVal::Enum(_), StatusVal::Enum(_) | StatusVal::Bool(_))
+            | (StatusVal::Bool(_), StatusVal::Enum(_)) => None,
+        },
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge => None,
+    }
+}
+
+const MAX_GUARD_LETS: usize = 256;
+const MAX_EVAL_DEPTH: usize = 64;
+
+struct StatusEvalCtx<'a, 'b> {
+    lets: &'b BTreeMap<ValueId, &'a Let>,
+    binding: &'b str,
+    state: &'a str,
+}
+
+fn eval_status_expr<'a>(
+    ctx: &StatusEvalCtx<'a, '_>,
+    id: ValueId,
+    depth: usize,
+    memo: &mut BTreeMap<ValueId, StatusVal<'a>>,
+) -> Option<StatusVal<'a>> {
+    if depth > MAX_EVAL_DEPTH {
+        return None;
+    }
+    if let Some(&cached) = memo.get(&id) {
+        return Some(cached);
+    }
+    let next_depth = depth.saturating_add(1);
+    let entry = ctx.lets.get(&id).copied()?;
+    let val = match &entry.op {
+        Op::Read { path }
+            if path.alias == ctx.binding && path.hops.is_empty() && path.property.0 == STATUS =>
+        {
+            Some(StatusVal::Enum(ctx.state))
+        }
+        Op::Const {
+            value: Literal::Enum(value),
+        } => Some(StatusVal::Enum(value.as_str())),
+        Op::Const {
+            value: Literal::Bool(value),
+        } => Some(StatusVal::Bool(*value)),
+        Op::Un {
+            fun: UnOp::Not,
+            arg,
+        } => match eval_status_expr(ctx, *arg, next_depth, memo)? {
+            StatusVal::Bool(value) => Some(StatusVal::Bool(!value)),
+            StatusVal::Enum(_) => None,
+        },
+        Op::Bin { fun, lhs, rhs } => {
+            let left = eval_status_expr(ctx, *lhs, next_depth, memo)?;
+            let right = eval_status_expr(ctx, *rhs, next_depth, memo)?;
+            eval_status_bin(*fun, left, right)
+        }
+        Op::Read { .. }
+        | Op::Const {
+            value:
+                Literal::Int(_)
+                | Literal::Decimal(_)
+                | Literal::Text(_)
+                | Literal::Date(_)
+                | Literal::None,
+        }
+        | Op::Un {
+            fun: UnOp::Neg | UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim,
+            ..
+        }
+        | Op::Param { .. }
+        | Op::Exists { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
+        | Op::If { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => None,
+    }?;
+    memo.insert(id, val);
+    Some(val)
+}
+
+fn guard_admitted_states(
+    core: &CoreProgram,
+    binding: &str,
+    states: &[String],
+) -> Option<BTreeSet<String>> {
+    if !core.tables.is_empty() || core.body.lets.len() > MAX_GUARD_LETS {
+        return None;
+    }
+    let lets: BTreeMap<ValueId, &Let> = core
+        .body
+        .lets
+        .iter()
+        .map(|entry| (entry.id, entry))
+        .collect();
+    let mut admitted = BTreeSet::new();
+    for state in states {
+        let ctx = StatusEvalCtx {
+            lets: &lets,
+            binding,
+            state: state.as_str(),
+        };
+        let mut memo = BTreeMap::new();
+        let StatusVal::Bool(refused) = eval_status_expr(&ctx, core.body.result, 0, &mut memo)?
+        else {
+            return None;
+        };
+        if !refused {
+            admitted.insert(state.clone());
         }
     }
-    (!states.is_empty()).then(|| states.into_iter().collect())
+    Some(admitted)
+}
+
+/// Intersects all pure-status refusal preconditions on `binding` for lifecycles
+/// declaring explicit `endings`, dropping `to` so transitions stay non-reflexive.
+fn admitted_from_states(
+    guards: &[GuardDecl],
+    binding: &str,
+    states: &[String],
+    to: &str,
+) -> Option<Vec<String>> {
+    let mut admitted: Option<BTreeSet<String>> = None;
+    for guard in guards {
+        let Some(next) = guard_admitted_states(&guard.rule.program, binding, states) else {
+            continue;
+        };
+        admitted = Some(match admitted {
+            None => next,
+            Some(current) => current.intersection(&next).cloned().collect(),
+        });
+    }
+    let from: Vec<String> = admitted?
+        .into_iter()
+        .filter(|state| state.as_str() != to)
+        .collect();
+    (!from.is_empty()).then_some(from)
 }
 
 fn local_name(id: &str) -> &str {
