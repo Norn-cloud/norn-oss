@@ -51,12 +51,16 @@ pub(crate) enum Val {
     Bool(bool),
 }
 
+static EXPR_LEXER: std::sync::LazyLock<Option<regex_lite::Regex>> =
+    std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"^\s*([A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|[()+<>-])").ok()
+    });
+
 fn tokens(source: &str) -> Result<Vec<&str>, String> {
     if source.len() > 8192 {
         return Err("expression exceeds the explicit-state budget".into());
     }
-    let lexer = regex_lite::Regex::new(r"^\s*([A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|[()+<>-])")
-        .map_err(|_error| "explicit-state lexer")?;
+    let lexer = EXPR_LEXER.as_ref().ok_or("explicit-state lexer")?;
     let mut rest = source;
     let mut found = Vec::new();
     while !rest.trim().is_empty() {

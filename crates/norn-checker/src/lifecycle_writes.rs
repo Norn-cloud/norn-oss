@@ -83,7 +83,7 @@
 use std::collections::BTreeMap;
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, DiagnosticSeverity, FACT_CHANGE_MEMBERS,
+    ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, FACT_CHANGE_MEMBERS,
     FACT_CHANGE_REQUIRED_MEMBERS, FactChangeOp, JsonValue,
 };
 
@@ -92,7 +92,7 @@ use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::entity_instance::EffectiveLifecycle;
 use crate::entity_scopes::ScopedViews;
 use crate::envelope::invalid_diagnostic;
-use crate::{Diagnostic, DiagnosticCode, LifecycleWrite, Span, check_lifecycle_writes};
+use crate::{Diagnostic, LifecycleWrite, Span, check_lifecycle_writes};
 
 pub(crate) use fact_literals::{LiteralFactWrite, extract_literal_fact_writes};
 
@@ -757,13 +757,5 @@ pub(crate) fn finding(
     artifact: &ArtifactEnvelope,
     pointer: &str,
 ) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }

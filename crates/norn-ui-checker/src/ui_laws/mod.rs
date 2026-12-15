@@ -2,9 +2,7 @@ mod facts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::{
-    Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, Span,
-};
+use norn_checker::{Diagnostic, DiagnosticWitness};
 use norn_datalog::{
     Atom, Budget, ExecBudget, Facts, Literal, Mode, Predicate, Program, RelationKind, Rule, Term,
     Value, Version, evaluate,
@@ -257,15 +255,8 @@ fn finding(
     subject: &str,
     message: String,
 ) -> Diagnostic {
-    Diagnostic {
-        witness: Some(DiagnosticWitness::law_site(code, site.clone(), subject)),
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(site)),
-        artifact_id: Some(owner.artifact_id.clone()),
-        remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    let witness = DiagnosticWitness::law_site(code, site.clone(), subject);
+    Diagnostic::artifact_error(code, message, owner, site).with_witness(Some(witness))
 }
 
 pub(crate) fn check(

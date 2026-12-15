@@ -30,7 +30,7 @@ use norn_ir::metric::TimeGrain;
 
 use crate::entity_instance::{EffectiveCatalog, EffectiveKind};
 use crate::entity_scopes::{ScopedView, ScopedViews};
-use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
+use crate::{Diagnostic, Span};
 
 mod disclosure;
 mod labels;
@@ -402,15 +402,7 @@ impl TransformPlan {
 }
 
 fn finding(code: &str, message: impl Into<String>, pointer: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message: message.into(),
-        span: Some(Span::pointer(pointer)),
-        artifact_id: None,
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-        witness: None,
-    }
+    Diagnostic::error_at(code, message, Span::pointer(pointer))
 }
 
 /// Decode the strict `ViewIR` root of a `derived` artifact.

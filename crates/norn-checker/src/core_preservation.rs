@@ -37,10 +37,7 @@ use norn_ir::{
 use crate::deontic::{NORMATIVE_SLOT, decode_slot};
 use crate::entity_artifacts::{Decoded, EntityArtifactSetContext, decode_v2};
 use crate::entity_scopes::ScopedViews;
-use crate::{
-    Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness,
-    EffectiveObjectType, Span,
-};
+use crate::{Diagnostic, DiagnosticWitness, EffectiveObjectType};
 
 /// Stable `core.laws.*` preservation and constitutional-integrity codes.
 pub mod codes {
@@ -87,15 +84,7 @@ pub(crate) fn finding(
     message: impl Into<String>,
     witness: Option<DiagnosticWitness>,
 ) -> Diagnostic {
-    Diagnostic {
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message: message.into(),
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-        witness,
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer).with_witness(witness)
 }
 
 /// Governing core constraint on a concrete `core.*`-specializing object type:
@@ -158,6 +147,9 @@ pub(crate) fn check_core_preservation_set_in<'a>(
     views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
+    if !profile::has_protection_candidates(raw_pins.0, raw_pins.1) {
+        return Vec::new();
+    }
     let base = context.base;
     let interfaces = collect_interfaces(base, artifacts);
     let base_laws: Vec<(&ArtifactEnvelope, LawIR)> = base

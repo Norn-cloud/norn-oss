@@ -12,13 +12,13 @@
 //! action firing a guarded transition declares the same guard, and no
 //! synchronous writer may fire it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, JsonValue, PropertyId, UpsertWriteMode,
 };
 
-use super::{Model, codes, decode_action, finding, synchronous_writer_payload};
+use super::{Model, codes, decode_action, finding, synchronous_writer_payload_in};
 use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use crate::entity_scopes::ScopedViews;
 use crate::{Diagnostic, Span};
@@ -721,9 +721,9 @@ fn guard_of<'a>(artifact: Option<&'a ArtifactEnvelope>, root: &'a ActionRoot) ->
 /// Each firing action resolves type names through its own scoped view
 pub(super) fn transition_guard_findings(
     actions: &[(&ArtifactEnvelope, ActionRoot)],
-    artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     views: &ScopedViews<'_>,
+    rules_by_pin: &BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>>,
 ) -> Vec<Diagnostic> {
     let installed: Vec<(&ArtifactEnvelope, ActionRoot)> = base
         .iter()
@@ -742,6 +742,9 @@ pub(super) fn transition_guard_findings(
         .iter()
         .filter_map(|(artifact, root, candidate)| guard_of(candidate.then_some(*artifact), root))
         .collect();
+    if guards.is_empty() {
+        return Vec::new();
+    }
     let mut findings = Vec::new();
     for (artifact, root, candidate) in &all {
         let model = views.known(artifact).model();
@@ -762,7 +765,7 @@ pub(super) fn transition_guard_findings(
                 ));
             }
         }
-        for guard in writer_fired_guards(root, &guards, artifacts, base, model) {
+        for guard in writer_fired_guards(root, &guards, rules_by_pin, model) {
             let message = format!(
                 "action {:?} has a synchronousRule that may fire {:?} transition {:?}, which action {:?} guards with independentOf; a writer cannot fire a guarded transition",
                 root.action_id, guard.kind, guard.transition, guard.action
@@ -819,11 +822,10 @@ fn fires_unguarded(root: &ActionRoot, guard: &Guard<'_>, model: &Model<'_>) -> b
 fn writer_fired_guards<'g, 'a>(
     root: &ActionRoot,
     guards: &'g [Guard<'a>],
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
+    rules_by_pin: &BTreeMap<(&str, &str), Vec<&ArtifactEnvelope>>,
     model: &Model<'_>,
 ) -> Vec<&'g Guard<'a>> {
-    let Some(writer) = synchronous_writer_payload(root, artifacts, base) else {
+    let Some(writer) = synchronous_writer_payload_in(root, rules_by_pin) else {
         return Vec::new();
     };
     let Some(item) = writer.pointer("/outputSchema/properties/facts/items/properties") else {
@@ -909,20 +911,10 @@ mod tests {
                 submit.derive.clear();
             }
             if let Some(person) = &spoof {
+                let expr = serde_json::json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":format!("person:{person}")}}}],"result":0}});
                 submit.derive.push(ActionInputDerivation {
                     field: "submitted_by".into(),
-                    expression: serde_json::from_value(serde_json::json!({
-                        "params": [],
-                        "body": {
-                            "lets": [{
-                                "id": 0,
-                                "ty": {"kind": "text", "maxBytes": 64},
-                                "op": {"kind": "const", "value": {"kind": "text", "value": format!("person:{person}")}}
-                            }],
-                            "result": 0
-                        }
-                    }))
-                    .expect("spoof program"),
+                    expression: serde_json::from_value(expr).expect("spoof program"),
                     input_required: false,
                 });
             }
@@ -947,7 +939,16 @@ mod tests {
                         serde_json::json!({"type":"string"});
                 }
             });
-            let payload = synchronous_writer_payload(&submit, &documents, &[]).expect("writer");
+            let pin = submit.synchronous_rule.as_ref().expect("synchronousRule");
+            let rule_doc = documents
+                .iter()
+                .find(|c| {
+                    c.artifact_id == pin.artifact_id
+                        && c.version == pin.version
+                        && c.kind() == norn_ir::ArtifactKind::Rule
+                })
+                .expect("writer");
+            let payload = serde_json::to_value(rule_doc.payload.to_json_value()).expect("writer");
             assert_eq!(
                 writer_protected_findings(&artifact, &payload, view.model()).is_empty(),
                 !writer
