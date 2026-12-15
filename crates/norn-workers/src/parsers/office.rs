@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::Attachment;
 use crate::{
-    EvidenceProvenance, Loss, LossKind, Parsed, Result, WorkerError, invalid, limit_input, loss,
-    media::archive,
+    EvidenceProvenance, Loss, LossKind, Parsed, Result, ResultExt as _, WorkerError, invalid,
+    limit_input, loss, media::archive,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,14 +87,14 @@ pub fn parse(bytes: &[u8], format: OfficeFormat) -> Result<Parsed<OfficeDocument
             evidence: EvidenceProvenance::of(data),
         })
         .collect();
-    Ok(Parsed::new(
-        bytes,
-        OfficeDocument {
+    Ok(Parsed {
+        value: OfficeDocument {
             sections,
             attachments,
         },
+        source: contents.source,
         losses,
-    ))
+    })
 }
 
 fn word_parts(entries: &BTreeMap<&str, &[u8]>) -> Result<Vec<(String, SectionKind)>> {
@@ -128,7 +128,7 @@ fn presentation_parts(entries: &BTreeMap<&str, &[u8]>) -> Result<Vec<(String, Se
             .ok_or_else(|| invalid("PPTX", "missing slide relationship ID"))?;
         id.normalized_value(XmlVersion::Implicit1_0)
             .map(std::borrow::Cow::into_owned)
-            .map_err(|error| invalid("PPTX", error))
+            .or_invalid("PPTX")
     })?;
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -173,18 +173,18 @@ fn relationships(xml: &[u8]) -> Result<Vec<(String, String, String)>> {
     let candidates = elements(xml, "Relationship", None, |tag| {
         if tag
             .try_get_attribute("TargetMode")
-            .map_err(|error| invalid("OOXML", error))?
+            .or_invalid("OOXML")?
             .is_some_and(|attr| attr.value.as_ref() == "External")
         {
             return Ok(None);
         }
         let attribute = |name| {
             tag.try_get_attribute(name)
-                .map_err(|error| invalid("OOXML", error))?
+                .or_invalid("OOXML")?
                 .ok_or_else(|| invalid("OOXML", format!("missing relationship attribute {name}")))?
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map(std::borrow::Cow::into_owned)
-                .map_err(|error| invalid("OOXML", error))
+                .or_invalid("OOXML")
         };
         Ok(Some((
             attribute("Id")?,
@@ -206,10 +206,7 @@ fn elements<T>(
     let mut items = Vec::new();
     let mut ancestors = Vec::new();
     loop {
-        match reader
-            .read_event()
-            .map_err(|error| invalid("OOXML", error))?
-        {
+        match reader.read_event().or_invalid("OOXML")? {
             Event::Start(tag) => {
                 let local_name = tag.local_name();
                 let local_name: &str = local_name.as_ref();
@@ -270,22 +267,20 @@ struct Extract {
 }
 
 fn blocks(xml: &[u8], part: &str, losses: &mut Vec<Loss>) -> Result<Vec<Block>> {
-    std::str::from_utf8(xml).map_err(|error| invalid("OOXML UTF-8", error))?;
+    std::str::from_utf8(xml).or_invalid("OOXML UTF-8")?;
     let mut reader = Reader::from_reader(xml);
     let mut state = Extract::default();
-    let mut stack = Vec::new();
+    let mut in_text_stack = Vec::with_capacity(16);
     loop {
-        match reader
-            .read_event()
-            .map_err(|error| invalid("OOXML", error))?
-        {
+        match reader.read_event().or_invalid("OOXML")? {
             Event::Start(tag) => {
                 let name = tag.local_name();
-                if stack.len() >= 128 {
+                if in_text_stack.len() >= 128 {
                     return Err(WorkerError::Limit("OOXML XML nesting"));
                 }
-                stack.push(name.as_ref().to_owned());
-                if name.as_ref() == "tbl" {
+                let local = name.as_ref();
+                in_text_stack.push(local == "t");
+                if local == "tbl" {
                     state.table_depth = state.table_depth.saturating_add(1);
                     if state.table_depth == 2 {
                         losses.push(loss(
@@ -297,7 +292,7 @@ fn blocks(xml: &[u8], part: &str, losses: &mut Vec<Loss>) -> Result<Vec<Block>> 
                 }
             }
             Event::End(tag) => {
-                stack
+                in_text_stack
                     .pop()
                     .ok_or_else(|| invalid("OOXML", "unexpected closing element"))?;
                 state.end(tag.local_name().as_ref());
@@ -307,31 +302,36 @@ fn blocks(xml: &[u8], part: &str, losses: &mut Vec<Loss>) -> Result<Vec<Block>> 
                 "br" => state.text.push('\n'),
                 _ => {}
             },
-            Event::Text(text)
-                if state.table_depth <= 1 && stack.last().is_some_and(|tag| tag == "t") =>
-            {
+            Event::Text(text) if state.table_depth <= 1 && in_text_stack.last() == Some(&true) => {
                 state
                     .text
                     .push_str(&text.xml_content(XmlVersion::Implicit1_0));
             }
-            Event::CData(text)
-                if state.table_depth <= 1 && stack.last().is_some_and(|tag| tag == "t") =>
-            {
+            Event::CData(text) if state.table_depth <= 1 && in_text_stack.last() == Some(&true) => {
                 state
                     .text
                     .push_str(&text.xml_content(XmlVersion::Implicit1_0));
             }
             Event::GeneralRef(reference)
-                if state.table_depth <= 1 && stack.last().is_some_and(|tag| tag == "t") =>
+                if state.table_depth <= 1 && in_text_stack.last() == Some(&true) =>
             {
-                let escaped = format!("&{};", &*reference);
-                state.text.push_str(
-                    &quick_xml::escape::unescape(&escaped)
-                        .map_err(|error| invalid("OOXML", error))?,
-                );
+                let entity: &str = &reference;
+                match entity {
+                    "amp" => state.text.push('&'),
+                    "lt" => state.text.push('<'),
+                    "gt" => state.text.push('>'),
+                    "quot" => state.text.push('"'),
+                    "apos" => state.text.push('\''),
+                    _ => {
+                        let escaped = format!("&{entity};");
+                        state
+                            .text
+                            .push_str(&quick_xml::escape::unescape(&escaped).or_invalid("OOXML")?);
+                    }
+                }
             }
             Event::DocType(_) => return Err(invalid("OOXML", "DTD declarations are unsupported")),
-            Event::Eof if stack.is_empty() => return Ok(state.blocks),
+            Event::Eof if in_text_stack.is_empty() => return Ok(state.blocks),
             Event::Eof => return Err(invalid("OOXML", "unclosed XML element")),
             Event::Empty(_)
             | Event::Text(_)

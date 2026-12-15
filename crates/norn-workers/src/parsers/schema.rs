@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlparser::{ast::Statement, dialect::GenericDialect, parser::Parser};
 
-use crate::{LossKind, Parsed, Result, invalid, limit_input, loss};
+use crate::{LossKind, Parsed, Result, ResultExt as _, invalid, limit_input, loss};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchemaFormat {
@@ -27,12 +27,11 @@ pub struct SourceDefinition {
 /// Read schema definitions without resolving network references or executing DDL.
 pub fn parse(bytes: &[u8], format: SchemaFormat) -> Result<Parsed<SourceSchemaIr>> {
     limit_input(bytes)?;
-    let input = std::str::from_utf8(bytes).map_err(|error| invalid("schema UTF-8", error))?;
+    let input = std::str::from_utf8(bytes).or_invalid("schema UTF-8")?;
     let mut losses = Vec::new();
     let (dialect, definitions) = match format {
         SchemaFormat::SqlDdl => {
-            let statements = Parser::parse_sql(&GenericDialect {}, input)
-                .map_err(|error| invalid("SQL DDL", error))?;
+            let statements = Parser::parse_sql(&GenericDialect {}, input).or_invalid("SQL DDL")?;
             let mut definitions = Vec::new();
             for statement in statements {
                 if let Statement::CreateTable(table) = statement {
@@ -60,11 +59,11 @@ pub fn parse(bytes: &[u8], format: SchemaFormat) -> Result<Parsed<SourceSchemaIr
         }
         SchemaFormat::OpenApiJson | SchemaFormat::OpenApiYaml => {
             let shape: Value = if format == SchemaFormat::OpenApiJson {
-                serde_json::from_str(input).map_err(|error| invalid("OpenAPI JSON", error))?
+                serde_json::from_str(input).or_invalid("OpenAPI JSON")?
             } else {
-                yaml_serde::from_str(input).map_err(|error| invalid("OpenAPI YAML", error))?
+                yaml_serde::from_str(input).or_invalid("OpenAPI YAML")?
             };
-            oas3::Spec::deserialize(&shape).map_err(|error| invalid("OpenAPI", error))?;
+            oas3::Spec::deserialize(&shape).or_invalid("OpenAPI")?;
             (
                 "openapi",
                 vec![SourceDefinition {
@@ -74,8 +73,7 @@ pub fn parse(bytes: &[u8], format: SchemaFormat) -> Result<Parsed<SourceSchemaIr
             )
         }
         SchemaFormat::JsonSchema => {
-            let shape: Value =
-                serde_json::from_slice(bytes).map_err(|error| invalid("JSON Schema", error))?;
+            let shape: Value = serde_json::from_str(input).or_invalid("JSON Schema")?;
             if !shape.is_object() && !shape.is_boolean() {
                 return Err(invalid(
                     "JSON Schema",

@@ -11,7 +11,7 @@ use jiff::{
 use rrule::RRuleSet;
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, WorkerError, invalid};
+use crate::{Result, ResultExt as _, WorkerError, invalid};
 
 #[derive(Clone, Debug)]
 pub struct BusinessCalendar {
@@ -20,9 +20,13 @@ pub struct BusinessCalendar {
 }
 
 impl BusinessCalendar {
+    fn is_holiday(&self, date: CivilDate) -> bool {
+        self.holidays.contains(&date)
+    }
+
     #[must_use]
     pub fn is_business_day(&self, date: CivilDate) -> bool {
-        !self.weekend.contains(&date.weekday()) && !self.holidays.contains(&date)
+        !self.weekend.contains(&date.weekday()) && !self.is_holiday(date)
     }
 
     /// Move by business days, excluding the starting date for either direction.
@@ -31,6 +35,10 @@ impl BusinessCalendar {
         if remaining > 10_000 {
             return Err(WorkerError::Limit("business-day offset"));
         }
+        let weekend_mask = self
+            .weekend
+            .iter()
+            .fold(0_u8, |mask, &day| mask | weekday_bit(day));
         for _ in 0..36_600 {
             if remaining == 0 {
                 return Ok(date);
@@ -40,13 +48,17 @@ impl BusinessCalendar {
             } else {
                 date.tomorrow()
             }
-            .map_err(|error| invalid("calendar", error))?;
-            if self.is_business_day(date) {
+            .or_invalid("calendar")?;
+            if weekend_mask & weekday_bit(date.weekday()) == 0 && !self.is_holiday(date) {
                 remaining = remaining.saturating_sub(1);
             }
         }
         Err(WorkerError::Limit("business-day search"))
     }
+}
+
+fn weekday_bit(day: Weekday) -> u8 {
+    1_u8.wrapping_shl(u32::from(day.to_monday_zero_offset().unsigned_abs()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -59,11 +71,10 @@ pub struct HijriDate {
 impl HijriDate {
     /// Convert using the published Umm al-Qura range (1300–1600 AH).
     pub fn from_gregorian(date: CivilDate) -> Result<Self> {
-        let month =
-            u8::try_from(date.month()).map_err(|error| invalid("Gregorian month", error))?;
-        let day = u8::try_from(date.day()).map_err(|error| invalid("Gregorian day", error))?;
+        let month = u8::try_from(date.month()).or_invalid("Gregorian month")?;
+        let day = u8::try_from(date.day()).or_invalid("Gregorian day")?;
         let date = Date::try_new_iso(i32::from(date.year()), month, day)
-            .map_err(|error| invalid("Gregorian date", error))?
+            .or_invalid("Gregorian date")?
             .to_calendar(Hijri::new_umm_al_qura());
         let year = date.year().extended_year();
         published_year(year)?;
@@ -83,15 +94,12 @@ impl HijriDate {
             self.day,
             Hijri::new_umm_al_qura(),
         )
-        .map_err(|error| invalid("Umm al-Qura date", error))?
+        .or_invalid("Umm al-Qura date")?
         .to_calendar(Iso);
-        let year = i16::try_from(date.year().extended_year())
-            .map_err(|error| invalid("Gregorian year", error))?;
-        let month = i8::try_from(date.month().ordinal)
-            .map_err(|error| invalid("Gregorian month", error))?;
-        let day =
-            i8::try_from(date.day_of_month().0).map_err(|error| invalid("Gregorian day", error))?;
-        CivilDate::new(year, month, day).map_err(|error| invalid("Gregorian date", error))
+        let year = i16::try_from(date.year().extended_year()).or_invalid("Gregorian year")?;
+        let month = i8::try_from(date.month().ordinal).or_invalid("Gregorian month")?;
+        let day = i8::try_from(date.day_of_month().0).or_invalid("Gregorian day")?;
+        CivilDate::new(year, month, day).or_invalid("Gregorian date")
     }
 }
 
@@ -123,7 +131,7 @@ pub fn expand_recurrence(rules: &str, max_results: u16) -> Result<Recurrences> {
     }
     let rules = rules
         .parse::<RRuleSet>()
-        .map_err(|error| invalid("RFC 5545 recurrence", error))?;
+        .or_invalid("RFC 5545 recurrence")?;
     let mut dates = rules.get_rdate().clone();
     if rules.get_rrule().is_empty() && !dates.is_empty() {
         dates.push(*rules.get_dt_start());
@@ -165,9 +173,7 @@ pub fn expand_recurrence(rules: &str, max_results: u16) -> Result<Recurrences> {
     let occurrences = timestamps
         .into_iter()
         .take(usize::from(max_results))
-        .map(|seconds| {
-            Timestamp::from_second(seconds).map_err(|error| invalid("UTC recurrence", error))
-        })
+        .map(|seconds| Timestamp::from_second(seconds).or_invalid("UTC recurrence"))
         .collect::<Result<_>>()?;
     Ok(Recurrences {
         occurrences,

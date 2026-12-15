@@ -8,22 +8,24 @@ use crate::{Loss, LossKind, Parsed, Result, loss};
 
 /// Extract visible HTML into Markdown without fetching resources or emitting raw HTML.
 pub fn parse(bytes: &[u8], encoding: TextEncoding) -> Result<Parsed<String>> {
-    let source = text::parse(bytes, encoding)?;
-    let dom = parse_document(RcDom::default(), ParseOpts::default()).one(source.value.content);
+    let (content, _, losses) = text::decode_borrowing(bytes, encoding)?;
+    let (value, losses) = extract(&content, losses)?;
+    Ok(Parsed::new(bytes, value, losses))
+}
+
+pub(crate) fn extract(html: &str, losses: Vec<Loss>) -> Result<(String, Vec<Loss>)> {
+    let dom = parse_document(RcDom::default(), ParseOpts::default()).one(html);
     let mut markdown = Markdown {
         output: String::new(),
-        losses: source.losses,
+        losses,
         table_limit_exceeded: false,
     };
     markdown.node(&dom.document, 0);
     if markdown.table_limit_exceeded {
         return Err(crate::WorkerError::Limit("Markdown table bytes"));
     }
-    Ok(Parsed {
-        value: markdown.output.trim_end().to_owned(),
-        source: source.source,
-        losses: markdown.losses,
-    })
+    markdown.output.truncate(markdown.output.trim_end().len());
+    Ok((markdown.output, markdown.losses))
 }
 
 struct Markdown {
@@ -153,13 +155,14 @@ impl Markdown {
                     return;
                 }
                 self.losses.extend(value.losses);
-                cells.push(
-                    value
-                        .output
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+                let mut cell_text = String::with_capacity(value.output.len());
+                for word in value.output.split_whitespace() {
+                    if !cell_text.is_empty() {
+                        cell_text.push(' ');
+                    }
+                    cell_text.push_str(word);
+                }
+                cells.push(cell_text);
             }
             if !cells.is_empty() {
                 rendered.push(cells);
@@ -190,17 +193,28 @@ impl Markdown {
         } else {
             Vec::new()
         };
-        self.table_line(header, width);
-        self.table_line(vec!["---".to_owned(); width], width);
+        self.table_line(&header, width);
+        self.output.push('|');
+        for _ in 0..width {
+            self.output.push_str(" --- |");
+        }
+        self.output.push('\n');
         for row in rows {
-            self.table_line(row, width);
+            self.table_line(&row, width);
         }
         self.break_lines(2);
     }
 
-    fn table_line(&mut self, mut cells: Vec<String>, width: usize) {
-        cells.resize(width, String::new());
-        let _written = writeln!(self.output, "| {} |", cells.join(" | "));
+    fn table_line(&mut self, cells: &[String], width: usize) {
+        self.output.push('|');
+        for index in 0..width {
+            self.output.push(' ');
+            if let Some(cell) = cells.get(index) {
+                self.output.push_str(cell);
+            }
+            self.output.push_str(" |");
+        }
+        self.output.push('\n');
     }
 
     fn children(&mut self, node: &Handle, depth: usize) {
@@ -274,27 +288,8 @@ fn has_span_attr(attrs: &[html5ever::Attribute]) -> bool {
         .any(|attr| matches!(&*attr.name.local, "rowspan" | "colspan"))
 }
 
-const fn is_markdown_escape(ch: char) -> bool {
-    matches!(
-        ch,
-        '\\' | '`'
-            | '*'
-            | '_'
-            | '{'
-            | '}'
-            | '['
-            | ']'
-            | '<'
-            | '>'
-            | '('
-            | ')'
-            | '#'
-            | '+'
-            | '-'
-            | '.'
-            | '!'
-            | '|'
-    )
+fn is_markdown_escape(ch: char) -> bool {
+    u8::try_from(ch).is_ok_and(|byte| b"\\`*_[]{}<>()#+-.!|".contains(&byte))
 }
 
 fn is_safe_href(href: &str) -> bool {

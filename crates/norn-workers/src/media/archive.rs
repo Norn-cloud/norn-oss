@@ -8,8 +8,8 @@ use ruzstd::{
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    Artifact, EvidenceProvenance, MAX_EXPANDED_BYTES, Parsed, Result, WorkerError, invalid,
-    limit_input,
+    Artifact, EvidenceProvenance, MAX_EXPANDED_BYTES, Parsed, Result, ResultExt as _, WorkerError,
+    canonical_json, invalid, limit_input,
 };
 
 const MAX_MEMBERS: usize = 2048;
@@ -30,22 +30,28 @@ pub enum ArchiveFormat {
 /// Pack a normalized archive. The source digest covers member names and hashes
 /// in sorted order, independent of the order supplied by the caller.
 pub fn pack(members: &[Member], format: ArchiveFormat) -> Result<Artifact> {
-    let members = sorted(members)?;
+    let (members, total) = sorted(members.iter())?;
     let inventory: Vec<_> = members
         .iter()
         .map(|member| (&member.name, EvidenceProvenance::of(&member.bytes)))
         .collect();
-    let inventory = norn_canonical::canonical_json_exact_of(&inventory)
-        .map_err(|error| invalid("archive inventory", error))?;
+    let inventory = canonical_json("archive inventory", &inventory)?;
     let bytes = match format {
-        ArchiveFormat::Zip => zip(&members)?,
-        ArchiveFormat::Tar => tar(&members)?,
+        ArchiveFormat::Zip => zip(&members, total)?,
+        ArchiveFormat::Tar => tar(&members, total)?,
         ArchiveFormat::TarZstd => {
-            compress_to_vec(tar(&members)?.as_slice(), CompressionLevel::Fastest)
+            compress_to_vec(tar(&members, total)?.as_slice(), CompressionLevel::Fastest)
         }
     };
     limit_input(&bytes)?;
     Ok(Artifact::new(&inventory, bytes, Vec::new()))
+}
+
+pub(crate) fn pack_zip(members: &[&Member]) -> Result<Vec<u8>> {
+    let (members, total) = sorted(members.iter().copied())?;
+    let bytes = zip(&members, total)?;
+    limit_input(&bytes)?;
+    Ok(bytes)
 }
 
 /// Read regular files only and return them in name order.
@@ -56,8 +62,13 @@ pub fn unpack(bytes: &[u8], format: ArchiveFormat) -> Result<Parsed<Vec<Member>>
         ArchiveFormat::Tar => untar(bytes)?,
         ArchiveFormat::TarZstd => untar(&decompress(bytes)?)?,
     };
-    sorted(&members)?;
     members.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    if members
+        .windows(2)
+        .any(|pair| matches!(pair, [a, b] if a.name == b.name))
+    {
+        return Err(invalid("archive", "duplicate member name"));
+    }
     Ok(Parsed::new(bytes, members, Vec::new()))
 }
 
@@ -75,7 +86,7 @@ pub fn decompress_zstd(bytes: &[u8]) -> Result<Artifact> {
 }
 
 fn decompress(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = StreamingDecoder::new(bytes).map_err(|error| invalid("Zstandard", error))?;
+    let mut decoder = StreamingDecoder::new(bytes).or_invalid("Zstandard")?;
     let output = read_bounded(&mut decoder, MAX_EXPANDED_BYTES)?;
     if !decoder.get_ref().is_empty() {
         return Err(invalid("Zstandard", "unexpected bytes after the frame"));
@@ -84,7 +95,7 @@ fn decompress(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn check_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| invalid("ZIP", error))?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).or_invalid("ZIP")?;
     if archive.has_duplicate_names() {
         return Err(invalid("ZIP", "duplicate member name"));
     }
@@ -94,12 +105,11 @@ pub(crate) fn check_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
     let mut names = BTreeSet::new();
     let mut expanded = 0_usize;
     for index in 0..archive.len() {
-        let file = archive
-            .by_index(index)
-            .map_err(|error| invalid("ZIP", error))?;
-        let name = file.name().map_err(|error| invalid("ZIP name", error))?;
-        validate_name(name.trim_end_matches('/'))?;
-        if !names.insert(name.trim_end_matches('/').to_owned()) {
+        let file = archive.by_index(index).or_invalid("ZIP")?;
+        let name = file.name().or_invalid("ZIP name")?;
+        let clean = name.trim_end_matches('/');
+        validate_name(clean)?;
+        if !names.insert(clean.to_owned()) {
             return Err(invalid("ZIP", "duplicate member name"));
         }
         if file.is_symlink() {
@@ -115,19 +125,14 @@ pub(crate) fn check_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
 
 fn unzip(bytes: &[u8]) -> Result<Vec<Member>> {
     let mut archive = check_zip(bytes)?;
-    let mut members = Vec::new();
+    let mut members = Vec::with_capacity(archive.len());
     let mut budget = MAX_EXPANDED_BYTES;
     for index in 0..archive.len() {
-        let mut file = archive
-            .by_index(index)
-            .map_err(|error| invalid("ZIP", error))?;
+        let mut file = archive.by_index(index).or_invalid("ZIP")?;
         if file.is_dir() {
             continue;
         }
-        let name = file
-            .name()
-            .map_err(|error| invalid("ZIP name", error))?
-            .into_owned();
+        let name = file.name().or_invalid("ZIP name")?.into_owned();
         let data = read_bounded(&mut file, budget)?;
         budget = budget.saturating_sub(data.len());
         members.push(Member { name, bytes: data });
@@ -137,16 +142,16 @@ fn unzip(bytes: &[u8]) -> Result<Vec<Member>> {
 
 fn untar(bytes: &[u8]) -> Result<Vec<Member>> {
     let mut archive = tar::Archive::new(bytes);
-    let entries = archive.entries().map_err(|error| invalid("TAR", error))?;
+    let entries = archive.entries().or_invalid("TAR")?;
     let mut members = Vec::new();
     let mut budget = MAX_EXPANDED_BYTES;
     for (index, entry) in entries.enumerate() {
         if index >= MAX_MEMBERS {
             return Err(WorkerError::Limit("archive members"));
         }
-        let mut entry = entry.map_err(|error| invalid("TAR", error))?;
+        let mut entry = entry.or_invalid("TAR")?;
         let path = entry.path_bytes();
-        let name = std::str::from_utf8(&path).map_err(|error| invalid("TAR path", error))?;
+        let name = std::str::from_utf8(&path).or_invalid("TAR path")?;
         validate_name(name.trim_end_matches('/'))?;
         if entry.header().entry_type().is_dir() {
             continue;
@@ -162,26 +167,25 @@ fn untar(bytes: &[u8]) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-fn zip(members: &[&Member]) -> Result<Vec<u8>> {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+fn zip(members: &[&Member], total: usize) -> Result<Vec<u8>> {
+    let capacity = total.saturating_add(members.len().saturating_mul(128));
+    let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .last_modified_time(zip::DateTime::default())
         .unix_permissions(0o644);
     for member in members {
-        writer
-            .start_file(&member.name, options)
-            .map_err(|error| invalid("ZIP", error))?;
-        writer
-            .write_all(&member.bytes)
-            .map_err(|error| invalid("ZIP", error))?;
+        writer.start_file(&member.name, options).or_invalid("ZIP")?;
+        writer.write_all(&member.bytes).or_invalid("ZIP")?;
     }
-    let output = writer.finish().map_err(|error| invalid("ZIP", error))?;
-    Ok(output.into_inner())
+    Ok(writer.finish().or_invalid("ZIP")?.into_inner())
 }
 
-fn tar(members: &[&Member]) -> Result<Vec<u8>> {
-    let mut writer = tar::Builder::new(Vec::new());
+fn tar(members: &[&Member], total: usize) -> Result<Vec<u8>> {
+    let capacity = total
+        .saturating_add(members.len().saturating_mul(512))
+        .saturating_add(1024);
+    let mut writer = tar::Builder::new(Vec::with_capacity(capacity));
     writer.mode(tar::HeaderMode::Deterministic);
     for member in members {
         let mut header = tar::Header::new_gnu();
@@ -190,16 +194,16 @@ fn tar(members: &[&Member]) -> Result<Vec<u8>> {
         header.set_size(as_u64(member.bytes.len()));
         writer
             .append_data(&mut header, &member.name, member.bytes.as_slice())
-            .map_err(|error| invalid("TAR", error))?;
+            .or_invalid("TAR")?;
     }
-    writer.into_inner().map_err(|error| invalid("TAR", error))
+    writer.into_inner().or_invalid("TAR")
 }
 
-fn sorted(members: &[Member]) -> Result<Vec<&Member>> {
-    if members.len() > MAX_MEMBERS {
+fn sorted<'a>(members: impl IntoIterator<Item = &'a Member>) -> Result<(Vec<&'a Member>, usize)> {
+    let mut sorted: Vec<_> = members.into_iter().collect();
+    if sorted.len() > MAX_MEMBERS {
         return Err(WorkerError::Limit("archive members"));
     }
-    let mut sorted: Vec<_> = members.iter().collect();
     sorted.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let mut total = 0_usize;
     for member in &sorted {
@@ -215,7 +219,7 @@ fn sorted(members: &[Member]) -> Result<Vec<&Member>> {
     {
         return Err(invalid("archive", "duplicate member name"));
     }
-    Ok(sorted)
+    Ok((sorted, total))
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -234,7 +238,7 @@ pub(crate) fn read_bounded(reader: impl Read, max: usize) -> Result<Vec<u8>> {
     reader
         .take(as_u64(max).saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| invalid("stream", error))?;
+        .or_invalid("stream")?;
     if bytes.len() > max {
         return Err(WorkerError::Limit("expanded stream bytes"));
     }

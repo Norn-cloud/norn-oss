@@ -1,13 +1,13 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use jiff::civil::Date;
 use serde::Serialize;
 
 use super::{
     invoice::{Rounding, vat},
-    render::{self, Bilingual, Format, Report, ReportRow, escape},
+    render::{self, Bilingual, Format, Report, ReportRow, XmlEscaped},
 };
-use crate::{Artifact, Result, WorkerError, invalid};
+use crate::{Artifact, Result, WorkerError, canonical_json, invalid};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Party {
@@ -111,7 +111,7 @@ impl Invoice {
         ];
         for line in &self.lines {
             let extended = line_extension(line)?;
-            let amount = format!("{} · {} {}", line.quantity, money(extended), self.currency);
+            let amount = format!("{} · {} {}", line.quantity, Money(extended), self.currency);
             rows.push(ReportRow {
                 label: line.description.clone(),
                 value: value(&amount),
@@ -124,7 +124,7 @@ impl Invoice {
         ] {
             rows.push(row(
                 (en, ar),
-                value(&format!("{} {}", money(amount), self.currency)),
+                value(&format!("{} {}", Money(amount), self.currency)),
             ));
         }
         render::report(
@@ -149,7 +149,7 @@ impl Invoice {
         let _written = write!(
             xml,
             "<cbc:UBLVersionID>2.1</cbc:UBLVersionID><cbc:ID>{}</cbc:ID><cbc:IssueDate>{}</cbc:IssueDate><cbc:DueDate>{}</cbc:DueDate><cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>{}</cbc:DocumentCurrencyCode>",
-            escape(&self.id),
+            XmlEscaped(&self.id),
             self.issue_date,
             self.payment_due,
             self.currency
@@ -176,7 +176,7 @@ impl Invoice {
             let _written = write!(
                 xml,
                 "<cac:InvoiceLine><cbc:ID>{}</cbc:ID><cbc:InvoicedQuantity unitCode=\"C62\">{}</cbc:InvoicedQuantity>",
-                escape(&line.id),
+                XmlEscaped(&line.id),
                 line.quantity
             );
             amount(
@@ -188,7 +188,7 @@ impl Invoice {
             let _written = write!(
                 xml,
                 "<cac:Item><cbc:Name>{}</cbc:Name>",
-                escape(&line.description.en)
+                XmlEscaped(&line.description.en)
             );
             tax_xml(&mut xml, "ClassifiedTaxCategory", self.vat_basis_points);
             xml.push_str("</cac:Item><cac:Price>");
@@ -201,8 +201,7 @@ impl Invoice {
             xml.push_str("</cac:Price></cac:InvoiceLine>");
         }
         xml.push_str("</Invoice>");
-        let source = norn_canonical::canonical_json_exact_of(self)
-            .map_err(|error| invalid("UBL invoice provenance", error))?;
+        let source = canonical_json("UBL invoice provenance", self)?;
         crate::limit_input(&source)?;
         let losses = vec![crate::loss(
             crate::LossKind::UnsupportedContent,
@@ -241,17 +240,23 @@ fn value_pair(en: &str, ar: &str) -> Bilingual {
     }
 }
 
-fn money(amount: i64) -> String {
-    let sign = if amount < 0 { "-" } else { "" };
-    let amount = amount.unsigned_abs();
-    format!("{sign}{}.{:02}", amount / 100, amount % 100)
+struct Money(i64);
+
+impl fmt::Display for Money {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 < 0 {
+            formatter.write_str("-")?;
+        }
+        let amount = self.0.unsigned_abs();
+        write!(formatter, "{}.{:02}", amount / 100, amount % 100)
+    }
 }
 
 fn amount(xml: &mut String, tag: &str, currency: &str, value: i64) {
     let _written = write!(
         xml,
         "<cbc:{tag} currencyID=\"{currency}\">{}</cbc:{tag}>",
-        money(value)
+        Money(value)
     );
 }
 
@@ -265,13 +270,13 @@ fn party_xml(xml: &mut String, tag: &str, party: &Party) {
         let _written = write!(
             xml,
             "<cac:PartyTaxScheme><cbc:CompanyID>{}</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>",
-            escape(&party.vat_id)
+            XmlEscaped(&party.vat_id)
         );
     }
     let _written = write!(
         xml,
         "<cac:PartyLegalEntity><cbc:RegistrationName>{}</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:{tag}>",
-        escape(&party.name.en)
+        XmlEscaped(&party.name.en)
     );
 }
 
@@ -280,6 +285,6 @@ fn tax_xml(xml: &mut String, tag: &str, rate: u32) {
     let _written = write!(
         xml,
         "<cac:{tag}><cbc:ID>{category}</cbc:ID><cbc:Percent>{}</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:{tag}>",
-        money(i64::from(rate))
+        Money(i64::from(rate))
     );
 }

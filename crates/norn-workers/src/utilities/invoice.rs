@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jiff::Timestamp;
 use qrcode::{QrCode, render::svg};
 
-use crate::{Artifact, Result, invalid};
+use crate::{Artifact, Result, ResultExt as _, invalid};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rounding {
@@ -21,7 +21,7 @@ pub fn vat(net_minor: i64, rate_basis_points: u32, rounding: Rounding) -> Result
     let result = quotient
         .saturating_add(i128::from(increment))
         .saturating_mul(numerator.signum());
-    i64::try_from(result).map_err(|error| invalid("VAT", error))
+    i64::try_from(result).or_invalid("VAT")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,22 +56,20 @@ impl QrInvoice<'_> {
             ));
         }
         let timestamp = format!("{:.0}", self.issued_at);
-        let mut fields: Vec<_> = [
-            self.seller,
-            self.vat_number,
-            timestamp.as_str(),
-            self.gross_total,
-            self.vat_total,
-        ]
-        .iter()
-        .zip(1_u8..)
-        .map(|(value, tag)| TlvField {
-            tag,
-            value: value.as_bytes().to_vec(),
-        })
-        .collect();
-        fields.extend_from_slice(security);
-        let payload = encode_tlv(&fields)?;
+        let base = [
+            (1_u8, self.seller.as_bytes()),
+            (2, self.vat_number.as_bytes()),
+            (3, timestamp.as_bytes()),
+            (4, self.gross_total.as_bytes()),
+            (5, self.vat_total.as_bytes()),
+        ];
+        let payload = encode_tlv_slices(
+            base.into_iter().chain(
+                security
+                    .iter()
+                    .map(|field| (field.tag, field.value.as_slice())),
+            ),
+        )?;
         if payload.len() > 700 {
             return Err(crate::WorkerError::Limit("ZATCA QR payload"));
         }
@@ -81,15 +79,22 @@ impl QrInvoice<'_> {
 
 /// Encode unique ascending tags and one-byte lengths as Base64.
 pub fn encode_tlv(fields: &[TlvField]) -> Result<String> {
+    encode_tlv_slices(
+        fields
+            .iter()
+            .map(|field| (field.tag, field.value.as_slice())),
+    )
+}
+
+fn encode_tlv_slices<'a>(fields: impl IntoIterator<Item = (u8, &'a [u8])>) -> Result<String> {
     let mut previous = 0;
     let mut encoded = Vec::new();
-    for field in fields {
-        validate_tag(field.tag, previous)?;
-        let length = u8::try_from(field.value.len())
-            .map_err(|error| invalid("invoice TLV length", error))?;
-        encoded.extend([field.tag, length]);
-        encoded.extend_from_slice(&field.value);
-        previous = field.tag;
+    for (tag, value) in fields {
+        validate_tag(tag, previous)?;
+        let length = u8::try_from(value.len()).or_invalid("invoice TLV length")?;
+        encoded.extend_from_slice(&[tag, length]);
+        encoded.extend_from_slice(value);
+        previous = tag;
     }
     if encoded.is_empty() {
         return Err(invalid("invoice TLV", "no fields"));
@@ -102,9 +107,7 @@ pub fn decode_tlv(input: &str) -> Result<Vec<TlvField>> {
     if input.len() > 4096 {
         return Err(crate::WorkerError::Limit("invoice QR payload"));
     }
-    let bytes = STANDARD
-        .decode(input)
-        .map_err(|error| invalid("invoice TLV Base64", error))?;
+    let bytes = STANDARD.decode(input).or_invalid("invoice TLV Base64")?;
     let mut remaining = bytes.as_slice();
     let mut fields = Vec::new();
     let mut previous = 0;
@@ -132,7 +135,7 @@ pub fn decode_tlv(input: &str) -> Result<Vec<TlvField>> {
 /// Turn a validated Base64 TLV payload into a printable SVG QR symbol.
 pub fn qr_svg(payload: &str) -> Result<Artifact> {
     decode_tlv(payload)?;
-    let qr = QrCode::new(payload).map_err(|error| invalid("invoice QR", error))?;
+    let qr = QrCode::new(payload).or_invalid("invoice QR")?;
     let svg = qr.render::<svg::Color<'_>>().build();
     Ok(Artifact::new(
         payload.as_bytes(),

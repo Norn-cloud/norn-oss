@@ -5,7 +5,7 @@ use norn_ir::canonical::canonical_json_of;
 use norn_kernel::{ActionCallRecord, RefusalCategory};
 use serde::{Deserialize, Serialize};
 
-use crate::decide::{Principal, REFUSAL_FORMAT, RefusalV2};
+use crate::decide::{Principal, RefusalV2, refusal_v2};
 use crate::defs::Definitions;
 
 pub const CAPABILITY_FORMAT: &str = "norn/capability@1";
@@ -64,8 +64,16 @@ pub struct AuthzKeys {
 impl Capability {
     #[must_use]
     pub fn signing_bytes(&self) -> Option<Vec<u8>> {
-        let mut bytes = format!("{CAPABILITY_FORMAT}\n").into_bytes();
-        bytes.extend(canonical_json_of(self).ok()?);
+        let canonical = canonical_json_of(self).ok()?;
+        let mut bytes = Vec::with_capacity(
+            CAPABILITY_FORMAT
+                .len()
+                .saturating_add(1)
+                .saturating_add(canonical.len()),
+        );
+        bytes.extend_from_slice(CAPABILITY_FORMAT.as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&canonical);
         Some(bytes)
     }
 }
@@ -96,15 +104,14 @@ impl Authorize for TokenGate<'_> {
         let token = self.token.ok_or(MISSING)?;
         verify(&defs.authz.key, token).ok_or(INVALID)?;
         let claims = &token.claims;
-        let object = ObjectRef {
-            object_type: call.object.object_type.as_str().to_owned(),
-            key: call.object.key.clone(),
-        };
         let matches = claims.actor == principal.subject
             && claims.kind == principal.kind
-            && claims.roles == authority(principal)
+            && roles_match(&claims.roles, &principal.roles)
             && claims.action_id == call.action_id
-            && claims.object.as_ref().is_none_or(|bound| *bound == object)
+            && claims.object.as_ref().is_none_or(|bound| {
+                bound.object_type == call.object.object_type.as_str()
+                    && bound.key == call.object.key
+            })
             && claims.scope == defs.scope
             && defs.authz.policies.get(access) == Some(&claims.policy_hash);
         if !matches {
@@ -118,6 +125,24 @@ impl Authorize for TokenGate<'_> {
             Decision::Deny => Err(DENIED.to_owned()),
         }
     }
+}
+
+fn is_claimed_role(claimed: &BTreeSet<String>, role: &str) -> bool {
+    claimed.contains(role)
+}
+
+fn roles_match(claimed: &BTreeSet<String>, principal_roles: &[String]) -> bool {
+    if principal_roles.len() < claimed.len() {
+        return false;
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for role in principal_roles {
+        if !is_claimed_role(claimed, role.as_str()) {
+            return false;
+        }
+        seen.insert(role.as_str());
+    }
+    seen.len() == claimed.len()
 }
 
 fn verify(key: &str, token: &CapabilityToken) -> Option<()> {
@@ -134,22 +159,37 @@ pub fn authority(principal: &Principal) -> BTreeSet<String> {
 
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 0x0f])
-        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-        .collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        for nibble in [byte >> 4, byte & 0x0f] {
+            if let Some(&ch) = DIGITS.get(usize::from(nibble)) {
+                out.push(char::from(ch));
+            }
+        }
+    }
+    out
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(2) || !bytes.iter().all(u8::is_ascii_hexdigit) {
+    let (pairs, rem) = text.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
         return None;
     }
-    bytes
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect()
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
+    }
+    Some(out)
 }
 
 #[must_use]
@@ -163,13 +203,12 @@ pub(crate) fn token_refusal(code: &str) -> Option<RefusalV2> {
         EXPIRED => "the permission token has expired",
         _ => return None,
     };
-    Some(RefusalV2 {
-        format: REFUSAL_FORMAT.to_owned(),
-        retryable: true,
-        reason: None,
-        code: code.to_owned(),
-        category: RefusalCategory::Permission,
-        message: message.to_owned(),
-        explanation: REFRESH.to_owned(),
-    })
+    Some(refusal_v2(
+        code,
+        RefusalCategory::Permission,
+        message,
+        REFRESH,
+        true,
+        None,
+    ))
 }
