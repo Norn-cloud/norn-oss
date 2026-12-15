@@ -233,13 +233,7 @@ pub(super) fn segment_batch(
         )),
         texts(|r| r.version.model.as_str()),
     ];
-    for (index, column) in table.columns.iter().enumerate() {
-        let cells: Vec<&Cell> = rows
-            .iter()
-            .map(|row| row.version.cells.get(index).unwrap_or(&Cell::Null))
-            .collect();
-        arrays.extend(columnar::column_arrays(column, &cells)?);
-    }
+    columnar::extend_table_arrays(&mut arrays, table, rows, |r| &r.version.cells)?;
     columnar::batch(schema, arrays)
 }
 

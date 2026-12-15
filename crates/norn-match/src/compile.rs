@@ -14,6 +14,25 @@ use crate::analyze::{Budget, Exhausted, classes};
 use crate::domain::{AtomSet, Dom, Matrix, arm_id};
 use crate::{MatchError, Value};
 
+/// Maximum column domain size eligible for an O(1) direct-indexed branch table.
+const DIRECT_TABLE_MAX_ATOMS: usize = 256;
+
+/// Sentinel stored in [`Dispatch::Table`] for atoms unreachable at a node.
+const NO_TARGET: u32 = u32::MAX;
+
+/// Inline stack capacity for cursor column atoms (avoids heap `Vec` for <= 8 columns).
+const INLINE_COLUMNS: usize = 8;
+
+/// How a [`Node::Test`] maps a column atom to its child node id.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Dispatch {
+    /// Direct lookup by `atom` when the column domain has at most 256 atoms;
+    /// unreachable atoms hold [`NO_TARGET`].
+    Table(Vec<u32>),
+    /// Fallback for wide domains (> 256 atoms).
+    Branches(Vec<(AtomSet, u32)>),
+}
+
 /// One DAG node. Children always have smaller ids than their parent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
@@ -22,12 +41,8 @@ enum Node {
     /// Every pattern of `arm` holds: select it if its guard holds, else go on
     /// at `otherwise`.
     Guard { arm: ArmId, otherwise: u32 },
-    /// Branch on the atom of one column. Branch sets are disjoint and cover
-    /// every atom the path to this node leaves possible.
-    Test {
-        column: usize,
-        branches: Vec<(AtomSet, u32)>,
-    },
+    /// Branch on the atom of one column.
+    Test { column: usize, dispatch: Dispatch },
     /// `collect`: every listed arm's patterns hold, in arm order; an arm
     /// flagged guarded is selected only when its guard holds.
     Collect(Vec<(ArmId, bool)>),
@@ -90,7 +105,10 @@ impl Builder<'_> {
         if self.nodes.len() >= self.max_nodes {
             return Err(self.too_large());
         }
-        let id = u32::try_from(self.nodes.len()).map_err(|_overflow| self.too_large())?;
+        let id = u32::try_from(self.nodes.len())
+            .ok()
+            .filter(|&id| id != NO_TARGET)
+            .ok_or_else(|| self.too_large())?;
         self.nodes.push(node.clone());
         self.interned.insert(node, id);
         Ok(id)
@@ -234,7 +252,28 @@ impl Builder<'_> {
         if let [(_, only)] = branches.as_slice() {
             return Ok(*only);
         }
-        self.intern(Node::Test { column, branches })
+        let dom_len = matrix
+            .doms
+            .get(column)
+            .and_then(|dom| usize::try_from(dom.len()).ok())
+            .unwrap_or(usize::MAX);
+        let dispatch = if dom_len <= DIRECT_TABLE_MAX_ATOMS {
+            let mut targets = vec![NO_TARGET; dom_len];
+            for (set, child) in branches {
+                for atom in set.atoms() {
+                    if let Some(slot) = usize::try_from(atom)
+                        .ok()
+                        .and_then(|idx| targets.get_mut(idx))
+                    {
+                        *slot = child;
+                    }
+                }
+            }
+            Dispatch::Table(targets)
+        } else {
+            Dispatch::Branches(branches)
+        };
+        self.intern(Node::Test { column, dispatch })
     }
 }
 
@@ -316,11 +355,36 @@ impl CompiledMatch {
     }
 }
 
+#[derive(Debug, Clone)]
+enum Atoms {
+    Inline {
+        data: [u32; INLINE_COLUMNS],
+        len: u8,
+    },
+    Heap(Vec<u32>),
+}
+
+impl Atoms {
+    #[inline]
+    fn get(&self, column: usize) -> Option<u32> {
+        match self {
+            Self::Inline { data, len } => {
+                if column < usize::from(*len) {
+                    data.get(column).copied()
+                } else {
+                    None
+                }
+            }
+            Self::Heap(vec) => vec.get(column).copied(),
+        }
+    }
+}
+
 /// An evaluation of one [`CompiledMatch`] over one scrutinee vector.
 #[derive(Debug, Clone)]
 pub struct MatchCursor<'c> {
     compiled: &'c CompiledMatch,
-    atoms: Vec<u32>,
+    atoms: Atoms,
     node: u32,
     awaiting: Option<ArmId>,
     done: Option<EvalStep>,
@@ -348,13 +412,31 @@ impl<'c> MatchCursor<'c> {
                 found: values.len(),
             });
         }
-        let atoms = compiled
-            .doms
-            .iter()
-            .zip(values)
-            .enumerate()
-            .map(|(column, (dom, value))| dom.atom_of(value).ok_or(MatchError::BadValue { column }))
-            .collect::<Result<Vec<u32>, MatchError>>()?;
+        let atoms = if values.len() <= INLINE_COLUMNS {
+            let mut data = [0_u32; INLINE_COLUMNS];
+            for (column, ((dom, value), slot)) in compiled
+                .doms
+                .iter()
+                .zip(values)
+                .zip(data.iter_mut())
+                .enumerate()
+            {
+                *slot = dom.atom_of(value).ok_or(MatchError::BadValue { column })?;
+            }
+            let len = u8::try_from(values.len()).unwrap_or(0);
+            Atoms::Inline { data, len }
+        } else {
+            let vec = compiled
+                .doms
+                .iter()
+                .zip(values)
+                .enumerate()
+                .map(|(column, (dom, value))| {
+                    dom.atom_of(value).ok_or(MatchError::BadValue { column })
+                })
+                .collect::<Result<Vec<u32>, MatchError>>()?;
+            Atoms::Heap(vec)
+        };
         Ok(Self {
             compiled,
             atoms,
@@ -406,22 +488,29 @@ pub fn step_match(
                 cursor.awaiting = Some(*arm);
                 return Ok(EvalStep::Guard(*arm));
             }
-            Some(Node::Test { column, branches }) => {
+            Some(Node::Test { column, dispatch }) => {
                 cursor.node = cursor
                     .atoms
                     .get(*column)
-                    .and_then(|atom| branch_for(branches, *atom))
+                    .and_then(|atom| dispatch_for(dispatch, atom))
                     .ok_or(MatchError::BadValue { column: *column })?;
             }
         }
     }
 }
 
-fn branch_for(branches: &[(AtomSet, u32)], atom: u32) -> Option<u32> {
-    branches
-        .iter()
-        .find(|branch| branch.0.holds(atom))
-        .map(|branch| branch.1)
+#[inline]
+fn dispatch_for(dispatch: &Dispatch, atom: u32) -> Option<u32> {
+    match dispatch {
+        Dispatch::Table(targets) => usize::try_from(atom)
+            .ok()
+            .and_then(|idx| targets.get(idx).copied())
+            .filter(|&target| target != NO_TARGET),
+        Dispatch::Branches(branches) => branches
+            .iter()
+            .find(|branch| branch.0.holds(atom))
+            .map(|branch| branch.1),
+    }
 }
 
 fn node_at(id: u32) -> usize {
@@ -477,11 +566,11 @@ pub fn eval_match_all(
                     .map(|(arm, _)| *arm)
                     .collect());
             }
-            Some(Node::Test { column, branches }) => {
+            Some(Node::Test { column, dispatch }) => {
                 node = cursor
                     .atoms
                     .get(*column)
-                    .and_then(|atom| branch_for(branches, *atom))
+                    .and_then(|atom| dispatch_for(dispatch, atom))
                     .ok_or(MatchError::BadValue { column: *column })?;
             }
             Some(Node::Leaf(_) | Node::Guard { .. }) | None => return Ok(Vec::new()),

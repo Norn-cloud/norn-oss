@@ -94,7 +94,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (Exact("crates/norn-skeleton-guard/md-doc-baseline.json"), GuardBaseline, Typed(Schema::Markdown)),
         (Exact("crates/norn-skeleton-guard/quality-baseline.json"), GuardBaseline, Typed(Schema::Quality)),
         (Exact("crates/norn-skeleton-guard/test-loc-baseline.json"), GuardBaseline, Typed(Schema::TestLoc)),
-        (Exact("crates/norn-skeleton-guard/zen-pin.json"), GuardBaseline, Typed(Schema::ZenPin)),
         (Exact(".github/name-gate.json"), GuardBaseline, Typed(Schema::NameGate)),
         (Exact("packages/norn-sdk/boundary.json"), GuardBaseline, Typed(Schema::SdkBoundary)),
         (Exact("sdks/boundary.json"), GuardBaseline, Typed(Schema::SdksBoundary)),

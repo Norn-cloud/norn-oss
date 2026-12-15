@@ -32,6 +32,12 @@ pub enum BindingMode {
     Pin,
 }
 
+impl BindingMode {
+    /// The primary resource is the first declared binding of the first
+    /// available mode in this order. Only that row receives the action permit.
+    pub const PRIMARY_ORDER: [Self; 3] = [Self::Consume, Self::Pin, Self::Produce];
+}
+
 /// One named resource an action binds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

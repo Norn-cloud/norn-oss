@@ -49,7 +49,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use datafox::{InMemoryStorage, Value};
+use norn_datalog::surface::{InMemoryStorage, Value};
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};

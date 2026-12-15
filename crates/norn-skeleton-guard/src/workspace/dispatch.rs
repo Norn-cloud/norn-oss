@@ -65,7 +65,7 @@ pub(super) fn check_dependencies(
     let findings = match id {
         Guard::SkeletonDependencies => crate::check_dependencies(metadata),
         Guard::AscentNoClock => crate::ascent::check(metadata),
-        Guard::Ring0Io => policy::ring0_io(metadata)?,
+        Guard::Ring0Io => policy::ring0_io(metadata),
         _ => return Err("unknown dependency guard".to_owned()),
     };
     Ok((findings, None))

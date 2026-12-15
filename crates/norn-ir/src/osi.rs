@@ -4,7 +4,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::present_non_null;
 use crate::metric::MetricNorn;
 use crate::{JsonValue, LinkCardinality, LinkId};
 
@@ -39,149 +38,91 @@ pub struct MetricIR {
     pub vendors: Vec<Vendor>,
 }
 
-/// OSI semantic model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SemanticModel {
-    /// Model name.
-    pub name: String,
-    /// Generated logical datasets; never independently authored in Norn.
-    pub datasets: Vec<Dataset>,
-    /// Generated key relationships.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub relationships: Vec<Relationship>,
-    /// Metric expressions and the DBT calculation extension.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub metrics: Vec<Metric>,
-    /// Human context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// OSI permits string or structured AI context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub ai_context: Option<JsonValue>,
-    /// Standard vendor extensions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_extensions: Vec<CustomExtension>,
-}
+crate::members::ir_types! {
+    /// OSI semantic model.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct SemanticModel {
+        /// Model name.
+        pub name: String,
+        /// Generated logical datasets; never independently authored in Norn.
+        pub datasets: Vec<Dataset>,
+        /// Generated key relationships.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub relationships: Vec<Relationship>,
+        /// Metric expressions and the DBT calculation extension.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub metrics: Vec<Metric>,
+        /// Human context.
+        opt pub description: String,
+        /// OSI permits string or structured AI context.
+        opt pub ai_context: JsonValue,
+        /// Standard vendor extensions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub custom_extensions: Vec<CustomExtension>,
+    }
 
-/// OSI logical dataset; identity and link datasets are ontology projections.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Dataset {
-    /// Logical name.
-    pub name: String,
-    /// Logical source URI, not an executable query in Norn.
-    pub source: String,
-    /// Preferred unique row key.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub primary_key: Vec<String>,
-    /// Additional uniqueness implied by ontology link cardinality.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unique_keys: Vec<Vec<String>>,
-    /// Projected ontology properties and kernel identity fields.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fields: Vec<Field>,
-    /// Norn minimum cardinality and directional roles, absent from core OSI.
-    #[serde(
-        rename = "x-norn",
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "LinkProjection")]
-    pub norn: Option<LinkProjection>,
-    /// Standard vendor metadata.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_extensions: Vec<CustomExtension>,
-    /// Human description.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// AI context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub ai_context: Option<JsonValue>,
-}
+    /// OSI logical dataset; identity and link datasets are ontology projections.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Dataset {
+        /// Logical name.
+        pub name: String,
+        /// Logical source URI, not an executable query in Norn.
+        pub source: String,
+        /// Preferred unique row key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub primary_key: Vec<String>,
+        /// Additional uniqueness implied by ontology link cardinality.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub unique_keys: Vec<Vec<String>>,
+        /// Projected ontology properties and kernel identity fields.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub fields: Vec<Field>,
+        /// Norn minimum cardinality and directional roles, absent from core OSI.
+        #[serde(rename = "x-norn")]
+        opt pub norn: LinkProjection,
+        /// Standard vendor metadata.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub custom_extensions: Vec<CustomExtension>,
+        /// Human description.
+        opt pub description: String,
+        /// AI context.
+        opt pub ai_context: JsonValue,
+    }
 
-/// Original link contract retained on a generated bridge dataset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LinkProjection {
-    /// Cardinality in the original direction, including requiredness.
-    pub cardinality: LinkCardinality,
-    /// Forward ontology role.
-    pub role: LinkId,
-    /// Inverse ontology role.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "LinkId")]
-    pub inverse: Option<LinkId>,
-}
+    /// Original link contract retained on a generated bridge dataset.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LinkProjection {
+        /// Cardinality in the original direction, including requiredness.
+        pub cardinality: LinkCardinality,
+        /// Forward ontology role.
+        pub role: LinkId,
+        /// Inverse ontology role.
+        opt pub inverse: LinkId,
+    }
 
-/// OSI dataset field.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Field {
-    /// Name scoped to the dataset.
-    pub name: String,
-    /// Scalar expression.
-    pub expression: Expression,
-    /// Grouping metadata.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Dimension")]
-    pub dimension: Option<Dimension>,
-    /// Field label.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub label: Option<String>,
-    /// Human description.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// AI context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub ai_context: Option<JsonValue>,
-    /// Standard vendor extensions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_extensions: Vec<CustomExtension>,
+    /// OSI dataset field.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Field {
+        /// Name scoped to the dataset.
+        pub name: String,
+        /// Scalar expression.
+        pub expression: Expression,
+        /// Grouping metadata.
+        opt pub dimension: Dimension,
+        /// Field label.
+        opt pub label: String,
+        /// Human description.
+        opt pub description: String,
+        /// AI context.
+        opt pub ai_context: JsonValue,
+        /// Standard vendor extensions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub custom_extensions: Vec<CustomExtension>,
+    }
 }
 
 /// OSI time dimension marker.
@@ -192,69 +133,47 @@ pub struct Dimension {
     pub is_time: bool,
 }
 
-/// OSI relationship with corresponding ordered join keys.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Relationship {
-    /// Unique relationship name.
-    pub name: String,
-    /// Dataset on the many side.
-    pub from: String,
-    /// Dataset on the one side.
-    pub to: String,
-    /// Foreign key fields.
-    pub from_columns: Vec<String>,
-    /// Referenced unique fields.
-    pub to_columns: Vec<String>,
-    /// AI context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub ai_context: Option<JsonValue>,
-    /// Standard vendor extensions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_extensions: Vec<CustomExtension>,
-}
+crate::members::ir_types! {
+    /// OSI relationship with corresponding ordered join keys.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Relationship {
+        /// Unique relationship name.
+        pub name: String,
+        /// Dataset on the many side.
+        pub from: String,
+        /// Dataset on the one side.
+        pub to: String,
+        /// Foreign key fields.
+        pub from_columns: Vec<String>,
+        /// Referenced unique fields.
+        pub to_columns: Vec<String>,
+        /// AI context.
+        opt pub ai_context: JsonValue,
+        /// Standard vendor extensions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub custom_extensions: Vec<CustomExtension>,
+    }
 
-/// OSI metric; MetricFlow calculation data resides in a DBT extension.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Metric {
-    /// Metric identifier.
-    pub name: String,
-    /// Portable expression projection of the checked calculation.
-    pub expression: Expression,
-    /// MetricFlow definition in DBT's standard extension slot.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_extensions: Vec<CustomExtension>,
-    /// Norn policies; absent on an external OSI import.
-    #[serde(
-        rename = "x-norn",
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "MetricNorn")]
-    pub norn: Option<MetricNorn>,
-    /// Human description.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// AI context.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonValue")]
-    pub ai_context: Option<JsonValue>,
+    /// OSI metric; MetricFlow calculation data resides in a DBT extension.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Metric {
+        /// Metric identifier.
+        pub name: String,
+        /// Portable expression projection of the checked calculation.
+        pub expression: Expression,
+        /// MetricFlow definition in DBT's standard extension slot.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub custom_extensions: Vec<CustomExtension>,
+        /// Norn policies; absent on an external OSI import.
+        #[serde(rename = "x-norn")]
+        opt pub norn: MetricNorn,
+        /// Human description.
+        opt pub description: String,
+        /// AI context.
+        opt pub ai_context: JsonValue,
+    }
 }
 
 /// OSI expression, without any execution facility.

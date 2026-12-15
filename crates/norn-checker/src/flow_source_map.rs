@@ -7,7 +7,7 @@ use norn_ir::{
     FlowSourceMapEdgeKind, JdmGraph, JdmNode,
 };
 
-use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
+use crate::{Diagnostic, Span};
 
 /// Diagnostic codes emitted by flow source-map admission.
 pub mod codes {
@@ -443,12 +443,7 @@ fn finding(
     artifact_id: Option<String>,
 ) -> Diagnostic {
     Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
         artifact_id,
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+        ..Diagnostic::error_at(code, message, Span::pointer(pointer))
     }
 }

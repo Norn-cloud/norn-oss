@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, Param, ReadPath, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
-use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding, UnitRef, UnitSystem, ValueLimits};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding, ValueLimits};
 use serde_json::Value;
 use tsrs_ast::Node;
 use tsrs_core::P;
@@ -21,7 +21,6 @@ use super::expr_narrow::narrowed_scope;
 use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::types::CompileError;
 use super::value_schema::{TemporalSchema, ValueSchema};
-use super::value_types::Rounding as AuthoringRounding;
 
 pub(super) const MAX_LOWER_DEPTH: usize = 64;
 const MAX_DECIMAL_SCALE: u8 = 28;
@@ -106,16 +105,6 @@ pub(super) fn parse_decimal_literal(text: &str) -> Result<(u8, DecimalLiteral), 
     Ok((scale, DecimalLiteral(trimmed.to_owned())))
 }
 
-const fn convert_rounding(rounding: AuthoringRounding) -> Rounding {
-    match rounding {
-        AuthoringRounding::Refuse => Rounding::Refuse,
-        AuthoringRounding::TowardZero => Rounding::TowardZero,
-        AuthoringRounding::HalfEven => Rounding::HalfEven,
-        AuthoringRounding::HalfAwayFromZero => Rounding::HalfAwayFromZero,
-        AuthoringRounding::Floor => Rounding::Floor,
-    }
-}
-
 /// Converts a closed authoring [`ValueSchema`] to its refined [`CoreType`].
 #[must_use]
 pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
@@ -132,27 +121,7 @@ fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>, number_scale: u8)
         ValueSchema::Number {
             norn_type: Some(dec),
             ..
-        } => {
-            let scale = u8::try_from(dec.scale).unwrap_or(MAX_DECIMAL_SCALE);
-            let mut amount = widest_decimal(scale);
-            amount.rounding = dec.rounding.map(convert_rounding);
-            if let Some(unit) = &dec.denomination.unit {
-                let system = if unit.system == "qudt" {
-                    UnitSystem::Qudt
-                } else {
-                    UnitSystem::Ucum
-                };
-                CoreType::Quantity(Box::new(QuantityTy {
-                    amount,
-                    unit: UnitRef {
-                        system,
-                        code: unit.code.clone(),
-                    },
-                }))
-            } else {
-                CoreType::Decimal(Box::new(amount))
-            }
-        }
+        } => super::law_core_ty::decimal_type_to_core(dec),
         ValueSchema::Number {
             norn_type: None, ..
         } => CoreType::Decimal(Box::new(widest_decimal(number_scale))),

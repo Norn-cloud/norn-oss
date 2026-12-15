@@ -1,15 +1,16 @@
 //! Bind a quantity declaration to the exact ontology envelope in its install set.
-use crate::Diagnostic;
+
+use std::collections::BTreeSet;
+
 use norn_ir::business_pack::QuantityLedgerRoot;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactLifecycle, ArtifactPayload, JsonValue,
     OntologyPackRoot, OntologyTermStatus,
 };
 
+use crate::Diagnostic;
+
 /// Decode and bind a ledger carrier, returning `None` for other artifact kinds.
-///
-/// # Errors
-/// A malformed carrier, unresolved ontology digest, or missing active unit term.
 pub fn bound_declaration(
     artifact: &ArtifactEnvelope,
     visible: &[ArtifactEnvelope],
@@ -21,17 +22,15 @@ pub fn bound_declaration(
     if payload.pack_kind.as_value().and_then(JsonValue::as_string) != Some("quantity_ledger") {
         return Ok(None);
     }
-    let invalid = |message: &str| {
+    let invalid = |msg: &str| {
         Box::new(crate::artifact_set::finding(
             "business_pack.validation.invalid_payload",
-            message.to_owned(),
+            msg.to_owned(),
             artifact,
             "/payload/ledger/ontologyArtifact",
         ))
     };
-    let root: QuantityLedgerRoot = serde_json::to_value(payload)
-        .and_then(serde_json::from_value)
-        .map_err(|error| invalid(&error.to_string()))?;
+    let root: QuantityLedgerRoot = payload.to_json_value().decode().map_err(|e| invalid(&e))?;
     let pin = &root.ledger.ontology_artifact;
     if root.pack_id != artifact.artifact_id
         || root.ledger.pack_id != root.pack_id
@@ -62,18 +61,20 @@ pub fn bound_declaration(
             "ledger requires an exact dependency on the promoted ontology envelope and its receipt digest",
         ));
     }
-    let ontology: OntologyPackRoot = serde_json::to_value(target.payload.to_json_value())
-        .and_then(serde_json::from_value)
+    let ontology: OntologyPackRoot = target
+        .payload
+        .to_json_value()
+        .decode()
         .map_err(|_decode| invalid("ledger pin must resolve to an ontology pack"))?;
-    let terms = ontology
+    let terms: BTreeSet<&str> = ontology
         .terms
         .iter()
-        .filter(|term| term.status == OntologyTermStatus::Active)
-        .map(|term| term.term_id.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    if root.ledger.units.iter().any(|unit| {
-        !terms.contains(unit.unit_term_id.as_str())
-            || !terms.contains(unit.quantity_kind_term_id.as_str())
+        .filter(|t| t.status == OntologyTermStatus::Active)
+        .map(|t| t.term_id.as_str())
+        .collect();
+    if root.ledger.units.iter().any(|u| {
+        !terms.contains(u.unit_term_id.as_str())
+            || !terms.contains(u.quantity_kind_term_id.as_str())
     }) {
         return Err(invalid(
             "declared units and quantity kinds must be active terms of the pinned ontology",

@@ -2,10 +2,13 @@
 //! `Op::ScaledBinary`.
 
 use norn_ir::v2::core::{ScaledOp, TrapKind};
+use norn_ir::v2::idx::{TableId, ValueId};
+use norn_ir::v2::matching::{Exhaustiveness, MatchReport};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{Rounding, UnitRef, ValueLimits};
 
 use crate::abs::{Abs, abs_list_worst_canonical_bytes, clamp_dec, fit};
+use crate::check::{CheckError, ErrorCode};
 use crate::num::{self, MAX_MANTISSA, Num};
 use crate::ops::Traps;
 use crate::scaled::{self, MAX_SCALED_SCALE, QuotientRefusal};
@@ -430,5 +433,40 @@ const fn rounded_quotient(
     match scaled::rounded_quotient(rounding, numerator, denominator) {
         Ok(value) => Ok(value),
         Err(refusal) => Err(quotient_trap(refusal)),
+    }
+}
+
+pub(super) fn join(acc: Option<Abs>, next: &Abs, at: Option<ValueId>) -> Result<Abs, CheckError> {
+    match acc {
+        None => Ok(next.clone()),
+        Some(prev) => prev.join(next).ok_or_else(|| CheckError {
+            at,
+            code: ErrorCode::Type,
+            detail: format!("{prev:?} and {next:?} differ"),
+        }),
+    }
+}
+
+/// A `unique` table must be proven disjoint over its reachable scrutinees;
+/// a report the match budget cut short proves nothing and refuses.
+pub(super) fn unique(
+    table_id: TableId,
+    report: &MatchReport,
+    at: Option<ValueId>,
+) -> Result<(), CheckError> {
+    if let Exhaustiveness::TooLarge { bound } = report.exhaustiveness {
+        return Err(CheckError {
+            at,
+            code: ErrorCode::Overlap,
+            detail: format!("{table_id:?}: disjointness exceeds the match budget of {bound}"),
+        });
+    }
+    match report.overlaps.first() {
+        Some([first, second]) => Err(CheckError {
+            at,
+            code: ErrorCode::Overlap,
+            detail: format!("{table_id:?}: arms {first:?} and {second:?} overlap"),
+        }),
+        None => Ok(()),
     }
 }

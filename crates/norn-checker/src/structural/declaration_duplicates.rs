@@ -1,13 +1,16 @@
 //! Declaration-level duplicates across actions, rules and laws.
+
+use std::collections::BTreeMap;
+
+use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue};
+
 use super::duplicates::NON_TRIVIAL_NEAR_DUPLICATE_BPS;
 use super::{
     BaseMatch, IrSurface, NearDuplicateMatch, NonTrivialDuplicate, NonTrivialDuplicateKind as Kind,
     StructuralCluster,
 };
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
-use std::collections::BTreeMap;
 
-fn included(surface: IrSurface) -> bool {
+const fn included(surface: IrSurface) -> bool {
     matches!(
         surface,
         IrSurface::Action | IrSurface::Decision | IrSurface::Law
@@ -15,38 +18,37 @@ fn included(surface: IrSurface) -> bool {
 }
 
 fn unit(artifact: &ArtifactEnvelope) -> Option<(IrSurface, String)> {
-    match artifact.kind() {
-        ArtifactKind::Action => Some((
+    if artifact.kind() == ArtifactKind::Action {
+        Some((
             IrSurface::Action,
             crate::core_preservation::decode_action(artifact)?.action_id,
-        )),
-        ArtifactKind::Rule => Some((IrSurface::Decision, artifact.artifact_id.clone())),
-        ArtifactKind::Law => Some((
+        ))
+    } else if artifact.kind() == ArtifactKind::Rule {
+        Some((IrSurface::Decision, artifact.artifact_id.clone()))
+    } else if artifact.kind() == ArtifactKind::Law {
+        Some((
             IrSurface::Law,
             crate::core_preservation::decode_law(artifact)?.id,
-        )),
-        ArtifactKind::Entity
-        | ArtifactKind::Relation
-        | ArtifactKind::Connector
-        | ArtifactKind::Widget
-        | ArtifactKind::Customization
-        | ArtifactKind::Setting
-        | ArtifactKind::BusinessPack
-        | ArtifactKind::Policy
-        | ArtifactKind::Derived
-        | ArtifactKind::SourceSchema
-        | ArtifactKind::Mapping
-        | ArtifactKind::DefinedConcept
-        | ArtifactKind::Labels
-        | ArtifactKind::Model => None,
+        ))
+    } else {
+        None
     }
+}
+
+fn has_pinned_dep(artifact: &ArtifactEnvelope, item: &ArtifactEnvelope, id: &str) -> bool {
+    artifact.dependencies.iter().any(|d| {
+        d.required
+            && d.artifact_id == id
+            && d.kind == item.kind()
+            && d.version.as_deref() == Some(item.version.as_str())
+    })
 }
 
 fn waivers(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> BTreeMap<(IrSurface, String, String), String> {
-    let mut waivers = BTreeMap::new();
+    let mut out = BTreeMap::new();
     let by_id: BTreeMap<_, _> = base
         .iter()
         .chain(artifacts)
@@ -59,53 +61,47 @@ fn waivers(
         };
         let Some(rows) = root
             .get("extensions")
-            .and_then(norn_ir::JsonValue::as_object)
+            .and_then(JsonValue::as_object)
             .and_then(|v| v.get("norn.structural/1"))
-            .and_then(norn_ir::JsonValue::as_object)
+            .and_then(JsonValue::as_object)
             .and_then(|v| v.get("distinctFrom"))
-            .and_then(norn_ir::JsonValue::as_array)
+            .and_then(JsonValue::as_array)
         else {
             continue;
         };
         let reviewed = artifact.kind() == ArtifactKind::Setting
             && root
                 .get("review")
-                .and_then(norn_ir::JsonValue::as_object)
+                .and_then(JsonValue::as_object)
                 .is_some_and(|r| {
                     matches!(
-                        r.get("state").and_then(norn_ir::JsonValue::as_string),
+                        r.get("state").and_then(JsonValue::as_string),
                         Some("approved" | "active")
                     ) && r
                         .get("reviewedBy")
-                        .and_then(norn_ir::JsonValue::as_string)
+                        .and_then(JsonValue::as_string)
                         .is_some_and(|s| !s.trim().is_empty())
                 });
         let attached = unit(artifact);
         let pinned = |id: &str| {
             let item = *by_id.get(id)?;
-            (item.scope == artifact.scope
-                && artifact.dependencies.iter().any(|d| {
-                    d.required
-                        && d.artifact_id == id
-                        && d.kind == item.kind()
-                        && d.version.as_deref() == Some(item.version.as_str())
-                }))
-            .then(|| unit(item))
-            .flatten()
+            (item.scope == artifact.scope && has_pinned_dep(artifact, item, id))
+                .then(|| unit(item))
+                .flatten()
         };
-        for row in rows.iter().filter_map(norn_ir::JsonValue::as_object) {
-            let field = |key| row.get(key).and_then(norn_ir::JsonValue::as_string);
-            let Some(reason) = field("reason").map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let Some(target) = field("target") else {
+        for row in rows.iter().filter_map(JsonValue::as_object) {
+            let field = |k| row.get(k).and_then(JsonValue::as_string);
+            let (Some(reason), Some(target)) = (
+                field("reason").map(str::trim).filter(|s| !s.is_empty()),
+                field("target"),
+            ) else {
                 continue;
             };
             let pair = if reviewed {
                 field("owner")
                     .and_then(pinned)
                     .zip(pinned(target))
-                    .filter(|((left, _), (right, _))| left == right)
+                    .filter(|((l, _), (r, _))| l == r)
                     .map(|((surface, owner), (_, other))| (surface, owner, other))
             } else {
                 attached
@@ -115,11 +111,11 @@ fn waivers(
             if let Some((surface, owner, other)) = pair
                 && owner != other
             {
-                waivers.insert((surface, owner, other), reason.to_owned());
+                out.insert((surface, owner, other), reason.to_owned());
             }
         }
     }
-    waivers
+    out
 }
 
 pub(super) fn findings(
@@ -140,29 +136,22 @@ pub(super) fn findings(
                     .flatten()
             })
             .cloned();
-        out.push(NonTrivialDuplicate {
+        out.push(NonTrivialDuplicate::new(
             kind,
-            left_id: left.into(),
-            right_id: right.into(),
-            similarity_bps: score,
-            waived: reason.is_some(),
-            waiver_reason: reason,
-            suggestion: format!(
+            left,
+            right,
+            score,
+            reason,
+            format!(
                 "Compare {} declarations {left} and {right} for consolidation.",
                 surface.as_str()
             ),
-        });
+        ));
     };
     for cluster in clusters.iter().filter(|c| included(c.surface)) {
-        if let Some((representative, others)) = cluster.members.split_first() {
+        if let Some((rep, others)) = cluster.members.split_first() {
             for other in others {
-                add(
-                    cluster.surface,
-                    Kind::CandidateExact,
-                    representative,
-                    other,
-                    10_000,
-                );
+                add(cluster.surface, Kind::CandidateExact, rep, other, 10_000);
             }
         }
     }

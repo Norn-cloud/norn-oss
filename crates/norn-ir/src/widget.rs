@@ -7,57 +7,35 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, ProposalMetadata, present_non_null};
+use crate::members::{IrVersion01, ProposalMetadata};
 use crate::rule::JsonObject;
 use crate::widget_ux::WidgetUx;
 
-/// Typed payload of a `widget` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetRoot {
-    pub widget_version: IrVersion01,
-    pub widget_id: String,
-    /// Object reads the widget renders.
-    pub data_dependencies: Vec<WidgetDataDependency>,
-    /// Non-empty set of render states.
-    pub view_states: Vec<WidgetViewState>,
-    /// Norn actions the widget can invoke; each needs a matching action
-    /// dependency on the envelope.
-    pub action_bindings: Vec<WidgetActionBinding>,
-    /// Permissions needed to see the widget.
-    pub permissions: Vec<WidgetPermission>,
-    /// New typed page and interaction contract. Omitted on legacy WidgetIR;
-    /// the checker enforces that legacy dependency and action arrays are
-    /// empty when this contract is present.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetUx")]
-    pub ux: Option<WidgetUx>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetProjectionHints")]
-    pub projection_hints: Option<WidgetProjectionHints>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ProposalMetadata")]
-    pub proposal: Option<ProposalMetadata>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of a `widget` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetRoot {
+        pub widget_version: IrVersion01,
+        pub widget_id: String,
+        /// Object reads the widget renders.
+        pub data_dependencies: Vec<WidgetDataDependency>,
+        /// Non-empty set of render states.
+        pub view_states: Vec<WidgetViewState>,
+        /// Norn actions the widget can invoke; each needs a matching action
+        /// dependency on the envelope.
+        pub action_bindings: Vec<WidgetActionBinding>,
+        /// Permissions needed to see the widget.
+        pub permissions: Vec<WidgetPermission>,
+        /// New typed page and interaction contract. Omitted on legacy WidgetIR;
+        /// the checker enforces that legacy dependency and action arrays are
+        /// empty when this contract is present.
+        opt pub ux: WidgetUx,
+        opt pub projection_hints: WidgetProjectionHints,
+        opt pub proposal: ProposalMetadata,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// One object read a widget depends on.
@@ -117,26 +95,22 @@ pub enum WidgetViewStateKind {
     Preview,
 }
 
-/// A widget control bound to a Norn action (never a raw mutation).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetActionBinding {
-    pub binding_id: String,
-    pub action_id: String,
-    /// Exact action version; the dependency check defaults it to `0.1.0`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub action_version: Option<String>,
-    pub label: String,
-    pub required_permissions: Vec<String>,
-    /// Members the validator does not check, kept verbatim (for example
-    /// `inputMapping`). `unsafeRawMutation: true` is rejected by the checker.
-    #[serde(flatten)]
-    pub additional: JsonObject,
+crate::members::ir_types! {
+    /// A widget control bound to a Norn action (never a raw mutation).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WidgetActionBinding {
+        pub binding_id: String,
+        pub action_id: String,
+        /// Exact action version; the dependency check defaults it to `0.1.0`.
+        opt pub action_version: String,
+        pub label: String,
+        pub required_permissions: Vec<String>,
+        /// Members the validator does not check, kept verbatim (for example
+        /// `inputMapping`). `unsafeRawMutation: true` is rejected by the checker.
+        #[serde(flatten)]
+        pub additional: JsonObject,
+    }
 }
 
 /// One permission needed to see a widget, with its reason.
@@ -150,27 +124,17 @@ pub struct WidgetPermission {
     pub additional: JsonObject,
 }
 
-/// Renderer and layout hints for widget projections.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetProjectionHints {
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetRenderer")]
-    pub renderer: Option<WidgetRenderer>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetLayout")]
-    pub layout: Option<WidgetLayout>,
-    /// Members the validator does not check, kept verbatim.
-    #[serde(flatten)]
-    pub additional: JsonObject,
+crate::members::ir_types! {
+    /// Renderer and layout hints for widget projections.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WidgetProjectionHints {
+        opt pub renderer: WidgetRenderer,
+        opt pub layout: WidgetLayout,
+        /// Members the validator does not check, kept verbatim.
+        #[serde(flatten)]
+        pub additional: JsonObject,
+    }
 }
 
 /// Projection renderers.

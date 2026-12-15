@@ -908,15 +908,5 @@ fn finding(
     pointer: String,
     artifact: &ArtifactEnvelope,
 ) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(
-            norn_ir::DiagnosticRemediation::FixDefinition,
-        ),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }

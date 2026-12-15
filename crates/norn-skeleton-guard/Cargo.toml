@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-description = "Test-only guard enforcing the boundary.toml crate boundaries (P0-SKEL-2)"
+description = "Test-only guard enforcing the boundary.json crate boundaries (P0-SKEL-2)"
 
 [lib]
 path = "src/lib.rs"
@@ -28,8 +28,8 @@ hex = "0.4.3"
 regex = "1"
 roxmltree = "0.20"
 wait-timeout = "0.2"
-datafox = "0.8.0"
 norn-canonical = { path = "../norn-canonical" }
+norn-datalog = { path = "../norn-datalog" }
 oxc_allocator = "=0.160.0"
 oxc_ast = "=0.160.0"
 oxc_ast_visit = "=0.160.0"

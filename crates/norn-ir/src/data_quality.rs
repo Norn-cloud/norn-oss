@@ -182,25 +182,19 @@ pub enum DataQualityOutcome {
     },
 }
 
-/// SOURCE-AGREE-1: what one source reported for a partition source, and the
-/// version that recorded it.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SourceClaim {
-    /// The reporting source system (`SourceRecordRef::system`).
-    pub system: String,
-    /// The reported code, or `None` for null.
-    #[serde(
-        default,
-        deserialize_with = "crate::members::present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub value: Option<String>,
-    /// The version that recorded it (its commit).
-    pub fact: crate::FactRef,
+crate::members::ir_types! {
+    /// SOURCE-AGREE-1: what one source reported for a partition source, and the
+    /// version that recorded it.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct SourceClaim {
+        /// The reporting source system (`SourceRecordRef::system`).
+        pub system: String,
+        /// The reported code, or `None` for null.
+        opt pub value: String,
+        /// The version that recorded it (its commit).
+        pub fact: crate::FactRef,
+    }
 }
 
 /// How serious a data quality finding is.
@@ -258,58 +252,54 @@ struct FindingLineageIdentity {
     transform: Option<String>,
 }
 
-/// One persisted, versioned finding about observed or projected data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DataQualityFinding {
-    /// The finding schema version ([`DATA_QUALITY_FINDING_VERSION`]).
-    pub schema_version: u16,
-    /// Stable id derived from the dedupe key.
-    pub id: String,
-    /// Replay-stable identity of the rule failure and its evidence.
-    pub dedupe_key: String,
-    /// Optional digest of candidate values or other stable evidence context.
-    /// Including this distinguishes changed invalid values for the same rule
-    /// and subject while leaving volatile timestamps out of the key.
-    #[serde(
-        default,
-        deserialize_with = "crate::members::present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub evidence_digest: Option<String>,
-    /// The declared constraint or built-in rule, including its version.
-    pub rule_ref: DataQualityRuleRef,
-    /// Objects affected by the finding, sorted by type and key.
-    pub subjects: Vec<DataQualitySubject>,
-    /// The finding's severity.
-    pub severity: DataQualitySeverity,
-    /// Human-readable summary of the finding.
-    pub message: String,
-    /// Typed result and evidence for the failed expectation.
-    pub outcome: DataQualityOutcome,
-    /// Source records and observations that contributed to the finding.
-    pub provenance: Vec<DataQualityLineage>,
-    /// When this finding was first observed.
-    pub first_seen: UtcTimestamp,
-    /// When this finding was most recently observed.
-    pub last_seen: UtcTimestamp,
-    /// Current state of the finding.
-    pub status: DataQualityFindingStatus,
-    /// LAW-LINK-1: for a law that reads its subject's to-one links, the exact
-    /// version of each target it read, by link id (a link with no target is
-    /// absent), so the evaluation replays exactly. Empty for every other
-    /// finding, and then omitted.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub links: std::collections::BTreeMap<String, crate::FactRef>,
-    /// DIAG-REASON-1 / LAW-LINK-MANY-1: for a law finding, the stored values
-    /// the law compared, by path, as it read them: the subject's own
-    /// properties (`total`), a to-one target's (`ledger_entry.amount`), and
-    /// an inverse role's sources' as a list (`lines.amount`). Not part of the
-    /// identity: the subject version and `links` fix them. Empty for every
-    /// other finding, and then omitted.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub values: std::collections::BTreeMap<String, crate::RuntimeValue>,
+crate::members::ir_types! {
+    /// One persisted, versioned finding about observed or projected data.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct DataQualityFinding {
+        /// The finding schema version ([`DATA_QUALITY_FINDING_VERSION`]).
+        pub schema_version: u16,
+        /// Stable id derived from the dedupe key.
+        pub id: String,
+        /// Replay-stable identity of the rule failure and its evidence.
+        pub dedupe_key: String,
+        /// Optional digest of candidate values or other stable evidence context.
+        /// Including this distinguishes changed invalid values for the same rule
+        /// and subject while leaving volatile timestamps out of the key.
+        opt pub evidence_digest: String,
+        /// The declared constraint or built-in rule, including its version.
+        pub rule_ref: DataQualityRuleRef,
+        /// Objects affected by the finding, sorted by type and key.
+        pub subjects: Vec<DataQualitySubject>,
+        /// The finding's severity.
+        pub severity: DataQualitySeverity,
+        /// Human-readable summary of the finding.
+        pub message: String,
+        /// Typed result and evidence for the failed expectation.
+        pub outcome: DataQualityOutcome,
+        /// Source records and observations that contributed to the finding.
+        pub provenance: Vec<DataQualityLineage>,
+        /// When this finding was first observed.
+        pub first_seen: UtcTimestamp,
+        /// When this finding was most recently observed.
+        pub last_seen: UtcTimestamp,
+        /// Current state of the finding.
+        pub status: DataQualityFindingStatus,
+        /// LAW-LINK-1: for a law that reads its subject's to-one links, the exact
+        /// version of each target it read, by link id (a link with no target is
+        /// absent), so the evaluation replays exactly. Empty for every other
+        /// finding, and then omitted.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        pub links: std::collections::BTreeMap<String, crate::FactRef>,
+        /// DIAG-REASON-1 / LAW-LINK-MANY-1: for a law finding, the stored values
+        /// the law compared, by path, as it read them: the subject's own
+        /// properties (`total`), a to-one target's (`ledger_entry.amount`), and
+        /// an inverse role's sources' as a list (`lines.amount`). Not part of the
+        /// identity: the subject version and `links` fix them. Empty for every
+        /// other finding, and then omitted.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        pub values: std::collections::BTreeMap<String, crate::RuntimeValue>,
+    }
 }
 
 impl DataQualityFinding {

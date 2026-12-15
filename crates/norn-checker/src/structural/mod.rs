@@ -1,18 +1,5 @@
 //! Unified Ring-0 Structural Checking Engine across all 9 Norn IR surfaces
 //! (`#46`, `#30` `STRUCT-FP-1`, `#38`).
-//!
-//! Built from four composable, pure, deterministic primitives:
-//!
-//! 1. [`CanonicalNormalizer`] ([`normalizer`]): alpha-renaming + algebraic /
-//!    boolean canonicalization.
-//! 2. [`StructuralIndex`] ([`index`]): Weisfeiler-Lehman (WL) graph
-//!    fingerprinting (`STRUCT-FP-1`, `#30`) + Aroma sparse inverted index for
-//!    exact and near-duplicate cross-pack clustering.
-//! 3. [`BoundaryProbe`] ([`probe`]): deterministic boundary & threshold-cliff
-//!    probing (`T - 1` vs `T` smurfing/structuring witnesses).
-//! 4. [`RelationProver`] ([`prover`]): exact interval/boolean relation solver
-//!    (`Equivalent ⟺`, `Subsumes ⟹`, `SubsumedBy ⟸`, `Contradictory UNSAT`,
-//!    `Overlapping`, `Unknown`) with honest [`StructuralEvidenceLevel`] labels.
 
 pub mod adapters;
 mod declaration_duplicates;
@@ -24,10 +11,18 @@ pub mod normalizer;
 pub mod probe;
 pub mod prover;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn has_in<T, Q>(set: &BTreeSet<T>, key: &Q) -> bool
+where
+    T: Ord + std::borrow::Borrow<Q>,
+    Q: ?Sized + Ord,
+{
+    set.contains(key)
+}
 
 use norn_ir::ArtifactEnvelope;
-use serde_json::{Map, Value as JsonValue, json};
+use serde_json::{Value as JsonValue, json};
 
 pub use adapters::{RelationFinding, ThresholdCliffFinding};
 pub use duplicates::{
@@ -52,19 +47,12 @@ pub const DEFAULT_BASE_COVERAGE_BPS: u32 = 6_500;
 /// Honest evidence classification (`AGENTS.md` evidence vocabulary).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StructuralEvidenceLevel {
-    /// Proven directly from canonical structural/AST identity.
     Structural,
-    /// Proven by exhaustive enumeration of a finite domain.
     ExhaustiveFinite,
-    /// Checked up to an explicit bound.
     Bounded,
-    /// Proven by an exact algebraic/interval decision procedure.
     CheckedProof,
-    /// Sampled over bounded probes without finding a counterexample.
     Sampled,
-    /// Refuted by a concrete counterexample witness.
     Refuted,
-    /// Undecided within current solver coverage.
     Unknown,
 }
 
@@ -87,23 +75,14 @@ impl StructuralEvidenceLevel {
 /// The 9 Norn IR surfaces plugged into the unified structural checking primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IrSurface {
-    /// Entity / Schema IR (`ObjectTypeDef`, `InterfaceDef`, `STRUCT-FP-1` `#30`).
     Entity,
-    /// Declarative Law IR (`LawIR`).
     Law,
-    /// Decision / Flow tables (`RuleIR v2` / JDM).
     Decision,
-    /// Action IR (`ActionRoot`).
     Action,
-    /// Access / Security Policies (`PolicyRoot` / `AccessIr`).
     Access,
-    /// Mapping IR (`MappingPayload`).
     Mapping,
-    /// Question & Metric IR (`DerivedPayload`).
     QuestionMetric,
-    /// UI Widget IR (`WidgetRoot`, `#38`).
     Ui,
-    /// Execution / Commit Trace graph (`TraceUnit`).
     Trace,
 }
 
@@ -128,47 +107,31 @@ impl IrSurface {
 /// One step in an execution/commit trace unit (9th IR surface).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceStep {
-    /// Step category (e.g. `action`, `transition`, `decision`, `law_check`).
     pub kind: String,
-    /// Target object/rule/action identifier (omitted from alpha-independent node color).
     pub target: String,
-    /// Outcome label (e.g. `committed`, `refused`, `replayed`).
     pub outcome: String,
 }
 
 /// Ordered execution/commit trace input for structural clustering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceUnit {
-    /// Stable trace identifier.
     pub id: String,
-    /// Ordered steps in the trace.
     pub steps: Vec<TraceStep>,
 }
 
 /// Complete unified structural analysis report across all 9 Norn IR surfaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StructuralReport {
-    /// `(surface, id)` → 64-hex WL fingerprint (`STRUCT-FP-1`).
     pub fingerprints: BTreeMap<UnitKey, String>,
-    /// Exact alpha-equivalent duplicate clusters sharing one WL hash.
     pub exact_clusters: Vec<StructuralCluster>,
-    /// Aroma near-duplicate matches (`>= DEFAULT_NEAR_DUPLICATE_BPS`).
     pub near_duplicates: Vec<NearDuplicateMatch>,
-    /// Directional matches against the supplied base layer.
     pub base_matches: Vec<BaseMatch>,
-    /// Non-trivial `STRUCT-FP-1` duplicate Object findings with `distinctFrom` waiver resolution.
     pub non_trivial_duplicates: Vec<NonTrivialDuplicate>,
-    /// Work counts for advisory peer retrieval.
     pub near_duplicate_stats: MatchStats,
-    /// Work counts for directional base retrieval.
     pub base_match_stats: MatchStats,
-    /// Work counts for exact cluster checks.
     pub exact_cluster_stats: MatchStats,
-    /// Pairwise semantic relation findings (`Equivalent`, `Subsumes`, `SubsumedBy`, `Contradictory`).
     pub relations: Vec<RelationFinding>,
-    /// Boundary threshold-cliff findings (`T - 1` vs `T` smurfing/structuring boundaries).
     pub threshold_cliffs: Vec<ThresholdCliffFinding>,
-    /// Decode errors encountered during extraction (fail-closed completeness).
     pub decode_errors: Vec<String>,
 }
 
@@ -182,116 +145,59 @@ impl StructuralReport {
     /// Canonical `camelCase` JSON representation for CLI/WASM consumers.
     #[must_use]
     pub fn to_json_value(&self) -> JsonValue {
-        let mut map = Map::new();
-        let fps: Vec<JsonValue> = self
-            .fingerprints
-            .iter()
-            .map(|(k, fp)| {
-                json!({
-                    "surface": k.surface.as_str(),
-                    "id": k.id,
-                    "fingerprint": fp,
-                })
-            })
-            .collect();
-        map.insert("fingerprints".to_owned(), JsonValue::Array(fps));
-        map.insert(
-            "exactClusters".to_owned(),
-            JsonValue::Array(
-                self.exact_clusters
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "surface": c.surface.as_str(),
-                            "fingerprint": c.fingerprint,
-                            "members": c.members,
-                            "similarityBps": 10_000,
-                        })
-                    })
-                    .collect(),
-            ),
-        );
-        map.insert(
-            "nearDuplicates".to_owned(),
-            JsonValue::Array(
-                self.near_duplicates
-                    .iter()
-                    .map(NearDuplicateMatch::to_json)
-                    .collect(),
-            ),
-        );
-        map.insert(
-            "baseMatches".to_owned(),
-            JsonValue::Array(self.base_matches.iter().map(BaseMatch::to_json).collect()),
-        );
-        map.insert(
-            "nonTrivialDuplicates".to_owned(),
-            JsonValue::Array(
-                self.non_trivial_duplicates
-                    .iter()
-                    .map(NonTrivialDuplicate::to_json)
-                    .collect(),
-            ),
-        );
-        map.insert(
-            "comparisonStats".to_owned(),
-            json!({
+        let mut val = json!({
+            "fingerprints": self.fingerprints.iter().map(|(k, fp)| json!({
+                "surface": k.surface.as_str(),
+                "id": k.id,
+                "fingerprint": fp,
+            })).collect::<Vec<_>>(),
+            "exactClusters": self.exact_clusters.iter().map(|c| json!({
+                "surface": c.surface.as_str(),
+                "fingerprint": c.fingerprint,
+                "members": c.members,
+                "similarityBps": 10_000,
+            })).collect::<Vec<_>>(),
+            "nearDuplicates": self.near_duplicates.iter().map(NearDuplicateMatch::to_json).collect::<Vec<_>>(),
+            "baseMatches": self.base_matches.iter().map(BaseMatch::to_json).collect::<Vec<_>>(),
+            "nonTrivialDuplicates": self.non_trivial_duplicates.iter().map(NonTrivialDuplicate::to_json).collect::<Vec<_>>(),
+            "comparisonStats": {
                 "nearDuplicates": self.near_duplicate_stats.to_json(),
                 "baseMatches": self.base_match_stats.to_json(),
                 "exactClusters": self.exact_cluster_stats.to_json(),
-            }),
-        );
-        map.insert(
-            "relations".to_owned(),
-            JsonValue::Array(
-                self.relations
-                    .iter()
-                    .map(|r| {
-                        json!({
-                            "surface": r.surface.as_str(),
-                            "bucket": r.bucket,
-                            "leftId": r.left_id,
-                            "rightId": r.right_id,
-                            "relation": r.proof.relation.as_str(),
-                            "evidence": r.proof.evidence.as_str(),
-                            "detail": r.proof.detail,
-                        })
-                    })
-                    .collect(),
-            ),
-        );
-        map.insert(
-            "thresholdCliffs".to_owned(),
-            JsonValue::Array(
-                self.threshold_cliffs
-                    .iter()
-                    .map(|t| {
-                        json!({
-                            "surface": t.surface.as_str(),
-                            "unitId": t.unit_id,
-                            "expression": t.expression,
-                            "variable": t.cliff.variable,
-                            "threshold": t.cliff.threshold.to_string(),
-                        })
-                    })
-                    .collect(),
-            ),
-        );
-        if !self.decode_errors.is_empty() {
+            },
+            "relations": self.relations.iter().map(|r| json!({
+                "surface": r.surface.as_str(),
+                "bucket": r.bucket,
+                "leftId": r.left_id,
+                "rightId": r.right_id,
+                "relation": r.proof.relation.as_str(),
+                "evidence": r.proof.evidence.as_str(),
+                "detail": r.proof.detail,
+            })).collect::<Vec<_>>(),
+            "thresholdCliffs": self.threshold_cliffs.iter().map(|t| json!({
+                "surface": t.surface.as_str(),
+                "unitId": t.unit_id,
+                "expression": t.expression,
+                "variable": t.cliff.variable,
+                "threshold": t.cliff.threshold.to_string(),
+            })).collect::<Vec<_>>(),
+        });
+        if !self.decode_errors.is_empty()
+            && let Some(map) = val.as_object_mut()
+        {
             map.insert("decodeErrors".to_owned(), json!(self.decode_errors));
         }
-        JsonValue::Object(map)
+        val
     }
 }
 
 /// Run the unified structural checking engine across an admitted artifact set.
 #[must_use]
 pub fn analyze_structural(artifacts: &[ArtifactEnvelope]) -> StructuralReport {
-    analyze_structural_with_traces(artifacts, &[])
+    analyze(artifacts, &[], &[])
 }
 
-/// Run the unified structural checking engine across an artifact set plus
-/// optional execution traces (covering all 9 Norn IR surfaces).
+/// Run the unified structural checking engine across an artifact set plus execution traces.
 #[must_use]
 pub fn analyze_structural_with_traces(
     artifacts: &[ArtifactEnvelope],
@@ -314,7 +220,7 @@ fn analyze(
     base: &[ArtifactEnvelope],
     traces: &[TraceUnit],
 ) -> StructuralReport {
-    let mut index = StructuralIndex::with_entity_shapes(entity::shapes(artifacts));
+    let mut index = StructuralIndex::new();
     let mut predicates = Vec::new();
     let mut decode_errors = Vec::new();
     adapters::index_artifacts(
@@ -332,7 +238,7 @@ fn analyze(
     let (exact_clusters, exact_cluster_stats) = index.checked_clusters();
     let (near_duplicates, near_duplicate_stats) =
         matching::peer_matches(&index, &exact_clusters, DEFAULT_NEAR_DUPLICATE_BPS);
-    let mut base_index = StructuralIndex::with_entity_shapes(entity::shapes(base));
+    let mut base_index = StructuralIndex::new();
     adapters::index_artifacts(
         base,
         &[],

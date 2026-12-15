@@ -18,3 +18,9 @@ export function closestFlag(unknown: string, allowed: readonly string[]): string
     return score < best.score ? { flag, score } : best
   }).flag
 }
+
+export function flagOption(args: readonly string[], name: string): string | undefined {
+  const index = args.indexOf(name)
+  const value = index < 0 ? undefined : args[index + 1]
+  return value === undefined || value.startsWith("--") ? undefined : value
+}

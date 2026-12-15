@@ -272,7 +272,7 @@ ring_inversion(A, B) :- crate_ring(A, "Zero"), reaches(A, B), non_zero_ring(B).
         id: "boundary-allowed-norn",
         rule: "datalog-undeclared-dep",
         predicate: "undeclared_norn_dep",
-        statement: "Every direct norn-* crate dependency must be declared in boundary.toml allowed_norn.",
+        statement: "Every direct norn-* crate dependency must be declared in boundary.json allowed_norn.",
         program: r"undeclared_norn_dep(A, B) :- crate_dep(A, B), norn_crate(B), !allowed_norn(A, B).
 ",
     },

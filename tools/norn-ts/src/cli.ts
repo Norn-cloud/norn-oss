@@ -2,6 +2,7 @@
 import { currentProcess, exit } from "./runtime-process.ts"
 /** Compile typed definitions and run the authoritative Rust checker ABI. */
 import { Cause, Effect, Result } from "effect"
+import { flagOption } from "./cli-flags.ts"
 import { ProjectError } from "./project.ts"
 import { existsSync, statSync, writeFileSync } from "./file-system.ts"
 import { join, resolve } from "node:path"
@@ -83,11 +84,7 @@ if (subcommand === "init") {
 }
 
 const [command, input, ...flags] = argv.slice(2)
-function option(name: string): string | undefined {
-  const index = flags.indexOf(name)
-  const value = index < 0 ? undefined : flags[index + 1]
-  return value === undefined || value.startsWith("--") ? undefined : value
-}
+const option = (name: string): string | undefined => flagOption(flags, name)
 const hasFlag = (name: string): boolean => flags.includes(name)
 if (!input || (command !== "check" && command !== "compile" && command !== "profile" && command !== "question" && command !== "dashboard")) {
   currentProcess().stderr.write("usage: norn-ts <check|compile|profile> <pack-dir|file.ts> --org ID --env ID [--forbid-unsafe-zen] [--out FILE]\n       norn-ts question <file.ts> [--out FILE]\n       norn-ts dashboard <file.ts> [--out FILE]\n       norn-ts explain <action|law|concept> <id> [--wording FILE --locale TAG] [--json]\n       norn-ts codegen --ts <artifacts.json|dir|pack-dir> [--base SET]... [--out FILE.d.ts] [--check]\n       norn-ts setup [--version TAG] [--base-url URL]\n       norn-ts init <dir> | norn-ts dev [--port N] [--json] | norn-ts seed [--json] | norn-ts fmt\n       norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR)\n")

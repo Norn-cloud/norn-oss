@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, WholeNumber, present_non_null};
+use crate::members::{IrVersion01, WholeNumber};
 use crate::metric::TimeGrain;
 use crate::rule::JsonObject;
 use crate::v2::core::{CoreProgram, Op, ReadPath};
@@ -103,21 +103,17 @@ pub enum RefreshPolicy {
     Manual,
 }
 
-/// VIEW-MAT-1: a materialized transform's refresh policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ViewRefresh {
-    /// When the stored result is refreshed.
-    pub policy: RefreshPolicy,
-    /// `on_read` only: a stored result younger than this is served (labelled
-    /// stale) instead of refreshed.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WholeNumber")]
-    pub max_age_ms: Option<WholeNumber>,
+crate::members::ir_types! {
+    /// VIEW-MAT-1: a materialized transform's refresh policy.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ViewRefresh {
+        /// When the stored result is refreshed.
+        pub policy: RefreshPolicy,
+        /// `on_read` only: a stored result younger than this is served (labelled
+        /// stale) instead of refreshed.
+        opt pub max_age_ms: WholeNumber,
+    }
 }
 
 /// Serializable calc expression leaf for a Derived view.
@@ -199,25 +195,21 @@ pub struct FilterNode {
     pub predicate: CoreProgram,
 }
 
-/// One output column of a projection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectColumn {
-    /// The output column name.
-    pub name: String,
-    /// A Core program over `input.<column>` (`Op::Read` with alias `"input"`,
-    /// no hops); a direct single-read program passes the column through with
-    /// its full contract (see [`ProjectColumn::direct_input_column`]).
-    pub expression: CoreProgram,
-    /// What readers call the column (Studio's Business view); `name` stays
-    /// its id. Kept wherever the column passes through unchanged.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub label: Option<String>,
+crate::members::ir_types! {
+    /// One output column of a projection.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ProjectColumn {
+        /// The output column name.
+        pub name: String,
+        /// A Core program over `input.<column>` (`Op::Read` with alias `"input"`,
+        /// no hops); a direct single-read program passes the column through with
+        /// its full contract (see [`ProjectColumn::direct_input_column`]).
+        pub expression: CoreProgram,
+        /// What readers call the column (Studio's Business view); `name` stays
+        /// its id. Kept wherever the column passes through unchanged.
+        opt pub label: String,
+    }
 }
 
 impl ProjectColumn {
@@ -327,29 +319,19 @@ pub struct JoinNode {
     pub prefix: String,
 }
 
-/// One grouping key.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct GroupKey {
-    /// The grouped column.
-    pub column: String,
-    /// A calendar bucket for a date or timestamp column (ISO/UTC).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TimeGrain")]
-    pub grain: Option<TimeGrain>,
-    /// What readers call the column (Studio's Business view); `name` stays
-    /// its id. Kept wherever the column passes through unchanged.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub label: Option<String>,
+crate::members::ir_types! {
+    /// One grouping key.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct GroupKey {
+        /// The grouped column.
+        pub column: String,
+        /// A calendar bucket for a date or timestamp column (ISO/UTC).
+        opt pub grain: TimeGrain,
+        /// What readers call the column (Studio's Business view); `name` stays
+        /// its id. Kept wherever the column passes through unchanged.
+        opt pub label: String,
+    }
 }
 
 /// An aggregate function.
@@ -368,32 +350,22 @@ pub enum AggregateFn {
     Max,
 }
 
-/// One measure of an aggregate.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Measure {
-    /// The output column name.
-    pub name: String,
-    /// The function.
-    #[serde(rename = "fn")]
-    pub function: AggregateFn,
-    /// The measured column; omitted only for a row `count`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub column: Option<String>,
-    /// What readers call the column (Studio's Business view); `name` stays
-    /// its id. Kept wherever the column passes through unchanged.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub label: Option<String>,
+crate::members::ir_types! {
+    /// One measure of an aggregate.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Measure {
+        /// The output column name.
+        pub name: String,
+        /// The function.
+        #[serde(rename = "fn")]
+        pub function: AggregateFn,
+        /// The measured column; omitted only for a row `count`.
+        opt pub column: String,
+        /// What readers call the column (Studio's Business view); `name` stays
+        /// its id. Kept wherever the column passes through unchanged.
+        opt pub label: String,
+    }
 }
 
 /// Groups rows; the output grain is the group keys.
@@ -446,40 +418,24 @@ pub enum WindowFn {
     RunningSum,
 }
 
-/// One window column.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WindowColumn {
-    /// The output column name.
-    pub name: String,
-    /// The function.
-    #[serde(rename = "fn")]
-    pub function: WindowFn,
-    /// The column read by `lag`, `lead` and `running_sum`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub column: Option<String>,
-    /// Rows back or ahead for `lag`/`lead` (default 1).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WholeNumber")]
-    pub offset: Option<WholeNumber>,
-    /// What readers call the column (Studio's Business view); `name` stays
-    /// its id. Kept wherever the column passes through unchanged.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub label: Option<String>,
+crate::members::ir_types! {
+    /// One window column.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WindowColumn {
+        /// The output column name.
+        pub name: String,
+        /// The function.
+        #[serde(rename = "fn")]
+        pub function: WindowFn,
+        /// The column read by `lag`, `lead` and `running_sum`.
+        opt pub column: String,
+        /// Rows back or ahead for `lag`/`lead` (default 1).
+        opt pub offset: WholeNumber,
+        /// What readers call the column (Studio's Business view); `name` stays
+        /// its id. Kept wherever the column passes through unchanged.
+        opt pub label: String,
+    }
 }
 
 /// Adds window columns; the grain is unchanged.
@@ -530,62 +486,41 @@ pub struct DedupeNode {
     pub keep: DedupeKeep,
 }
 
-/// ViewIR v0 payload — the typed View root of a `derived` artifact.
-///
-/// Constraints enforced by `norn-checker`:
-/// - `inputs` must be non-empty (a view with no inputs is a static constant — use a `setting`).
-/// - `calc` must not be a `CalcExpr::EffectfulTs` variant (IO in a view is rejected).
-/// - `maintenance` must be `recompute_on_read` (`incremental` is rejected as not-yet-supported).
-/// - If `temporal_scope.mode == "as_of_param"`, one input alias must be "`as_of`".
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ViewIrPayload {
-    pub view_version: IrVersion01,
-    pub view_id: String,
-    pub inputs: Vec<ViewInputRef>,
-    pub calc: CalcExpr,
-    pub output_schema: JsonObject,
-    pub maintenance: ViewMaintenance,
-    /// Refresh cadence and temporal scope of the view.
-    #[serde(flatten)]
-    pub refresh_policy: ViewRefreshPolicy,
-    /// Scope dimensions the caller must supply (fail closed). Optional; when
-    /// present, a non-empty list of non-empty strings (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub scope_required: Option<Vec<String>>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// ViewIR v0 payload — the typed View root of a `derived` artifact.
+    ///
+    /// Constraints enforced by `norn-checker`:
+    /// - `inputs` must be non-empty (a view with no inputs is a static constant — use a `setting`).
+    /// - `calc` must not be a `CalcExpr::EffectfulTs` variant (IO in a view is rejected).
+    /// - `maintenance` must be `recompute_on_read` (`incremental` is rejected as not-yet-supported).
+    /// - If `temporal_scope.mode == "as_of_param"`, one input alias must be "`as_of`".
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ViewIrPayload {
+        pub view_version: IrVersion01,
+        pub view_id: String,
+        pub inputs: Vec<ViewInputRef>,
+        pub calc: CalcExpr,
+        pub output_schema: JsonObject,
+        pub maintenance: ViewMaintenance,
+        /// Refresh cadence and temporal scope of the view.
+        #[serde(flatten)]
+        pub refresh_policy: ViewRefreshPolicy,
+        /// Scope dimensions the caller must supply (fail closed). Optional; when
+        /// present, a non-empty list of non-empty strings (checker rule).
+        #[schemars(with = "Vec<String>")]
+        opt pub scope_required: Vec<String>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// Refresh cadence and temporal scope of the view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ViewRefreshPolicy {
-    /// VIEW-MAT-1: how a `materialized` transform refreshes; `on_read` when
-    /// absent. Only a materialized transform may declare it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ViewRefresh")]
-    pub refresh: Option<ViewRefresh>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TemporalScope")]
-    pub temporal_scope: Option<TemporalScope>,
+    /// Refresh cadence and temporal scope of the view.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ViewRefreshPolicy {
+        /// VIEW-MAT-1: how a `materialized` transform refreshes; `on_read` when
+        /// absent. Only a materialized transform may declare it.
+        opt pub refresh: ViewRefresh,
+        opt pub temporal_scope: TemporalScope,
+    }
 }

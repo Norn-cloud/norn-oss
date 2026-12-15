@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::JsonValue;
 use crate::action::ActionCommandChildMerge;
 use crate::jdm::JdmGraph;
-use crate::members::{EmptyList, JsonFalse, WholeNumber, present_non_null};
+use crate::members::{EmptyList, JsonFalse, WholeNumber};
 use crate::v2::core::CoreProgram;
 
 /// `ruleVersion` of a closed decision-table rule (RuleIR v1).
@@ -77,80 +77,64 @@ pub const MAX_RULE_CAUSAL_DEPTH: u8 = 8;
 /// output defaults).
 pub type JsonObject = BTreeMap<String, JsonValue>;
 
-/// Typed payload of a `rule` artifact (RuleIR v1 or v2).
-///
-/// Exactly one of `decision` (v1) and `graph` (v2) is present; the checker
-/// enforces that, the `ruleVersion` pairing, and that `contract` is present
-/// exactly with `graph`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RuleRoot {
-    pub rule_id: String,
-    pub rule_version: String,
-    /// Closed JSON Schema of the decision input.
-    pub input_schema: JsonObject,
-    /// Closed JSON Schema of the decision output.
-    pub output_schema: JsonObject,
-    pub scope_required: Vec<String>,
-    /// RuleIR v1 closed decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision: Option<RuleDecisionV1>,
-    /// RuleIR v2 JDM decision graph.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph: Option<JdmGraph>,
-    /// RuleIR v2: the contract the graph implements.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contract: Option<RuleContractV2>,
-    /// RuleIR v2 `decide`: the committed ledger events that trigger the
-    /// decision. A host runs one turn per matching event.
-    /// Omitted when empty (a decision no host triggers).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub triggers: Vec<RuleTrigger>,
-    /// RuleIR v2 `decide`: the declared read slice, loaded in order.
-    /// Each entry is one object, named like the member of the
-    /// `slice` input record it fills. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub slice: Vec<SliceDeclaration>,
-    /// RuleIR v2 guarded source updates. A graph can activate only one of
-    /// these declarations by emitting `{ "sourceCommandId": "<id>" }` in
-    /// `commands`; other command records cannot acquire this authority.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_commands: Vec<RuleSourceCommand>,
-    /// RuleIR v2 `decide`: the acting principal's attributes this decision
-    /// reads (PRINCIPAL-INPUT-1). The host resolves each from the
-    /// verified principal and the PDP and supplies it as the typed member
-    /// `principal.<name>` of the decide input; nothing else about the
-    /// principal is visible to the graph. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub principal_inputs: Vec<PrincipalInputDeclaration>,
-    /// RuleIR v2 output defaults: values for declared output fields that the
-    /// graph leaves unset (for example when no decision-table row matched).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defaults: Option<JsonObject>,
-    /// Deterministic `RuleIR` has no side effects: only `false` is admitted.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonFalse")]
-    pub side_effects: Option<JsonFalse>,
-    /// Deterministic `RuleIR` requires no services: only `[]` is admitted.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "EmptyList")]
-    pub required_services: Option<EmptyList>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of a `rule` artifact (RuleIR v1 or v2).
+    ///
+    /// Exactly one of `decision` (v1) and `graph` (v2) is present; the checker
+    /// enforces that, the `ruleVersion` pairing, and that `contract` is present
+    /// exactly with `graph`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct RuleRoot {
+        pub rule_id: String,
+        pub rule_version: String,
+        /// Closed JSON Schema of the decision input.
+        pub input_schema: JsonObject,
+        /// Closed JSON Schema of the decision output.
+        pub output_schema: JsonObject,
+        pub scope_required: Vec<String>,
+        /// RuleIR v1 closed decision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub decision: Option<RuleDecisionV1>,
+        /// RuleIR v2 JDM decision graph.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub graph: Option<JdmGraph>,
+        /// RuleIR v2: the contract the graph implements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub contract: Option<RuleContractV2>,
+        /// RuleIR v2 `decide`: the committed ledger events that trigger the
+        /// decision. A host runs one turn per matching event.
+        /// Omitted when empty (a decision no host triggers).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub triggers: Vec<RuleTrigger>,
+        /// RuleIR v2 `decide`: the declared read slice, loaded in order.
+        /// Each entry is one object, named like the member of the
+        /// `slice` input record it fills. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub slice: Vec<SliceDeclaration>,
+        /// RuleIR v2 guarded source updates. A graph can activate only one of
+        /// these declarations by emitting `{ "sourceCommandId": "<id>" }` in
+        /// `commands`; other command records cannot acquire this authority.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub source_commands: Vec<RuleSourceCommand>,
+        /// RuleIR v2 `decide`: the acting principal's attributes this decision
+        /// reads (PRINCIPAL-INPUT-1). The host resolves each from the
+        /// verified principal and the PDP and supplies it as the typed member
+        /// `principal.<name>` of the decide input; nothing else about the
+        /// principal is visible to the graph. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub principal_inputs: Vec<PrincipalInputDeclaration>,
+        /// RuleIR v2 output defaults: values for declared output fields that the
+        /// graph leaves unset (for example when no decision-table row matched).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub defaults: Option<JsonObject>,
+        /// Deterministic `RuleIR` has no side effects: only `false` is admitted.
+        opt pub side_effects: JsonFalse,
+        /// Deterministic `RuleIR` requires no services: only `[]` is admitted.
+        opt pub required_services: EmptyList,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// A guarded update capability for one declared mapped, observed object.
@@ -380,88 +364,85 @@ pub enum RuleConditionV1 {
     },
 }
 
-/// A committed ledger event that triggers a `decide` rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "on",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum RuleTrigger {
-    /// A declared lifecycle transition fired on an object of `objectType`.
-    Transitioned {
-        /// The object type.
-        object_type: crate::ObjectTypeName,
-        /// The transition id, declared by a lifecycle of the type.
-        transition: crate::TransitionId,
-        /// Maximum causal depth accepted when this rule already appears in the
-        /// event's rule lineage. Omitted suppresses repeats of this rule.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u8",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u8")]
-        max_causal_depth: Option<u8>,
-    },
-    /// An object of `objectType` was created.
-    Created {
-        /// The object type.
-        object_type: crate::ObjectTypeName,
-        /// Maximum causal depth accepted when this rule already appears in the
-        /// event's rule lineage. Omitted suppresses repeats of this rule.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u8",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u8")]
-        max_causal_depth: Option<u8>,
-    },
-    /// An object of `objectType` was deleted in its source: an observed
-    /// delete, tombstoned or reached as a terminal lifecycle state.
-    Deleted {
-        /// The object type.
-        object_type: crate::ObjectTypeName,
-        /// Maximum causal depth accepted when this rule already appears in the
-        /// event's rule lineage. Omitted suppresses repeats of this rule.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u8",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u8")]
-        max_causal_depth: Option<u8>,
-    },
-    /// An existing object changed one or more stored properties.
-    Modified {
-        /// The object type.
-        object_type: crate::ObjectTypeName,
-        /// Match when any named property changed; omitted matches any net
-        /// property change.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "Vec<crate::PropertyId>")]
-        changed_properties: Option<Vec<crate::PropertyId>>,
-        /// Maximum causal depth accepted when this rule already appears in the
-        /// event's rule lineage. Omitted suppresses repeats of this rule.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u8",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u8")]
-        max_causal_depth: Option<u8>,
-    },
-    /// An observation from source system `source` was recorded.
-    Observed {
-        /// The source system (`ERPNext`).
-        source: String,
-    },
+crate::members::ir_types! {
+    /// A committed ledger event that triggers a `decide` rule.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(
+        tag = "on",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum RuleTrigger {
+        /// A declared lifecycle transition fired on an object of `objectType`.
+        Transitioned {
+            /// The object type.
+            object_type: crate::ObjectTypeName,
+            /// The transition id, declared by a lifecycle of the type.
+            transition: crate::TransitionId,
+            /// Maximum causal depth accepted when this rule already appears in the
+            /// event's rule lineage. Omitted suppresses repeats of this rule.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u8",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "u8")]
+            max_causal_depth: Option<u8>,
+        },
+        /// An object of `objectType` was created.
+        Created {
+            /// The object type.
+            object_type: crate::ObjectTypeName,
+            /// Maximum causal depth accepted when this rule already appears in the
+            /// event's rule lineage. Omitted suppresses repeats of this rule.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u8",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "u8")]
+            max_causal_depth: Option<u8>,
+        },
+        /// An object of `objectType` was deleted in its source: an observed
+        /// delete, tombstoned or reached as a terminal lifecycle state.
+        Deleted {
+            /// The object type.
+            object_type: crate::ObjectTypeName,
+            /// Maximum causal depth accepted when this rule already appears in the
+            /// event's rule lineage. Omitted suppresses repeats of this rule.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u8",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "u8")]
+            max_causal_depth: Option<u8>,
+        },
+        /// An existing object changed one or more stored properties.
+        Modified {
+            /// The object type.
+            object_type: crate::ObjectTypeName,
+            /// Match when any named property changed; omitted matches any net
+            /// property change.
+            #[schemars(with = "Vec<crate::PropertyId>")]
+            opt changed_properties: Vec<crate::PropertyId>,
+            /// Maximum causal depth accepted when this rule already appears in the
+            /// event's rule lineage. Omitted suppresses repeats of this rule.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u8",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "u8")]
+            max_causal_depth: Option<u8>,
+        },
+        /// An observation from source system `source` was recorded.
+        Observed {
+            /// The source system (`ERPNext`).
+            source: String,
+        },
+    }
 }
 
 fn deserialize_optional_u8<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
@@ -587,87 +568,77 @@ pub(crate) fn parameter_scopes_schema(
     schemars::json_schema!({"type":"array", "items":scope})
 }
 
-/// Where a [`SliceDeclaration`]'s key comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum SliceKey {
-    /// A unique effective parameter selected from an earlier authorized link list.
-    #[serde(rename_all = "camelCase")]
-    Parameter {
-        /// Earlier list slice containing the candidate setting facts.
-        from: String,
-        /// Stable parameter key.
-        setting_key: String,
-        /// Action input field carrying the declared effective timestamp.
-        effective_at: crate::PropertyId,
-        /// Explicit scope precedence, highest first.
-        #[serde(
-            deserialize_with = "parameter_scopes",
-            serialize_with = "parameter_scopes_wire"
-        )]
-        #[schemars(schema_with = "parameter_scopes_schema")]
-        precedence: Vec<crate::ScopeRef>,
-        /// Earlier single-object slice holding an explicit default setting.
-        #[serde(
-            default,
-            deserialize_with = "crate::members::present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "String")]
-        default_from: Option<String>,
-    },
-    /// The object the triggering event names (a `transitioned` or `created`
-    /// trigger).
-    TriggerObject,
-    /// The immutable before snapshot of a `modified` trigger, as
-    /// `{version, values}`. This is decision input and never authorizes writes.
-    TriggerBefore,
-    /// The immutable after snapshot of a `modified` trigger, as
-    /// `{version, values}`. This is decision input and never authorizes writes.
-    TriggerAfter,
-    /// The sorted property ids changed by a `modified` trigger.
-    TriggerChanges,
-    /// A text property of an earlier slice entry (a link by key).
-    Property {
-        /// The earlier entry's name.
-        from: String,
-        /// The property holding the key.
-        property: crate::PropertyId,
-    },
-    /// Every target of link `link`, declared on the type of earlier
-    /// single-object entry `from`, loaded as a list ordered by target key
-    /// and bounded by the limit profile's slice records.
-    Link {
-        /// The earlier (single-object) entry's name.
-        from: String,
-        /// The link id, declared on that entry's type or a supertype.
-        link: String,
-    },
-    /// Bounded predicate read over stored objects of the entry's type, fenced
-    /// into the commit's `predicate_reads` (`TXN-PHANTOM`).
-    #[serde(rename_all = "camelCase")]
-    Predicate {
-        /// Equality filter: each stored indexed-scalar property must equal the
-        /// named action input field. An empty filter matches every object of
-        /// the type within the bound.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        filter: BTreeMap<crate::PropertyId, String>,
-        /// Optional window over one date or timestamp property.
-        #[serde(
-            default,
-            deserialize_with = "crate::members::present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "crate::AggregateWindow")]
-        window: Option<crate::AggregateWindow>,
-        /// Optional cap on matching objects (further bounded by the limit
-        /// profile's `slice.max_records`). Exceeding refuses; never truncates.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_optional_u32",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u32", range(min = 1))]
-        max_items: Option<u32>,
-    },
+crate::members::ir_types! {
+    /// Where a [`SliceDeclaration`]'s key comes from.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub enum SliceKey {
+        /// A unique effective parameter selected from an earlier authorized link list.
+        #[serde(rename_all = "camelCase")]
+        Parameter {
+            /// Earlier list slice containing the candidate setting facts.
+            from: String,
+            /// Stable parameter key.
+            setting_key: String,
+            /// Action input field carrying the declared effective timestamp.
+            effective_at: crate::PropertyId,
+            /// Explicit scope precedence, highest first.
+            #[serde(
+                deserialize_with = "parameter_scopes",
+                serialize_with = "parameter_scopes_wire"
+            )]
+            #[schemars(schema_with = "parameter_scopes_schema")]
+            precedence: Vec<crate::ScopeRef>,
+            /// Earlier single-object slice holding an explicit default setting.
+            opt default_from: String,
+        },
+        /// The object the triggering event names (a `transitioned` or `created`
+        /// trigger).
+        TriggerObject,
+        /// The immutable before snapshot of a `modified` trigger, as
+        /// `{version, values}`. This is decision input and never authorizes writes.
+        TriggerBefore,
+        /// The immutable after snapshot of a `modified` trigger, as
+        /// `{version, values}`. This is decision input and never authorizes writes.
+        TriggerAfter,
+        /// The sorted property ids changed by a `modified` trigger.
+        TriggerChanges,
+        /// A text property of an earlier slice entry (a link by key).
+        Property {
+            /// The earlier entry's name.
+            from: String,
+            /// The property holding the key.
+            property: crate::PropertyId,
+        },
+        /// Every target of link `link`, declared on the type of earlier
+        /// single-object entry `from`, loaded as a list ordered by target key
+        /// and bounded by the limit profile's slice records.
+        Link {
+            /// The earlier (single-object) entry's name.
+            from: String,
+            /// The link id, declared on that entry's type or a supertype.
+            link: String,
+        },
+        /// Bounded predicate read over stored objects of the entry's type, fenced
+        /// into the commit's `predicate_reads` (`TXN-PHANTOM`).
+        #[serde(rename_all = "camelCase")]
+        Predicate {
+            /// Equality filter: each stored indexed-scalar property must equal the
+            /// named action input field. An empty filter matches every object of
+            /// the type within the bound.
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            filter: BTreeMap<crate::PropertyId, String>,
+            /// Optional window over one date or timestamp property.
+            opt window: crate::AggregateWindow,
+            /// Optional cap on matching objects (further bounded by the limit
+            /// profile's `slice.max_records`). Exceeding refuses; never truncates.
+            #[serde(
+                default,
+                deserialize_with = "deserialize_optional_u32",
+                skip_serializing_if = "Option::is_none"
+            )]
+            #[schemars(with = "u32", range(min = 1))]
+            max_items: Option<u32>,
+        },
+    }
 }

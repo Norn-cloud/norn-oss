@@ -709,25 +709,7 @@ fn same_definition(left: &ArtifactEnvelope, right: &ArtifactEnvelope) -> bool {
 }
 
 fn kind_name(kind: &ArtifactKind) -> &'static str {
-    match kind {
-        ArtifactKind::Entity => "entity",
-        ArtifactKind::Relation => "relation",
-        ArtifactKind::Action => "action",
-        ArtifactKind::Rule => "rule",
-        ArtifactKind::Connector => "connector",
-        ArtifactKind::Widget => "widget",
-        ArtifactKind::Customization => "customization",
-        ArtifactKind::Setting => "setting",
-        ArtifactKind::BusinessPack => "business_pack",
-        ArtifactKind::Policy => "policy",
-        ArtifactKind::Derived => "derived",
-        ArtifactKind::SourceSchema => "source_schema",
-        ArtifactKind::Mapping => "mapping",
-        ArtifactKind::Law => "law",
-        ArtifactKind::DefinedConcept => "defined_concept",
-        ArtifactKind::Labels => "labels",
-        ArtifactKind::Model => "model",
-    }
+    crate::artifact_set::kind_name(kind)
 }
 
 fn definition_id(artifact: &ArtifactEnvelope) -> DefinitionId {

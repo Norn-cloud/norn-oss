@@ -16,50 +16,71 @@
 //! shallowest state, then a cycle through it. Every edge is a real step, so a
 //! lasso found in a partly explored graph is still a real counterexample.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 use norn_ir::v2::claims::ClaimRef;
 
+use crate::bitset::BitSet;
 use crate::explore::{Compiled, Graph, Hop};
-use crate::model::{FairnessMode, McError, holds};
+use crate::model::{FairnessMode, McError};
 use crate::state::undischarged;
 use crate::trace::{CounterexampleTrace, Property, ViolationKind, hops_trace};
 
+struct Scc {
+    min_node: usize,
+    len: usize,
+    nodes: BitSet,
+}
+
 struct Tarjan<'g> {
     graph: &'g Graph,
-    nodes: &'g BTreeSet<usize>,
-    index: BTreeMap<usize, usize>,
-    low: BTreeMap<usize, usize>,
+    nodes: &'g BitSet,
+    index: Vec<usize>,
+    low: Vec<usize>,
+    next_id: usize,
     stack: Vec<usize>,
-    on_stack: BTreeSet<usize>,
-    found: Vec<BTreeSet<usize>>,
+    on_stack: BitSet,
+    found: Vec<Scc>,
 }
 
 impl Tarjan<'_> {
     fn open(&mut self, node: usize) {
-        let id = self.index.len();
-        self.index.insert(node, id);
-        self.low.insert(node, id);
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if let Some(slot) = self.index.get_mut(node) {
+            *slot = id;
+        }
+        if let Some(slot) = self.low.get_mut(node) {
+            *slot = id;
+        }
         self.stack.push(node);
         self.on_stack.insert(node);
     }
 
     fn lower(&mut self, node: usize, to: usize) {
-        if let Some(low) = self.low.get_mut(&node) {
+        if let Some(low) = self.low.get_mut(node) {
             *low = (*low).min(to);
         }
     }
 
     fn close(&mut self, node: usize) {
-        let mut component = BTreeSet::new();
+        let mut nodes = BitSet::empty();
+        let mut min_node = usize::MAX;
+        let mut len = 0_usize;
         while let Some(top) = self.stack.pop() {
-            self.on_stack.remove(&top);
-            component.insert(top);
+            self.on_stack.remove(top);
+            nodes.insert(top);
+            min_node = min_node.min(top);
+            len = len.saturating_add(1);
             if top == node {
                 break;
             }
         }
-        self.found.push(component);
+        self.found.push(Scc {
+            min_node,
+            len,
+            nodes,
+        });
     }
 
     fn visit(&mut self, root: usize) {
@@ -68,11 +89,11 @@ impl Tarjan<'_> {
         while let Some(&(node, position)) = work.last() {
             let Some(&(_, target)) = self.graph.edges(node).get(position) else {
                 work.pop();
-                let low = self.low.get(&node).copied().unwrap_or_default();
+                let low = self.low.get(node).copied().unwrap_or(usize::MAX);
                 if let Some(&(parent, _)) = work.last() {
                     self.lower(parent, low);
                 }
-                if self.index.get(&node) == Some(&low) {
+                if self.index.get(node).copied() == Some(low) {
                     self.close(node);
                 }
                 continue;
@@ -80,16 +101,15 @@ impl Tarjan<'_> {
             if let Some(top) = work.last_mut() {
                 top.1 = position.saturating_add(1);
             }
-            if !holds(self.nodes, &target) {
+            if !self.nodes.has(target) {
                 continue;
             }
-            match self.index.get(&target) {
-                Some(&seen) if holds(&self.on_stack, &target) => self.lower(node, seen),
-                Some(_) => {}
-                None => {
-                    self.open(target);
-                    work.push((target, 0));
-                }
+            let seen = self.index.get(target).copied().unwrap_or(usize::MAX);
+            if seen == usize::MAX {
+                self.open(target);
+                work.push((target, 0));
+            } else if self.on_stack.has(target) {
+                self.lower(node, seen);
             }
         }
     }
@@ -97,88 +117,102 @@ impl Tarjan<'_> {
 
 /// The strongly connected components of `graph` restricted to `nodes`,
 /// ordered by their smallest state.
-fn components(graph: &Graph, nodes: &BTreeSet<usize>) -> Vec<BTreeSet<usize>> {
+fn components(graph: &Graph, nodes: &BitSet) -> Vec<Scc> {
     let mut tarjan = Tarjan {
         graph,
         nodes,
-        index: BTreeMap::new(),
-        low: BTreeMap::new(),
+        index: vec![usize::MAX; graph.len()],
+        low: vec![usize::MAX; graph.len()],
+        next_id: 0,
         stack: Vec::new(),
-        on_stack: BTreeSet::new(),
+        on_stack: BitSet::empty(),
         found: Vec::new(),
     };
-    for &root in nodes {
-        if !tarjan.index.contains_key(&root) {
+    for root in nodes.iter_ones() {
+        if tarjan.index.get(root).copied() == Some(usize::MAX) {
             tarjan.visit(root);
         }
     }
     let mut found = tarjan.found;
-    found.sort_by_key(|component| component.first().copied());
+    found.sort_by_key(|component| component.min_node);
     found
 }
 
-fn inner_edges<'g>(
-    graph: &'g Graph,
-    within: &'g BTreeSet<usize>,
-) -> impl Iterator<Item = Hop> + 'g {
-    within.iter().flat_map(move |&from| {
+fn inner_edges<'g>(graph: &'g Graph, within: &'g BitSet) -> impl Iterator<Item = Hop> + 'g {
+    within.iter_ones().flat_map(move |from| {
         graph
             .edges(from)
             .iter()
-            .filter(|(_, to)| holds(within, to))
+            .filter(|(_, to)| within.has(*to))
             .map(move |&(step, to)| Hop { from, step, to })
     })
 }
 
-fn cyclic(graph: &Graph, component: &BTreeSet<usize>) -> bool {
-    component.len() > 1 || inner_edges(graph, component).next().is_some()
+fn cyclic(graph: &Graph, component: &Scc) -> bool {
+    component.len > 1 || inner_edges(graph, &component.nodes).next().is_some()
 }
 
-fn taken(graph: &Graph, component: &BTreeSet<usize>) -> BTreeSet<usize> {
-    inner_edges(graph, component).map(|hop| hop.step).collect()
+fn taken(graph: &Graph, component: &BitSet) -> BitSet {
+    let mut steps = BitSet::empty();
+    for hop in inner_edges(graph, component) {
+        steps.insert(hop.step);
+    }
+    steps
 }
 
-fn enabled_sets<'g>(
-    graph: &'g Graph,
-    component: &'g BTreeSet<usize>,
-) -> impl Iterator<Item = BTreeSet<usize>> + 'g {
-    component
-        .iter()
-        .map(|&node| graph.enabled(node).cloned().unwrap_or_default())
+fn always_enabled(graph: &Graph, component: &BitSet) -> BitSet {
+    let mut iter = component.iter_ones();
+    let Some(first) = iter.next() else {
+        return BitSet::empty();
+    };
+    let mut always = graph.enabled(first).cloned().unwrap_or_default();
+    for node in iter {
+        if let Some(enabled) = graph.enabled(node) {
+            always.intersect_with(enabled);
+        } else {
+            return BitSet::empty();
+        }
+    }
+    always
 }
 
-fn fair(graph: &Graph, nodes: &BTreeSet<usize>, fairness: FairnessMode) -> Option<BTreeSet<usize>> {
+fn ever_enabled(graph: &Graph, component: &BitSet) -> BitSet {
+    let mut ever = BitSet::empty();
+    for node in component.iter_ones() {
+        if let Some(enabled) = graph.enabled(node) {
+            ever.union_with(enabled);
+        }
+    }
+    ever
+}
+
+fn fair(graph: &Graph, nodes: &BitSet, fairness: FairnessMode) -> Option<BitSet> {
     for component in components(graph, nodes) {
         if !cyclic(graph, &component) {
             continue;
         }
-        let taken = taken(graph, &component);
+        let taken = taken(graph, &component.nodes);
         match fairness {
-            FairnessMode::None => return Some(component),
+            FairnessMode::None => return Some(component.nodes),
             FairnessMode::WeakFairness => {
-                let mut sets = enabled_sets(graph, &component);
-                let first = sets.next().unwrap_or_default();
-                let always = sets.fold(first, |always, set| &always & &set);
-                if always.is_subset(&taken) {
-                    return Some(component);
+                if always_enabled(graph, &component.nodes).is_subset_of(&taken) {
+                    return Some(component.nodes);
                 }
             }
             FairnessMode::StrongFairness => {
-                let ever =
-                    enabled_sets(graph, &component).fold(BTreeSet::new(), |ever, set| &ever | &set);
-                let starved: BTreeSet<usize> = ever.difference(&taken).copied().collect();
+                let starved = ever_enabled(graph, &component.nodes).difference(&taken);
                 if starved.is_empty() {
-                    return Some(component);
+                    return Some(component.nodes);
                 }
-                let rest: BTreeSet<usize> = component
-                    .iter()
-                    .copied()
-                    .filter(|&node| {
-                        graph
-                            .enabled(node)
-                            .is_none_or(|set| set.is_disjoint(&starved))
-                    })
-                    .collect();
+                let mut rest = BitSet::empty();
+                for node in component.nodes.iter_ones() {
+                    if graph
+                        .enabled(node)
+                        .is_none_or(|set| !set.intersects(&starved))
+                    {
+                        rest.insert(node);
+                    }
+                }
                 if let Some(found) = fair(graph, &rest, fairness) {
                     return Some(found);
                 }
@@ -192,7 +226,7 @@ fn fair(graph: &Graph, nodes: &BTreeSet<usize>, fairness: FairnessMode) -> Optio
 /// one step when `nonempty`.
 fn route(
     graph: &Graph,
-    within: &BTreeSet<usize>,
+    within: &BitSet,
     from: usize,
     to: usize,
     nonempty: bool,
@@ -200,26 +234,25 @@ fn route(
     if from == to && !nonempty {
         return Some(Vec::new());
     }
-    let mut reached: BTreeMap<usize, Hop> = BTreeMap::new();
+    let mut reached: Vec<Option<Hop>> = vec![None; graph.len()];
     let mut queue = VecDeque::from([from]);
     while let Some(node) = queue.pop_front() {
         for &(step, target) in graph.edges(node) {
-            if !holds(within, &target) || reached.contains_key(&target) {
+            if !within.has(target) || reached.get(target).copied().flatten().is_some() {
                 continue;
             }
-            reached.insert(
-                target,
-                Hop {
+            if let Some(slot) = reached.get_mut(target) {
+                *slot = Some(Hop {
                     from: node,
                     step,
                     to: target,
-                },
-            );
+                });
+            }
             if target == to {
                 let mut hops = Vec::new();
                 let mut at = to;
-                while let Some(hop) = reached.get(&at) {
-                    hops.push(*hop);
+                while let Some(hop) = reached.get(at).copied().flatten() {
+                    hops.push(hop);
                     at = hop.from;
                     if at == from {
                         break;
@@ -234,11 +267,15 @@ fn route(
     None
 }
 
+fn edge_for_step(graph: &Graph, component: &BitSet, step: usize) -> Option<Hop> {
+    inner_edges(graph, component).find(|hop| hop.step == step)
+}
+
 /// A cycle from `entry` inside `component`: the shortest one without
 /// fairness, else one taking every inner step label and visiting every state.
 fn cycle(
     graph: &Graph,
-    component: &BTreeSet<usize>,
+    component: &BitSet,
     entry: usize,
     fairness: FairnessMode,
 ) -> Option<Vec<Hop>> {
@@ -247,18 +284,23 @@ fn cycle(
     }
     let mut hops: Vec<Hop> = Vec::new();
     let mut at = entry;
-    for step in taken(graph, component) {
-        let edge = inner_edges(graph, component).find(|hop| hop.step == step)?;
+    for step in taken(graph, component).iter_ones() {
+        let edge = edge_for_step(graph, component, step)?;
         hops.extend(route(graph, component, at, edge.from, false)?);
         hops.push(edge);
         at = edge.to;
     }
-    let mut visited: BTreeSet<usize> = hops.iter().map(|hop| hop.to).collect();
+    let mut visited = BitSet::empty();
+    for hop in &hops {
+        visited.insert(hop.to);
+    }
     visited.insert(entry);
-    for &node in component {
-        if !holds(&visited, &node) {
+    for node in component.iter_ones() {
+        if !visited.has(node) {
             let path = route(graph, component, at, node, false)?;
-            visited.extend(path.iter().map(|hop| hop.to));
+            for hop in &path {
+                visited.insert(hop.to);
+            }
             hops.extend(path);
             at = node;
         }
@@ -271,12 +313,11 @@ fn lasso(
     compiled: &Compiled<'_>,
     graph: &Graph,
     claim: &ClaimRef,
-    component: &BTreeSet<usize>,
+    component: &BitSet,
     fairness: FairnessMode,
 ) -> Option<CounterexampleTrace> {
     let entry = component
-        .iter()
-        .copied()
+        .iter_ones()
         .min_by_key(|&node| (graph.depth(node), node))?;
     let mut hops = graph.path_to(entry);
     let start = hops.len();
@@ -301,13 +342,15 @@ pub(crate) fn starvation(
     fairness: FairnessMode,
 ) -> Result<Option<CounterexampleTrace>, McError> {
     for claim in &compiled.linear {
-        let nodes: BTreeSet<usize> = (0..graph.len())
-            .filter(|&node| {
-                graph
-                    .state(node)
-                    .is_some_and(|state| undischarged(state, claim))
-            })
-            .collect();
+        let mut nodes = BitSet::empty();
+        for node in 0..graph.len() {
+            if graph
+                .state(node)
+                .is_some_and(|state| undischarged(state, claim))
+            {
+                nodes.insert(node);
+            }
+        }
         if let Some(component) = fair(graph, &nodes, fairness) {
             return lasso(compiled, graph, claim, &component, fairness)
                 .map(Some)

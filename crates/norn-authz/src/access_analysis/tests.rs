@@ -155,7 +155,7 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
         let dims = [json!(["org", "tenant"]), json!(["org"])][usize::from(tc.draw(gs::booleans()))]
             .clone();
         let role = |name: &str| json!({ "role": { "anyOf": [name] } });
-        let mut rules = Vec::new();
+        let mut specs = Vec::new();
         for _ in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
             let mut all_of = Vec::new();
             if tc.draw(gs::booleans()) {
@@ -165,18 +165,18 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
                 let relation = pick(["watchers", "customer"]);
                 all_of.push(json!({ "rel": { "from": "resource", "role": relation } }));
             }
-            rules.push(rule(VIEW, ORDER, &dims, &all_of));
+            specs.push(rule(VIEW, ORDER, &dims, &all_of));
         }
         let direct = RequestStage::Direct;
-        let base = run_analysis(&rules, VIEW, direct, "pin-1", &lineage);
-        let varies = decisions(&access(&rules))
+        let base = run_analysis(&specs, VIEW, direct, "pin-1", &lineage);
+        let varies = decisions(&access(&specs))
             .iter()
             .any(|views| views.len() > 1);
-        assert_eq!(varies, base == RowIndependence::Dependent, "{rules:?}");
+        assert_eq!(varies, base == RowIndependence::Dependent, "{specs:?}");
         assert_ne!(base, RowIndependence::Unknown);
         for (pin, lineage) in [("pin-0", &lineage), ("pin-1", &BTreeSet::new())] {
             assert_eq!(
-                run_analysis(&rules, VIEW, direct, pin, lineage),
+                run_analysis(&specs, VIEW, direct, pin, lineage),
                 RowIndependence::Unknown
             );
         }
@@ -185,27 +185,27 @@ fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matric
             rule(action, ty, &json!(["org"]), std::slice::from_ref(&granted))
         };
         assert_eq!(
-            with(&rules, grant("commerce.order.approve", ORDER), VIEW, direct),
+            with(&specs, grant("commerce.order.approve", ORDER), VIEW, direct),
             base
         );
         assert_eq!(
-            with(&rules, grant(VIEW, "commerce.Orderable"), VIEW, direct),
+            with(&specs, grant(VIEW, "commerce.Orderable"), VIEW, direct),
             base
         );
         let marking = json!({ "marking": { "anyOf": ["count.secret"] } });
-        let marked = with(&rules, rule(VIEW, ORDER, &dims, &[marking]), VIEW, direct);
+        let marked = with(&specs, rule(VIEW, ORDER, &dims, &[marking]), VIEW, direct);
         assert_eq!(marked, RowIndependence::Dependent);
         let entitled = json!({ "entitlement": { "kind": "none" } });
-        let entitled = with(&rules, rule(VIEW, ORDER, &dims, &[entitled]), VIEW, direct);
+        let entitled = with(&specs, rule(VIEW, ORDER, &dims, &[entitled]), VIEW, direct);
         let expected =
             [RowIndependence::Unknown, base][usize::from(base == RowIndependence::Dependent)];
         assert_eq!(entitled, expected);
-        let read: Vec<Value> = rules
+        let read: Vec<Value> = specs
             .iter()
-            .map(|rule| {
-                let mut rule = rule.clone();
-                rule["actions"] = json!([READ_ACTION]);
-                rule
+            .map(|item| {
+                let mut cloned = item.clone();
+                cloned["actions"] = json!([READ_ACTION]);
+                cloned
             })
             .collect();
         assert_eq!(

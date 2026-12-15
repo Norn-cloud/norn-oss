@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use super::text::{self, TextEncoding, normalize_digits};
-use crate::{LossKind, Parsed, Result, WorkerError, invalid, limit_input, loss};
+use crate::{LossKind, Parsed, Result, ResultExt as _, WorkerError, invalid, limit_input, loss};
 
 pub const MAX_TABLE_CELLS: usize = 2_000_000;
 
@@ -39,15 +39,15 @@ impl Delimiter {
 
 /// Parse quoted CSV records, sniffing the delimiter when requested.
 pub fn csv(bytes: &[u8], encoding: TextEncoding, delimiter: Delimiter) -> Result<Parsed<Table>> {
-    let source = text::parse(bytes, encoding)?;
-    let input = source.value.content.as_bytes();
+    let (content, _, mut losses) = text::decode_borrowing(bytes, encoding)?;
+    let input = content.as_bytes();
     let delimiter = delimiter.byte().unwrap_or_else(|| sniff(input));
     let mut reader = reader(input, delimiter);
     let mut rows = Vec::new();
-    let mut losses = source.losses;
+    let mut record = csv::StringRecord::new();
     let mut cells = 0_usize;
-    for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|error| invalid("CSV", error))?;
+    let mut index = 0_usize;
+    while reader.read_record(&mut record).or_invalid("CSV")? {
         cells = cells.saturating_add(record.len());
         if cells > MAX_TABLE_CELLS {
             return Err(WorkerError::Limit("table cells"));
@@ -64,15 +64,16 @@ pub fn csv(bytes: &[u8], encoding: TextEncoding, delimiter: Delimiter) -> Result
             ));
         }
         rows.push(row);
+        index = index.saturating_add(1);
     }
-    Ok(Parsed {
-        value: Table {
+    Ok(Parsed::new(
+        bytes,
+        Table {
             name: "Sheet1".into(),
             rows,
         },
-        source: source.source,
         losses,
-    })
+    ))
 }
 
 /// Read XLSX, XLS, XLSB, or ODS from bytes. Sheets are returned in workbook order.
@@ -81,8 +82,7 @@ pub fn spreadsheet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     if bytes.starts_with(b"PK") {
         crate::media::archive::check_zip(bytes)?;
     }
-    let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes))
-        .map_err(|error| invalid("spreadsheet", error))?;
+    let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes)).or_invalid("spreadsheet")?;
     let mut losses = vec![loss(
         LossKind::Metadata,
         "workbook",
@@ -101,14 +101,12 @@ pub fn spreadsheet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
             Sheets::Xlsb(workbook) => {
                 let mut reader = workbook
                     .worksheet_cells_reader(&name)
-                    .map_err(|error| invalid("worksheet", error))?;
+                    .or_invalid("worksheet")?;
                 check_sparse_cells(|| reader.next_cell(), remaining)?;
             }
             Sheets::Xls(_) | Sheets::Ods(_) => {}
         }
-        let range = workbook
-            .worksheet_range(&name)
-            .map_err(|error| invalid("worksheet", error))?;
+        let range = workbook.worksheet_range(&name).or_invalid("worksheet")?;
         let (height, width) = range.get_size();
         let (row_offset, column_offset) = range.start().unwrap_or((0, 0));
         let height = height.saturating_add(usize::try_from(row_offset).unwrap_or(usize::MAX));
@@ -140,7 +138,7 @@ fn check_sparse_cells<'a, E: std::fmt::Display>(
     remaining: usize,
 ) -> Result<()> {
     let (mut height, mut width) = (0_u64, 0_u64);
-    while let Some(cell) = next().map_err(|error| invalid("worksheet", error))? {
+    while let Some(cell) = next().or_invalid("worksheet")? {
         if cell.get_value().is_empty() {
             continue;
         }
@@ -205,16 +203,24 @@ fn reader(input: &[u8], delimiter: u8) -> csv::Reader<&[u8]> {
 }
 
 fn sniff(input: &[u8]) -> u8 {
+    let mut record = csv::StringRecord::new();
     (*b"\t;|,")
         .into_iter()
         .max_by_key(|delimiter| {
             let mut widths = std::collections::BTreeMap::new();
             let mut records = 0_usize;
-            for record in reader(input, *delimiter).records().take(32).flatten() {
-                records = records.saturating_add(1);
-                if record.len() > 1 {
-                    let count = widths.entry(record.len()).or_insert(0_usize);
-                    *count = count.saturating_add(1);
+            let mut csv_reader = reader(input, *delimiter);
+            for _ in 0..32 {
+                match csv_reader.read_record(&mut record) {
+                    Ok(true) => {
+                        records = records.saturating_add(1);
+                        if record.len() > 1 {
+                            let count = widths.entry(record.len()).or_insert(0_usize);
+                            *count = count.saturating_add(1);
+                        }
+                    }
+                    Ok(false) => break,
+                    Err(_) => {}
                 }
             }
             widths
