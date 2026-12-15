@@ -1,6 +1,7 @@
 //! Native change stamps for proofs over physical rowid tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
@@ -16,25 +17,32 @@ struct Revisions {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct TableRevisions(Arc<Mutex<Revisions>>);
+pub(super) struct TableRevisions {
+    watched: Arc<AtomicBool>,
+    state: Arc<Mutex<Revisions>>,
+}
 
 impl TableRevisions {
     /// Advance the revision epoch after a transaction rollback so proofs or
     /// caches populated from uncommitted writes cannot outlive the rollback.
     pub(super) fn invalidate(&self) {
-        let mut revisions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut revisions = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(epoch) = revisions.epoch.checked_add(1) {
             revisions.epoch = epoch;
         } else {
             revisions.exhausted = true;
         }
         revisions.tables.clear();
+        self.watched.store(false, Ordering::Release);
     }
 
     /// Disable SQLite's truncate optimization for watched tables. Deleting
     /// rows individually lets the hook see every physical change.
     pub(super) fn watches(&self, table: &str) -> bool {
-        self.0
+        if !self.watched.load(Ordering::Acquire) {
+            return false;
+        }
+        self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .tables
@@ -42,10 +50,11 @@ impl TableRevisions {
     }
 
     pub(super) fn observe(&self, conn: &mut Connection) -> rusqlite::Result<()> {
-        let revisions = self.clone();
+        let watched = Arc::clone(&self.watched);
+        let state = Arc::clone(&self.state);
         conn.update_hook(Some(move |_, database: &str, table: &str, _| {
-            if database == "main" {
-                let mut revisions = revisions.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if database == "main" && watched.load(Ordering::Acquire) {
+                let mut revisions = state.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(revision) = revisions.tables.get_mut(table) {
                     if let Some(next) = revision.checked_add(1) {
                         *revision = next;
@@ -72,7 +81,7 @@ impl TableRevisions {
             conn.pragma_query_value(Some(database), "schema_version", |row| row.get::<_, i64>(0))
         };
         let database = (external, cookie("main")?, cookie("temp")?);
-        let mut revisions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut revisions = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if revisions.database != Some(database) {
             let Some(epoch) = revisions.epoch.checked_add(1) else {
                 return Ok(None);
@@ -80,6 +89,7 @@ impl TableRevisions {
             revisions.epoch = epoch;
             revisions.database = Some(database);
             revisions.tables.clear();
+            self.watched.store(false, Ordering::Release);
             revisions.exhausted = false;
         }
         if revisions.exhausted {
@@ -104,6 +114,9 @@ impl TableRevisions {
                 if !revisions.tables.contains_key(name) {
                     revisions.tables.insert(name.to_owned(), 0);
                 }
+            }
+            if !revisions.tables.is_empty() {
+                self.watched.store(true, Ordering::Release);
             }
         }
         let stamps = names

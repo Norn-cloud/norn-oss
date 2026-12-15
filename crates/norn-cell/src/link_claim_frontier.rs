@@ -19,7 +19,7 @@ use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::MappingConflict;
 use crate::mapping_identity::IdentityEvidence;
 use crate::read::{HostReader, to_i64};
-use crate::system::{FACT_VALUES, INBOX, LEDGER, RECEIPT};
+use crate::system::INBOX;
 
 pub(crate) use crate::link_claim_frontier_verify::{
     decode_claims_from_fact_values, frontier_has_drift, verify_or_rebuild_on_open,
@@ -42,10 +42,10 @@ pub(crate) const DDL: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/observation" ON "_norn_link_claim_frontier" ("observation_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_claim_frontier/delete_withdrawal" ON "_norn_link_claim_frontier" ("source_scope", "source_type", "source_key", "commit_seq") WHERE "target_key" IS NULL AND json_extract("claim_json", '$.provenance.transform') LIKE '%#delete'"#,
     "CREATE TABLE IF NOT EXISTS \"_norn_dispute_resolution\" (\n  \"dispute_id\" TEXT NOT NULL PRIMARY KEY,\n  \"decision\" TEXT NOT NULL CHECK (\"decision\" IN ('accept-first', 'accept-second-as-correction', 'reject')),\n  \"actor\" TEXT NOT NULL,\n  \"reason\" TEXT NOT NULL,\n  \"commit_seq\" INTEGER NOT NULL,\n  \"receipt_hash\" TEXT NOT NULL\n)",
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/dispute_resolved" ON "_norn_ledger" ("world", json_extract("event", '$.disputeId'), "commit_seq") WHERE json_extract("event", '$.op') = 'dispute_resolved'"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/observed_deleted" ON "_norn_ledger" ("world", json_extract("event", '$.key.objectType'), json_extract("event", '$.key.key'), "commit_seq") WHERE json_extract("event", '$.op') = 'observed_deleted'"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/noop_observation" ON "_norn_receipt" ("world", "commit_seq") WHERE json_extract("receipt", '$.consumed.kind') = 'observation' AND (json_array_length(json_extract("receipt", '$.written')) = 0 OR json_extract("receipt", '$.consumed.observationId') LIKE 'mapping-page:%')"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/zero_write_obs" ON "_norn_receipt" ("world", "commit_seq") WHERE json_extract("receipt", '$.consumed.kind') = 'observation' AND json_array_length(json_extract("receipt", '$.written')) = 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/dispute_resolved" ON "_norn_ledger" ("world", json_extract("event", '$.disputeId'), "commit_seq") WHERE ("event_kind" & 16) != 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/observed_deleted" ON "_norn_ledger" ("world", json_extract("event", '$.key.objectType'), json_extract("event", '$.key.key'), "commit_seq") WHERE ("event_kind" & 32) != 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/noop_observation" ON "_norn_receipt" ("world", "commit_seq") WHERE ("receipt_kind" & 4) != 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/zero_write_obs" ON "_norn_receipt" ("world", "commit_seq") WHERE ("receipt_kind" & 8) != 0"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_inbox/source_delete" ON "_norn_inbox" (json_extract("observed", '$.input.input.connectorInstance'), json_extract("observed", '$.input.input.partition'), json_extract("observed", '$.input.raw.source'), json_extract("observed", '$.input.raw.source_id')) WHERE "observation_id" LIKE 'mapping-bundle:%' AND json_extract("observed", '$.input.raw.kind') = 'delete' AND "consumed_commit_seq" IS NOT NULL"#,
 ];
 
@@ -460,35 +460,6 @@ pub(crate) fn consume_superseded_conflict_bundle<E: SqlEngine>(
         crate::export_journal::retire_superseded_conflict_bundle(conn, commit_seq, observation_id)?;
     }
     Ok(())
-}
-
-/// Storage version 13 migration: create `_norn_link_claim_frontier` and
-/// `_norn_dispute_resolution` and backfill them from immutable `_norn_fact_values`,
-/// `_norn_ledger`, and `_norn_receipt`.
-pub(crate) fn migrate_v13_link_claim_frontier<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
-    let has_table = |name: &str| -> Result<bool, CellError> {
-        Ok(engine
-            .query_optional(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![name],
-                |row| row.get::<i64>(0),
-            )?
-            .is_some())
-    };
-    for stmt in DDL {
-        if let Some(tbl) = [LEDGER, RECEIPT, INBOX]
-            .into_iter()
-            .find(|tbl| stmt.contains(&format!("ON \"{tbl}\"")))
-            && !has_table(tbl)?
-        {
-            continue;
-        }
-        engine.execute_batch(stmt)?;
-    }
-    if !has_table(FACT_VALUES)? {
-        return Ok(());
-    }
-    crate::link_claim_frontier_verify::rebuild(engine, None, &mut JournalPass::new(engine)?)
 }
 
 fn decode_frontier_row(raw: Vec<crate::engine::SqlValue>) -> Result<FrontierRow, CellError> {

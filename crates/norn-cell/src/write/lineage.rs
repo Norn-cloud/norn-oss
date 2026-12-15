@@ -8,6 +8,19 @@ use super::{DestinationMarkings, Writer};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 
+/// Whether caller already materialized `batch.writes` via `effective_object_values`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteMaterialization {
+    Pending,
+    Materialized,
+}
+
+impl WriteMaterialization {
+    pub(super) const fn is_materialized(self) -> bool {
+        matches!(self, Self::Materialized)
+    }
+}
+
 /// Labels of each written `(root type, key, property)` value's operands.
 type WriteValueMarkings = BTreeMap<(String, String, String), BTreeSet<String>>;
 

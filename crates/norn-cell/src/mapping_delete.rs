@@ -341,7 +341,7 @@ fn collect_delete_history_commits<E: SqlEngine>(
             &format!(
                 "SELECT DISTINCT \"commit_seq\" FROM \"{}\" \
                  WHERE \"world\" = ?1 \
-                   AND json_extract(\"event\", '$.op') = 'observed_deleted' \
+                   AND (\"event_kind\" & 32) != 0 \
                    AND json_extract(\"event\", '$.key.objectType') = ?2 \
                    AND json_extract(\"event\", '$.key.key') = ?3",
                 crate::system::LEDGER,
@@ -391,7 +391,7 @@ fn collect_full_history_commits<E: SqlEngine>(
             &format!(
                 "SELECT DISTINCT \"commit_seq\" FROM \"{}\" \
                  WHERE \"world\" = ?1 \
-                   AND json_extract(\"event\", '$.op') = 'observed_deleted' \
+                   AND (\"event_kind\" & 32) != 0 \
                    AND json_extract(\"event\", '$.key.objectType') = ?2 \
                    AND json_extract(\"event\", '$.key.key') = ?3",
                 crate::system::LEDGER,
@@ -405,9 +405,7 @@ fn collect_full_history_commits<E: SqlEngine>(
         &format!(
             "SELECT \"commit_seq\" FROM \"{}\" \
              WHERE \"world\" = ?1 \
-               AND json_extract(\"receipt\", '$.consumed.kind') = 'observation' \
-               AND (json_array_length(json_extract(\"receipt\", '$.written')) = 0 \
-                    OR json_extract(\"receipt\", '$.consumed.observationId') LIKE 'mapping-page:%')",
+               AND (\"receipt_kind\" & 4) != 0",
             crate::system::RECEIPT,
         ),
         crate::engine::params![crate::MAIN_WORLD],

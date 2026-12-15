@@ -481,15 +481,28 @@ impl<E: SqlEngine> HostStore<E> {
         else {
             return Ok(None);
         };
+        if receipt.body.event_count == 0 {
+            return Ok(None);
+        }
+        let start_seq = i64::try_from(receipt.body.first_event_seq).unwrap_or(i64::MAX);
+        let end_seq = i64::try_from(
+            receipt
+                .body
+                .first_event_seq
+                .saturating_add(receipt.body.event_count),
+        )
+        .unwrap_or(i64::MAX);
         let found = self.conn.query_optional(
             &format!(
-                "SELECT \"event\" FROM \"{LEDGER}\" WHERE \"world\" = ?1 AND \"commit_seq\" = ?2 \
-                 AND json_extract(\"event\", '$.type') = ?3 ORDER BY \"seq\" LIMIT 1"
+                "SELECT \"event\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 AND \"seq\" < ?2 \
+                 AND \"world\" = ?3 AND \"commit_seq\" = ?4 \
+                 AND (\"event_kind\" & 8) != 0 ORDER BY \"seq\" LIMIT 1"
             ),
             params![
+                start_seq,
+                end_seq,
                 world,
                 i64::try_from(receipt.body.commit_seq).unwrap_or(i64::MAX),
-                MANIFEST_EVENT
             ],
             |row| row.get::<String>(0),
         )?;
@@ -578,7 +591,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let indexed = self.conn.query_optional(
             &format!(
                 "SELECT 1 FROM \"{LEDGER}\" \
-                 WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
+                 WHERE \"world\" = ?1 AND (\"event_kind\" & 8) != 0 \
                  AND json_extract(\"event\", '$.objectType') = ?2 \
                  ORDER BY \"seq\" DESC LIMIT 1"
             ),
@@ -601,7 +614,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let found = self.conn.query_optional(
             &format!(
                 "SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
-                 WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
+                 WHERE \"world\" = ?1 AND (\"event_kind\" & 8) != 0 \
                  AND json_extract(\"event\", '$.objectType') = ?2 \
                  ORDER BY \"seq\" DESC LIMIT 1"
             ),
@@ -683,8 +696,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        DatasetManifest, MANIFEST_EVENT, MANIFEST_VERSION, ManifestCounts, ManifestFile,
-        ManifestPins, ManifestSource, counts_reconcile,
+        DatasetManifest, MANIFEST_VERSION, ManifestCounts, ManifestFile, ManifestPins,
+        ManifestSource, counts_reconcile,
     };
     use crate::HostStore;
     use crate::analytics::{FileFormat, RuleCount, TableSchema, dataset_cache_id};
@@ -820,17 +833,17 @@ mod tests {
         );
 
         let rows = store
-                        .conn
-                        .query(
-                            &format!(
-                                "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
-                                 WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
+            .conn
+            .query(
+                &format!(
+                    "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
+                                 WHERE \"world\" = ?1 AND (\"event_kind\" & 8) != 0 \
                                  AND json_extract(\"event\", '$.objectType') = ?2 \
                                  ORDER BY \"seq\" DESC LIMIT 1"
-                            ),
-                            params![crate::MAIN_WORLD, "shop.Sale"],
-                        )
-                        .expect("explain query plan");
+                ),
+                params![crate::MAIN_WORLD, "shop.Sale"],
+            )
+            .expect("explain query plan");
         let plan_text = rows
             .into_iter()
             .filter_map(|row| {

@@ -293,6 +293,46 @@ pub(crate) struct ExportRecordRef<'a> {
     pub(crate) pending_observations: &'a [crate::PendingObservation],
 }
 
+/// Cached immutable cell metadata and prior export hash verified together
+/// against the engine's `data_version`.
+pub(crate) struct CachedExportState<'a> {
+    pub(crate) previous_hash: &'a str,
+    pub(crate) store_format: &'a str,
+    pub(crate) bindings: &'a BTreeMap<String, String>,
+}
+
+/// Cached immutable cell metadata and pre-canonicalized commit payload for
+/// steady-state commits.
+pub(crate) struct ExportCommitHints<'a> {
+    pub(crate) state: Option<CachedExportState<'a>>,
+    pub(crate) pre: Option<&'a canonical_ddl::PreCanonicalExport<'a>>,
+    pub(crate) scope_checked: bool,
+}
+
+fn resolve_previous_hash<E: SqlEngine>(
+    engine: &E,
+    commit_seq: u64,
+    cached: Option<&str>,
+) -> Result<String, CellError> {
+    if let Some(prev) = cached {
+        return Ok(prev.to_owned());
+    }
+    let prior: Option<(i64, String)> = engine.query_optional(
+        r#"SELECT "commit_seq", "hash" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,
+        &[],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    match prior {
+        Some((seq, hash)) if to_u64(seq, "export commit_seq")? < commit_seq => Ok(hash),
+        Some((seq, _)) => Err(CellError::LedgerCorrupt {
+            seq: to_u64(seq, "export commit_seq")?,
+            reason: "export journal is ahead of the committed receipt".to_owned(),
+        }),
+        None if commit_seq == 1 => Ok(GENESIS_HASH.to_owned()),
+        None => Ok(String::new()),
+    }
+}
+
 /// Persist a commit's replayable export record in the same engine transaction.
 ///
 /// INGEST-JOURNAL-MEMORY-1: `entries` are the ledger entries this commit's
@@ -319,25 +359,11 @@ pub(crate) fn record<E: SqlEngine>(
     storage_version: Option<u32>,
     automation: &crate::automation_outbox::RecordedAutomation,
     entries: &[LedgerEntry],
-) -> Result<(), CellError> {
+    hints: Option<&ExportCommitHints<'_>>,
+) -> Result<(String, String, BTreeMap<String, String>), CellError> {
     let commit_seq = receipt.body.commit_seq;
-    let prior: Option<(i64, String)> = engine
-        .query_optional(
-            r#"SELECT "commit_seq", "hash" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,
-            &[],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-    let previous = match prior {
-        Some((seq, hash)) if to_u64(seq, "export commit_seq")? < commit_seq => hash,
-        Some((seq, _)) => {
-            return Err(CellError::LedgerCorrupt {
-                seq: to_u64(seq, "export commit_seq")?,
-                reason: "export journal is ahead of the committed receipt".to_owned(),
-            });
-        }
-        None if commit_seq == 1 => GENESIS_HASH.to_owned(),
-        None => String::new(),
-    };
+    let state = hints.and_then(|h| h.state.as_ref());
+    let previous = resolve_previous_hash(engine, commit_seq, state.map(|s| s.previous_hash))?;
 
     if u64::try_from(entries.len()).map_err(|_overflow| CellError::OutOfRange("event count"))?
         != receipt.body.event_count
@@ -363,15 +389,21 @@ pub(crate) fn record<E: SqlEngine>(
         batch.consumes.as_ref(),
         &batch.events,
     )?;
-    let bindings = bindings(engine)?;
-    let store_format: String = engine.query_row(
-        &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\"='format'"),
-        &[],
-        |row| row.get(0),
-    )?;
+    let bindings = match state {
+        Some(cached) => cached.bindings.clone(),
+        None => bindings(engine)?,
+    };
+    let store_format: String = match state {
+        Some(cached) => cached.store_format.to_owned(),
+        None => engine.query_row(
+            &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\"='format'"),
+            &[],
+            |row| row.get(0),
+        )?,
+    };
     let initial_model =
         (commit_seq == 1 && definition_install.is_none()).then(|| model.definitions_snapshot());
-    let mut export = ExportRecordRef {
+    let export = ExportRecordRef {
         format: EXPORT_FORMAT,
         store_format: &store_format,
         ddl_hash: model.ddl_hash(),
@@ -397,11 +429,21 @@ pub(crate) fn record<E: SqlEngine>(
         pending_observations: &pending_observations,
     };
     let quoted_ddl = model.canonical_export_ddl();
-    let canonical = canonical_ddl::for_export(&mut export, quoted_ddl)?;
+    let pre = hints.and_then(|h| h.pre);
+    let canonical = canonical_ddl::for_export(&export, quoted_ddl, pre)?;
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(canonical.as_bytes());
     let serialized = if crate::export_journal_residue::eligible(&export) {
         let context = model.prepare_export_context(&export)?;
-        crate::export_journal_residue::encode(engine, &export, &context, &canonical, quoted_ddl)?
+        let scope_checked = hints.is_some_and(|h| h.scope_checked);
+        crate::export_journal_residue::encode(
+            engine,
+            &export,
+            &context,
+            &canonical,
+            quoted_ddl,
+            pre,
+            scope_checked,
+        )?
     } else {
         crate::payload_storage::encode_export(engine, &export, &canonical)?
     };
@@ -409,7 +451,7 @@ pub(crate) fn record<E: SqlEngine>(
         r#"INSERT INTO "_norn_export_journal" ("commit_seq", "hash", "record") VALUES (?1, ?2, ?3)"#,
         params![to_i64(commit_seq, "commit_seq")?, hash, serialized],
     )?;
-    Ok(())
+    Ok((hash, store_format, bindings))
 }
 
 impl<E: SqlEngine> HostStore<E> {

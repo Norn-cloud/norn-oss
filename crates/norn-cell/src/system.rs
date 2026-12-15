@@ -50,6 +50,77 @@ pub(crate) const FACT_VALUES: &str = "_norn_fact_values";
 pub(crate) const LEDGER: &str = "_norn_ledger";
 /// Receipt table.
 pub(crate) const RECEIPT: &str = "_norn_receipt";
+
+/// Bitmask tags stored in `_norn_ledger.event_kind` (`NULL` for ordinary events).
+pub(crate) const EVENT_KIND_DATA_QUALITY_FINDING: i64 = 1;
+pub(crate) const EVENT_KIND_QUANTITY_TRANSITION: i64 = 2;
+pub(crate) const EVENT_KIND_QUANTITY_REVERSAL: i64 = 4;
+pub(crate) const EVENT_KIND_DATASET_MANIFEST: i64 = 8;
+pub(crate) const EVENT_KIND_DISPUTE_RESOLVED: i64 = 16;
+pub(crate) const EVENT_KIND_OBSERVED_DELETED: i64 = 32;
+
+/// Bitmask tags stored in `_norn_receipt.receipt_kind` (`NULL` for ordinary receipts).
+pub(crate) const RECEIPT_KIND_QUANTITY_BOUNDARY: i64 = 1;
+pub(crate) const RECEIPT_KIND_QUANTITY_GROUP_BOUNDARY: i64 = 2;
+pub(crate) const RECEIPT_KIND_NOOP_OBSERVATION: i64 = 4;
+pub(crate) const RECEIPT_KIND_ZERO_WRITE_OBS: i64 = 8;
+
+/// Classify an event into its `_norn_ledger.event_kind` bitmask, or `None` for
+/// ordinary events so partial indexes skip JSON parsing completely.
+pub(crate) fn classify_event_kind(event: &norn_ir::RuntimeValue) -> Option<i64> {
+    let mut mask = 0_i64;
+    if let Some(op) = event.get("op").and_then(norn_ir::RuntimeValue::as_str) {
+        if op == "data_quality_finding" {
+            mask |= EVENT_KIND_DATA_QUALITY_FINDING;
+        } else if op == "dispute_resolved" {
+            mask |= EVENT_KIND_DISPUTE_RESOLVED;
+        } else if op == "observed_deleted" {
+            mask |= EVENT_KIND_OBSERVED_DELETED;
+        }
+    }
+    if let Some(event_type) = event.get("type").and_then(norn_ir::RuntimeValue::as_str) {
+        if event_type == "quantity.transition" {
+            mask |= EVENT_KIND_QUANTITY_TRANSITION;
+            if event
+                .get("request")
+                .and_then(|request| request.get("operation"))
+                .and_then(|operation| operation.get("kind"))
+                .and_then(norn_ir::RuntimeValue::as_str)
+                == Some("reverse")
+            {
+                mask |= EVENT_KIND_QUANTITY_REVERSAL;
+            }
+        } else if event_type == "dataset.manifest" {
+            mask |= EVENT_KIND_DATASET_MANIFEST;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// Classify a receipt body into its `_norn_receipt.receipt_kind` bitmask, or
+/// `None` for ordinary receipts so partial indexes skip JSON parsing completely.
+pub(crate) fn classify_receipt_kind(body: &crate::store::ReceiptBody) -> Option<i64> {
+    let mut mask = 0_i64;
+    if let Some(requests) = body.quantity.as_ref() {
+        match requests.0.as_slice() {
+            [single] if single.version == "norn.quantity.commit/2" => {
+                mask |= RECEIPT_KIND_QUANTITY_BOUNDARY;
+            }
+            [_single] => {}
+            _many_or_empty => {
+                mask |= RECEIPT_KIND_QUANTITY_GROUP_BOUNDARY;
+            }
+        }
+    }
+    if let Some(crate::store::Consumption::Observation { observation_id }) = &body.consumed {
+        if body.written.is_empty() {
+            mask |= RECEIPT_KIND_NOOP_OBSERVATION | RECEIPT_KIND_ZERO_WRITE_OBS;
+        } else if observation_id.starts_with(crate::mapping_page::PAGE_PREFIX) {
+            mask |= RECEIPT_KIND_NOOP_OBSERVATION;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
 /// Outbox table (projected head).
 pub(crate) const OUTBOX: &str = "_norn_outbox";
 /// Immutable per-generation outbox ledger table (D1, storage version 11).
@@ -244,38 +315,9 @@ fn validate_marking_subjects<E: SqlEngine>(engine: &E) -> Result<(), CellError> 
     Ok(())
 }
 
-fn legacy_marking_schema<E: SqlEngine>(
-    engine: &E,
-    table: &str,
-    ddl: &str,
-) -> Result<bool, CellError> {
-    let schema = marking_schema_signature(&marking_schema(engine, "table", table)?);
-    if schema == marking_schema_signature(ddl) {
-        return Ok(false);
-    }
-    let legacy = ddl
-        .replace("\"subject\" INTEGER NOT NULL", "\"id\" TEXT NOT NULL")
-        .replace("\"subject\"", "\"id\"");
-    if schema != marking_schema_signature(&legacy) {
-        return Err(CellError::Engine(format!(
-            "unrecognized marking storage for {table}"
-        )));
-    }
-    Ok(true)
-}
-
-fn validate_marking_rows<E: SqlEngine>(
-    engine: &E,
-    table: &str,
-    legacy: bool,
-) -> Result<(), CellError> {
-    let (identity, kind) = if legacy {
-        ("id", "text")
-    } else {
-        ("subject", "integer")
-    };
+fn validate_marking_rows<E: SqlEngine>(engine: &E, table: &str) -> Result<(), CellError> {
     let invalid: Option<i64> = engine.query_optional(
-        &format!("SELECT 1 FROM \"{table}\" WHERE typeof(\"world\") != 'text' OR typeof(\"object_type\") != 'text' OR typeof(\"{identity}\") != '{kind}' OR typeof(\"property\") != 'text' OR typeof(\"version\") != 'integer' OR \"version\" NOT BETWEEN 1 AND {MAX_SAFE_INTEGER} OR typeof(\"markings\") != 'text' LIMIT 1"),
+        &format!("SELECT 1 FROM \"{table}\" WHERE typeof(\"world\") != 'text' OR typeof(\"object_type\") != 'text' OR typeof(\"subject\") != 'integer' OR typeof(\"property\") != 'text' OR typeof(\"version\") != 'integer' OR \"version\" NOT BETWEEN 1 AND {MAX_SAFE_INTEGER} OR typeof(\"markings\") != 'text' LIMIT 1"),
         params![],
         |row| row.get(0),
     )?;
@@ -284,17 +326,15 @@ fn validate_marking_rows<E: SqlEngine>(
             "invalid marking rows for {table}"
         )));
     }
-    if !legacy {
-        let orphan: Option<i64> = engine.query_optional(
-            &format!("SELECT 1 FROM \"{table}\" AS m LEFT JOIN \"{MARKING_SUBJECT}\" AS s ON s.\"subject\" = m.\"subject\" AND s.\"world\" = m.\"world\" AND s.\"object_type\" = m.\"object_type\" WHERE s.\"subject\" IS NULL LIMIT 1"),
-            params![],
-            |row| row.get(0),
-        )?;
-        if orphan.is_some() {
-            return Err(CellError::Engine(format!(
-                "unknown marking subject in {table}"
-            )));
-        }
+    let orphan: Option<i64> = engine.query_optional(
+        &format!("SELECT 1 FROM \"{table}\" AS m LEFT JOIN \"{MARKING_SUBJECT}\" AS s ON s.\"subject\" = m.\"subject\" AND s.\"world\" = m.\"world\" AND s.\"object_type\" = m.\"object_type\" WHERE s.\"subject\" IS NULL LIMIT 1"),
+        params![],
+        |row| row.get(0),
+    )?;
+    if orphan.is_some() {
+        return Err(CellError::Engine(format!(
+            "unknown marking subject in {table}"
+        )));
     }
     let mut after = None;
     loop {
@@ -318,30 +358,6 @@ fn validate_marking_rows<E: SqlEngine>(
             let _labels = serde_json::from_str::<Vec<String>>(&labels).map_err(CellError::Json)?;
         }
     }
-}
-
-fn verify_marking_copy<E: SqlEngine>(
-    engine: &E,
-    previous: &str,
-    table: &str,
-) -> Result<(), CellError> {
-    let original = format!(
-        "SELECT \"world\", \"object_type\", \"id\", \"property\", \"version\", \"markings\" FROM \"{previous}\""
-    );
-    let copied = format!(
-        "SELECT m.\"world\", m.\"object_type\", s.\"id\", m.\"property\", m.\"version\", m.\"markings\" FROM \"{table}\" AS m JOIN \"{MARKING_SUBJECT}\" AS s ON s.\"subject\" = m.\"subject\" AND s.\"world\" = m.\"world\" AND s.\"object_type\" = m.\"object_type\""
-    );
-    let preserved: i64 = engine.query_row(
-        &format!("SELECT (SELECT COUNT(*) FROM \"{previous}\") = (SELECT COUNT(*) FROM \"{table}\") AND NOT EXISTS ({original} EXCEPT {copied}) AND NOT EXISTS ({copied} EXCEPT {original})"),
-        params![],
-        |row| row.get(0),
-    )?;
-    if preserved != 1 {
-        return Err(CellError::Engine(format!(
-            "marking conversion lost rows from {previous}"
-        )));
-    }
-    Ok(())
 }
 
 /// Look up an exact identity, without allocating a subject on read paths.
@@ -664,36 +680,13 @@ pub(crate) fn apply_sparse_declassification<E: SqlEngine>(
     Ok(())
 }
 
-/// Convert the former per-property text identities atomically during store
-/// initialization. Markers, slots (including empty sets), and versions remain
-/// exact; the ledger and export format do not depend on physical locators.
+/// Validate the interned marking tables and rows during store initialization.
 pub(crate) fn intern_marking_subjects<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     validate_marking_subjects(engine)?;
-    let current_legacy = legacy_marking_schema(engine, MARKING_CURRENT, MARKING_CURRENT_DDL)?;
-    let version_legacy = legacy_marking_schema(engine, MARKING_VERSION, MARKING_VERSION_DDL)?;
-    validate_marking_rows(engine, MARKING_CURRENT, current_legacy)?;
-    validate_marking_rows(engine, MARKING_VERSION, version_legacy)?;
-    for (table, ddl, legacy) in [
-        (MARKING_CURRENT, MARKING_CURRENT_DDL, current_legacy),
-        (MARKING_VERSION, MARKING_VERSION_DDL, version_legacy),
-    ] {
-        if !legacy {
-            continue;
-        }
-        engine.execute_batch(&format!(
-            "INSERT INTO \"{MARKING_SUBJECT}\" (\"world\", \"object_type\", \"id\") SELECT DISTINCT \"world\", \"object_type\", \"id\" FROM \"{table}\" WHERE 1 ORDER BY \"world\", \"object_type\", \"id\" ON CONFLICT (\"world\", \"object_type\", \"id\") DO NOTHING"
-        ))?;
-        engine.execute_batch("DROP INDEX IF EXISTS \"_norn_marking_current_nonempty\"")?;
-        engine.execute_batch("DROP INDEX IF EXISTS \"_norn_marking_version_nonempty\"")?;
-        let previous = format!("{table}_uninterned");
-        engine.execute_batch(&format!("ALTER TABLE \"{table}\" RENAME TO \"{previous}\""))?;
-        engine.execute_batch(ddl)?;
-        engine.execute_batch(&format!(
-            "INSERT INTO \"{table}\" (\"world\", \"object_type\", \"subject\", \"property\", \"version\", \"markings\") SELECT m.\"world\", m.\"object_type\", s.\"subject\", m.\"property\", m.\"version\", m.\"markings\" FROM \"{previous}\" AS m JOIN \"{MARKING_SUBJECT}\" AS s ON s.\"world\" = m.\"world\" AND s.\"object_type\" = m.\"object_type\" AND s.\"id\" = m.\"id\""
-        ))?;
-        verify_marking_copy(engine, &previous, table)?;
-        engine.execute_batch(&format!("DROP TABLE \"{previous}\""))?;
-    }
+    validate_marking_schema(engine, "table", MARKING_CURRENT, MARKING_CURRENT_DDL)?;
+    validate_marking_schema(engine, "table", MARKING_VERSION, MARKING_VERSION_DDL)?;
+    validate_marking_rows(engine, MARKING_CURRENT)?;
+    validate_marking_rows(engine, MARKING_VERSION)?;
     engine.execute_batch(MARKING_NONEMPTY_DDL)?;
     engine.execute_batch(MARKING_VERSION_NONEMPTY_DDL)
 }
@@ -758,21 +751,20 @@ pub const SYSTEM_DDL: &[&str] = &[
   "commit_seq" INTEGER NOT NULL,
   "world" TEXT NOT NULL,
   "event" TEXT NOT NULL,
-  "prev_hash" TEXT NOT NULL,
-  "hash" TEXT NOT NULL,
+  "prev_hash" BLOB NOT NULL,
+  "hash" BLOB NOT NULL,
+  "event_kind" INTEGER,
   PRIMARY KEY ("seq")
 )"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/commit" ON "_norn_ledger" ("commit_seq")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/finding_sequence" ON "_norn_ledger" ("world", json_extract("event", '$.fact.id'), "seq", "commit_seq") WHERE json_extract("event", '$.op') = 'data_quality_finding'"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/finding_subject" ON "_norn_ledger" ("world", json_extract("event", '$.fact.subjects[0].objectType'), json_extract("event", '$.fact.subjects[0].key')) WHERE json_extract("event", '$.op') = 'data_quality_finding'"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/finding_sequence" ON "_norn_ledger" ("world", json_extract("event", '$.fact.id'), "seq", "commit_seq") WHERE ("event_kind" & 1) != 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/finding_subject" ON "_norn_ledger" ("world", json_extract("event", '$.fact.subjects[0].objectType'), json_extract("event", '$.fact.subjects[0].key')) WHERE ("event_kind" & 1) != 0"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_latest" ON "_norn_ledger"
       ("world", json_extract("event", '$.request.ledgerId'), "seq" DESC)
-      WHERE json_extract("event", '$.type')='quantity.transition'"#,
+      WHERE ("event_kind" & 2) != 0"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_reversal" ON "_norn_ledger"
       ("world", json_extract("event", '$.request.ledgerId'), json_extract("event", '$.request.operation.original_id'))
-      WHERE json_extract("event", '$.type')='quantity.transition'
-        AND json_extract("event", '$.request.operation.kind')='reverse'"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/dataset_manifest" ON "_norn_ledger" ("world", json_extract("event", '$.objectType'), "seq" DESC) WHERE json_extract("event", '$.type') = 'dataset.manifest'"#,
+      WHERE ("event_kind" & 4) != 0"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/dataset_manifest" ON "_norn_ledger" ("world", json_extract("event", '$.objectType'), "seq" DESC) WHERE ("event_kind" & 8) != 0"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_receipt" (
   "commit_seq" INTEGER NOT NULL,
   "world" TEXT NOT NULL,
@@ -780,14 +772,15 @@ pub const SYSTEM_DDL: &[&str] = &[
   "request_hash" TEXT NOT NULL,
   "receipt" TEXT NOT NULL,
   "receipt_hash" TEXT NOT NULL,
+  "receipt_kind" INTEGER,
   PRIMARY KEY ("commit_seq")
 )"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/quantity_boundary" ON "_norn_receipt"
       (json_extract("receipt", '$.firstEventSeq'))
-      WHERE json_extract("receipt", '$.quantity.version')='norn.quantity.commit/2'"#,
+      WHERE ("receipt_kind" & 1) != 0"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/quantity_group_boundary" ON "_norn_receipt"
       (json_extract("receipt", '$.firstEventSeq'))
-      WHERE json_type("receipt", '$.quantity')='array'"#,
+      WHERE ("receipt_kind" & 2) != 0"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_receipt/idempotency" ON "_norn_receipt" ("world", "idempotency_key")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_outbox" (
   "command_id" TEXT NOT NULL,

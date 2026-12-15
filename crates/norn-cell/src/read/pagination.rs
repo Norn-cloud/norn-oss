@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use norn_projections::sqlite_ddl::{ID_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier};
 use serde::{Deserialize, Serialize};
 
-use super::{HostReader, ObjectRecord, placeholders};
+use super::{HostReader, ObjectRecord, placeholders, to_i64, to_u64};
 use crate::engine::{MAX_PARAMETERS, MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 
@@ -240,4 +240,107 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         Ok((out, exhausted))
     }
+}
+
+fn order_link_candidate_heads<E: SqlEngine>(
+    engine: &E,
+    locators: &[u64],
+) -> Result<Vec<u64>, CellError> {
+    if locators.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut bindings = Vec::with_capacity(locators.len());
+    let mut placeholders = Vec::with_capacity(locators.len());
+    for locator in locators {
+        let index = bindings
+            .len()
+            .checked_add(1)
+            .ok_or(CellError::OutOfRange("link candidate parameter index"))?;
+        placeholders.push(format!("?{index}"));
+        bindings.push(SqlValue::from(to_i64(*locator, "link scan locator")?));
+    }
+    engine
+        .query(
+            &format!(
+                "SELECT rowid FROM \"{}\" WHERE rowid IN ({}) ORDER BY \"link_table\" COLLATE BINARY, \"source\" COLLATE BINARY, \"target\" COLLATE BINARY",
+                crate::system::LINK_VERSIONS,
+                placeholders.join(", ")
+            ),
+            &bindings,
+        )?
+        .into_iter()
+        .map(|values| to_u64(SqlRow(values).get(0)?, "link scan locator"))
+        .collect()
+}
+
+fn inline_candidate_key(row: &[SqlValue]) -> Option<(&[u8], &[u8], &[u8])> {
+    match (row.get(7), row.get(8), row.get(9)) {
+        (Some(SqlValue::Text(t)), Some(SqlValue::Text(s)), Some(SqlValue::Text(k))) => {
+            Some((t.as_bytes(), s.as_bytes(), k.as_bytes()))
+        }
+        _other => None,
+    }
+}
+
+pub(super) fn merge_link_candidate_metadata<E: SqlEngine>(
+    engine: &E,
+    streams: &[Vec<Vec<SqlValue>>],
+    limit: usize,
+) -> Result<Vec<Vec<SqlValue>>, CellError> {
+    let target = limit.saturating_add(1);
+    if let [only] = streams {
+        return Ok(only.iter().take(target).cloned().collect());
+    }
+    let mut merged = Vec::with_capacity(target);
+    let mut stream_indices = vec![0_usize; streams.len()];
+    while merged.len() < target {
+        let mut head_locators = Vec::with_capacity(streams.len());
+        let mut best_inline = None;
+        let mut all_inline = true;
+        for (stream, index) in streams.iter().zip(&stream_indices) {
+            let Some(row) = stream.get(*index) else {
+                continue;
+            };
+            let locator = to_u64(SqlRow(row.clone()).get(0)?, "link scan locator")?;
+            head_locators.push(locator);
+            if all_inline {
+                if let Some(key) = inline_candidate_key(row) {
+                    if best_inline.is_none_or(|(best, _)| key < best) {
+                        best_inline = Some((key, locator));
+                    }
+                } else {
+                    all_inline = false;
+                }
+            }
+        }
+        let selected_locator = if let [only] = head_locators.as_slice() {
+            *only
+        } else if head_locators.is_empty() {
+            break;
+        } else if all_inline && let Some((_, locator)) = best_inline {
+            locator
+        } else if let Some(locator) = order_link_candidate_heads(engine, &head_locators)?
+            .first()
+            .copied()
+        {
+            locator
+        } else {
+            break;
+        };
+        let mut selected = None;
+        for (stream, index) in streams.iter().zip(&mut stream_indices) {
+            if let Some(row) = stream.get(*index)
+                && to_u64(SqlRow(row.clone()).get(0)?, "link scan locator")? == selected_locator
+            {
+                if selected.is_none() {
+                    selected = Some(row.clone());
+                }
+                *index = (*index).saturating_add(1);
+            }
+        }
+        merged.push(selected.ok_or_else(|| {
+            CellError::Engine("link candidate merge lost its selected row".to_owned())
+        })?);
+    }
+    Ok(merged)
 }

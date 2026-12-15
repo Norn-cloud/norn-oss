@@ -162,7 +162,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             &format!(
                 "SELECT (SELECT json_group_array(seq) FROM (
                 SELECT seq FROM {LEDGER}
-                WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding'
+                WHERE world = ?1 AND (event_kind & 1) != 0
                   AND json_extract(event, '$.fact.subjects[0].objectType') IN
                       (SELECT value FROM json_each(q.value, '$[1]'))
                   AND json_extract(event, '$.fact.subjects[0].key') = json_extract(q.value, '$[0]')

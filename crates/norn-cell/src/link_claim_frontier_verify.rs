@@ -218,7 +218,7 @@ fn delta_touches_frontier_or_disputes<E: SqlEngine>(
             &format!(
                 "SELECT 1 FROM \"{LEDGER}\" \
                  WHERE \"world\" = ?1 AND \"commit_seq\" > ?2 \
-                   AND json_extract(\"event\", '$.op') = 'dispute_resolved' LIMIT 1"
+                   AND (\"event_kind\" & 16) != 0 LIMIT 1"
             ),
             params![crate::MAIN_WORLD, after],
             |_| Ok(()),
@@ -232,8 +232,7 @@ fn delta_touches_frontier_or_disputes<E: SqlEngine>(
             &format!(
                 "SELECT 1 FROM \"{RECEIPT}\" \
                  WHERE \"world\" = ?1 AND \"commit_seq\" > ?2 \
-                   AND json_extract(\"receipt\", '$.consumed.kind') = 'observation' \
-                   AND json_array_length(json_extract(\"receipt\", '$.written')) = 0 LIMIT 1"
+                   AND (\"receipt_kind\" & 8) != 0 LIMIT 1"
             ),
             params![crate::MAIN_WORLD, after],
             |_| Ok(()),
@@ -642,7 +641,7 @@ fn expected_dispute_resolutions<E: SqlEngine>(
             "SELECT l.\"commit_seq\", l.\"event\", r.\"receipt_hash\", r.\"receipt\" \
              FROM \"{LEDGER}\" l \
              LEFT JOIN \"{RECEIPT}\" r ON r.\"commit_seq\" = l.\"commit_seq\" \
-             WHERE l.\"world\" = ?1 AND json_extract(l.\"event\", '$.op') = 'dispute_resolved' \
+             WHERE l.\"world\" = ?1 AND (l.\"event_kind\" & 16) != 0 \
              ORDER BY l.\"commit_seq\", json_extract(l.\"event\", '$.disputeId')"
         ),
         params![crate::MAIN_WORLD],

@@ -302,6 +302,323 @@ impl SystemWrite {
     }
 }
 
+/// Cached immutable cell metadata and latest head state keyed by the
+/// connection's `(total_changes, external_data_version)` revision.
+#[derive(Debug, Clone)]
+pub(crate) struct CommitStateCache {
+    pub(crate) revision: (u64, u64),
+    pub(crate) commit_seq: u64,
+    pub(crate) ledger_seq: u64,
+    pub(crate) ledger_hash: String,
+    pub(crate) clock_floor: u64,
+    pub(crate) export_prev_hash: String,
+    pub(crate) store_format: String,
+    pub(crate) bindings: std::collections::BTreeMap<String, String>,
+    pub(crate) active_definitions_version: Option<u64>,
+    pub(crate) ddl_hash: String,
+}
+
+/// Pending cache update captured inside a commit transaction before commit.
+pub(crate) struct PendingCommitCache {
+    pub(crate) ledger_seq: u64,
+    pub(crate) export_prev_hash: String,
+    pub(crate) store_format: String,
+    pub(crate) bindings: std::collections::BTreeMap<String, String>,
+    pub(crate) active_definitions_version: Option<u64>,
+    pub(crate) ddl_hash: String,
+}
+
+impl CommitStateCache {
+    pub(crate) fn scope_checked(&self, scope: &str) -> bool {
+        scope.is_ascii()
+            && self
+                .bindings
+                .get("scope")
+                .is_none_or(|bound| bound == scope)
+    }
+
+    pub(crate) fn next_ledger_seq(receipt: &super::Receipt) -> u64 {
+        if receipt.body.event_count == 0 {
+            receipt.body.first_event_seq.saturating_sub(1)
+        } else {
+            receipt
+                .body
+                .first_event_seq
+                .saturating_add(receipt.body.event_count)
+                .saturating_sub(1)
+        }
+    }
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    pub(crate) fn snapshot_commit_cache(
+        &self,
+        eligible: bool,
+    ) -> Result<Option<CommitStateCache>, CellError> {
+        if !eligible || self.scrub.borrow().is_fenced() {
+            return Ok(None);
+        }
+        let Some(rev) = self.conn.read_cache_revision()? else {
+            return Ok(None);
+        };
+        Ok(self
+            .commit_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.revision == rev && c.ddl_hash == self.model.ddl_hash())
+            .cloned())
+    }
+
+    pub(crate) fn update_commit_cache(
+        &self,
+        pending: Option<PendingCommitCache>,
+        receipt: &super::Receipt,
+    ) {
+        if let Some(next) = pending
+            && !self.scrub.borrow().is_fenced()
+            && let Ok(Some(revision)) = self.conn.read_cache_revision()
+        {
+            self.commit_cache.replace(Some(CommitStateCache {
+                revision,
+                commit_seq: receipt.body.commit_seq,
+                ledger_seq: next.ledger_seq,
+                ledger_hash: receipt.body.ledger_head.clone(),
+                clock_floor: receipt.body.logical_time,
+                export_prev_hash: next.export_prev_hash,
+                store_format: next.store_format,
+                bindings: next.bindings,
+                active_definitions_version: next.active_definitions_version,
+                ddl_hash: next.ddl_hash,
+            }));
+        } else {
+            self.commit_cache.borrow_mut().take();
+        }
+    }
+}
+
+/// Build the commit's [`super::ReceiptBody`] from its committed batch,
+/// written rows, linked rows, ledger span, and quantity results.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "assembles ReceiptBody from the commit transaction's outputs"
+)]
+pub(crate) fn build_receipt_body(
+    commit_seq: u64,
+    definitions_version: u64,
+    batch: &CommitBatch,
+    request_hash: String,
+    quantity_result: Option<super::QuantityBatch<norn_kernel::quantity::QuantityResult>>,
+    written: Vec<super::WrittenRow>,
+    linked: Vec<super::LinkedRow>,
+    first_event_seq: u64,
+    ledger_head: String,
+    fork_pin: Option<crate::fork::ForkPin>,
+    atomic_through: super::AtomicBackfillSpan,
+) -> Result<super::ReceiptBody, CellError> {
+    let mut body = super::ReceiptBody {
+        commit_seq,
+        definitions_version,
+        world: batch.world.clone(),
+        logical_time: batch.logical_time,
+        idempotency_key: batch.idempotency_key.clone(),
+        request_hash,
+        quantity: super::ReceiptQuantityRequests::from_option(batch.quantity.clone()),
+        quantity_result: super::ReceiptQuantityResults::from_option(quantity_result),
+        quantity_intent: batch.quantity_intent.clone(),
+        consumed: batch.consumes.clone(),
+        written,
+        linked,
+        first_event_seq,
+        event_count: u64::try_from(batch.events.len())
+            .map_err(|_overflow| CellError::OutOfRange("event count"))?,
+        ledger_head,
+        enqueued: batch
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                EffectRow::Enqueue { command } => Some(command.command_id.clone()),
+                EffectRow::ClaimPerform { .. }
+                | EffectRow::ReconcileOutbox { .. }
+                | EffectRow::RecordCompensation { .. }
+                | EffectRow::RecordLateOutcome { .. }
+                | EffectRow::Schedule { .. }
+                | EffectRow::CancelTimer { .. } => None,
+            })
+            .collect(),
+        scheduled: batch
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                EffectRow::Schedule { timer } => Some(timer.timer_id.clone()),
+                EffectRow::Enqueue { .. }
+                | EffectRow::ClaimPerform { .. }
+                | EffectRow::ReconcileOutbox { .. }
+                | EffectRow::RecordCompensation { .. }
+                | EffectRow::RecordLateOutcome { .. }
+                | EffectRow::CancelTimer { .. } => None,
+            })
+            .collect(),
+        fork_pin,
+        atomic_through,
+    };
+    if let (Some(requests), Some(results)) = (body.quantity.as_ref(), body.quantity_result.as_ref())
+    {
+        for (request, result) in requests.iter().zip(results.iter()) {
+            if let Some((id, reservation)) = &result.reservation
+                && reservation.status.is_open()
+            {
+                body.scheduled.push(crate::quantity::expiry_timer_id(
+                    &batch.world,
+                    &request.ledger_id,
+                    id,
+                )?);
+            }
+        }
+    }
+    Ok(body)
+}
+
+/// Reconcile a commit batch's logical time and quantity fields without cloning
+/// when no mutation is required.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "in-transaction batch reconciliation shares the commit's origin and prior receipt"
+)]
+pub(crate) fn reconcile_commit_batch<'a, E: SqlEngine>(
+    conn: &E,
+    effective_batch: &'a CommitBatch,
+    origin: CommitOrigin<'_>,
+    prior_receipt: Option<&super::Receipt>,
+    floor: u64,
+    submitted: Option<&Value>,
+    version: u64,
+) -> Result<(std::borrow::Cow<'a, CommitBatch>, Option<Value>, bool), CellError> {
+    let mut reconciled = std::borrow::Cow::Borrowed(effective_batch);
+    if let Some(prior) = prior_receipt
+        && matches!(
+            origin,
+            CommitOrigin::System(SystemReplayPolicy::InheritPriorTime)
+        )
+        && reconciled.logical_time != prior.body.logical_time
+    {
+        reconciled.to_mut().logical_time = prior.body.logical_time;
+    }
+    if matches!(origin, CommitOrigin::Host { .. })
+        && prior_receipt.is_none()
+        && reconciled.logical_time < floor
+        && crate::function_receipt::follows_floor(conn, &reconciled)?
+    {
+        reconciled.to_mut().logical_time = floor;
+    }
+    if matches!(
+        origin,
+        CommitOrigin::Host {
+            auto_fence: true,
+            ..
+        }
+    ) && reconciled.quantity.is_some()
+    {
+        let world = reconciled.world.clone();
+        if let Some(requests) = reconciled.to_mut().quantity.as_mut() {
+            if let Some(prior) = prior_receipt {
+                if let Some(prior_requests) = prior.body.quantity.as_ref()
+                    && requests.0.len() == prior_requests.0.len()
+                    && requests.0.iter().zip(&prior_requests.0).all(|(req, prev)| {
+                        req.version == prev.version
+                            && req.ledger_id == prev.ledger_id
+                            && req.operation == prev.operation
+                    })
+                {
+                    for (req, prev) in requests.0.iter_mut().zip(&prior_requests.0) {
+                        req.balance_versions.clone_from(&prev.balance_versions);
+                    }
+                }
+            } else {
+                for request in &mut requests.0 {
+                    request.balance_versions =
+                        crate::quantity::balance_versions(conn, &world, request)?;
+                }
+            }
+        }
+    }
+    if let Some(prior) = prior_receipt
+        && prior.body.quantity.is_some() != reconciled.quantity.is_some()
+    {
+        return Err(CellError::IdempotencyConflict(
+            reconciled.idempotency_key.clone().unwrap_or_default(),
+        ));
+    }
+    if let Some(prior) = prior_receipt
+        && reconciled.quantity.is_some()
+    {
+        reconciled.to_mut().logical_time = prior.body.logical_time;
+        if let Some(request) = &reconciled.quantity {
+            for request in request.iter() {
+                crate::quantity::check_request(conn, &reconciled, request)?;
+            }
+        }
+    }
+    let quantity_input = if reconciled.quantity.is_some() {
+        Some(match submitted {
+            Some(input) => input.clone(),
+            None => crate::quantity::retry_input(effective_batch)?,
+        })
+    } else {
+        None
+    };
+    if let Some(input) = &quantity_input {
+        let pinned_version = prior_receipt.map_or(version, |prior| prior.body.definitions_version);
+        reconciled.to_mut().quantity_intent = super::QuantityIntentPin::Pinned(
+            crate::quantity::retry_identity(input, pinned_version)?,
+        );
+    }
+    let mut replay_quantity = false;
+    if let Some(prior) = prior_receipt
+        && reconciled.quantity.is_some()
+    {
+        reconciled.to_mut().logical_time = prior.body.logical_time;
+        if reconciled.quantity_intent != prior.body.quantity_intent
+            || reconciled.quantity != prior.body.quantity
+        {
+            return Err(CellError::IdempotencyConflict(
+                reconciled.idempotency_key.clone().unwrap_or_default(),
+            ));
+        }
+        let request = reconciled.quantity.as_ref().ok_or(CellError::Quantity(
+            norn_kernel::quantity::QuantityError::Corrupt,
+        ))?;
+        crate::quantity::verify_replay(conn, &reconciled, request)?;
+        replay_quantity = true;
+    }
+    Ok((reconciled, quantity_input, replay_quantity))
+}
+
+/// How [`SystemWrite`] handles an existing receipt with the same idempotency
+/// key inside the single commit transaction, eliminating duplicate outer reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemReplayPolicy {
+    Strict,
+    ReplayExistingKey,
+    InheritPriorTime,
+}
+
+impl SystemWrite {
+    const fn replay_policy(&self) -> SystemReplayPolicy {
+        match self {
+            Self::HostEvents { .. } => SystemReplayPolicy::ReplayExistingKey,
+            Self::Privacy { .. } => SystemReplayPolicy::InheritPriorTime,
+            Self::Quantity { .. }
+            | Self::ClaimPerform { .. }
+            | Self::ReconcileOutbox { .. }
+            | Self::RecordCompensation { .. }
+            | Self::RecordLateOutcome { .. }
+            | Self::Provision { .. }
+            | Self::DatasetManifest { .. }
+            | Self::RestatementSlot { .. } => SystemReplayPolicy::Strict,
+        }
+    }
+}
+
 impl<E: SqlEngine> HostStore<E> {
     /// Commit one [`SystemWrite`] at `at`, atomically.
     ///
@@ -329,12 +646,13 @@ impl<E: SqlEngine> HostStore<E> {
         guard: impl FnOnce(&HostReader<'_, E>) -> Result<(), CellError>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError> {
+        let policy = write.replay_policy();
         let batch = write.batch(at)?;
         match self.commit_guarded_inner(
             &batch,
             None,
             None,
-            CommitOrigin::Current,
+            CommitOrigin::System(policy),
             |reader| guard(reader).map(|()| ((), None)),
             probe,
         ) {

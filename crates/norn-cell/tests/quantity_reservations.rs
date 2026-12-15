@@ -599,7 +599,18 @@ fn append_pre_pr_event(path: &std::path::Path, event: &serde_json::Value) -> nor
     engine.transaction(|| -> Result<norn_cell::Receipt, CellError> {
         let (seq, prev) = engine.query_optional(
             r#"SELECT "seq", "hash" FROM "_norn_ledger" ORDER BY "seq" DESC LIMIT 1"#, &[],
-            |row| Ok((row.get::<i64>(0)?, row.get::<String>(1)?)),
+            |row| {
+                let hash = match row.get_ref(1)? {
+                    norn_cell::engine::SqlValue::Blob(bytes) => norn_ir::runtime::hex::encode(bytes),
+                    norn_cell::engine::SqlValue::Text(text) => text.clone(),
+                    norn_cell::engine::SqlValue::Null
+                    | norn_cell::engine::SqlValue::Integer(_)
+                    | norn_cell::engine::SqlValue::Real(_) => {
+                        return Err(CellError::Engine("unexpected ledger hash type".to_owned()));
+                    }
+                };
+                Ok((row.get::<i64>(0)?, hash))
+            },
          )?.map_or_else(|| (1, "0".repeat(64)), |(seq, hash)| (seq.checked_add(1).expect("fixture sequence"), hash));
         let commit_seq: i64 = engine.query_row(r#"SELECT COALESCE(MAX("commit_seq"), 0)+1 FROM "_norn_receipt""#, &[], |row| row.get(0))?;
         let batch = CommitBatch {

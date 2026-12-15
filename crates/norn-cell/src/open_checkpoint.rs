@@ -329,10 +329,10 @@ pub(crate) const LOAD_SQL: &str = concat!(
 /// order, read through the receipt table's two quantity indexes (a single
 /// request and a group), never by scanning receipt bodies.
 pub(crate) const QUANTITY_RECEIPTS_SQL: &str = r#"SELECT "commit_seq", "receipt_hash" FROM "_norn_receipt" INDEXED BY "_norn_receipt/quantity_boundary"
-      WHERE json_extract("receipt", '$.quantity.version')='norn.quantity.commit/2'
+      WHERE ("receipt_kind" & 1) != 0
     UNION
     SELECT "commit_seq", "receipt_hash" FROM "_norn_receipt" INDEXED BY "_norn_receipt/quantity_group_boundary"
-      WHERE json_type("receipt", '$.quantity')='array'
+      WHERE ("receipt_kind" & 2) != 0
     ORDER BY 1"#;
 
 /// The quantity digest of a history with no quantity receipt.

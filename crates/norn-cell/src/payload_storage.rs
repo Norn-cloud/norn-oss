@@ -12,7 +12,10 @@ use crate::engine::{SqlEngine, params};
 use crate::read::to_i64;
 
 mod cursor;
-pub(crate) use cursor::{ExportDecodeCursor, decode_event_budgeted};
+pub(crate) use cursor::{
+    ExportDecodeCursor, LedgerVerifyPage, RawLedgerRow, decode_event_budgeted,
+    decode_event_with_ref, decode_verified_ledger_row, fetch_ledger_verify_page,
+};
 
 const PREFIX: &str = "norn.cell.payload-storage/1:";
 const MIN_BYTES: usize = 1024;
@@ -46,7 +49,7 @@ pub(crate) fn init(engine: &impl SqlEngine) -> Result<(), CellError> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reference {
+pub(crate) struct Reference {
     scope: String,
     world: String,
     hash: String,
@@ -236,21 +239,37 @@ fn placeholder(reference: &Reference) -> Value {
     norn_ir::runtime_object! { "$nornPayload" => reference.hash.clone() }
 }
 
-/// Encode a ledger event for storage. Returns its stored text and the event
-/// exactly as [`decode_event`] reads it back: the stored text parsed, with a
-/// payload stored apart parsed from its body in place of its placeholder.
-/// The writer's journal and receipt proof use that value, so they see what a
-/// ledger reader sees whichever event shapes the classifiers overlap on
-pub(crate) fn encode_event(
+/// Encode a ledger event for storage, reusing a caller-supplied Norn1 canonical
+/// JSON encoding of `event` and skipping JSON re-parsing when `event` is
+/// already NFC. Returns its stored text and the event exactly as
+/// [`decode_event`] reads it back.
+pub(crate) fn encode_event_with_canonical(
     engine: &impl SqlEngine,
     seq: u64,
     scope: &str,
     world: &str,
     event: &Value,
+    pre_canonical: Option<&str>,
 ) -> Result<(String, Value), CellError> {
+    let decode_normalized = |event: &Value, text: &str| -> Result<Value, CellError> {
+        if crate::codec::value_is_nfc(event) {
+            let cloned = event.clone();
+            debug_assert_eq!(
+                cloned,
+                serde_json::from_str::<Value>(text)?,
+                "NFC event fast path disagrees with JSON round-trip"
+            );
+            Ok(cloned)
+        } else {
+            Ok(serde_json::from_str(text)?)
+        }
+    };
     let inline = |event: &Value| -> Result<(String, Value), CellError> {
-        let text = canonical_json(event)?;
-        let decoded = serde_json::from_str(&text)?;
+        let text = match pre_canonical {
+            Some(canonical) => canonical.to_owned(),
+            None => canonical_json(event)?,
+        };
+        let decoded = decode_normalized(event, &text)?;
         Ok((text, decoded))
     };
     if event.get("type").and_then(Value::as_str) != Some("command.result") {
@@ -279,11 +298,16 @@ pub(crate) fn encode_event(
         ],
     )?;
     let text = canonical_json(&encoded)?;
-    let mut decoded: Value = serde_json::from_str(&text)?;
-    decoded
-        .as_object_mut()
-        .ok_or_else(corrupt)?
-        .insert("result".to_owned(), serde_json::from_str(&body)?);
+    let decoded = if crate::codec::value_is_nfc(event) {
+        event.clone()
+    } else {
+        let mut decoded: Value = serde_json::from_str(&text)?;
+        decoded
+            .as_object_mut()
+            .ok_or_else(corrupt)?
+            .insert("result".to_owned(), serde_json::from_str(&body)?);
+        decoded
+    };
     Ok((text, decoded))
 }
 
@@ -304,20 +328,7 @@ pub(crate) fn decode_event(
             })
         },
     )?;
-    let mut event: Value = serde_json::from_str(encoded)?;
-    if let Some(reference) = reference {
-        if reference.world != normalized(world)?
-            || event.get("type").and_then(Value::as_str) != Some("command.result")
-            || event.get("result") != Some(&placeholder(&reference))
-        {
-            return Err(corrupt());
-        }
-        event
-            .as_object_mut()
-            .ok_or_else(corrupt)?
-            .insert("result".to_owned(), load(engine, &reference)?);
-    }
-    Ok(event)
+    decode_event_with_ref(engine, world, encoded, reference.as_ref())
 }
 
 pub(crate) const EVENT_BYTES: &str = r#"(COALESCE(octet_length("event"),0) + COALESCE((
@@ -366,12 +377,15 @@ pub(crate) const EXPORT_BYTES: &str = r#"(octet_length("_norn_export_journal"."r
     SELECT octet_length(r."receipt") + octet_length(r."receipt_hash") FROM "_norn_receipt" AS r
     WHERE r."commit_seq"="_norn_export_journal"."commit_seq"
 ),0) + COALESCE((
-    SELECT SUM(128 + octet_length(l."world") + octet_length(l."event") + octet_length(l."prev_hash")
-        + octet_length(l."hash") + COALESCE((
+    SELECT SUM(256 + octet_length(l."world") + 2 * octet_length(l."event")
+        + 2 * COALESCE((
             SELECT octet_length(b."body") FROM "_norn_ledger_payload" AS lp
             JOIN "_norn_payload" AS b ON b."hash"=lp."hash" WHERE lp."seq"=l."seq"
         ),0))
-    FROM "_norn_ledger" AS l WHERE l."commit_seq"="_norn_export_journal"."commit_seq"
+    FROM "_norn_ledger" AS l
+    JOIN "_norn_receipt" AS r2 ON r2."commit_seq"="_norn_export_journal"."commit_seq"
+    WHERE l."seq" >= json_extract(r2."receipt", '$.firstEventSeq')
+      AND l."seq" < json_extract(r2."receipt", '$.firstEventSeq') + json_extract(r2."receipt", '$.eventCount')
 ),0) + COALESCE((
     SELECT octet_length(c."store_format") + octet_length(c."ddl_hash") + octet_length(c."model_hash")
         + 6 * octet_length(c."ddl_sql") + octet_length(c."bindings")
