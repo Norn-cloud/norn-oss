@@ -19,6 +19,7 @@ import {
   type CreatedResourceState,
   type ResourceState,
   type UpdatedResourceState,
+  type UpdatingResourceState,
 } from "./state.ts"
 
 // ---------------------------------------------------------------------------
@@ -224,6 +225,8 @@ function runDrift(
 
     yield* emitEvent({ kind: "plan.phase", phase: "computing-plan" })
 
+    const allLoadedResources = new Map<FQN, CreatedResourceState | UpdatedResourceState>()
+    const allLoadedProviders = new Map<FQN, AnyProviderService>()
     const entries: Record<FQN, DriftEntry> = {}
     const pending = new Map<FQN, PendingRepair>()
     const failures: Cause.Cause<unknown>[] = []
@@ -238,8 +241,11 @@ function runDrift(
           return Effect.void
         }
         return observeSingle(row).pipe(
-          Effect.catchCause((cause) =>
-            Effect.gen(function* () {
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.interrupt
+            }
+            return Effect.gen(function* () {
               failures.push(cause)
               yield* emitEvent({
                 kind: "apply.resource.status",
@@ -248,8 +254,8 @@ function runDrift(
                 status: "fail",
                 message: formatFailureMessage(cause),
               })
-            }),
-          ),
+            })
+          }),
         )
       },
       { concurrency: "unbounded" },
@@ -274,6 +280,8 @@ function runDrift(
           return yield* Effect.fail(missingProviderError(old.resourceType, old.fqn))
         }
         const provider = providerOpt.value
+        allLoadedResources.set(old.fqn, old)
+        allLoadedProviders.set(old.fqn, provider)
 
         // Gate 2: missing provider.read -> skipped
         if (provider.read === undefined) {
@@ -474,8 +482,11 @@ function runDrift(
 
                 const ok = yield* runNode(fqn).pipe(
                   Effect.as(true),
-                  Effect.catchCause((cause) =>
-                    Effect.gen(function* () {
+                  Effect.catchCause((cause) => {
+                    if (Cause.hasInterruptsOnly(cause)) {
+                      return Effect.interrupt
+                    }
+                    return Effect.gen(function* () {
                       failedNodes.add(fqn)
                       failures.push(cause)
                       const item = pending.get(fqn)
@@ -487,8 +498,8 @@ function runDrift(
                         message: formatFailureMessage(cause),
                       })
                       return false
-                    }),
-                  ),
+                    })
+                  }),
                 )
 
                 const def = done.get(fqn)
@@ -536,18 +547,17 @@ function runDrift(
               options.retry,
             )
 
-            const recreatedState: CreatedResourceState = {
-              ...old,
-              status: "created",
-              providerVersion: item.provider.version ?? old.providerVersion,
-              props: resolved.props,
-              bindings: [],
-              attr: freshAttr,
-            }
-            yield* stateStore.set({ ...scope, fqn, value: recreatedState })
-            repairs.set(fqn, { before: old.attr, after: freshAttr })
-
             if (old.bindings.length === 0) {
+              const recreatedState: CreatedResourceState = {
+                ...old,
+                status: "created",
+                providerVersion: item.provider.version ?? old.providerVersion,
+                props: resolved.props,
+                bindings: [],
+                attr: freshAttr,
+              }
+              yield* stateStore.set({ ...scope, fqn, value: recreatedState })
+              repairs.set(fqn, { before: old.attr, after: freshAttr })
               entries[fqn] = {
                 fqn,
                 resourceType: old.resourceType,
@@ -563,21 +573,101 @@ function runDrift(
                 status: "created",
               })
             } else {
+              // Persist an intermediate `updating` checkpoint retaining `old.bindings`
+              // so a crash or Phase 2b failure never permanently erases bindings.
+              const pendingRebindCheckpoint: UpdatingResourceState = {
+                kind: "resource",
+                status: "updating",
+                fqn,
+                logicalId: old.logicalId,
+                namespace: old.namespace,
+                resourceType: old.resourceType,
+                instanceId: old.instanceId,
+                providerVersion: item.provider.version ?? old.providerVersion,
+                downstream: old.downstream,
+                props: resolved.props,
+                bindings: old.bindings,
+                attr: freshAttr,
+                old: {
+                  props: old.props,
+                  bindings: old.bindings,
+                  attr: old.attr,
+                  removalPolicy: old.removalPolicy,
+                },
+                removalPolicy: old.removalPolicy,
+                adoptionBlocked: old.adoptionBlocked,
+                providerMode: old.providerMode,
+                refs: old.refs,
+              }
+              yield* stateStore.set({ ...scope, fqn, value: pendingRebindCheckpoint })
+              repairs.set(fqn, { before: old.attr, after: freshAttr })
               rebindMap.set(fqn, { attr: freshAttr, props: resolved.props })
             }
           }),
         )
       }
 
-      // Phase 2b: Reconcile drifted resources + rebind recreated resources with bindings
-      const phase2bFqns = [
-        ...[...pending.values()]
-          .filter((item) => item.live !== undefined)
-          .map((item) => item.fqn),
-        ...rebindMap.keys(),
-      ]
+      // Enqueue any undrifted downstream consumers whose referenced upstream changed in Phase 2a
+      // so direct refs are patched and stale computed refs raise `DriftStaleReferenceError`.
+      const enqueueImpactedConsumers = (): readonly FQN[] => {
+        const added: FQN[] = []
+        const referencesChanged = (row: CreatedResourceState | UpdatedResourceState): boolean => {
+          const allRefs: RecordedRef[] = [
+            ...(row.refs?.props ?? []),
+            ...Object.values(row.refs?.bindings ?? {}).flat(),
+          ]
+          for (const ref of allRefs) {
+            const delta = repairs.get(ref.fqn)
+            if (delta === undefined) continue
+            if (ref.computed) {
+              if (!deepEqual(delta.before, delta.after)) return true
+            } else if (!deepEqual(getIn(delta.before, ref.attr), getIn(delta.after, ref.attr))) {
+              return true
+            }
+          }
+          return false
+        }
 
-      if (phase2bFqns.length > 0) {
+        for (const [consumerFqn, row] of allLoadedResources) {
+          if (pending.has(consumerFqn)) continue
+          if (!referencesChanged(row)) continue
+          const prov = allLoadedProviders.get(consumerFqn)
+          if (prov === undefined) continue
+          const existingEntry = entries[consumerFqn]
+          pending.set(consumerFqn, {
+            fqn: consumerFqn,
+            state: row,
+            provider: prov,
+            live: existingEntry?.actual ?? row.attr,
+          })
+          // Wire upstream edges for newly enqueued consumers
+          const deps = upstream.get(consumerFqn) ?? new Set<FQN>()
+          for (const [upFqn, upItem] of pending) {
+            if (upFqn !== consumerFqn && upItem.state.downstream.includes(consumerFqn)) {
+              deps.add(upFqn)
+            }
+          }
+          upstream.set(consumerFqn, deps)
+          added.push(consumerFqn)
+        }
+        return added
+      }
+
+      enqueueImpactedConsumers()
+
+      // Phase 2b: Reconcile drifted resources + rebind recreated resources + impacted consumers
+      const processedPhase2b = new Set<FQN>()
+      while (true) {
+        const phase2bFqns = [
+          ...[...pending.values()]
+            .filter((item) => item.live !== undefined && !processedPhase2b.has(item.fqn))
+            .map((item) => item.fqn),
+          ...[...rebindMap.keys()].filter((fqn) => !processedPhase2b.has(fqn)),
+        ]
+        if (phase2bFqns.length === 0) break
+
+        for (const fqn of phase2bFqns) processedPhase2b.add(fqn)
+
         yield* inDependencyOrder(phase2bFqns, (fqn) =>
           Effect.gen(function* () {
             const item = pending.get(fqn)
@@ -649,6 +739,10 @@ function runDrift(
             })
           }),
         )
+
+        // Check if Phase 2b attr updates transitively impacted further undrifted consumers
+        const newlyAdded = enqueueImpactedConsumers()
+        if (newlyAdded.length === 0) break
       }
     }
 

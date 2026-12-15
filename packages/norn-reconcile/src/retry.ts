@@ -87,7 +87,13 @@ function parseRetryAfter(raw: unknown): number | undefined {
   return undefined
 }
 
-function extractRetryAfterFromHeaders(rec: Record<string, unknown>): number | undefined {
+function extractRetryAfterFromHeaders(
+  rec: Record<string, unknown>,
+  visited: Set<object> = new Set(),
+  depth = 0,
+): number | undefined {
+  if (depth > 8 || visited.has(rec)) return undefined
+  visited.add(rec)
   const direct = parseRetryAfter(rec.retryAfter ?? rec.retryAfterSeconds)
   if (direct !== undefined) return direct
   const headers = readRecord(rec.headers)
@@ -101,7 +107,7 @@ function extractRetryAfterFromHeaders(rec: Record<string, unknown>): number | un
   }
   const response = readRecord(rec.response)
   if (response !== undefined) {
-    return extractRetryAfterFromHeaders(response)
+    return extractRetryAfterFromHeaders(response, visited, depth + 1)
   }
   return undefined
 }
@@ -115,54 +121,61 @@ function isRetryableHttpStatus(status: unknown): { readonly retryable: boolean; 
   return { retryable: false, throttled: false }
 }
 
-/**
- * Inspect an error for `@distilled.cloud/error/categories`, `@distilled.cloud/error/retryable`,
- * or standard HTTP/transport status codes to determine retryability and backoff hints.
- */
-export function classifyRetryableError(error: unknown): RetryClassification {
+function classifyWalk(
+  error: unknown,
+  visited: Set<object>,
+  depth: number,
+): RetryClassification {
   const rec = readRecord(error)
-  if (rec === undefined) {
+  if (rec === undefined || depth > 8 || visited.has(rec)) {
     return { retryable: false, throttled: false, retryAfterMs: undefined }
   }
+  visited.add(rec)
+
+  // Inspect categories & HTTP status upfront so throttling is never lost when retryable metadata is set
+  const categories = [
+    ...readStringArray(rec[CATEGORIES_KEY]),
+    ...readStringArray(readRecord(rec.constructor)?.[CATEGORIES_KEY]),
+  ]
+  const categoryThrottled = categories.includes("ThrottlingError")
+  const categoryRetryable = categories.some((c) => RETRYABLE_CATEGORIES.has(c))
+  const http = isRetryableHttpStatus(rec.status ?? rec.statusCode)
 
   // 1. Explicit `@distilled.cloud/error/retryable` descriptor
   const retryableMeta = rec[RETRYABLE_KEY]
   const metaRecord = readRecord(retryableMeta)
   const retryAfterFromMeta =
-    metaRecord !== undefined
-      ? parseRetryAfter(metaRecord.retryAfter)
-      : undefined
+    metaRecord !== undefined ? parseRetryAfter(metaRecord.retryAfter) : undefined
   const headerRetryAfter = extractRetryAfterFromHeaders(rec)
   const retryAfterMs = retryAfterFromMeta ?? headerRetryAfter
 
   if (typeof retryableMeta === "boolean") {
     return {
       retryable: retryableMeta,
-      throttled: false,
+      throttled: retryableMeta && (categoryThrottled || http.throttled),
       retryAfterMs,
     }
   }
   if (metaRecord !== undefined) {
     const explicit = metaRecord.retryable ?? metaRecord.isRetryable
-    const throttled = metaRecord.throttling === true || metaRecord.throttled === true
+    const throttled =
+      metaRecord.throttling === true ||
+      metaRecord.throttled === true ||
+      categoryThrottled ||
+      http.throttled
     if (explicit === false) {
       return { retryable: false, throttled: false, retryAfterMs: undefined }
     }
-    if (explicit === true || throttled) {
-      return { retryable: true, throttled, retryAfterMs }
-    }
+    // Presence of an object marker (`{}` or `{ retryAfter: 5 }`) indicates retryable
+    return { retryable: true, throttled, retryAfterMs }
   }
 
   // 2. `@distilled.cloud/error/categories` array/set on instance or prototype/constructor
-  const categories = [
-    ...readStringArray(rec[CATEGORIES_KEY]),
-    ...readStringArray(readRecord(rec.constructor)?.[CATEGORIES_KEY]),
-  ]
-  if (categories.length > 0) {
-    const throttled = categories.includes("ThrottlingError")
-    const retryable = categories.some((c) => RETRYABLE_CATEGORIES.has(c))
-    if (retryable) {
-      return { retryable: true, throttled, retryAfterMs }
+  if (categoryRetryable) {
+    return {
+      retryable: true,
+      throttled: categoryThrottled || http.throttled,
+      retryAfterMs,
     }
   }
 
@@ -173,18 +186,16 @@ export function classifyRetryableError(error: unknown): RetryClassification {
     if (status === undefined) {
       return { retryable: true, throttled: false, retryAfterMs }
     }
-    const http = isRetryableHttpStatus(status)
     return { retryable: http.retryable, throttled: http.throttled, retryAfterMs }
   }
 
-  const http = isRetryableHttpStatus(rec.status ?? rec.statusCode)
   if (http.retryable) {
     return { retryable: true, throttled: http.throttled, retryAfterMs }
   }
 
-  // 4. Nested `cause` inspection (one level deep)
+  // 4. Nested `cause` inspection (bounded depth + cycle visited set)
   if (rec.cause !== undefined && rec.cause !== error) {
-    const inner = classifyRetryableError(rec.cause)
+    const inner = classifyWalk(rec.cause, visited, depth + 1)
     if (inner.retryable) {
       return {
         retryable: true,
@@ -195,6 +206,14 @@ export function classifyRetryableError(error: unknown): RetryClassification {
   }
 
   return { retryable: false, throttled: false, retryAfterMs: undefined }
+}
+
+/**
+ * Inspect an error for `@distilled.cloud/error/categories`, `@distilled.cloud/error/retryable`,
+ * or standard HTTP/transport status codes to determine retryability and backoff hints.
+ */
+export function classifyRetryableError(error: unknown): RetryClassification {
+  return classifyWalk(error, new Set(), 0)
 }
 
 /**

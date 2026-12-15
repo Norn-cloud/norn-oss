@@ -15,7 +15,7 @@ import {
   type BindingEntry,
 } from "./diff.ts"
 import { emitEvent, formatFailureMessage, type ApplyResourceStatus } from "./events.ts"
-import { sameStringSet, type FQN } from "./fqn.ts"
+import { findCycles, sameStringSet, type FQN } from "./fqn.ts"
 import {
   collectUpstream,
   evaluateAvailable,
@@ -84,6 +84,12 @@ export interface BlockedDelete {
 export class DestroyError extends Data.TaggedError("DestroyError")<{
   readonly failures: readonly { readonly fqn: FQN; readonly message: string }[]
   readonly blocked: readonly BlockedDelete[]
+  readonly message: string
+}> {}
+
+export class NonConvergentApplyError extends Data.TaggedError("NonConvergentApplyError")<{
+  readonly rounds: number
+  readonly fqns: readonly FQN[]
   readonly message: string
 }> {}
 
@@ -358,44 +364,40 @@ export function applyPlan(
       ).pipe(Effect.asVoid)
     }
 
-    // Helper: delete old generation chain synchronously for delete-first replacements
+    // Helper: delete old generation chain synchronously for delete-first replacements,
+    // splicing and checkpointing each deleted generation so crashes never re-delete.
     const deleteOldGenerationsInline = (
-      oldState: ReplacementOldResourceState,
-    ): Effect.Effect<void, unknown> =>
+      owner: ReplacingResourceState,
+    ): Effect.Effect<ResourceState, unknown> =>
       Effect.gen(function* () {
-        // Delete current old generation, then recursively any deeper `.old`
-        const chain: ResourceState[] = []
-        let cursor: ResourceState | undefined = oldState
-        const seen = new Set<ResourceState>()
-        while (cursor !== undefined && !seen.has(cursor)) {
-          seen.add(cursor)
-          chain.push(cursor)
-          if (cursor.status === "replacing" || cursor.status === "replaced") {
-            cursor = cursor.old
-          } else {
-            break
-          }
-        }
+        let currentOwner: ResourceState = owner
+        const chain = collectOldChain(owner.old)
         for (const gen of chain) {
-          if (gen.removalPolicy === "retain" || gen.attr === undefined) continue
-          const provOpt = yield* registry.find(gen.resourceType, stampedMode(gen))
-          if (Option.isNone(provOpt)) {
-            return yield* Effect.fail(missingProviderError(gen.resourceType, gen.fqn))
+          if (gen.removalPolicy !== "retain" && gen.attr !== undefined) {
+            const provOpt = yield* registry.find(gen.resourceType, stampedMode(gen))
+            if (Option.isNone(provOpt)) {
+              return yield* Effect.fail(missingProviderError(gen.resourceType, gen.fqn))
+            }
+            yield* runProviderCall(
+              provOpt.value.delete({
+                id: gen.logicalId,
+                fqn: gen.fqn,
+                instanceId: gen.instanceId,
+                stack: plan.stack,
+                stage: plan.stage,
+                olds: gen.props,
+                output: gen.attr,
+                bindings: gen.bindings,
+              }),
+              retry,
+            )
           }
-          yield* runProviderCall(
-            provOpt.value.delete({
-              id: gen.logicalId,
-              fqn: gen.fqn,
-              instanceId: gen.instanceId,
-              stack: plan.stack,
-              stage: plan.stage,
-              olds: gen.props,
-              output: gen.attr,
-              bindings: gen.bindings,
-            }),
-            retry,
-          )
+          if (currentOwner.status === "replacing" || currentOwner.status === "replaced") {
+            currentOwner = withoutGeneration(currentOwner, gen.instanceId)
+            yield* commitResource(currentOwner)
+          }
         }
+        return currentOwner
       })
 
     const executeNoop = (node: NoopPlanNode): Effect.Effect<void, unknown> =>
@@ -535,7 +537,7 @@ export function applyPlan(
               downstream: node.downstream,
               props: precreateProps,
               bindings: [],
-              attr: admitted ? attr : undefined,
+              attr,
               removalPolicy: node.removalPolicy,
               adoptionBlocked: node.adoptionBlocked,
               providerMode: node.providerMode,
@@ -582,7 +584,7 @@ export function applyPlan(
             downstream: node.downstream,
             props: news,
             bindings: bindingOutputs,
-            attr: undefined,
+            attr,
             removalPolicy: node.removalPolicy,
             adoptionBlocked: node.adoptionBlocked,
             providerMode: node.providerMode,
@@ -982,8 +984,9 @@ export function applyPlan(
         }
 
         // Delete-first (in-cycle) BEFORE precreate so name/port collisions are cleared
+        let postDeleteState: ResourceState = replState
         if (node.deleteFirst && inCycle) {
-          yield* deleteOldGenerationsInline(replState.old)
+          postDeleteState = yield* deleteOldGenerationsInline(replState)
           deletedFirst = true
         }
 
@@ -1008,10 +1011,10 @@ export function applyPlan(
             retry,
           )
           yield* commitResource({
-            ...replState,
+            ...postDeleteState,
             props: precreateProps,
-            attr: admitted ? attr : undefined,
-          })
+            attr,
+          } as ResourceState)
           yield* storeAndSignalReady(fqn, attr)
         }
 
@@ -1044,7 +1047,7 @@ export function applyPlan(
 
         // Delete-first (non-cycle): run right before reconcile so failed upstreams never delete old gen
         if (node.deleteFirst && !deletedFirst) {
-          yield* deleteOldGenerationsInline(replState.old)
+          postDeleteState = yield* deleteOldGenerationsInline(replState)
           deletedFirst = true
         }
 
@@ -1236,8 +1239,11 @@ export function applyPlan(
               : Effect.void
 
         return effect.pipe(
-          Effect.catchCause((cause) =>
-            Effect.gen(function* () {
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.interrupt
+            }
+            return Effect.gen(function* () {
               phase1Failures.push({ fqn, cause })
               yield* failBoth(fqn, cause)
               terminalStatuses.set(fqn, "fail")
@@ -1248,8 +1254,8 @@ export function applyPlan(
                 status: "fail",
                 message: formatFailureMessage(cause),
               })
-            }),
-          ),
+            })
+          }),
         )
       },
       { concurrency: "unbounded" },
@@ -1277,7 +1283,8 @@ export function applyPlan(
 
     const pendingDeletes = new Map<FQN, PlanDeleteNode>(Object.entries(plan.deletions))
     const inProgressOld = new Set<string>()
-    const unresolvedFqns = new Set<FQN>()
+    const inProgressFqns = new Set<FQN>()
+    const failedFqns = new Set<FQN>()
     const destroyFailures: { readonly fqn: FQN; readonly message: string }[] = []
     const blockedDeletes = new Map<FQN, Set<FQN>>()
 
@@ -1307,11 +1314,11 @@ export function applyPlan(
 
       // 1. Collect old generations from `replacing`/`replaced` rows
       for (const row of replacedRows) {
-        if (unresolvedFqns.has(row.fqn)) continue
+        if (failedFqns.has(row.fqn)) continue
         if (plan.selectedFqns !== undefined && !plan.selectedFqns.has(row.fqn)) continue
         const gen = nextOldGeneration(row, inProgressOld)
         if (gen === undefined) {
-          unresolvedFqns.add(row.fqn)
+          inProgressFqns.add(row.fqn)
           continue
         }
         passItems.set(row.fqn, {
@@ -1323,18 +1330,15 @@ export function applyPlan(
         })
       }
 
-      // 2. Merge pending delete nodes (if a non-orphaned pending delete still has `.old`, drain `.old` first)
+      // 2. Merge pending delete nodes (always drain `.old` chains first — even for `orphaned` rows!)
       for (const [fqn, delNode] of pendingDeletes) {
-        if (unresolvedFqns.has(fqn)) continue
+        if (failedFqns.has(fqn)) continue
         const currentRow = yield* stateStore.get({ ...scope, fqn })
         if (currentRow === undefined || !isResourceState(currentRow)) {
           pendingDeletes.delete(fqn)
           continue
         }
-        if (
-          delNode.action !== "orphaned" &&
-          (currentRow.status === "replacing" || currentRow.status === "replaced")
-        ) {
+        if (currentRow.status === "replacing" || currentRow.status === "replaced") {
           const gen = nextOldGeneration(currentRow, inProgressOld)
           if (gen !== undefined) {
             passItems.set(fqn, {
@@ -1344,6 +1348,9 @@ export function applyPlan(
               generation: gen,
               downstream: gen.downstream,
             })
+            continue
+          }
+          if (inProgressFqns.has(fqn)) {
             continue
           }
         }
@@ -1357,6 +1364,25 @@ export function applyPlan(
 
       if (passItems.size === 0) break
 
+      // Pre-compute and break historical `downstream` cycles across passItems so concurrent Deferred waits never deadlock
+      const passGraph = new Map<FQN, Set<FQN>>()
+      for (const [fqn, item] of passItems) {
+        passGraph.set(
+          fqn,
+          new Set(item.downstream.filter((d) => d !== fqn && passItems.has(d))),
+        )
+      }
+      const passCycles = findCycles(passGraph)
+      for (const [fqn, deps] of passGraph) {
+        const scc = passCycles.get(fqn)
+        if (scc === undefined) continue
+        for (const dep of deps) {
+          if (scc.has(dep)) {
+            deps.delete(dep)
+          }
+        }
+      }
+
       // Single-execution per-pass reverse-topological deletion backed by Deferred
       const passDeferreds = new Map<FQN, Deferred.Deferred<DeleteOutcome>>()
       for (const fqn of passItems.keys()) {
@@ -1364,15 +1390,11 @@ export function applyPlan(
       }
       const passStarted = new Set<FQN>()
 
-      const runPassItem = (
-        fqn: FQN,
-        ancestors: ReadonlySet<FQN>,
-      ): Effect.Effect<DeleteOutcome> => {
+      const runPassItem = (fqn: FQN): Effect.Effect<DeleteOutcome> => {
         const item = passItems.get(fqn)
         if (item === undefined) {
-          return Effect.succeed(unresolvedFqns.has(fqn) ? "blocked" : "deleted")
-        }
-        if (ancestors.has(fqn)) {
+          if (failedFqns.has(fqn)) return Effect.succeed("blocked")
+          if (inProgressFqns.has(fqn)) return Effect.succeed("pending")
           return Effect.succeed("deleted")
         }
         const def = passDeferreds.get(fqn)
@@ -1384,22 +1406,19 @@ export function applyPlan(
         }
         passStarted.add(fqn)
 
-        const nextAncestors = new Set(ancestors)
-        nextAncestors.add(fqn)
-
         return Effect.gen(function* () {
-          // Await all downstream dependents first
+          // Await all acyclic downstream dependents first
+          const activeDeps = passGraph.get(fqn) ?? new Set<FQN>()
+          const externalDeps = item.downstream.filter((d) => d !== fqn && !passItems.has(d))
           const depOutcomes = yield* Effect.forEach(
-            item.downstream,
+            [...activeDeps, ...externalDeps],
             (dep) => {
-              if (dep === fqn) return Effect.succeed([dep, "deleted"] as const)
               if (passItems.has(dep)) {
-                return runPassItem(dep, nextAncestors).pipe(Effect.map((o) => [dep, o] as const))
+                return runPassItem(dep).pipe(Effect.map((o) => [dep, o] as const))
               }
-              return Effect.succeed([
-                dep,
-                unresolvedFqns.has(dep) ? ("blocked" as const) : ("deleted" as const),
-              ] as const)
+              if (failedFqns.has(dep)) return Effect.succeed([dep, "blocked" as const] as const)
+              if (inProgressFqns.has(dep)) return Effect.succeed([dep, "pending" as const] as const)
+              return Effect.succeed([dep, "deleted" as const] as const)
             },
             { concurrency: "unbounded" },
           )
@@ -1409,7 +1428,7 @@ export function applyPlan(
             .map(([dep]) => dep)
           let outcome: DeleteOutcome
           if (blockers.length > 0) {
-            unresolvedFqns.add(fqn)
+            failedFqns.add(fqn)
             for (const b of blockers) recordBlocked(fqn, b)
             const resourceType =
               item.deleteNode?.resourceType ?? item.generation?.resourceType ?? "unknown"
@@ -1424,19 +1443,24 @@ export function applyPlan(
             outcome = "blocked"
           } else if (
             depOutcomes.some(
-              ([, o]) => o === "deferred" || (item.isDeleteNode && o === "pending"),
+              ([dep, o]) =>
+                o === "deferred" ||
+                (item.isDeleteNode && (o === "pending" || inProgressFqns.has(dep))),
             )
           ) {
             outcome = "deferred"
           } else {
             // Execute physical/state deletion
             outcome = yield* executeSingleDelete(item).pipe(
-              Effect.catchCause((cause) =>
-                Effect.gen(function* () {
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) {
+                  return Effect.interrupt
+                }
+                return Effect.gen(function* () {
                   const msg = formatFailureMessage(cause)
                   const resourceType =
                     item.deleteNode?.resourceType ?? item.generation?.resourceType ?? "unknown"
-                  unresolvedFqns.add(fqn)
+                  failedFqns.add(fqn)
                   destroyFailures.push({ fqn, message: msg })
                   terminalStatuses.set(fqn, "fail")
                   yield* emitEvent({
@@ -1447,8 +1471,8 @@ export function applyPlan(
                     message: msg,
                   })
                   return "failed" as const
-                }),
-              ),
+                })
+              }),
             )
           }
 
@@ -1609,6 +1633,7 @@ export function applyPlan(
 
             if (deleteResult === "in-progress") {
               inProgressOld.add(gen.instanceId)
+              inProgressFqns.add(owner.fqn)
               yield* emitEvent({
                 kind: "apply.resource.note",
                 fqn: owner.fqn,
@@ -1634,7 +1659,7 @@ export function applyPlan(
 
       const passOutcomes = yield* Effect.forEach(
         [...passItems.keys()].sort(),
-        (fqn) => runPassItem(fqn, new Set()),
+        (fqn) => runPassItem(fqn),
         { concurrency: "unbounded" },
       )
 
@@ -1663,9 +1688,10 @@ export function applyPlan(
     // -----------------------------------------------------------------------
     const maxRounds = options.maxConvergeRounds ?? 16
     let convergedRounds = 0
+    let lastUpdatedFqns: FQN[] = []
 
-    for (let round = 0; round < maxRounds; round += 1) {
-      let anyUpdated = false
+    for (let round = 0; round <= maxRounds; round += 1) {
+      const roundUpdatedFqns: FQN[] = []
 
       for (const fqn of Object.keys(plan.resources).sort()) {
         const node = plan.resources[fqn]
@@ -1683,7 +1709,8 @@ export function applyPlan(
         )
 
         if (!propsChanged && !bindingsChanged) continue
-        anyUpdated = true
+        roundUpdatedFqns.push(fqn)
+        if (round === maxRounds) continue
 
         const meta = {
           id: node.logicalId,
@@ -1712,6 +1739,47 @@ export function applyPlan(
           }
         }
 
+        // Pre-reconcile checkpoint before calling provider.reconcile in Phase 3
+        const currentRow = yield* stateStore.get({ ...scope, fqn })
+        if (
+          currentRow !== undefined &&
+          isResourceState(currentRow) &&
+          currentRow.status === "replaced"
+        ) {
+          yield* commitResource({
+            ...currentRow,
+            props: nextProps,
+            bindings: nextBindings,
+            refs: node.refs,
+          })
+        } else {
+          const preConvergeCheckpoint: UpdatingResourceState = {
+            kind: "resource",
+            status: "updating",
+            fqn,
+            logicalId: node.logicalId,
+            namespace: node.namespace,
+            resourceType: node.resourceType,
+            instanceId: tracked.instanceId,
+            providerVersion: node.provider.version ?? 0,
+            downstream: node.downstream,
+            props: nextProps,
+            bindings: nextBindings,
+            attr: tracked.output,
+            old: {
+              props: tracked.props,
+              bindings: tracked.bindings,
+              attr: tracked.output,
+              removalPolicy: node.removalPolicy,
+            },
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
+            refs: node.refs,
+          }
+          yield* commitResource(preConvergeCheckpoint)
+        }
+
         const reconciled = yield* runProviderCall(
           node.provider.reconcile({
             ...meta,
@@ -1726,7 +1794,6 @@ export function applyPlan(
         )
 
         // Commit updated state (preserving `refs` and any remaining `.old` chain!)
-        const currentRow = yield* stateStore.get({ ...scope, fqn })
         if (
           currentRow !== undefined &&
           isResourceState(currentRow) &&
@@ -1782,7 +1849,8 @@ export function applyPlan(
         const nextInput = yield* evaluateStrictly(act.input, outputsMap)
         const nextHash = hashInput(nextInput)
         if (nextHash === tracked.inputHash) continue
-        anyUpdated = true
+        roundUpdatedFqns.push(fqn)
+        if (round === maxRounds) continue
 
         yield* commitAction({
           kind: "action",
@@ -1813,7 +1881,17 @@ export function applyPlan(
         terminalStatuses.set(fqn, "ran")
       }
 
-      if (!anyUpdated) break
+      if (roundUpdatedFqns.length === 0) break
+      lastUpdatedFqns = roundUpdatedFqns
+      if (round === maxRounds) {
+        return yield* Effect.fail(
+          new NonConvergentApplyError({
+            rounds: maxRounds,
+            fqns: lastUpdatedFqns,
+            message: `Apply failed to converge after ${maxRounds} round(s); oscillating nodes: ${lastUpdatedFqns.join(", ")}.`,
+          }),
+        )
+      }
       convergedRounds += 1
     }
 

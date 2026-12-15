@@ -170,7 +170,42 @@ describe("Drift detection, preview, and two-phase repair with reference patching
       dbAfter.attr.id,
     )
 
-    // 4. Computed reference (`mapOutput`) against a recreated resource raises DriftStaleReferenceError
+    // 4. Undrifted downstream consumer MUST still be patched when upstream `db` is recreated!
+    const specUndrifted: StackSpec = {
+      stack: "s-undrifted",
+      stage: "prod",
+      resources: [
+        { logicalId: "db", type: "db", props: { name: "db-u" } },
+        {
+          logicalId: "app",
+          type: "app",
+          props: { name: "app-u", dbId: prop(resourceOutput("db"), "id") },
+        },
+      ],
+    }
+    await Effect.runPromise(
+      makePlan(specUndrifted).pipe(
+        Effect.flatMap((p) => applyPlan(p, { retry: false })),
+        Effect.provide(env),
+        Random.withSeed(19),
+      ),
+    )
+    // Delete ONLY db-u; leave app-u completely untouched/undrifted!
+    cloud.delete("db-u")
+    const repairedUndrifted = await Effect.runPromise(
+      repairDrift({ stack: "s-undrifted", stage: "prod", retry: false }).pipe(Effect.provide(env)),
+    )
+    expect(repairedUndrifted.recreatedCount).toBe(1)
+    expect(repairedUndrifted.repairedCount).toBe(1)
+    const snapUndrifted = await Effect.runPromise(
+      handle.snapshot({ stack: "s-undrifted", stage: "prod" }),
+    )
+    const dbU = snapUndrifted.get("db") as CreatedResourceState
+    const appU = snapUndrifted.get("app") as CreatedResourceState
+    expect((appU.props as Record<string, unknown>).dbId).toBe(dbU.attr.id)
+
+    // 5. Computed reference (`mapOutput`) against a recreated resource raises DriftStaleReferenceError
+    // even when the consumer itself was NOT tampered with!
     const specComputed: StackSpec = {
       stack: "s2",
       stage: "prod",
@@ -194,7 +229,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
       ),
     )
     cloud.delete("db-2")
-    cloud.set("worker-2", { ...cloud.get("worker-2")!, tampered: true })
 
     const staleExit = await Effect.runPromiseExit(
       repairDrift({ stack: "s2", stage: "prod", retry: false }).pipe(Effect.provide(env)),
@@ -424,13 +458,50 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     expect(st.lastEpoch).toBe(2)
     expect(st.totalRuns).toBe(2)
 
+    // Unsubscribe is an Effect (zero Effect.runSync inside actor!)
     const countBeforeUnsub = seenEvents.length
-    unsub()
+    await Effect.runPromise(unsub)
     await Effect.runPromise(
       actor
         .driftDetect({ stack: "erp", stage: "prod", retry: false })
         .pipe(Effect.provide(env)),
     )
     expect(seenEvents.length).toBe(countBeforeUnsub)
+
+    // Throwing subscriber must be isolated and counted without aborting apply; conflicting token rejected
+    const badUnsub = await Effect.runPromise(
+      actor.subscribe(() => {
+        throw new Error("subscriber boom")
+      }),
+    )
+    const tokenMismatch = await Effect.runPromiseExit(
+      actor
+        .apply(
+          {
+            stack: "erp",
+            stage: "prod",
+            resources: [{ logicalId: "x", type: "slow", props: { v: 4 } }],
+          },
+          { fencing: { epoch: 2, token: "wrong-token" }, apply: { retry: false } },
+        )
+        .pipe(Effect.provide(env)),
+    )
+    expect(expectFailureError(tokenMismatch)._tag).toBe("FencingMismatchError")
+
+    await Effect.runPromise(
+      actor
+        .apply(
+          {
+            stack: "erp",
+            stage: "prod",
+            resources: [{ logicalId: "x", type: "slow", props: { v: 4 } }],
+          },
+          { fencing: { epoch: 3, token: "t3" }, apply: { retry: false } },
+        )
+        .pipe(Effect.provide(env), Random.withSeed(4)),
+    )
+    const stAfterCrashListener = await Effect.runPromise(actor.status)
+    expect(stAfterCrashListener.listenerErrors).toBeGreaterThan(0)
+    await Effect.runPromise(badUnsub)
   })
 })

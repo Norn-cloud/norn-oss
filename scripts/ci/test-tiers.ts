@@ -1370,10 +1370,14 @@ export function verifyInventoryAndParity(
     const sdkFast = selectTsTestFiles(inv, "sdk", "fast")
     const sdkHeavy = selectTsTestFiles(inv, "sdk", "heavy")
     const sdkAll = selectTsTestFiles(inv, "sdk", "all")
+    const reconcileFast = selectTsTestFiles(inv, "reconcile", "fast")
+    const reconcileHeavy = selectTsTestFiles(inv, "reconcile", "heavy")
+    const reconcileAll = selectTsTestFiles(inv, "reconcile", "all")
 
-    for (const [label, fast, heavy, all] of [
-      ["authoring", authoringFast, authoringHeavy, authoringAll],
-      ["sdk", sdkFast, sdkHeavy, sdkAll],
+    for (const [label, fast, heavy, all, requireHeavy] of [
+      ["authoring", authoringFast, authoringHeavy, authoringAll, true],
+      ["sdk", sdkFast, sdkHeavy, sdkAll, true],
+      ["reconcile", reconcileFast, reconcileHeavy, reconcileAll, false],
     ] as const) {
       const fastSet = new Set(fast)
       const overlap = heavy.filter(f => fastSet.has(f))
@@ -1384,8 +1388,8 @@ export function verifyInventoryAndParity(
       if (JSON.stringify(union) !== JSON.stringify(all)) {
         errors.push(`${label} TS fast ∪ heavy does not equal all`)
       }
-      if (fast.length === 0 || heavy.length === 0) {
-        errors.push(`${label} TS must have both fast and heavy suites (got fast=${fast.length}, heavy=${heavy.length})`)
+      if (fast.length === 0 || (requireHeavy && heavy.length === 0)) {
+        errors.push(`${label} TS must have required suites (got fast=${fast.length}, heavy=${heavy.length})`)
       }
     }
 
@@ -1445,7 +1449,7 @@ function formatInventoryTable(inv: WorkspaceTestInventory): string {
   )
   lines.push(`Unwalked Rust test files: ${inv.unwalkedRustTestFiles.length}`)
   lines.push("")
-  for (const pkg of ["authoring", "sdk"] as const) {
+  for (const pkg of ["authoring", "sdk", "reconcile"] as const) {
     const fast = selectTsTestFiles(inv, pkg, "fast")
     const heavy = selectTsTestFiles(inv, pkg, "heavy")
     lines.push(`TS ${pkg}: fast=${fast.length} (${fast.join(", ")})`)

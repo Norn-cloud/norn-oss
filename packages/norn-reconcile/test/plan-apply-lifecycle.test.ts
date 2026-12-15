@@ -981,4 +981,132 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     expect(snapClean.has("old-parent")).toBe(false)
     expect(log.filter((l) => l.startsWith("delete:"))).toEqual([])
   })
+
+  test("handles historical downstream cycles during Phase 2 deletion without deadlocking and defers upstream deletes while downstream .old is DeleteInProgress", async () => {
+    const cloud = new Map<string, FakeCloudRecord>([
+      ["a", { id: "svc:a:1", props: { name: "a" }, owner: "s/cyc", version: 1 }],
+      ["b", { id: "svc:b:1", props: { name: "b" }, owner: "s/cyc", version: 1 }],
+      ["up", { id: "svc:up:1", props: { name: "up" }, owner: "s/dip", version: 1 }],
+      ["dn-old1", { id: "svc:dn:old1", props: { name: "dn-old1" }, owner: "s/dip", version: 1 }],
+      ["dn-old2", { id: "svc:dn:old2", props: { name: "dn-old2" }, owner: "s/dip", version: 1 }],
+      ["dn-cur", { id: "svc:dn:cur", props: { name: "dn-cur" }, owner: "s/dip", version: 1 }],
+    ])
+    const log: string[] = []
+    const dip = new Set<string>(["inst-dn-old1"])
+    const prov = makeFakeCloudProvider({ type: "svc", cloud, log, deleteInProgressFor: dip })
+    const handle = await Effect.runPromise(makeInMemoryStateStore)
+    const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([prov]))
+
+    // 1. Historical mutual downstream cycle A <-> B deletes cleanly without deadlocking
+    await Effect.runPromise(
+      handle.seed({ stack: "s", stage: "cyc" }, [
+        {
+          kind: "resource",
+          status: "created",
+          fqn: "a",
+          logicalId: "a",
+          resourceType: "svc",
+          instanceId: "inst-a",
+          providerVersion: 1,
+          downstream: ["b"],
+          props: { name: "a" },
+          bindings: [],
+          attr: { id: "svc:a:1", name: "a" },
+        },
+        {
+          kind: "resource",
+          status: "created",
+          fqn: "b",
+          logicalId: "b",
+          resourceType: "svc",
+          instanceId: "inst-b",
+          providerVersion: 1,
+          downstream: ["a"],
+          props: { name: "b" },
+          bindings: [],
+          attr: { id: "svc:b:1", name: "b" },
+        },
+      ]),
+    )
+    const cycDestroy = await runWithEnv(makeDestroyPlan({ stack: "s", stage: "cyc" }), env)
+    await runWithEnv(applyPlan(cycDestroy, { retry: false }), env)
+    expect((await Effect.runPromise(handle.snapshot({ stack: "s", stage: "cyc" }))).size).toBe(0)
+
+    // 2. Upstream `up` stays deferred (NOT prematurely deleted and NOT failed/blocked!) while `dn`'s old1 is DeleteInProgress
+    const dnOld2: CreatedResourceState = {
+      kind: "resource",
+      status: "created",
+      fqn: "dn",
+      logicalId: "dn",
+      resourceType: "svc",
+      instanceId: "inst-dn-old2",
+      providerVersion: 1,
+      downstream: [],
+      props: { name: "dn-old2" },
+      bindings: [],
+      attr: { id: "svc:dn:old2", name: "dn-old2" },
+    }
+    const dnOld1: ReplacedResourceState = {
+      kind: "resource",
+      status: "replaced",
+      fqn: "dn",
+      logicalId: "dn",
+      resourceType: "svc",
+      instanceId: "inst-dn-old1",
+      providerVersion: 1,
+      downstream: [],
+      props: { name: "dn-old1" },
+      bindings: [],
+      attr: { id: "svc:dn:old1", name: "dn-old1" },
+      old: dnOld2,
+      deleteFirst: false,
+    }
+    const dnCur: ReplacedResourceState = {
+      kind: "resource",
+      status: "replaced",
+      fqn: "dn",
+      logicalId: "dn",
+      resourceType: "svc",
+      instanceId: "inst-dn-cur",
+      providerVersion: 1,
+      downstream: [],
+      props: { name: "dn-cur" },
+      bindings: [],
+      attr: { id: "svc:dn:cur", name: "dn-cur" },
+      old: dnOld1,
+      deleteFirst: false,
+    }
+    await Effect.runPromise(
+      handle.seed({ stack: "s", stage: "dip" }, [
+        {
+          kind: "resource",
+          status: "created",
+          fqn: "up",
+          logicalId: "up",
+          resourceType: "svc",
+          instanceId: "inst-up",
+          providerVersion: 1,
+          downstream: ["dn"],
+          props: { name: "up" },
+          bindings: [],
+          attr: { id: "svc:up:1", name: "up" },
+        },
+        dnCur,
+      ]),
+    )
+
+    // Removing `up` while `dn` stays declared and drains its .old chain:
+    // `dn-old1` returns DeleteInProgress -> `up` must remain deferred (NOT deleted, NOT hard-failed!)
+    const dipPlan = await runWithEnv(
+      makePlan({
+        stack: "s",
+        stage: "dip",
+        resources: [{ logicalId: "dn", type: "svc", props: { name: "dn-cur" } }],
+      }),
+      env,
+    )
+    const dipRes = await runWithEnv(applyPlan(dipPlan, { retry: false }), env)
+    expect(dipRes.statuses.up).not.toBe("fail")
+    expect(cloud.has("up")).toBe(true) // NOT prematurely deleted!
+  })
 })

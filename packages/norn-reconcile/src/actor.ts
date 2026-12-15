@@ -50,7 +50,7 @@ export interface NornCellEntityAdapter {
 }
 
 function resourcePrefix(scope: StateScope): string {
-  return `reconcile/${scope.stack}/${scope.stage}/row/`
+  return `reconcile/${encodeURIComponent(scope.stack)}/${encodeURIComponent(scope.stage)}/row/`
 }
 
 function resourceKey(scope: StateScope, fqn: FQN): string {
@@ -58,7 +58,7 @@ function resourceKey(scope: StateScope, fqn: FQN): string {
 }
 
 function outputKey(scope: StateScope): string {
-  return `reconcile/${scope.stack}/${scope.stage}/output`
+  return `reconcile/${encodeURIComponent(scope.stack)}/${encodeURIComponent(scope.stage)}/output`
 }
 
 function mapCellError(operation: string) {
@@ -227,6 +227,9 @@ const TERMINAL_DOMAIN_ERROR_TAGS: ReadonlySet<string> = new Set([
   "OwnedBySomeoneElse",
   "UnverifiableReplacement",
   "UnresolvedIdentity",
+  "UnresolvedObservation",
+  "UnresolvedOutputError",
+  "NonConvergentApplyError",
   "DuplicateFqnError",
   "DeclarationCycleError",
   "RefCycleError",
@@ -420,8 +423,10 @@ export interface ReconcilerActorStatus {
   readonly busy: boolean
   readonly currentOp: ReconcileOperation | undefined
   readonly lastEpoch: number
+  readonly lastToken: string | undefined
   readonly lastCompletedAtMillis: number | undefined
   readonly totalRuns: number
+  readonly listenerErrors: number
 }
 
 export type ReconcileEventListener = (event: ReconcileEvent) => void
@@ -429,7 +434,7 @@ export type ReconcileEventListener = (event: ReconcileEvent) => void
 export interface ReconcilerActor {
   readonly actorId: string
   readonly status: Effect.Effect<ReconcilerActorStatus>
-  readonly subscribe: (listener: ReconcileEventListener) => Effect.Effect<() => void>
+  readonly subscribe: (listener: ReconcileEventListener) => Effect.Effect<Effect.Effect<void>>
   readonly plan: (
     spec: StackSpec,
     options?: PlanOptions,
@@ -470,18 +475,31 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
       busy: false,
       currentOp: undefined,
       lastEpoch: 0,
+      lastToken: undefined,
       lastCompletedAtMillis: undefined,
       totalRuns: 0,
+      listenerErrors: 0,
     })
     const listenersRef = yield* Ref.make<ReadonlySet<ReconcileEventListener>>(new Set())
 
     const fanoutSinkLayer = Layer.succeed(EventSink, {
       emit: (event) =>
         Ref.get(listenersRef).pipe(
-          Effect.map((listeners) => {
+          Effect.flatMap((listeners) => {
+            let errorCount = 0
             for (const listener of listeners) {
-              listener(event)
+              try {
+                listener(event)
+              } catch {
+                errorCount += 1
+              }
             }
+            return errorCount > 0
+              ? Ref.update(statusRef, (prev) => ({
+                  ...prev,
+                  listenerErrors: prev.listenerErrors + errorCount,
+                }))
+              : Effect.void
           }),
         ),
     })
@@ -490,8 +508,19 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
       fencing: ActorFencing | undefined,
     ): Effect.Effect<void, FencingMismatchError> =>
       Effect.gen(function* () {
-        if (fencing === undefined) return
         const st = yield* Ref.get(statusRef)
+        if (fencing === undefined) {
+          if (st.lastEpoch > 0) {
+            return yield* Effect.fail(
+              new FencingMismatchError({
+                expectedEpoch: st.lastEpoch,
+                receivedEpoch: 0,
+                message: `Missing fencing token for fenced actor '${actorId}' (current epoch ${st.lastEpoch}).`,
+              }),
+            )
+          }
+          return
+        }
         if (fencing.epoch < st.lastEpoch) {
           return yield* Effect.fail(
             new FencingMismatchError({
@@ -501,7 +530,24 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
             }),
           )
         }
-        yield* Ref.update(statusRef, (prev) => ({ ...prev, lastEpoch: fencing.epoch }))
+        if (
+          fencing.epoch === st.lastEpoch &&
+          st.lastToken !== undefined &&
+          fencing.token !== st.lastToken
+        ) {
+          return yield* Effect.fail(
+            new FencingMismatchError({
+              expectedEpoch: st.lastEpoch,
+              receivedEpoch: fencing.epoch,
+              message: `Conflicting fencing token at epoch ${fencing.epoch} for actor '${actorId}'.`,
+            }),
+          )
+        }
+        yield* Ref.update(statusRef, (prev) => ({
+          ...prev,
+          lastEpoch: fencing.epoch,
+          lastToken: fencing.token,
+        }))
       })
 
     const runSerialized = <A, E, R>(
@@ -545,16 +591,13 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
           next.add(listener)
           return next
         }).pipe(
-          Effect.as(() => {
-            // Synchronous unsubscribe helper mutates next ref snapshot via detached removal
-            Effect.runSync(
-              Ref.update(listenersRef, (prev) => {
-                const next = new Set(prev)
-                next.delete(listener)
-                return next
-              }),
-            )
-          }),
+          Effect.as(
+            Ref.update(listenersRef, (prev) => {
+              const next = new Set(prev)
+              next.delete(listener)
+              return next
+            }),
+          ),
         ),
 
       plan: (spec, options) =>

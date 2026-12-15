@@ -7,6 +7,7 @@ import {
   dedupeBindings,
   deepEqual,
   diffBindings,
+  evaluateOutputs,
   findCycles,
   formatFqn,
   havePropsChanged,
@@ -15,8 +16,12 @@ import {
   isUnowned,
   isUnresolved,
   makeNamespace,
+  mapOutput,
+  materializeStableRefs,
   omitRenamePolicy,
   parseFqn,
+  prop,
+  refOutput,
   renamedFrom,
   resolveFormerFqns,
   resourceOutput,
@@ -264,6 +269,37 @@ describe("distilled-compatible DeployRetry policy", () => {
         expect(cls.retryAfterMs).toBe(row.retryAfterMs)
       }
     }
+
+    // Verify cyclic `cause` and `response` never stack-overflow, empty `{}` distilled retryable is retryable,
+    // and boolean `retryable: true` preserves `ThrottlingError` / HTTP 429 throttle floor!
+    const cyclicA: Record<string, unknown> = { message: "a" }
+    const cyclicB: Record<string, unknown> = { message: "b", cause: cyclicA }
+    cyclicA.cause = cyclicB
+    cyclicA.response = cyclicA
+    expect(classifyRetryableError(cyclicA).retryable).toBe(false)
+
+    const emptyMarker = classifyRetryableError({ "@distilled.cloud/error/retryable": {} })
+    expect(emptyMarker.retryable).toBe(true)
+
+    const boolPlusThrottle = classifyRetryableError({
+      "@distilled.cloud/error/retryable": true,
+      "@distilled.cloud/error/categories": ["ThrottlingError"],
+    })
+    expect(boolPlusThrottle.retryable).toBe(true)
+    expect(boolPlusThrottle.throttled).toBe(true)
+
+    // Verify materializeStableRefs does NOT over-resolve bare ResourceExpr or unstable props,
+    // and evaluateOutputs fails closed on missing unbound RefExpr.
+    const withStable = resourceOutput("db", { id: "db-1" })
+    expect(materializeStableRefs(prop(withStable, "id")) as unknown).toBe("db-1")
+    expect(isResolved(materializeStableRefs(prop(withStable, "unstableUrl")))).toBe(false)
+    expect(isResolved(materializeStableRefs({ db: withStable }))).toBe(false)
+    expect(
+      isResolved(materializeStableRefs(mapOutput(withStable, (r) => r.unstableUrl))),
+    ).toBe(false)
+
+    const missingUnbound = evaluateOutputs({ ref: refOutput("missing-fqn") }, new Map())
+    expect(missingUnbound.ok).toBe(false)
   })
 
   test("computeRetryDelayMs enforces throttle floor, exponential cap, and 60s Retry-After cap", () => {

@@ -4,7 +4,7 @@
  * stable-attribute propagation, cold/interrupted adoption probes, provider-mode switches,
  * orphan detection, and pre-apply `RemovalPolicy.protect` enforcement — strictly read-only.
  */
-import { Cause, Data, Effect, Exit, Option } from "effect"
+import { Cause, Data, Deferred, Effect, Exit, Option } from "effect"
 import {
   dedupeBindings,
   diffBindings,
@@ -70,10 +70,12 @@ import {
   isActionState,
   isResourceState,
   stampedMode,
+  StateAccessLayer,
   StateStore,
   type ActionState,
   type CreatedResourceState,
   type CreatingResourceState,
+  type DeletingResourceState,
   type ProviderMode,
   type RanActionState,
   type ReplacedResourceState,
@@ -245,6 +247,7 @@ export interface ReplacePlanNode extends PlanResourceNodeBase {
     | CreatedResourceState
     | UpdatingResourceState
     | UpdatedResourceState
+    | DeletingResourceState
     | ReplacingResourceState
     | ReplacedResourceState
 }
@@ -861,7 +864,19 @@ export function makePlan(
         for (const former of res.formerFqns) {
           const formerRow = persistedRows.get(former)
           if (formerRow === undefined || !isResourceState(formerRow)) continue
-          if (!allowedTypes.has(formerRow.resourceType)) continue
+          if (!allowedTypes.has(formerRow.resourceType)) {
+            if (source === undefined) {
+              return yield* Effect.fail(
+                new RenameTypeMismatchError({
+                  fqn: res.fqn,
+                  expectedTypes: [...allowedTypes],
+                  actualType: formerRow.resourceType,
+                  message: `Cannot migrate resource '${res.fqn}' (${res.type}) from former FQN '${former}' of incompatible type '${formerRow.resourceType}'.`,
+                }),
+              )
+            }
+            continue
+          }
 
           if (source === undefined) {
             source = remapRowFqn(formerRow, {
@@ -1164,7 +1179,7 @@ export function makePlan(
             return surviving
           }
         }
-        if (force) {
+        if (force || migratedStateByFqn.get(fqn)?.moved === true) {
           return surviving
         }
         if (
@@ -1204,74 +1219,104 @@ export function makePlan(
         resolveUnboundRef,
       )
 
-    const settledSccs = new Set<ReadonlySet<FQN>>()
+    const sccInFlight = new Map<ReadonlySet<FQN>, Deferred.Deferred<void, PlanError>>()
+    const exposureInFlight = new Map<FQN, Deferred.Deferred<Exposure, PlanError>>()
 
     const settleScc = (scc: ReadonlySet<FQN>): Effect.Effect<void, PlanError> =>
       Effect.gen(function* () {
-        if (settledSccs.has(scc)) return
-        settledSccs.add(scc)
-
-        const members = [...scc].sort()
-        const peerMap = new Map<FQN, Exposure>()
-
-        // Pass 1 (blind within SCC)
-        const pass1 = yield* Effect.forEach(
-          members,
-          (m) => computeExposureForNode(m, undefined, true).pipe(Effect.map((exp) => [m, exp] as const)),
-          { concurrency: "unbounded" },
-        )
-        for (const [m, exp] of pass1) {
-          peerMap.set(m, exp)
-          if (exp.replace !== undefined) {
-            firstPassReplaces.set(m, exp.replace)
-          }
+        const existing = sccInFlight.get(scc)
+        if (existing !== undefined) {
+          return yield* Deferred.await(existing)
         }
+        const gate = yield* Deferred.make<void, PlanError>()
+        sccInFlight.set(scc, gate)
 
-        // Pass 2: iterative fixpoint over bindings & extent shrinkage (up to 2 * members.length)
-        const maxRounds = Math.max(1, 2 * members.length)
-        for (let round = 0; round < maxRounds; round += 1) {
-          let changed = false
-          for (const m of members) {
-            const prev = peerMap.get(m)
-            const next = yield* computeExposureForNode(m, peerMap, false)
-            if (next.replace !== undefined && !firstPassReplaces.has(m)) {
-              firstPassReplaces.set(m, next.replace)
+        const run = Effect.gen(function* () {
+          const members = [...scc].sort()
+          const peerMap = new Map<FQN, Exposure>()
+
+          // Pass 1 (blind within SCC)
+          const pass1 = yield* Effect.forEach(
+            members,
+            (m) =>
+              computeExposureForNode(m, undefined, true).pipe(
+                Effect.map((exp) => [m, exp] as const),
+              ),
+            { concurrency: "unbounded" },
+          )
+          for (const [m, exp] of pass1) {
+            peerMap.set(m, exp)
+            if (exp.replace !== undefined) {
+              firstPassReplaces.set(m, exp.replace)
             }
-            if (prev === undefined || extentRank(next.extent) < extentRank(prev.extent) || prev.extent !== next.extent) {
-              peerMap.set(m, next)
-              changed = true
-              if (actionDecls.has(m) && next.extent === "nothing") {
-                settledActionReruns.add(m)
+          }
+
+          // Pass 2: iterative fixpoint over bindings & extent shrinkage (up to 2 * members.length)
+          const maxRounds = Math.max(1, 2 * members.length)
+          for (let round = 0; round < maxRounds; round += 1) {
+            let changed = false
+            for (const m of members) {
+              const prev = peerMap.get(m)
+              const next = yield* computeExposureForNode(m, peerMap, false)
+              if (next.replace !== undefined && !firstPassReplaces.has(m)) {
+                firstPassReplaces.set(m, next.replace)
+              }
+              if (
+                prev === undefined ||
+                extentRank(next.extent) < extentRank(prev.extent) ||
+                prev.extent !== next.extent
+              ) {
+                peerMap.set(m, next)
+                changed = true
+                if (actionDecls.has(m) && next.extent === "nothing") {
+                  settledActionReruns.add(m)
+                }
               }
             }
+            if (!changed) break
           }
-          if (!changed) break
-        }
 
-        for (const [m, exp] of peerMap) {
-          exposureCache.set(m, exp)
+          for (const [m, exp] of peerMap) {
+            exposureCache.set(m, exp)
+          }
+        })
+
+        const exit = yield* Effect.exit(run)
+        if (Exit.isSuccess(exit)) {
+          yield* Deferred.succeed(gate, undefined)
+          return
         }
+        yield* Deferred.failCause(gate, exit.cause)
+        return yield* Effect.failCause(exit.cause)
       })
 
-    const getExposure = (fqn: FQN): Effect.Effect<Exposure, PlanError> => {
-      const cached = exposureCache.get(fqn)
-      if (cached !== undefined) return Effect.succeed(cached)
+    const getExposure = (fqn: FQN): Effect.Effect<Exposure, PlanError> =>
+      Effect.gen(function* () {
+        const cached = exposureCache.get(fqn)
+        if (cached !== undefined) return cached
 
-      const scc = combinedCycles.get(fqn)
-      if (scc !== undefined) {
-        return settleScc(scc).pipe(
-          Effect.map(() => exposureCache.get(fqn) ?? { value: resourceOutput(fqn), extent: "nothing" }),
-        )
-      }
+        const scc = combinedCycles.get(fqn)
+        if (scc !== undefined) {
+          yield* settleScc(scc)
+          return exposureCache.get(fqn) ?? { value: resourceOutput(fqn), extent: "nothing" }
+        }
 
-      return computeExposureForNode(fqn, undefined, false).pipe(
-        Effect.tap((exp) =>
-          Effect.sync(() => {
-            exposureCache.set(fqn, exp)
-          }),
-        ),
-      )
-    }
+        const existing = exposureInFlight.get(fqn)
+        if (existing !== undefined) {
+          return yield* Deferred.await(existing)
+        }
+        const gate = yield* Deferred.make<Exposure, PlanError>()
+        exposureInFlight.set(fqn, gate)
+
+        const exit = yield* Effect.exit(computeExposureForNode(fqn, undefined, false))
+        if (Exit.isSuccess(exit)) {
+          exposureCache.set(fqn, exit.value)
+          yield* Deferred.succeed(gate, exit.value)
+          return exit.value
+        }
+        yield* Deferred.failCause(gate, exit.cause)
+        return yield* Effect.failCause(exit.cause)
+      })
 
     // -----------------------------------------------------------------------
     // 7. Per-Resource Diff & Recovery (`diffResource`)
@@ -1600,17 +1645,27 @@ export function makePlan(
             }
           }
         } else if (oldState.status === "deleting") {
-          const syntheticCreating: CreatingResourceState = {
-            ...oldState,
-            status: "creating",
-            props: stripUnresolved(applyProps),
-            attr: oldState.attr,
-          }
-          node = {
-            ...baseNode,
-            action: "create",
-            state: syntheticCreating,
-            deferredAdoption: makeDeferredAdoption("create", syntheticCreating),
+          if (modeSwitched || diff?.action === "replace") {
+            node = {
+              ...baseNode,
+              action: "replace",
+              deleteFirst: diff?.action === "replace" ? (diff.deleteFirst ?? false) : false,
+              state: oldState,
+              deferredAdoption: makeDeferredAdoption("replace", oldState),
+            }
+          } else {
+            const syntheticCreating: CreatingResourceState = {
+              ...oldState,
+              status: "creating",
+              props: stripUnresolved(applyProps),
+              attr: oldState.attr,
+            }
+            node = {
+              ...baseNode,
+              action: "create",
+              state: syntheticCreating,
+              deferredAdoption: makeDeferredAdoption("create", syntheticCreating),
+            }
           }
         } else {
           // `created` or `updated`
@@ -1964,7 +2019,7 @@ export function makePlan(
       cycles: applyCycles,
       defaultMode: runDefaultMode,
     }
-  })
+  }).pipe(Effect.provide(StateAccessLayer("read-only")))
 }
 
 /**

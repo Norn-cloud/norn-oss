@@ -569,8 +569,23 @@ function walkEvaluate(
   if (isExpr(value)) {
     const res = evalExpr(value, outputs, strict)
     if (!res.resolved && strict) {
+      let recorded = false
       for (const fqn of collectUpstream(value)) {
-        if (!outputs.has(fqn)) missing.push(fqn)
+        if (!outputs.has(fqn)) {
+          missing.push(fqn)
+          recorded = true
+        }
+      }
+      if (!recorded) {
+        for (const ref of collectRefs(value)) {
+          if (!outputs.has(ref.fqn)) {
+            missing.push(ref.fqn)
+            recorded = true
+          }
+        }
+      }
+      if (!recorded) {
+        missing.push("<unresolved>")
       }
     }
     return res.value
@@ -624,18 +639,25 @@ export function evaluateAvailable<T>(
  * them into persisted `applyProps`.
  */
 export function materializeStableRefs<T>(value: T): T {
-  const evalStableExpr = (expr: OutputExpr<unknown>): { readonly ok: boolean; readonly value: unknown } => {
+  const evalStableExpr = (
+    expr: OutputExpr<unknown>,
+  ): { readonly ok: boolean; readonly value: unknown } => {
     switch (expr.kind) {
       case "literal":
         return { ok: true, value: expr.value }
       case "resource":
-        if (expr.stables !== undefined) {
-          return { ok: true, value: expr.stables }
-        }
-        return { ok: false, value: expr }
       case "ref":
+        // Never over-resolve a bare ResourceExpr to its partial `stables` map;
+        // only explicit `prop(resourceExpr, key)` reads for a stable key materialize.
         return { ok: false, value: expr }
       case "prop": {
+        if (
+          expr.base.kind === "resource" &&
+          expr.base.stables !== undefined &&
+          expr.key in expr.base.stables
+        ) {
+          return { ok: true, value: expr.base.stables[expr.key] }
+        }
         const inner = evalStableExpr(expr.base)
         if (inner.ok && inner.value !== null && typeof inner.value === "object") {
           const rec = inner.value as Record<string, unknown>
