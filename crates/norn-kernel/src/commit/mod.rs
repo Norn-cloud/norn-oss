@@ -337,7 +337,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 current,
             });
         }
-        let next = FactVersion(current.0.saturating_add(1));
+        let next = current.checked_next().ok_or(CommitError::Overflow)?;
         written.push(WrittenVersion {
             key: write.key.clone(),
             version: next,
@@ -346,8 +346,17 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     let mut seen_links = BTreeSet::new();
     let mut linked = Vec::with_capacity(commit.links.len());
     for link in &commit.links {
-        if !seen_links.insert(link.key.clone()) {
+        let canonical = model.canonical_link(&link.key);
+        if !seen_links.insert(canonical) {
             return Err(CommitError::DuplicateLink {
+                key: Box::new(link.key.clone()),
+            });
+        }
+        let admitted = model
+            .link(&link.key.source.object_type, &link.key.link)
+            .is_some_and(|declared| model.is_a(&link.key.target.object_type, &declared.target));
+        if !admitted {
+            return Err(CommitError::LinkTarget {
                 key: Box::new(link.key.clone()),
             });
         }
@@ -359,7 +368,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 current,
             });
         }
-        let next = FactVersion(current.0.saturating_add(1));
+        let next = current.checked_next().ok_or(CommitError::Overflow)?;
         linked.push(WrittenLinkVersion {
             key: link.key.clone(),
             version: next,

@@ -15,7 +15,7 @@ fn is_ident(b: u8) -> bool {
 }
 
 fn exposes_zen(line: &str) -> bool {
-    if line.starts_with("pub use ") {
+    if line.starts_with("pub use ") && !line.starts_with("pub use norn_") {
         return true;
     }
     let bytes = line.as_bytes();

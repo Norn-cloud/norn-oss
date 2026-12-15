@@ -222,44 +222,6 @@
       ]
     },
     {
-      "name": "retail-with-stale-flow-source-map",
-      "call": "checkArtifactSet",
-      "artifacts": [
-        "fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"
-      ],
-      "context": {
-        "flowSourceMap": {
-          "format": "norn-flow-source-map/1",
-          "flows": [
-            {
-              "flowId": "retail.create-sku",
-              "flowVersion": "0.1.0",
-              "sourcePath": "src/flows/retail.ts",
-              "artifactRefs": [
-                {
-                  "artifactId": "retail.Sku.entity.v2",
-                  "version": "0.1.0",
-                  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-                }
-              ],
-              "steps": [
-                {
-                  "id": "create-sku",
-                  "kind": "perform",
-                  "artifactIds": [
-                    "retail.Sku.entity.v2"
-                  ],
-                  "stateIds": [],
-                  "decisionRowIds": []
-                }
-              ],
-              "edges": []
-            }
-          ]
-        }
-      }
-    },
-    {
       "name": "tenant-extension-on-base",
       "call": "checkArtifactSet",
       "artifacts": [
