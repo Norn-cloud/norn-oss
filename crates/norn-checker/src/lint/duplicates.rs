@@ -1,19 +1,4 @@
-//! Exact-duplicate definitions, an error: two object types, two
-//! interfaces, or two shared property types under different names with the
-//! same structure.
-//!
-//! The structure of a definition is its whole serialized form with the
-//! naming and documentation members removed: the definition's own `name`
-//! and `status`, and every `description` at any depth outside literal JSON
-//! data (`default` values, `json-ext` schemas, extension slots). Two definitions are
-//! exact duplicates when what remains is equal. An object type or interface
-//! with no own property and no own link is never a duplicate (an empty
-//! marker subtype is a classification, not a redefinition).
-//!
-//! A candidate is reported against the first definition with its structure:
-//! another candidate earlier in the set or any base definition. Same-name
-//! redefinitions are not duplicates here; they are the entity model's
-//! `duplicate_name` findings.
+//! Exact-duplicate definition detection (`NORN-OBJ-001`).
 
 use std::collections::BTreeMap;
 
@@ -23,37 +8,34 @@ use crate::Diagnostic;
 
 /// Diagnostic codes of the duplicate-definition rule.
 pub mod codes {
-    /// A definition has exactly the structure of another, differently named one.
     pub const DUPLICATE_DEFINITION: &str = "ontology.lint.duplicate_definition";
 }
 
-/// The duplicate-definition rule over every candidate object type,
-/// interface, and shared property type.
 #[must_use]
 pub(crate) fn lint_duplicates(set: &LintSet<'_>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     duplicates_of(
         "object type",
         &set.object_types,
-        |def| def.name.as_str(),
-        |def| !def.properties.is_empty() || !def.links.is_empty(),
-        |def| serde_json::to_value(def).ok(),
+        |d| d.name.as_str(),
+        |d| !d.properties.is_empty() || !d.links.is_empty(),
+        |d| serde_json::to_value(d).ok(),
         &mut out,
     );
     duplicates_of(
         "interface",
         &set.interfaces,
-        |def| def.name.as_str(),
-        |def| !def.properties.is_empty() || !def.links.is_empty(),
-        |def| serde_json::to_value(def).ok(),
+        |d| d.name.as_str(),
+        |d| !d.properties.is_empty() || !d.links.is_empty(),
+        |d| serde_json::to_value(d).ok(),
         &mut out,
     );
     duplicates_of(
         "property type",
         &set.property_types,
-        |def| def.name.as_str(),
+        |d| d.name.as_str(),
         |_| true,
-        |def| serde_json::to_value(def).ok(),
+        |d| serde_json::to_value(d).ok(),
         &mut out,
     );
     out
@@ -69,9 +51,9 @@ fn duplicates_of<T>(
 ) {
     let ordered = defs
         .iter()
-        .filter(|owned| !owned.is_candidate())
-        .chain(defs.iter().filter(|owned| owned.is_candidate()));
-    let mut first_by_structure: BTreeMap<String, &Owned<'_, T>> = BTreeMap::new();
+        .filter(|o| !o.is_candidate())
+        .chain(defs.iter().filter(|o| o.is_candidate()));
+    let mut first_by_key: BTreeMap<String, &Owned<'_, T>> = BTreeMap::new();
     for owned in ordered {
         if !eligible(&owned.def) {
             continue;
@@ -79,7 +61,7 @@ fn duplicates_of<T>(
         let Some(key) = serialize(&owned.def).and_then(structure_key) else {
             continue;
         };
-        match first_by_structure.get(&key) {
+        match first_by_key.get(&key) {
             Some(first) if name(&first.def) != name(&owned.def) && owned.is_candidate() => {
                 out.push(finding(
                     codes::DUPLICATE_DEFINITION,
@@ -95,36 +77,31 @@ fn duplicates_of<T>(
             }
             Some(_) => {}
             None => {
-                first_by_structure.insert(key, owned);
+                first_by_key.insert(key, owned);
             }
         }
     }
 }
 
-/// The definition's structure as canonical JSON text (sorted keys, nulls
-/// pruned: `norn_canonical`'s Legacy0 form, so the key does not depend on
-/// `serde_json`'s map backend) with `name`, `status`, and every
-/// `description` removed. `None` if it does not canonicalize.
 fn structure_key(mut value: serde_json::Value) -> Option<String> {
-    if let Some(object) = value.as_object_mut() {
-        object.remove("name");
-        object.remove("status");
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("name");
+        obj.remove("status");
     }
     strip_descriptions(&mut value);
-    let bytes = norn_canonical::legacy_canonicalize_value(&value).ok()?;
-    String::from_utf8(bytes).ok()
+    String::from_utf8(norn_canonical::legacy_canonicalize_value(&value).ok()?).ok()
 }
 
-/// Remove every `description` member, at any depth, except inside literal
-/// JSON the definition carries as data (`default` values, `json-ext`
-/// `schema` documents, and `extensions` slots), where `description` is
-/// content, not documentation.
+fn is_data_member(key: &str) -> bool {
+    matches!(key, "default" | "schema" | "extensions")
+}
+
 pub(super) fn strip_descriptions(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::Object(object) => {
-            object.remove("description");
-            for (key, child) in object.iter_mut() {
-                if !DATA_MEMBERS.contains(&key.as_str()) {
+        serde_json::Value::Object(obj) => {
+            obj.remove("description");
+            for (k, child) in obj.iter_mut() {
+                if !is_data_member(k) {
                     strip_descriptions(child);
                 }
             }
@@ -136,6 +113,3 @@ pub(super) fn strip_descriptions(value: &mut serde_json::Value) {
         | serde_json::Value::String(_) => {}
     }
 }
-
-/// Members whose value is literal JSON data rather than IR structure.
-const DATA_MEMBERS: [&str; 3] = ["default", "schema", "extensions"];

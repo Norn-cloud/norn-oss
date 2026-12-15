@@ -2,7 +2,8 @@
 
 use serde::Serialize;
 
-use crate::{CanonicalJsonError, JsonValue, canonical_json_of_text, direct, parse, write_value};
+use crate::direct::{self, DirectValue};
+use crate::{CanonicalJsonError, canonical_json_of_text, parse, write_value};
 
 /// Destination for Norn1 canonical JSON output: either a materialized
 /// [`String`] or a zero-allocation byte counter ([`ByteCounter`]).
@@ -102,10 +103,10 @@ pub fn canonical_json_byte_len<T: Serialize + ?Sized>(
     canonical_json_byte_len_text(value)
 }
 
-fn serialized_byte_len(value: &JsonValue) -> Result<usize, CanonicalJsonError> {
+fn serialized_byte_len(value: &DirectValue) -> Result<usize, CanonicalJsonError> {
     let mut counter = ByteCounter::default();
     let mut number_bytes = 0;
-    write_value(value, &mut counter, 0, true, &mut number_bytes)?;
+    direct::write_direct_value(value, &mut counter, 0, &mut number_bytes)?;
     counter.finish()
 }
 

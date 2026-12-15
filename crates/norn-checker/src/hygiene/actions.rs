@@ -9,11 +9,11 @@ use super::index::{Bundle, Document, get, items, members, string};
 pub(super) const V2_EXT: &str = "norn.v2/1.0.0";
 
 pub(super) fn v2_ext(payload: &JsonValue) -> Option<&JsonValue> {
-    get(payload, "extensions").and_then(|ext| get(ext, V2_EXT))
+    get(payload, "extensions").and_then(|e| get(e, V2_EXT))
 }
 
 pub(super) fn v2_action(payload: &JsonValue) -> Option<&JsonValue> {
-    v2_ext(payload).and_then(|ext| get(ext, "action"))
+    v2_ext(payload).and_then(|e| get(e, "action"))
 }
 
 pub(super) fn json_usize(value: &JsonValue) -> Option<usize> {
@@ -21,144 +21,71 @@ pub(super) fn json_usize(value: &JsonValue) -> Option<usize> {
         return None;
     };
     let text = num.to_string();
-    text.strip_suffix(".0")
-        .unwrap_or(&text)
-        .parse::<usize>()
-        .ok()
+    text.strip_suffix(".0").unwrap_or(&text).parse().ok()
 }
 
 pub(super) fn v2_rule_enum_literal(rule: &JsonValue) -> Option<&str> {
-    if let Some(body) = get(rule, "program").and_then(|p| get(p, "body"))
-        && let Some(result) = get(body, "result").and_then(json_usize)
-        && let Some(bound) = items(body, "lets")
-            .iter()
-            .find(|entry| get(entry, "id").and_then(json_usize) == Some(result))
-        && let Some(op) = get(bound, "op")
-        && string(op, "kind") == Some("const")
-        && let Some(val) = get(op, "value")
-        && string(val, "kind") == Some("enum")
-        && let Some(state) = string(val, "value")
-    {
-        Some(state)
-    } else {
-        None
+    let body = get(rule, "program").and_then(|p| get(p, "body"))?;
+    let res = get(body, "result").and_then(json_usize)?;
+    let bound = items(body, "lets")
+        .iter()
+        .find(|e| get(e, "id").and_then(json_usize) == Some(res))?;
+    let op = get(bound, "op")?;
+    if string(op, "kind")? != "const" {
+        return None;
     }
+    let val = get(op, "value")?;
+    (string(val, "kind")? == "enum")
+        .then(|| string(val, "value"))
+        .flatten()
 }
 
 fn v2_primary_target(v2: &JsonValue) -> Option<&str> {
     if let Some(contract) = get(v2, "contract") {
         let (mut consume, mut pin, mut produce) = (None, None, None);
         for binding in items(contract, "bindings") {
-            let Some(object_type) = string(binding, "objectType") else {
-                continue;
-            };
             match string(binding, "mode") {
-                Some("consume") if consume.is_none() => consume = Some(object_type),
-                Some("pin") if pin.is_none() => pin = Some(object_type),
-                Some("produce") if produce.is_none() => produce = Some(object_type),
+                Some("consume") if consume.is_none() => consume = string(binding, "objectType"),
+                Some("pin") if pin.is_none() => pin = string(binding, "objectType"),
+                Some("produce") if produce.is_none() => produce = string(binding, "objectType"),
                 _ => {}
             }
         }
-        if let Some(found) = consume.or(pin).or(produce) {
-            return Some(found);
+        if let Some(ty) = consume.or(pin).or(produce) {
+            return Some(ty);
         }
     }
     items(v2, "writes")
         .iter()
         .chain(items(v2, "linkWrites"))
-        .find_map(|entry| string(entry, "objectType"))
+        .find_map(|e| string(e, "objectType"))
         .or_else(|| {
             items(v2, "ownedRows")
                 .iter()
-                .find_map(|rows| string(rows, "childType"))
+                .find_map(|r| string(r, "childType"))
         })
 }
 
 pub(super) fn target(action: &JsonValue) -> Option<&str> {
     get(action, "effectProgram")
-        .and_then(|effect| string(effect, "objectKind"))
+        .and_then(|e| string(e, "objectKind"))
         .or_else(|| string(action, "objectType"))
         .or_else(|| v2_action(action).and_then(v2_primary_target))
         .or_else(|| {
             items(action, "writes")
                 .iter()
-                .find_map(|write| string(write, "entityKind"))
+                .find_map(|w| string(w, "entityKind"))
         })
 }
 
-fn v2_fields<'a>(action: &'a JsonValue, v2: &'a JsonValue, fields: &mut BTreeSet<&'a str>) {
+fn add_receipt_fields<'a>(receipt: &'a JsonValue, fields: &mut BTreeSet<&'a str>) {
+    fields.extend(string(receipt, "digestProperty"));
     fields.extend(
-        items(v2, "writes")
-            .iter()
-            .filter_map(|write| string(write, "property")),
+        get(receipt, "resultBindings")
+            .into_iter()
+            .flat_map(members)
+            .map(|(k, _)| k),
     );
-    fields.extend(
-        items(v2, "linkWrites")
-            .iter()
-            .filter_map(|link| string(link, "link")),
-    );
-    fields.extend(
-        items(v2, "ownedRows")
-            .iter()
-            .filter_map(|rows| string(rows, "collection")),
-    );
-    fields.extend(
-        items(v2, "transfers")
-            .iter()
-            .filter_map(|transfer| string(transfer, "property")),
-    );
-    if let Some(receipt) = get(v2, "acceptReceipt") {
-        fields.extend(string(receipt, "digestProperty"));
-        fields.extend(
-            get(receipt, "resultBindings")
-                .into_iter()
-                .flat_map(members)
-                .map(|(key, _)| key),
-        );
-    }
-    if fields.is_empty() {
-        let input_props = get(action, "inputSchema")
-            .and_then(|schema| get(schema, "properties"))
-            .and_then(|props| get(props, "input"))
-            .and_then(|input| get(input, "properties"))
-            .or_else(|| get(v2, "inputSchema"));
-        fields.extend(input_props.into_iter().flat_map(members).map(|(k, _)| k));
-    }
-}
-
-fn v2_gates<'a>(action: &'a JsonValue, v2: &'a JsonValue, gates: &mut BTreeMap<String, &'a str>) {
-    let preconditions = items(v2, "preconditions");
-    for guard in preconditions {
-        let name = string(guard, "refusal")
-            .or_else(|| get(guard, "rule").and_then(|rule| string(rule, "ruleId")))
-            .or_else(|| guard.as_string())
-            .filter(|name| !name.trim().is_empty());
-        if let Some(name) = name {
-            gates.insert(format!("guard `{}`", name.trim()), "extensions");
-        }
-    }
-    if preconditions.is_empty() {
-        for refusal in items(v2, "refusals")
-            .iter()
-            .filter_map(JsonValue::as_string)
-            .filter(|code| !code.trim().is_empty())
-        {
-            gates.insert(format!("guard `{}`", refusal.trim()), "extensions");
-        }
-    }
-    if let Some(receipt) = get(v2, "acceptReceipt")
-        && !matches!(receipt, JsonValue::Null)
-    {
-        let name = string(receipt, "manifestDigest")
-            .filter(|digest| !digest.trim().is_empty())
-            .unwrap_or("required");
-        gates.insert(format!("receipt `{}`", name.trim()), "extensions");
-    }
-    if get(action, "access").is_none()
-        && let Some(access) = string(v2, "access").filter(|name| !name.trim().is_empty())
-    {
-        gates.insert(format!("authorization `{}`", access.trim()), "extensions");
-    }
 }
 
 pub(super) fn fields(action: &JsonValue) -> BTreeSet<&str> {
@@ -166,28 +93,20 @@ pub(super) fn fields(action: &JsonValue) -> BTreeSet<&str> {
     if let Some(effect) = get(action, "effectProgram") {
         match string(effect, "kind") {
             Some("upsert_input_object") => {
-                if let Some(properties) =
-                    get(action, "inputSchema").and_then(|schema| get(schema, "properties"))
-                {
+                if let Some(props) = get(action, "inputSchema").and_then(|s| get(s, "properties")) {
                     let id = string(effect, "objectIdField");
-                    fields.extend(
-                        members(properties)
-                            .map(|(key, _)| key)
-                            .filter(|key| Some(*key) != id),
-                    );
+                    fields.extend(members(props).map(|(k, _)| k).filter(|k| Some(*k) != id));
                 }
             }
             Some("mutate_parent_with_rows") => {
-                if let Some(properties) = string(effect, "parentValuesField")
-                    .and_then(|key| {
+                let props = string(effect, "parentValuesField")
+                    .and_then(|k| {
                         get(action, "inputSchema")
-                            .and_then(|schema| get(schema, "properties"))
-                            .and_then(|input| get(input, key))
+                            .and_then(|s| get(s, "properties"))
+                            .and_then(|i| get(i, k))
                     })
-                    .and_then(|parent| get(parent, "properties"))
-                {
-                    fields.extend(members(properties).map(|(key, _)| key));
-                }
+                    .and_then(|p| get(p, "properties"));
+                fields.extend(props.into_iter().flat_map(members).map(|(k, _)| k));
             }
             Some("fire_transition") => {
                 fields.extend(string(effect, "lifecycle"));
@@ -195,36 +114,47 @@ pub(super) fn fields(action: &JsonValue) -> BTreeSet<&str> {
                     get(effect, "setFields")
                         .into_iter()
                         .flat_map(members)
-                        .map(|(key, _)| key),
+                        .map(|(k, _)| k),
                 );
-                if let Some(receipt) = get(effect, "acceptReceipt") {
-                    fields.extend(string(receipt, "digestProperty"));
-                    fields.extend(
-                        get(receipt, "resultBindings")
-                            .into_iter()
-                            .flat_map(members)
-                            .map(|(key, _)| key),
-                    );
+                if let Some(r) = get(effect, "acceptReceipt") {
+                    add_receipt_fields(r, &mut fields);
                 }
             }
             _ => {}
         }
     } else if let Some(v2) = v2_action(action) {
-        v2_fields(action, v2, &mut fields);
+        for (slot, key) in [
+            ("writes", "property"),
+            ("linkWrites", "link"),
+            ("ownedRows", "collection"),
+            ("transfers", "property"),
+        ] {
+            fields.extend(items(v2, slot).iter().filter_map(|e| string(e, key)));
+        }
+        if let Some(r) = get(v2, "acceptReceipt") {
+            add_receipt_fields(r, &mut fields);
+        }
+        if fields.is_empty() {
+            let inp = get(action, "inputSchema")
+                .and_then(|s| get(s, "properties"))
+                .and_then(|p| get(p, "input"))
+                .and_then(|i| get(i, "properties"))
+                .or_else(|| get(v2, "inputSchema"));
+            fields.extend(inp.into_iter().flat_map(members).map(|(k, _)| k));
+        }
     } else if !items(action, "writes").is_empty()
-        && let Some(properties) =
-            get(action, "inputSchema").and_then(|schema| get(schema, "properties"))
+        && let Some(props) = get(action, "inputSchema").and_then(|s| get(s, "properties"))
     {
-        let input_props = get(properties, "input")
-            .and_then(|input| get(input, "properties"))
-            .unwrap_or(properties);
-        fields.extend(members(input_props).map(|(key, _)| key));
+        let inp = get(props, "input")
+            .and_then(|i| get(i, "properties"))
+            .unwrap_or(props);
+        fields.extend(members(inp).map(|(k, _)| k));
     }
     fields.extend(
         get(action, "mutations")
             .into_iter()
             .flat_map(members)
-            .map(|(key, _)| key),
+            .map(|(k, _)| k),
     );
     fields
 }
@@ -246,22 +176,18 @@ pub(super) fn gates<'a>(
         ("authz", "authorization"),
         ("independentOf", "independent principal"),
     ] {
-        if let Some(value) = get(action, slot) {
-            for entry in value
-                .as_array()
-                .unwrap_or_else(|| std::slice::from_ref(value))
-            {
+        if let Some(val) = get(action, slot) {
+            for entry in val.as_array().unwrap_or_else(|| std::slice::from_ref(val)) {
                 let name = entry
                     .as_string()
-                    .or_else(|| string(entry, "id"))
-                    .or_else(|| string(entry, "artifactId"))
-                    .or_else(|| string(entry, "expression"))
-                    .or_else(|| string(entry, "policy"))
-                    .or_else(|| string(entry, "role"))
-                    .or_else(|| string(entry, "name"))
-                    .filter(|name| !name.trim().is_empty());
-                if let Some(name) = name {
-                    gates.insert(format!("{label} `{}`", name.trim()), slot);
+                    .or_else(|| {
+                        ["id", "artifactId", "expression", "policy", "role", "name"]
+                            .into_iter()
+                            .find_map(|k| string(entry, k))
+                    })
+                    .filter(|n| !n.trim().is_empty());
+                if let Some(n) = name {
+                    gates.insert(format!("{label} `{}`", n.trim()), slot);
                 } else if matches!(entry, JsonValue::Bool(true)) {
                     gates.insert(format!("{label} `required`"), slot);
                 }
@@ -269,28 +195,28 @@ pub(super) fn gates<'a>(
         }
     }
     if let Some(effect) = get(action, "effectProgram")
-        && let Some(lifecycle) = string(effect, "lifecycle")
+        && let Some(lc) = string(effect, "lifecycle")
     {
-        let mut current = target(action);
+        let mut cur = target(action);
         for _ in 0..=objects.len() {
-            let Some(&object) = current.and_then(|name| objects.get(name)) else {
+            let Some(&obj) = cur.and_then(|n| objects.get(n)) else {
                 break;
             };
             let mut matched = false;
-            for machine in items(object, "lifecycles")
+            for m in items(obj, "lifecycles")
                 .iter()
-                .filter(|machine| string(machine, "property") == Some(lifecycle))
+                .filter(|m| string(m, "property") == Some(lc))
             {
                 matched = true;
-                for transition in items(machine, "transitions")
+                for t in items(m, "transitions")
                     .iter()
-                    .filter(|transition| string(transition, "id") == string(effect, "transition"))
+                    .filter(|t| string(t, "id") == string(effect, "transition"))
                 {
-                    for guard in items(transition, "guards") {
-                        if let Ok(program) = guard.decode::<norn_ir::v2::core::CoreProgram>()
-                            && let Ok(identity) = crate::lifecycle_guard::fingerprint(&program)
+                    for g in items(t, "guards") {
+                        if let Ok(prog) = g.decode::<norn_ir::v2::core::CoreProgram>()
+                            && let Ok(id) = crate::lifecycle_guard::fingerprint(&prog)
                         {
-                            gates.insert(format!("guard `{identity}`"), "effectProgram");
+                            gates.insert(format!("guard `{id}`"), "effectProgram");
                         }
                     }
                 }
@@ -298,11 +224,42 @@ pub(super) fn gates<'a>(
             if matched {
                 break;
             }
-            current = string(object, "extends");
+            cur = string(obj, "extends");
         }
     }
     if let Some(v2) = v2_action(action) {
-        v2_gates(action, v2, &mut gates);
+        let pres = items(v2, "preconditions");
+        for g in pres {
+            let name = string(g, "refusal")
+                .or_else(|| get(g, "rule").and_then(|r| string(r, "ruleId")))
+                .or_else(|| g.as_string())
+                .filter(|n| !n.trim().is_empty());
+            if let Some(n) = name {
+                gates.insert(format!("guard `{}`", n.trim()), "extensions");
+            }
+        }
+        if pres.is_empty() {
+            for r in items(v2, "refusals")
+                .iter()
+                .filter_map(JsonValue::as_string)
+                .filter(|c| !c.trim().is_empty())
+            {
+                gates.insert(format!("guard `{}`", r.trim()), "extensions");
+            }
+        }
+        if let Some(receipt) = get(v2, "acceptReceipt")
+            && !matches!(receipt, JsonValue::Null)
+        {
+            let name = string(receipt, "manifestDigest")
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or("required");
+            gates.insert(format!("receipt `{}`", name.trim()), "extensions");
+        }
+        if get(action, "access").is_none()
+            && let Some(acc) = string(v2, "access").filter(|n| !n.trim().is_empty())
+        {
+            gates.insert(format!("authorization `{}`", acc.trim()), "extensions");
+        }
     }
     gates
 }
@@ -311,9 +268,6 @@ pub(super) fn objects<'a>(bundle: &'a Bundle<'_>) -> BTreeMap<&'a str, &'a JsonV
     bundle
         .documents
         .iter()
-        .filter_map(|document| {
-            let object = document.object()?;
-            Some((object.name, object.root))
-        })
+        .filter_map(|d| d.object().map(|o| (o.name, o.root)))
         .collect()
 }

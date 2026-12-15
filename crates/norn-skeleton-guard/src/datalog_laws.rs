@@ -1,4 +1,4 @@
-//! Declarative Datalog architectural & state-machine laws compiled from the typed law registry via `datafox`.
+//! Declarative Datalog architectural & state-machine laws compiled from the typed law registry via `norn-datalog`.
 //!
 //! Feeds structured facts extracted from:
 //! 1. the typed boundary registry + `crates/*/Cargo.toml` (`crate_dep`, `norn_crate`,
@@ -9,13 +9,13 @@
 //! 3. Production wiring facts from `datalog_wiring` (extension slots,
 //!    trait hooks and overrides, cross-crate references)
 //!
-//! into `datafox::InMemoryStorage`, then compiles and evaluates every
+//! into `norn_datalog::surface::InMemoryStorage`, then compiles and evaluates every
 //! Datalog law declared in the typed law registry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use datafox::{InMemoryStorage, Value, parse_program};
+use norn_datalog::surface::{self, InMemoryStorage, Value, parse_program};
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat, Type};
@@ -685,7 +685,7 @@ fn leak_rule_name(rule: &str) -> &'static str {
     }
 }
 
-/// Compile and evaluate all typed Datalog laws via `datafox`.
+/// Compile and evaluate all typed Datalog laws via `norn-datalog`.
 ///
 /// # Errors
 ///
@@ -788,7 +788,7 @@ fn evaluate_one(
             && !scanned.contains(name.as_str())
             && (!name.ends_with("_waived")
                 || program.rules.iter().flat_map(|rule| &rule.body).any(|clause| {
-                    matches!(clause, datafox::Clause::Atom(atom) if atom.predicate == name)
+                    matches!(clause, surface::Clause::Atom(atom) if atom.predicate == name)
                 }))
         {
             return Err(format!(
@@ -797,7 +797,7 @@ fn evaluate_one(
         }
     }
     let wanted = [law_predicate];
-    let derived = datafox::evaluate(&program, storage, Some(&wanted))
+    let derived = surface::evaluate(&program, storage, Some(&wanted))
         .map_err(|err| format!("{MANIFEST}: datalog_law `{law_id}` eval error: {err}"))?;
     let rule = leak_rule_name(law_rule);
     for tuple in derived.tuples(law_predicate) {

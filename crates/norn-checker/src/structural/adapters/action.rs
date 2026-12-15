@@ -1,13 +1,4 @@
 //! Semantic structural adapter for Surface 4: `ActionRoot` (`STRUCT-FP-1`).
-//!
-//! Includes target `entityKind` / `writes`, `effectProgram` semantics (target
-//! kind, lifecycle, transition, write mode, `setFields`, receipt bindings,
-//! owned collections), named input/output schema shapes, slice/aggregate/link/
-//! command targets, and normalized preconditions/derivations so unrelated
-//! lifecycle or upsert actions on distinct entities do not collide at
-//! `10,000 bps`.
-
-use std::collections::BTreeSet;
 
 use norn_ir::{
     ActionEffectProgram, ActionQuantityOperation, ActionRoot, ArtifactEnvelope, UpsertWriteMode,
@@ -17,17 +8,16 @@ use serde_json::Value as JsonValue;
 use super::super::IrSurface;
 use super::super::index::{StructuralGraph, StructuralIndex};
 use super::super::normalizer::CanonicalNormalizer;
-use super::{ExtractedPredicate, attach_child, json_arr, json_str};
+use super::{ExtractedPredicate, attach_schema, json_arr, json_str, push_pred};
 
-/// Surface 4: Action (`ActionRoot`).
 pub(super) fn adapt_action(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
+    val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
     decode_errors: &mut Vec<String>,
 ) {
-    let Ok(action) = serde_json::from_value::<ActionRoot>(json_val.clone()) else {
+    let Ok(action) = env.payload.to_json_value().decode::<ActionRoot>() else {
         decode_errors.push(format!("{}: failed to decode ActionRoot", env.artifact_id));
         return;
     };
@@ -35,172 +25,159 @@ pub(super) fn adapt_action(
     let root = g.add_node(format!(
         "action:idem={}:ledg={}",
         action.idempotent,
-        action.ledgered.appends_event(),
+        action.ledgered.appends_event()
     ));
-    attach_action_schema(
+    let fmt = |prefix: &'static str| {
+        move |name: &str, prop: &JsonValue, req: bool| {
+            format!("{prefix}:name={name}:{}:req={req}", schema_desc(prop, 0))
+        }
+    };
+    attach_schema(
         &mut g,
         root,
-        "in_prop",
         "has_input",
-        json_val.get("inputSchema"),
+        val.get("inputSchema"),
+        fmt("in_prop"),
     );
-    attach_action_schema(
+    attach_schema(
         &mut g,
         root,
-        "out_prop",
         "has_output",
-        json_val.get("outputSchema"),
+        val.get("outputSchema"),
+        fmt("out_prop"),
     );
-    attach_action_effect(&mut g, root, &action, predicates);
-    attach_v2_action_semantics(&mut g, root, json_val);
-    attach_action_metadata(&mut g, root, &action);
+    attach_effect(&mut g, root, &action, predicates);
+    attach_v2(&mut g, root, val);
+    attach_metadata(&mut g, root, &action);
     for (idx, pre) in action.preconditions.iter().enumerate() {
         let norm = CanonicalNormalizer::program(pre);
-        attach_child(&mut g, root, format!("pre:{}", norm.digest), "precondition");
-        predicates.push(ExtractedPredicate {
-            surface: IrSurface::Action,
-            bucket: action.action_id.clone(),
-            unit_id: format!("{}#pre:{idx}", action.action_id),
-            normalized: norm,
-        });
+        g.child(root, "precondition", format!("pre:{}", norm.digest));
+        push_pred(
+            predicates,
+            IrSurface::Action,
+            &action.action_id,
+            format!("{}#pre:{idx}", action.action_id),
+            norm,
+        );
     }
-    for derive in &action.derive {
-        let norm = CanonicalNormalizer::program(&derive.expression);
-        attach_child(
-            &mut g,
+    for d in &action.derive {
+        let digest = CanonicalNormalizer::program(&d.expression).digest;
+        g.child(
             root,
-            format!(
-                "derive:field={}:req={}:{}",
-                derive.field, derive.input_required, norm.digest
-            ),
             "derives",
+            format!("derive:field={}:req={}:{digest}", d.field, d.input_required),
         );
     }
     index.insert(IrSurface::Action, &action.action_id, &g);
 }
 
-fn attach_action_metadata(g: &mut StructuralGraph, root: usize, action: &ActionRoot) {
+fn attach_metadata(g: &mut StructuralGraph, root: usize, action: &ActionRoot) {
     let mut scopes: Vec<&str> = action.scope_required.iter().map(String::as_str).collect();
     scopes.sort_unstable();
     for dim in scopes {
-        attach_child(g, root, format!("scope:{dim}"), "requires_scope");
+        g.child(root, "requires_scope", format!("scope:{dim}"));
     }
-    for write in &action.writes {
-        attach_child(
-            g,
+    for w in &action.writes {
+        g.child(
             root,
-            format!(
-                "write:entity={}:change={:?}",
-                write.entity_kind, write.change
-            ),
             "writes",
+            format!("write:entity={}:change={:?}", w.entity_kind, w.change),
         );
     }
-    for slice in &action.slice {
-        attach_child(
-            g,
+    for s in &action.slice {
+        g.child(
             root,
+            "reads_slice",
             format!(
                 "slice:entity={}:list={}:opt={}",
-                slice.object_type.as_str(),
-                slice.is_list(),
-                slice.optional
+                s.object_type.as_str(),
+                s.is_list(),
+                s.optional
             ),
-            "reads_slice",
         );
     }
-    for link in &action.create_links {
-        attach_child(
-            g,
+    for l in &action.create_links {
+        g.child(
             root,
+            "creates_link",
             format!(
                 "link:id={}:target={}:has_src={}",
-                link.link,
-                link.target_type,
-                link.source.is_some()
+                l.link,
+                l.target_type,
+                l.source.is_some()
             ),
-            "creates_link",
         );
     }
-    for agg in &action.aggregates {
-        attach_child(
-            g,
+    for a in &action.aggregates {
+        g.child(
             root,
+            "aggregates",
             format!(
                 "agg:entity={}:filters={}:win={}",
-                agg.object_type.as_str(),
-                agg.filter.len(),
-                agg.window.is_some()
+                a.object_type.as_str(),
+                a.filter.len(),
+                a.window.is_some()
             ),
-            "aggregates",
         );
     }
-    for cmd in &action.commands {
-        attach_child(
-            g,
+    for c in &action.commands {
+        g.child(
             root,
+            "commands",
             format!(
                 "cmd:conn={}:op={:?}:doctype={}:fields={}:merges={}",
-                cmd.connector,
-                cmd.operation,
-                cmd.doctype,
-                cmd.fields.len(),
-                cmd.child_merges.len()
+                c.connector,
+                c.operation,
+                c.doctype,
+                c.fields.len(),
+                c.child_merges.len()
             ),
-            "commands",
         );
     }
-    attach_action_bindings(g, root, action);
+    attach_bindings(g, root, action);
 }
 
-fn attach_action_bindings(g: &mut StructuralGraph, root: usize, action: &ActionRoot) {
-    if let Some(rule) = &action.synchronous_rule {
-        attach_child(
-            g,
-            root,
-            format!("sync_rule:{}", rule.artifact_id),
-            "sync_rule",
-        );
+fn attach_bindings(g: &mut StructuralGraph, root: usize, action: &ActionRoot) {
+    if let Some(r) = &action.synchronous_rule {
+        g.child(root, "sync_rule", format!("sync_rule:{}", r.artifact_id));
     }
-    if let Some(qty) = &action.quantity_effect {
-        let op = match &qty.operation {
+    if let Some(q) = &action.quantity_effect {
+        let op = match &q.operation {
             ActionQuantityOperation::Reserve { template_id, .. } => {
                 format!("reserve:{template_id}")
             }
             ActionQuantityOperation::Post { template_id, .. } => format!("post:{template_id}"),
             ActionQuantityOperation::PostReservation { .. } => "post".to_owned(),
         };
-        attach_child(
-            g,
+        g.child(
             root,
-            format!("qty:ledger={}:op={op}", qty.ledger_id),
             "quantity_effect",
+            format!("qty:ledger={}:op={op}", q.ledger_id),
         );
     }
-    if let Some(comp) = &action.compensation {
-        attach_child(g, root, format!("comp:{}", comp.action_id), "compensation");
+    if let Some(c) = &action.compensation {
+        g.child(root, "compensation", format!("comp:{}", c.action_id));
     }
-    if let Some(access) = &action.access {
-        attach_child(g, root, format!("access:{}", access.artifact_id), "access");
+    if let Some(a) = &action.access {
+        g.child(root, "access", format!("access:{}", a.artifact_id));
     }
-    if let Some(interval) = &action.interval {
-        attach_child(
-            g,
+    if let Some(iv) = &action.interval {
+        g.child(
             root,
+            "interval",
             format!(
                 "interval:{}..{}",
-                interval.start.property.as_str(),
-                interval.end.property.as_str()
+                iv.start.property.as_str(),
+                iv.end.property.as_str()
             ),
-            "interval",
         );
     }
     for prop in &action.independent_of {
-        attach_child(g, root, format!("sod:{}", prop.as_str()), "independent_of");
+        g.child(root, "independent_of", format!("sod:{}", prop.as_str()));
     }
 }
 
-fn attach_action_effect(
+fn attach_effect(
     g: &mut StructuralGraph,
     root: usize,
     action: &ActionRoot,
@@ -208,7 +185,7 @@ fn attach_action_effect(
 ) {
     match &action.effect_program {
         None => {
-            attach_child(g, root, "effect:none".to_owned(), "effect");
+            g.child(root, "effect", "effect:none");
         }
         Some(ActionEffectProgram::UpsertInputObject {
             object_kind,
@@ -221,11 +198,10 @@ fn attach_action_effect(
                 UpsertWriteMode::DraftOnly { .. } => "draft_only",
                 UpsertWriteMode::UpdateOnly => "update_only",
             };
-            attach_child(
-                g,
+            g.child(
                 root,
-                format!("effect:upsert:entity={object_kind}:mode={mode}"),
                 "effect",
+                format!("effect:upsert:entity={object_kind}:mode={mode}"),
             );
         }
         Some(ActionEffectProgram::FireTransition {
@@ -236,17 +212,36 @@ fn attach_action_effect(
             set_fields,
             ..
         }) => {
-            attach_transition_effect(
-                g,
+            let e = g.child(
                 root,
-                (
-                    object_kind.as_str(),
+                "effect",
+                format!(
+                    "effect:fire_transition:entity={object_kind}:lifecycle={}:transition={}",
                     lifecycle.as_str(),
-                    transition.as_str(),
+                    transition.as_str()
                 ),
-                accept_receipt.as_ref(),
-                set_fields,
             );
+            if let Some(r) = accept_receipt {
+                g.child(
+                    e,
+                    "accepts_receipt",
+                    format!(
+                        "receipt:digest_prop={}:bindings={}",
+                        r.digest_property.as_str(),
+                        r.result_bindings.len()
+                    ),
+                );
+                for (t, res) in &r.result_bindings {
+                    g.child(
+                        e,
+                        "binds_receipt",
+                        format!("receipt_bind:{}<-{}", t.as_str(), res.as_str()),
+                    );
+                }
+            }
+            for prop in set_fields.keys() {
+                g.child(e, "sets_field", format!("set_field:{}", prop.as_str()));
+            }
         }
         Some(ActionEffectProgram::MutateParentWithRows {
             object_kind,
@@ -254,257 +249,155 @@ fn attach_action_effect(
             collections,
             ..
         }) => {
-            let e_node = attach_child(
-                g,
+            let e = g.child(
                 root,
+                "effect",
                 format!(
                     "effect:mutate_parent_with_rows:entity={object_kind}:del={}",
                     parent_delete_field.is_some()
                 ),
-                "effect",
             );
-            attach_owned_collections(g, e_node, &action.action_id, collections, predicates);
+            attach_collections(g, e, &action.action_id, collections, predicates);
         }
     }
 }
 
-fn strip_v2_rule_ids(value: &mut JsonValue) {
-    match value {
-        JsonValue::Object(map) => {
-            map.remove("ruleId");
-            for val in map.values_mut() {
-                strip_v2_rule_ids(val);
-            }
-        }
-        JsonValue::Array(items) => {
-            for item in items {
-                strip_v2_rule_ids(item);
-            }
-        }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
-    }
-}
-
-fn v2_digest(value: &JsonValue) -> String {
-    let mut normalized = value.clone();
-    strip_v2_rule_ids(&mut normalized);
-    normalized.sort_all_objects();
-    super::super::normalizer::sha256_hex(normalized.to_string().as_bytes())
-}
-
-fn attach_v2_action_semantics(g: &mut StructuralGraph, root: usize, json_val: &JsonValue) {
-    let Some(v2_ext) = json_val
-        .get("extensions")
-        .and_then(|ext| ext.get("norn.v2/1.0.0"))
-    else {
-        return;
-    };
-    let Some(v2_action) = v2_ext.get("action") else {
-        return;
-    };
-    if let Some(bindings) = v2_action
-        .pointer("/contract/bindings")
-        .and_then(JsonValue::as_array)
-    {
-        for binding in bindings {
-            let mode = json_str(binding, "mode", "");
-            let object_type = json_str(binding, "objectType", "");
-            attach_child(
-                g,
-                root,
-                format!("v2_bind:{mode}:{object_type}"),
-                "v2_binding",
-            );
-        }
-    }
-    for write in json_arr(v2_action, "writes") {
-        let object_type = json_str(write, "objectType", "");
-        let property = json_str(write, "property", "");
-        let digest = write.get("rule").map_or_else(String::new, v2_digest);
-        attach_child(
-            g,
-            root,
-            format!("v2_write:{object_type}.{property}:{digest}"),
-            "v2_write",
-        );
-    }
-    for guard in json_arr(v2_action, "preconditions") {
-        let refusal = json_str(guard, "refusal", "");
-        let digest = v2_digest(guard);
-        attach_child(
-            g,
-            root,
-            format!("v2_pre:{refusal}:{digest}"),
-            "v2_precondition",
-        );
-    }
-    let mut refusals: Vec<&str> = json_arr(v2_action, "refusals")
-        .iter()
-        .filter_map(JsonValue::as_str)
-        .collect();
-    refusals.sort_unstable();
-    for refusal in refusals {
-        attach_child(g, root, format!("v2_refusal:{refusal}"), "v2_refusal");
-    }
-    for key in ["linkWrites", "transfers", "commands", "timers", "ownedRows"] {
-        for item in json_arr(v2_action, key) {
-            attach_child(
-                g,
-                root,
-                format!("v2_{key}:{}", v2_digest(item)),
-                "v2_effect",
-            );
-        }
-    }
-    if let Some(receipt) = v2_action.get("acceptReceipt").filter(|v| !v.is_null()) {
-        attach_child(
-            g,
-            root,
-            format!("v2_receipt:{}", v2_digest(receipt)),
-            "v2_receipt",
-        );
-    }
-    for effect in json_arr(v2_ext, "quantityEffects") {
-        attach_child(
-            g,
-            root,
-            format!("v2_qty:{}", v2_digest(effect)),
-            "v2_quantity_effect",
-        );
-    }
-}
-
-fn attach_transition_effect(
+fn attach_collections(
     g: &mut StructuralGraph,
-    root: usize,
-    (object_kind, lifecycle, transition): (&str, &str, &str),
-    accept_receipt: Option<&norn_ir::ReceiptAcceptance>,
-    set_fields: &std::collections::BTreeMap<norn_ir::PropertyId, String>,
-) {
-    let e_node = attach_child(
-        g,
-        root,
-        format!(
-            "effect:fire_transition:entity={object_kind}:lifecycle={lifecycle}:transition={transition}"
-        ),
-        "effect",
-    );
-    if let Some(receipt) = accept_receipt {
-        attach_child(
-            g,
-            e_node,
-            format!(
-                "receipt:digest_prop={}:bindings={}",
-                receipt.digest_property.as_str(),
-                receipt.result_bindings.len()
-            ),
-            "accepts_receipt",
-        );
-        for (target_prop, result_prop) in &receipt.result_bindings {
-            attach_child(
-                g,
-                e_node,
-                format!(
-                    "receipt_bind:{}<-{}",
-                    target_prop.as_str(),
-                    result_prop.as_str()
-                ),
-                "binds_receipt",
-            );
-        }
-    }
-    for prop in set_fields.keys() {
-        attach_child(
-            g,
-            e_node,
-            format!("set_field:{}", prop.as_str()),
-            "sets_field",
-        );
-    }
-}
-
-fn attach_owned_collections(
-    g: &mut StructuralGraph,
-    e_node: usize,
+    parent: usize,
     action_id: &str,
     collections: &[norn_ir::OwnedCollectionAction],
     predicates: &mut Vec<ExtractedPredicate>,
 ) {
-    for (c_idx, col) in collections.iter().enumerate() {
-        let col_node = attach_child(
-            g,
-            e_node,
-            format!("col:id={}", col.id.as_str()),
+    for (ci, col) in collections.iter().enumerate() {
+        let cn = g.child(
+            parent,
             "has_collection",
+            format!("col:id={}", col.id.as_str()),
         );
-        for (p_idx, pre) in col.preconditions.iter().enumerate() {
+        for (pi, pre) in col.preconditions.iter().enumerate() {
             let norm = CanonicalNormalizer::program(pre);
-            attach_child(
-                g,
-                col_node,
-                format!("col_pre:{}", norm.digest),
-                "precondition",
+            g.child(cn, "precondition", format!("col_pre:{}", norm.digest));
+            push_pred(
+                predicates,
+                IrSurface::Action,
+                format!("{action_id}#col:{ci}"),
+                format!("{action_id}#col:{ci}#pre:{pi}"),
+                norm,
             );
-            predicates.push(ExtractedPredicate {
-                surface: IrSurface::Action,
-                bucket: format!("{action_id}#col:{c_idx}"),
-                unit_id: format!("{action_id}#col:{c_idx}#pre:{p_idx}"),
-                normalized: norm,
-            });
         }
         for (prop, expr) in &col.derive {
-            let norm = CanonicalNormalizer::program(expr);
-            attach_child(
-                g,
-                col_node,
-                format!("col_der:{}:{}", prop.as_str(), norm.digest),
+            g.child(
+                cn,
                 "derives",
+                format!(
+                    "col_der:{}:{}",
+                    prop.as_str(),
+                    CanonicalNormalizer::program(expr).digest
+                ),
             );
         }
     }
 }
 
-fn attach_action_schema(
-    g: &mut StructuralGraph,
-    parent: usize,
-    prefix: &str,
-    edge: &str,
-    schema: Option<&JsonValue>,
-) {
-    let Some(schema) = schema else { return };
-    let Some(props) = schema.get("properties").and_then(JsonValue::as_object) else {
+fn strip_rule_ids(value: &mut JsonValue) {
+    if let JsonValue::Object(map) = value {
+        map.remove("ruleId");
+        map.values_mut().for_each(strip_rule_ids);
+    } else if let JsonValue::Array(items) = value {
+        items.iter_mut().for_each(strip_rule_ids);
+    }
+}
+
+fn v2_digest(value: &JsonValue) -> String {
+    let mut n = value.clone();
+    strip_rule_ids(&mut n);
+    n.sort_all_objects();
+    super::super::normalizer::sha256_hex(n.to_string().as_bytes())
+}
+
+fn attach_v2(g: &mut StructuralGraph, root: usize, val: &JsonValue) {
+    let Some(ext) = val.get("extensions").and_then(|e| e.get("norn.v2/1.0.0")) else {
         return;
     };
-    let required: BTreeSet<&str> = json_arr(schema, "required")
+    let Some(act) = ext.get("action") else { return };
+    for b in act
+        .pointer("/contract/bindings")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+    {
+        g.child(
+            root,
+            "v2_binding",
+            format!(
+                "v2_bind:{}:{}",
+                json_str(b, "mode", ""),
+                json_str(b, "objectType", "")
+            ),
+        );
+    }
+    for w in json_arr(act, "writes") {
+        let d = w.get("rule").map_or_else(String::new, v2_digest);
+        g.child(
+            root,
+            "v2_write",
+            format!(
+                "v2_write:{}.{}:{d}",
+                json_str(w, "objectType", ""),
+                json_str(w, "property", "")
+            ),
+        );
+    }
+    for guard in json_arr(act, "preconditions") {
+        g.child(
+            root,
+            "v2_precondition",
+            format!(
+                "v2_pre:{}:{}",
+                json_str(guard, "refusal", ""),
+                v2_digest(guard)
+            ),
+        );
+    }
+    let mut refusals: Vec<&str> = json_arr(act, "refusals")
         .iter()
         .filter_map(JsonValue::as_str)
         .collect();
-    for (name, prop) in props {
-        let desc = schema_descriptor(prop, 0);
-        let label = format!(
-            "{prefix}:name={name}:{desc}:req={}",
-            required.contains(name.as_str())
+    refusals.sort_unstable();
+    for r in refusals {
+        g.child(root, "v2_refusal", format!("v2_refusal:{r}"));
+    }
+    for key in ["linkWrites", "transfers", "commands", "timers", "ownedRows"] {
+        for item in json_arr(act, key) {
+            g.child(root, "v2_effect", format!("v2_{key}:{}", v2_digest(item)));
+        }
+    }
+    if let Some(r) = act.get("acceptReceipt").filter(|v| !v.is_null()) {
+        g.child(root, "v2_receipt", format!("v2_receipt:{}", v2_digest(r)));
+    }
+    for eff in json_arr(ext, "quantityEffects") {
+        g.child(
+            root,
+            "v2_quantity_effect",
+            format!("v2_qty:{}", v2_digest(eff)),
         );
-        attach_child(g, parent, label, edge);
     }
 }
 
-fn schema_descriptor(prop: &JsonValue, depth: u8) -> String {
-    let ty = match prop.get("type") {
-        Some(JsonValue::String(s)) => s.clone(),
-        Some(JsonValue::Array(items)) => {
-            let mut parts: Vec<&str> = items.iter().filter_map(JsonValue::as_str).collect();
-            parts.sort_unstable();
-            parts.join("|")
-        }
-        None
-        | Some(
-            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_),
-        ) => "any".to_owned(),
+fn schema_desc(prop: &JsonValue, depth: u8) -> String {
+    let ty = if let Some(JsonValue::String(s)) = prop.get("type") {
+        s.clone()
+    } else if let Some(JsonValue::Array(items)) = prop.get("type") {
+        let mut parts: Vec<&str> = items.iter().filter_map(JsonValue::as_str).collect();
+        parts.sort_unstable();
+        parts.join("|")
+    } else {
+        "any".to_owned()
     };
     let enum_sig = match prop.get("enum").and_then(JsonValue::as_array) {
         Some(vals) if vals.len() <= 8 => {
-            let mut parts: Vec<String> = vals.iter().map(JsonValue::to_string).collect();
+            let mut parts: Vec<_> = vals.iter().map(JsonValue::to_string).collect();
             parts.sort_unstable();
             parts.join(",")
         }
@@ -520,21 +413,20 @@ fn schema_descriptor(prop: &JsonValue, depth: u8) -> String {
             .map_or_else(String::new, JsonValue::to_string),
     );
     if depth < 4 {
+        let next = depth.saturating_add(1);
         if let Some(items) = prop.get("items") {
             base.push_str(":items=[");
-            base.push_str(&schema_descriptor(items, depth.saturating_add(1)));
+            base.push_str(&schema_desc(items, next));
             base.push(']');
         }
         if let Some(nested) = prop.get("properties").and_then(JsonValue::as_object) {
+            let props = nested
+                .iter()
+                .map(|(k, v)| format!("{k}:{}", schema_desc(v, next)))
+                .collect::<Vec<_>>()
+                .join(",");
             base.push_str(":props={");
-            for (idx, (k, v)) in nested.iter().enumerate() {
-                if idx > 0 {
-                    base.push(',');
-                }
-                base.push_str(k);
-                base.push(':');
-                base.push_str(&schema_descriptor(v, depth.saturating_add(1)));
-            }
+            base.push_str(&props);
             base.push('}');
         }
     }

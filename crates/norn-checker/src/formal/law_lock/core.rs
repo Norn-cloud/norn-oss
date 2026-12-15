@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{LawIR, LawModality, LawResponse};
 
-use super::{BoolFormula, CmpOp, OctTerm};
+use super::{BoolFormula, CmpOp, OctTerm, add_scaled};
+use crate::lifecycle_guard::Predicate as P;
 
 pub(super) fn confirm_core_law_counterexample(
     old: &LawIR,
@@ -13,42 +15,54 @@ pub(super) fn confirm_core_law_counterexample(
     model: &BTreeMap<String, i128>,
 ) -> bool {
     let mut row = norn_ir::RuntimeObject::new();
-    for (name, value) in model {
+    for (name, &value) in model {
         let Some(prop) = name.strip_prefix("self.") else {
             return false;
         };
-        let Ok(int_val) = i64::try_from(*value) else {
+        let Ok(iv) = i64::try_from(value) else {
             return false;
         };
-        let Ok(value) = norn_ir::RuntimeValue::from_json_text(int_val.to_string()) else {
+        let Ok(rv) = norn_ir::RuntimeValue::from_json_text(iv.to_string()) else {
             return false;
         };
-        row.insert(prop.to_owned(), value);
+        row.insert(prop.to_owned(), rv);
     }
     let eval_law = |law: &LawIR| -> Option<bool> {
         let mut work = crate::law_core::LAW_CORE_BUDGET;
+        let eval = |p, w: &mut u64| crate::law_core::evaluate_runtime_predicate(p, &row, w).ok();
         if let Some(cond) = &law.condition
-            && !crate::law_core::evaluate_runtime_predicate(cond, &row, &mut work).ok()?
+            && !eval(cond, &mut work)?
         {
             return Some(true);
         }
         for exc in &law.exceptions {
-            if crate::law_core::evaluate_runtime_predicate(&exc.condition, &row, &mut work).ok()? {
+            if eval(&exc.condition, &mut work)? {
                 return Some(true);
             }
         }
         let LawResponse::Predicate { expression } = &law.response else {
             return None;
         };
-        let actual =
-            crate::law_core::evaluate_runtime_predicate(expression, &row, &mut work).ok()?;
-        Some(match law.modality {
-            LawModality::Always {} => actual,
-            LawModality::Never {} => !actual,
-            LawModality::Eventually {} | LawModality::Until { .. } => return None,
-        })
+        let actual = eval(expression, &mut work)?;
+        match law.modality {
+            LawModality::Always {} => Some(actual),
+            LawModality::Never {} => Some(!actual),
+            LawModality::Eventually {} | LawModality::Until { .. } => None,
+        }
     };
     matches!((eval_law(old), eval_law(new)), (Some(false), Some(true)))
+}
+
+fn numeric_scale(ty: &CoreType) -> Result<u32, String> {
+    if let CoreType::Int(_) = ty {
+        Ok(0)
+    } else if let CoreType::Decimal(dec) = ty {
+        Ok(u32::from(dec.scale))
+    } else if let CoreType::Quantity(qty) = ty {
+        Ok(u32::from(qty.amount.scale))
+    } else {
+        Err("law comparison lacks numeric type evidence".to_owned())
+    }
 }
 
 pub(super) fn effective_law_formula(
@@ -59,43 +73,23 @@ pub(super) fn effective_law_formula(
         return Err("non-predicate law response is outside the octagon law lock".to_owned());
     };
     let mut scale: Option<u32> = None;
-    let mut lower_prog = |prog: &norn_ir::v2::core::CoreProgram| -> Result<BoolFormula, String> {
+    let mut lower = |prog: &norn_ir::v2::core::CoreProgram| -> Result<BoolFormula, String> {
         let admitted = crate::lifecycle_guard::admit(prog)?;
         for ty in admitted.read_types().values() {
-            let field_scale = match ty {
-                norn_ir::v2::ty::CoreType::Int(_) => 0_u32,
-                norn_ir::v2::ty::CoreType::Decimal(dec) => u32::from(dec.scale),
-                norn_ir::v2::ty::CoreType::Quantity(qty) => u32::from(qty.amount.scale),
-                norn_ir::v2::ty::CoreType::Bool
-                | norn_ir::v2::ty::CoreType::Currency
-                | norn_ir::v2::ty::CoreType::Text { .. }
-                | norn_ir::v2::ty::CoreType::Enum { .. }
-                | norn_ir::v2::ty::CoreType::Instant
-                | norn_ir::v2::ty::CoreType::Date
-                | norn_ir::v2::ty::CoreType::Duration
-                | norn_ir::v2::ty::CoreType::Option { .. }
-                | norn_ir::v2::ty::CoreType::List { .. }
-                | norn_ir::v2::ty::CoreType::Record { .. }
-                | norn_ir::v2::ty::CoreType::JsonExt => {
-                    return Err("law comparison lacks numeric type evidence".to_owned());
-                }
-            };
-            if let Some(existing) = scale {
-                if existing != field_scale {
-                    return Err("law comparison mixes decimal scales".to_owned());
-                }
-            } else {
-                scale = Some(field_scale);
+            let s = numeric_scale(ty)?;
+            if scale.is_some_and(|e| e != s) {
+                return Err("law comparison mixes decimal scales".to_owned());
             }
+            scale = Some(s);
         }
         let pred = crate::lifecycle_guard::predicate(prog)
-            .ok_or_else(|| "law predicate is outside the octagon core fragment".to_owned())?;
+            .ok_or("law predicate is outside the octagon core fragment")?;
         predicate_to_formula(&pred, scale.unwrap_or(0), vars)
     };
-    let response = lower_prog(expression)?;
+    let response = lower(expression)?;
     let mut allowed = match law.modality {
         LawModality::Always {} => response,
-        LawModality::Never {} => BoolFormula::Not(Box::new(response)),
+        LawModality::Never {} => response.not(),
         LawModality::Eventually {} | LawModality::Until { .. } => {
             return Err("progress modality cannot be compared pointwise".to_owned());
         }
@@ -104,51 +98,36 @@ pub(super) fn effective_law_formula(
         if exc.overrides != law.id {
             return Err("nested exception override trees fail closed".to_owned());
         }
-        let exc_formula = lower_prog(&exc.condition)?;
-        allowed = BoolFormula::Or(Box::new(allowed), Box::new(exc_formula));
+        allowed = allowed.or(lower(&exc.condition)?);
     }
     if let Some(cond) = &law.condition {
-        let cond_formula = lower_prog(cond)?;
-        allowed = BoolFormula::Or(
-            Box::new(BoolFormula::Not(Box::new(cond_formula))),
-            Box::new(allowed),
-        );
+        allowed = lower(cond)?.not().or(allowed);
     }
     Ok((allowed, scale.unwrap_or(0)))
 }
 
 fn predicate_to_formula(
-    pred: &crate::lifecycle_guard::Predicate,
+    pred: &P,
     scale: u32,
     vars: &mut BTreeSet<String>,
 ) -> Result<BoolFormula, String> {
-    use crate::lifecycle_guard::Predicate as P;
-    let cmp =
-        |op: CmpOp, lhs: &P, rhs: &P, vars: &mut BTreeSet<String>| -> Result<BoolFormula, String> {
-            let mut terms: BTreeMap<String, i128> = BTreeMap::new();
-            let mut constant: i128 = 0;
-            collect_linear(lhs, 1, scale, &mut terms, &mut constant, vars)?;
-            collect_linear(rhs, -1, scale, &mut terms, &mut constant, vars)?;
-            terms.retain(|_, coeff| *coeff != 0);
-            let term = OctTerm::from_map(&terms)?;
-            let rhs_const = constant
-                .checked_neg()
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            Ok(BoolFormula::Atom(term, op, rhs_const))
-        };
+    let cmp = |op: CmpOp, l: &P, r: &P, vars: &mut BTreeSet<String>| -> Result<_, String> {
+        let (mut terms, mut constant) = (BTreeMap::new(), 0_i128);
+        collect_linear(l, 1, scale, &mut terms, &mut constant, vars)?;
+        collect_linear(r, -1, scale, &mut terms, &mut constant, vars)?;
+        terms.retain(|_, c| *c != 0);
+        let rhs = constant.checked_neg().ok_or("integer overflow")?;
+        Ok(BoolFormula::Atom(OctTerm::from_map(&terms)?, op, rhs))
+    };
     match pred {
         P::Bool(flag) => Ok(BoolFormula::Bool(*flag)),
-        P::Not(inner) => Ok(BoolFormula::Not(Box::new(predicate_to_formula(
-            inner, scale, vars,
-        )?))),
-        P::And(a, b) => Ok(BoolFormula::And(
-            Box::new(predicate_to_formula(a, scale, vars)?),
-            Box::new(predicate_to_formula(b, scale, vars)?),
-        )),
-        P::Or(a, b) => Ok(BoolFormula::Or(
-            Box::new(predicate_to_formula(a, scale, vars)?),
-            Box::new(predicate_to_formula(b, scale, vars)?),
-        )),
+        P::Not(a) => Ok(predicate_to_formula(a, scale, vars)?.not()),
+        P::And(a, b) => {
+            Ok(predicate_to_formula(a, scale, vars)?.and(predicate_to_formula(b, scale, vars)?))
+        }
+        P::Or(a, b) => {
+            Ok(predicate_to_formula(a, scale, vars)?.or(predicate_to_formula(b, scale, vars)?))
+        }
         P::Le(a, b) => cmp(CmpOp::Le, a, b, vars),
         P::Lt(a, b) => cmp(CmpOp::Lt, a, b, vars),
         P::Ge(a, b) => cmp(CmpOp::Ge, a, b, vars),
@@ -167,77 +146,39 @@ fn predicate_to_formula(
 }
 
 fn collect_linear(
-    pred: &crate::lifecycle_guard::Predicate,
+    pred: &P,
     sign: i128,
     scale: u32,
     terms: &mut BTreeMap<String, i128>,
     constant: &mut i128,
     vars: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    use crate::lifecycle_guard::Predicate as P;
-    match pred {
-        P::Read(path) if path.alias == "self" && path.hops.is_empty() => {
-            let name = format!("self.{}", path.property.as_str());
-            vars.insert(name.clone());
-            let entry = terms.entry(name).or_insert(0);
-            *entry = entry
-                .checked_add(sign)
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            Ok(())
-        }
-        P::Int(value) => {
-            let mult = 10_i128
-                .checked_pow(scale)
-                .ok_or_else(|| "decimal scale overflow".to_owned())?;
-            let scaled = i128::from(*value)
-                .checked_mul(mult)
-                .and_then(|v| v.checked_mul(sign))
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            *constant = constant
-                .checked_add(scaled)
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            Ok(())
-        }
-        P::Decimal(text) => {
-            let scaled = parse_scaled_decimal(text, scale)?
-                .checked_mul(sign)
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            *constant = constant
-                .checked_add(scaled)
-                .ok_or_else(|| "integer overflow".to_owned())?;
-            Ok(())
-        }
-        P::Add(a, b) => {
-            collect_linear(a, sign, scale, terms, constant, vars)?;
-            collect_linear(b, sign, scale, terms, constant, vars)
-        }
-        P::Sub(a, b) => {
-            collect_linear(a, sign, scale, terms, constant, vars)?;
-            collect_linear(
-                b,
-                sign.checked_neg()
-                    .ok_or_else(|| "octagon coefficient overflow".to_owned())?,
-                scale,
-                terms,
-                constant,
-                vars,
-            )
-        }
-        P::Bool(_)
-        | P::Read(_)
-        | P::Not(_)
-        | P::And(..)
-        | P::Or(..)
-        | P::Eq(..)
-        | P::Ne(..)
-        | P::Lt(..)
-        | P::Le(..)
-        | P::Gt(..)
-        | P::Ge(..)
-        | P::Text(_)
-        | P::Enum(_)
-        | P::None => Err("non-linear or non-numeric operand in octagon law lock".to_owned()),
+    if let P::Read(path) = pred
+        && path.alias == "self"
+        && path.hops.is_empty()
+    {
+        let name = format!("self.{}", path.property.as_str());
+        vars.insert(name.clone());
+        return add_scaled(terms.entry(name).or_insert(0), sign, 1);
     }
+    if let P::Int(v) = pred {
+        let mult = 10_i128.checked_pow(scale).ok_or("decimal scale overflow")?;
+        let scaled = i128::from(*v).checked_mul(mult).ok_or("integer overflow")?;
+        return add_scaled(constant, scaled, sign);
+    }
+    if let P::Decimal(text) = pred {
+        return add_scaled(constant, parse_scaled_decimal(text, scale)?, sign);
+    }
+    if let P::Add(a, b) = pred {
+        collect_linear(a, sign, scale, terms, constant, vars)?;
+        return collect_linear(b, sign, scale, terms, constant, vars);
+    }
+    if let P::Sub(a, b) = pred {
+        collect_linear(a, sign, scale, terms, constant, vars)?;
+        let neg = sign.checked_neg().ok_or("octagon coefficient overflow")?;
+        return collect_linear(b, neg, scale, terms, constant, vars);
+    }
+    Err("non-linear or non-numeric operand in octagon law lock".to_owned())
 }
 
 fn parse_scaled_decimal(text: &str, scale: u32) -> Result<i128, String> {
@@ -247,28 +188,37 @@ fn parse_scaled_decimal(text: &str, scale: u32) -> Result<i128, String> {
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
     let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
-    let frac_len = u32::try_from(frac.len()).map_err(|_error| "decimal scale overflow")?;
+    let frac_len = u32::try_from(frac.len())
+        .ok()
+        .ok_or("decimal scale overflow")?;
     if frac_len > scale {
         return Err("decimal literal exceeds field scale".to_owned());
     }
-    let mut digits = String::with_capacity(
-        whole
-            .len()
-            .saturating_add(usize::try_from(scale).unwrap_or(0)),
-    );
-    digits.push_str(whole);
-    digits.push_str(frac);
-    for _ in frac_len..scale {
-        digits.push('0');
+    if !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (whole.is_empty() && frac.is_empty() && scale == 0)
+    {
+        return Err("invalid decimal literal".to_owned());
     }
-    let magnitude: i128 = digits
-        .parse()
-        .map_err(|_error| "invalid decimal literal".to_owned())?;
+    let parse = |s: &str| {
+        if s.is_empty() {
+            Ok(0_i128)
+        } else {
+            s.parse::<i128>().ok().ok_or("invalid decimal literal")
+        }
+    };
+    let (wv, fv) = (parse(whole)?, parse(frac)?);
+    let p10 = 10_i128.checked_pow(scale).ok_or("decimal scale overflow")?;
+    let shift = 10_i128
+        .checked_pow(scale.saturating_sub(frac_len))
+        .ok_or("invalid decimal literal")?;
+    let mag = wv
+        .checked_mul(p10)
+        .and_then(|w| w.checked_add(fv.checked_mul(shift)?))
+        .ok_or("invalid decimal literal")?;
     if neg {
-        magnitude
-            .checked_neg()
-            .ok_or_else(|| "integer overflow".to_owned())
+        mag.checked_neg().ok_or_else(|| "integer overflow".into())
     } else {
-        Ok(magnitude)
+        Ok(mag)
     }
 }

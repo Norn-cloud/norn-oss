@@ -7,76 +7,56 @@ use norn_datalog::{
     validate,
 };
 
-fn atom(predicate: &str, variables: &[&str]) -> Atom {
-    Atom {
-        predicate: predicate.to_owned(),
-        terms: variables
-            .iter()
-            .map(|name| Term::Variable((*name).to_owned()))
-            .collect(),
-    }
-}
-
-fn rule(id: &str, head: &str, positive: &[&str], negative: &[&str]) -> Rule {
-    Rule {
-        id: id.to_owned(),
-        mode: Mode::Validation,
-        head: atom(head, &["x"]),
-        body: positive
-            .iter()
-            .map(|name| Literal::Positive(atom(name, &["x"])))
-            .chain(
-                negative
-                    .iter()
-                    .map(|name| Literal::Negative(atom(name, &["x"]))),
-            )
-            .collect(),
-    }
-}
-
-fn program(inputs: &[&str], derived: &[&str], rules: Vec<Rule>) -> Program {
-    Program {
-        version: Version::V1,
-        predicates: inputs
-            .iter()
-            .map(|name| (name, RelationKind::Input))
-            .chain(derived.iter().map(|name| (name, RelationKind::Derived)))
-            .map(|(name, kind)| Predicate {
-                name: (*name).to_owned(),
-                arity: 1,
-                kind,
-            })
-            .collect(),
-        rules,
-    }
-}
-
 #[test]
 fn signed_recursion_agrees_with_cycle_model() {
     use norn_testkit::hegel::{Hegel, generators};
+    let atom = |p: &str| Atom {
+        predicate: p.to_owned(),
+        terms: vec![Term::Variable("x".to_owned())],
+    };
     Hegel::new(|tc| {
         let width = tc.draw(generators::integers::<usize>().min_value(1).max_value(12));
         let back = tc.draw(generators::booleans());
         let names: Vec<_> = (0..width).map(|i| format!("p{i}")).collect();
-        let refs: Vec<_> = names.iter().map(String::as_str).collect();
         let mut previous = if back {
-            *refs.last().expect("nonempty")
+            names.last().expect("nonempty").as_str()
         } else {
             "seed"
         };
-        let mut rules = Vec::new();
+        let mut rules = Vec::with_capacity(width);
         let mut negative = false;
-        for &name in &refs {
+        for name in &names {
             let neg = tc.draw(generators::booleans());
             negative |= neg;
-            rules.push(if neg {
-                rule(name, name, &["seed"], &[previous])
+            let body = if neg {
+                vec![
+                    Literal::Positive(atom("seed")),
+                    Literal::Negative(atom(previous)),
+                ]
             } else {
-                rule(name, name, &[previous], &[])
+                vec![Literal::Positive(atom(previous))]
+            };
+            rules.push(Rule {
+                id: name.clone(),
+                mode: Mode::Validation,
+                head: atom(name),
+                body,
             });
-            previous = name;
+            previous = name.as_str();
         }
-        let mut subject = program(&["seed"], &refs, rules);
+        let predicates = std::iter::once(("seed", RelationKind::Input))
+            .chain(names.iter().map(|n| (n.as_str(), RelationKind::Derived)))
+            .map(|(n, kind)| Predicate {
+                name: n.to_owned(),
+                arity: 1,
+                kind,
+            })
+            .collect();
+        let mut subject = Program {
+            version: Version::V1,
+            predicates,
+            rules,
+        };
         let plan = validate(&subject, Budget::default());
         assert_eq!(plan.is_err(), back && negative);
         if let Err(d) = &plan {

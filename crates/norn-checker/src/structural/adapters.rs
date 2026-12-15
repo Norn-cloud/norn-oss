@@ -1,23 +1,14 @@
-//! Thin structural adapters for all 9 Norn IR surfaces (`#46`, `#30`, `#38`):
-//!
-//! 1. `Entity` / Schemas (`STRUCT-FP-1`, `#30`)
-//! 2. `Law` (`LawIR`)
-//! 3. `Decision` / `Flow` (`RuleIR v2` / JDM decision tables & lowered flows)
-//! 4. `Action` (`ActionRoot`)
-//! 5. `Access` (`PolicyRoot` / `AccessIr`)
-//! 6. `Mapping` (`MappingPayload`)
-//! 7. `QuestionMetric` (`DerivedPayload` — questions & metrics)
-//! 8. `Ui` (`WidgetRoot` — `#38`)
-//! 9. `Trace` (`TraceUnit` — execution/commit traces)
+//! Thin structural adapters for all 9 Norn IR surfaces (`#46`, `#30`, `#38`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, EntityRoot, LawIR, LawResponse, ObjectTypeDef, PolicyRoot,
+    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, LawIR, LawResponse, PolicyRoot,
     WidgetRoot,
 };
 use serde_json::Value as JsonValue;
 
+use super::entity;
 use super::index::{StructuralGraph, StructuralIndex};
 use super::normalizer::{CanonicalNormalizer, NormalizedExpr};
 use super::probe::{BoundaryProbe, ThresholdCliff};
@@ -29,47 +20,50 @@ mod ordered_fold;
 use action::adapt_action;
 use ordered_fold::FoldFingerprints;
 
-/// Named predicate extracted from an IR unit for pairwise semantic relation proving.
 #[derive(Debug, Clone)]
 pub(crate) struct ExtractedPredicate {
     pub(crate) surface: IrSurface,
-    /// Scope bucket (e.g. law subject type, decision table id, action id) within
-    /// which pairwise relation checks are meaningful.
     pub(crate) bucket: String,
     pub(crate) unit_id: String,
     pub(crate) normalized: NormalizedExpr,
 }
 
-/// Pairwise semantic relation finding between two predicates in the same bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationFinding {
-    /// IR surface where both predicates live.
     pub surface: IrSurface,
-    /// Shared scope bucket (subject type, table id, or resource/action pair).
     pub bucket: String,
-    /// First unit id.
     pub left_id: String,
-    /// Second unit id.
     pub right_id: String,
-    /// Proof result (`Equivalent`, `Subsumes`, `SubsumedBy`, `Contradictory`, etc.).
     pub proof: RelationProof,
 }
 
-/// Threshold-cliff finding on an IR unit (`BoundaryProbe` smurfing/structuring check).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThresholdCliffFinding {
-    /// IR surface carrying the threshold guard.
     pub surface: IrSurface,
-    /// Unit identifier.
     pub unit_id: String,
-    /// Original guard expression text.
     pub expression: String,
-    /// Concrete threshold-flip witness (`T - 1` vs `T`).
     pub cliff: ThresholdCliff,
 }
 
-/// Index all 9 Norn IR surfaces into `index`, collecting normalized predicates
-/// and any decode errors (fail-closed, never silently dropped).
+fn push_pred(
+    out: &mut Vec<ExtractedPredicate>,
+    surface: IrSurface,
+    bucket: impl Into<String>,
+    unit_id: String,
+    normalized: NormalizedExpr,
+) {
+    out.push(ExtractedPredicate {
+        surface,
+        bucket: bucket.into(),
+        unit_id,
+        normalized,
+    });
+}
+
+fn payload_to_json(env: &ArtifactEnvelope) -> Result<JsonValue, serde_json::Error> {
+    serde_json::to_value(env.payload.to_json_value())
+}
+
 pub(crate) fn index_artifacts(
     artifacts: &[ArtifactEnvelope],
     traces: &[TraceUnit],
@@ -79,65 +73,61 @@ pub(crate) fn index_artifacts(
 ) {
     let mut folds = FoldFingerprints::new(artifacts);
     for env in artifacts {
-        let Ok(json_val) = serde_json::to_value(env.payload.to_json_value()) else {
-            decode_errors.push(format!("{}: failed to serialize payload", env.artifact_id));
-            continue;
-        };
-        match &env.payload {
-            ArtifactPayload::Entity(_) => {
-                adapt_entity(env, &json_val, index, predicates, decode_errors);
+        if matches!(env.payload, ArtifactPayload::Entity(_)) {
+            adapt_entity(env, index, predicates, decode_errors);
+        } else if matches!(env.payload, ArtifactPayload::Law(_)) {
+            adapt_law(env, index, predicates, decode_errors);
+        } else if matches!(env.payload, ArtifactPayload::Policy(_)) {
+            adapt_access(env, index, predicates, decode_errors);
+        } else if matches!(env.payload, ArtifactPayload::Widget(_)) {
+            adapt_ui(env, index, decode_errors);
+        } else if matches!(
+            env.payload,
+            ArtifactPayload::Rule(_)
+                | ArtifactPayload::Action(_)
+                | ArtifactPayload::Mapping(_)
+                | ArtifactPayload::Derived(_)
+        ) {
+            let Ok(val) = payload_to_json(env) else {
+                decode_errors.push(format!("{}: failed to serialize payload", env.artifact_id));
+                continue;
+            };
+            if matches!(env.payload, ArtifactPayload::Rule(_)) {
+                adapt_decision(env, &val, index, predicates, &mut folds);
+            } else if matches!(env.payload, ArtifactPayload::Action(_)) {
+                adapt_action(env, &val, index, predicates, decode_errors);
+            } else if matches!(env.payload, ArtifactPayload::Mapping(_)) {
+                adapt_mapping(env, &val, index, predicates);
+            } else {
+                adapt_question_metric(env, &val, index, predicates);
             }
-            ArtifactPayload::Law(_) => {
-                adapt_law(env, &json_val, index, predicates, decode_errors);
-            }
-            ArtifactPayload::Rule(_) => {
-                adapt_decision(env, &json_val, index, predicates, &mut folds);
-            }
-            ArtifactPayload::Action(_) => {
-                adapt_action(env, &json_val, index, predicates, decode_errors);
-            }
-            ArtifactPayload::Policy(_) => {
-                adapt_access(env, &json_val, index, predicates, decode_errors);
-            }
-            ArtifactPayload::Mapping(_) => {
-                adapt_mapping(env, &json_val, index, predicates);
-            }
-            ArtifactPayload::Derived(_) => {
-                adapt_question_metric(env, &json_val, index, predicates);
-            }
-            ArtifactPayload::Widget(_) => {
-                adapt_ui(env, &json_val, index, decode_errors);
-            }
-            ArtifactPayload::Relation(_)
-            | ArtifactPayload::Connector(_)
-            | ArtifactPayload::Customization(_)
-            | ArtifactPayload::Setting(_)
-            | ArtifactPayload::BusinessPack(_)
-            | ArtifactPayload::SourceSchema(_)
-            | ArtifactPayload::DefinedConcept(_)
-            | ArtifactPayload::Labels(_)
-            | ArtifactPayload::Model(_) => {}
         }
     }
     for trace in traces {
-        let graph = trace_to_graph(trace);
-        index.insert(IrSurface::Trace, &trace.id, &graph);
+        let mut g = StructuralGraph::default();
+        let mut prev = g.add_node(format!("trace:steps={}", trace.steps.len()));
+        for step in &trace.steps {
+            prev = g.child(prev, "next", format!("step:{}:{}", step.kind, step.outcome));
+        }
+        index.insert(IrSurface::Trace, &trace.id, &g);
     }
 }
 
-/// Run [`RelationProver`] within each `(surface, bucket)` group and collect all
-/// non-trivial structural findings (`Equivalent`, `Subsumes`, `SubsumedBy`, `Contradictory`).
+fn sort_bucket(group: &mut [&ExtractedPredicate]) {
+    group.sort_by(|a, b| a.unit_id.cmp(&b.unit_id));
+}
+
 pub(crate) fn prove_bucket_relations(predicates: &[ExtractedPredicate]) -> Vec<RelationFinding> {
-    let mut grouped: BTreeMap<(IrSurface, String), Vec<&ExtractedPredicate>> = BTreeMap::new();
-    for pred in predicates {
+    let mut grouped: BTreeMap<(IrSurface, &str), Vec<&ExtractedPredicate>> = BTreeMap::new();
+    for p in predicates {
         grouped
-            .entry((pred.surface, pred.bucket.clone()))
+            .entry((p.surface, p.bucket.as_str()))
             .or_default()
-            .push(pred);
+            .push(p);
     }
     let mut findings = Vec::new();
     for ((surface, bucket), mut group) in grouped {
-        group.sort_by(|a, b| a.unit_id.cmp(&b.unit_id));
+        sort_bucket(&mut group);
         if group.len() < 2 || group.len() > 64 {
             continue;
         }
@@ -153,7 +143,7 @@ pub(crate) fn prove_bucket_relations(predicates: &[ExtractedPredicate]) -> Vec<R
                 ) {
                     findings.push(RelationFinding {
                         surface,
-                        bucket: bucket.clone(),
+                        bucket: bucket.to_owned(),
                         left_id: left.unit_id.clone(),
                         right_id: right.unit_id.clone(),
                         proof,
@@ -165,189 +155,84 @@ pub(crate) fn prove_bucket_relations(predicates: &[ExtractedPredicate]) -> Vec<R
     findings
 }
 
-/// Run [`BoundaryProbe::detect_threshold_cliffs`] across all extracted predicates.
 pub(crate) fn find_threshold_cliffs(
     predicates: &[ExtractedPredicate],
 ) -> Vec<ThresholdCliffFinding> {
-    let mut out = Vec::new();
-    for pred in predicates {
-        for cliff in BoundaryProbe::detect_threshold_cliffs(&pred.normalized) {
-            out.push(ThresholdCliffFinding {
-                surface: pred.surface,
-                unit_id: pred.unit_id.clone(),
-                expression: pred.normalized.source.clone(),
-                cliff,
-            });
-        }
-    }
-    out
+    predicates
+        .iter()
+        .flat_map(|p| {
+            BoundaryProbe::detect_threshold_cliffs(&p.normalized)
+                .into_iter()
+                .map(|cliff| ThresholdCliffFinding {
+                    surface: p.surface,
+                    unit_id: p.unit_id.clone(),
+                    expression: p.normalized.source.clone(),
+                    cliff,
+                })
+        })
+        .collect()
 }
 
-/// Surface 1: Entity / Schema (`STRUCT-FP-1`, `#30`).
+fn push_invariants(id: &str, invariants: &[Invariant], out: &mut Vec<ExtractedPredicate>) {
+    for inv in invariants {
+        push_pred(
+            out,
+            IrSurface::Entity,
+            id,
+            format!("{id}#inv:{}", inv.id.as_str()),
+            CanonicalNormalizer::program(&inv.rule.program),
+        );
+    }
+}
+
 fn adapt_entity(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
     decode_errors: &mut Vec<String>,
 ) {
-    let Ok(root) = serde_json::from_value::<EntityRoot>(json_val.clone()) else {
+    let Ok(root) = env.payload.to_json_value().decode::<EntityRoot>() else {
         decode_errors.push(format!("{}: failed to decode EntityRoot", env.artifact_id));
         return;
     };
     match root {
         EntityRoot::V2(v2) => {
-            let graph = object_type_to_graph(&v2.object_type);
-            let unit_id = v2.object_type.name.as_str().to_owned();
-            index.insert(IrSurface::Entity, &unit_id, &graph);
-            for inv in &v2.object_type.invariants {
-                let norm = CanonicalNormalizer::program(&inv.rule.program);
-                predicates.push(ExtractedPredicate {
-                    surface: IrSurface::Entity,
-                    bucket: unit_id.clone(),
-                    unit_id: format!("{unit_id}#inv:{}", inv.id.as_str()),
-                    normalized: norm,
-                });
-            }
+            let id = v2.object_type.name.as_str().to_owned();
+            push_invariants(&id, &v2.object_type.invariants, predicates);
+            index.insert_entity(
+                &id,
+                entity::object_shape(v2.object_type, v2.mutation_authority.as_ref()),
+            );
         }
         EntityRoot::V2Interface(iface) => {
-            let mut graph = StructuralGraph::default();
-            let root_node = graph.add_node("interface:v2");
-            for prop in &iface.interface.properties {
-                let ptype = serde_json::to_string(&prop.property_type).unwrap_or_default();
-                let cons = serde_json::to_string(&prop.constraints).unwrap_or_default();
-                let p_node = graph.add_node(format!(
-                    "prop:type={ptype}:marks={}:cons={cons}",
-                    prop.markings.len(),
-                ));
-                graph.add_edge(root_node, p_node, "has_property");
-            }
-            let name = iface.interface.name.as_str();
-            for inv in &iface.interface.invariants {
-                let normalized = CanonicalNormalizer::program(&inv.rule.program);
-                let node = graph.add_node(format!(
-                    "inv:{:?}:{:?}:{}",
-                    inv.classification, inv.rule.on_unknown, normalized.digest
-                ));
-                graph.add_edge(root_node, node, "has_invariant");
-                predicates.push(ExtractedPredicate {
-                    surface: IrSurface::Entity,
-                    bucket: name.to_owned(),
-                    unit_id: format!("{name}#inv:{}", inv.id.as_str()),
-                    normalized,
-                });
-            }
-            index.insert(IrSurface::Entity, name, &graph);
+            let name = iface.interface.name.as_str().to_owned();
+            push_invariants(&name, &iface.interface.invariants, predicates);
+            index.insert_entity(&name, entity::interface_shape(iface.interface));
         }
         EntityRoot::V1(v1) => {
-            let mut graph = StructuralGraph::default();
-            let root_node = graph.add_node("entity:v1");
+            let mut g = StructuralGraph::default();
+            let root = g.add_node("entity:v1");
             for field in v1.fields.values() {
-                let shape = serde_json::to_string(field).unwrap_or_default();
-                let f_node = graph.add_node(format!("field:{shape}"));
-                graph.add_edge(root_node, f_node, "has_field");
+                g.child(
+                    root,
+                    "has_field",
+                    format!("field:{}", serde_json::to_string(field).unwrap_or_default()),
+                );
             }
-            index.insert(IrSurface::Entity, &v1.object_kind, &graph);
+            index.insert(IrSurface::Entity, &v1.object_kind, &g);
         }
         EntityRoot::V2Extension(_) | EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {
         }
     }
 }
 
-/// Build an alpha-independent WL graph for an `ObjectTypeDef` (`STRUCT-FP-1`).
-/// Property names, key names, and state names are intentionally omitted so two
-/// structurally isomorphic entities across different domains yield identical hashes.
-fn object_type_to_graph(def: &ObjectTypeDef) -> StructuralGraph {
-    let mut g = StructuralGraph::default();
-    let mut sorted_ifaces: Vec<&str> = def
-        .implements
-        .iter()
-        .map(norn_ir::InterfaceName::as_str)
-        .collect();
-    sorted_ifaces.sort_unstable();
-    sorted_ifaces.dedup();
-    let root = g.add_node(format!(
-        "entity:v2:imm={}:role={:?}:has_parent={}:ifaces={}",
-        def.immutable,
-        def.role,
-        def.extends.is_some(),
-        sorted_ifaces.join(",")
-    ));
-    for prop in &def.properties {
-        let ptype = serde_json::to_string(&prop.property_type).unwrap_or_default();
-        let c_tag = serde_json::to_string(&prop.constraints).unwrap_or_default();
-        let p_node = g.add_node(format!(
-            "prop:type={ptype}:prot={}:imm={}:orig={:?}:c={c_tag}",
-            prop.protected,
-            prop.immutable_after_create.is_create_only(),
-            prop.origin
-        ));
-        g.add_edge(root, p_node, "has_property");
-    }
-    for key in &def.identity {
-        let k_node = g.add_node(format!("key:arity={}", key.properties.len()));
-        g.add_edge(root, k_node, "has_key");
-    }
-    for lc in &def.lifecycles {
-        let lc_node = g.add_node(format!(
-            "lifecycle:init={}:term={}:imm={}:tr={}",
-            lc.initial.len(),
-            lc.terminal.len(),
-            lc.immutable.len(),
-            lc.transitions.len()
-        ));
-        g.add_edge(root, lc_node, "has_lifecycle");
-        let mut state_nodes: BTreeMap<&str, usize> = BTreeMap::new();
-        for tr in &lc.transitions {
-            let to_idx = *state_nodes.entry(tr.to.as_str()).or_insert_with(|| {
-                let is_term = lc.terminal.iter().any(|s| s == &tr.to);
-                let is_imm = lc.immutable.iter().any(|s| s == &tr.to);
-                let idx = g.add_node(format!("state:term={is_term}:imm={is_imm}"));
-                g.add_edge(lc_node, idx, "has_state");
-                idx
-            });
-            for guard in &tr.guards {
-                let gate = g.add_node(format!(
-                    "guard:{}",
-                    CanonicalNormalizer::program(guard).source
-                ));
-                g.add_edge(gate, to_idx, "guards");
-            }
-            for from in &tr.from {
-                let from_idx = *state_nodes.entry(from.as_str()).or_insert_with(|| {
-                    let is_init = lc.initial.iter().any(|s| s == from);
-                    let idx = g.add_node(format!("state:init={is_init}"));
-                    g.add_edge(lc_node, idx, "has_state");
-                    idx
-                });
-                g.add_edge(from_idx, to_idx, "transition");
-            }
-        }
-    }
-    for link in &def.links {
-        let l_node = g.add_node(format!("link:card={:?}", link.cardinality));
-        g.add_edge(root, l_node, "has_link");
-    }
-    for inv in &def.invariants {
-        let norm = CanonicalNormalizer::program(&inv.rule.program);
-        let i_node = g.add_node(format!(
-            "inv:{:?}:{:?}:{}",
-            inv.classification, inv.rule.on_unknown, norm.digest
-        ));
-        g.add_edge(root, i_node, "has_invariant");
-    }
-    g
-}
-
-/// Surface 2: Law (`LawIR`).
 fn adapt_law(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
     decode_errors: &mut Vec<String>,
 ) {
-    let Ok(law) = serde_json::from_value::<LawIR>(json_val.clone()) else {
+    let Ok(law) = env.payload.to_json_value().decode::<LawIR>() else {
         decode_errors.push(format!("{}: failed to decode LawIR", env.artifact_id));
         return;
     };
@@ -358,49 +243,37 @@ fn adapt_law(
         law.exceptions.len()
     ));
     if let Some(cond) = &law.condition {
-        let norm = CanonicalNormalizer::program(cond);
-        let c_node = g.add_node(format!("cond:{}", norm.digest));
-        g.add_edge(root, c_node, "condition");
+        g.child(
+            root,
+            "condition",
+            format!("cond:{}", CanonicalNormalizer::program(cond).digest),
+        );
     }
     if let LawResponse::Predicate { expression } = &law.response {
         let norm = match &law.condition {
             Some(cond) => CanonicalNormalizer::implies(cond, expression),
             None => CanonicalNormalizer::program(expression),
         };
-        let r_node = g.add_node(format!("pred:{}", norm.digest));
-        g.add_edge(root, r_node, "response");
-        predicates.push(ExtractedPredicate {
-            surface: IrSurface::Law,
-            bucket: law.subject.clone(),
-            unit_id: law.id.clone(),
-            normalized: norm,
-        });
+        g.child(root, "response", format!("pred:{}", norm.digest));
+        push_pred(
+            predicates,
+            IrSurface::Law,
+            law.subject,
+            law.id.clone(),
+            norm,
+        );
     } else {
-        let r_node = g.add_node(format!("resp:{:?}", law.response));
-        g.add_edge(root, r_node, "response");
+        g.child(root, "response", format!("resp:{:?}", law.response));
     }
     index.insert(IrSurface::Law, &law.id, &g);
 }
 
-fn attach_child(g: &mut StructuralGraph, parent: usize, label: String, edge: &str) -> usize {
-    let idx = g.add_node(label);
-    g.add_edge(parent, idx, edge);
-    idx
-}
-
-fn attach_io_schemas(g: &mut StructuralGraph, root: usize, json_val: &JsonValue) {
-    attach_schema_shape(g, root, "in_prop", "has_input", json_val.get("inputSchema"));
-    attach_schema_shape(
-        g,
-        root,
-        "out_prop",
-        "has_output",
-        json_val.get("outputSchema"),
-    );
+fn json_opt_str<'a>(val: &'a JsonValue, key: &str) -> Option<&'a str> {
+    val.get(key).and_then(JsonValue::as_str)
 }
 
 fn json_str<'a>(val: &'a JsonValue, key: &str, default: &'a str) -> &'a str {
-    val.get(key).and_then(JsonValue::as_str).unwrap_or(default)
+    json_opt_str(val, key).unwrap_or(default)
 }
 
 fn json_arr<'a>(val: &'a JsonValue, key: &str) -> &'a [JsonValue] {
@@ -409,45 +282,36 @@ fn json_arr<'a>(val: &'a JsonValue, key: &str) -> &'a [JsonValue] {
         .map_or(&[], Vec::as_slice)
 }
 
-fn json_arr_len(val: &JsonValue, key: &str) -> usize {
-    json_arr(val, key).len()
-}
-
-/// Attach alpha-independent property shape nodes for a JSON Schema object.
-fn attach_schema_shape(
+fn attach_schema(
     g: &mut StructuralGraph,
     parent: usize,
-    prefix: &str,
     edge: &str,
     schema: Option<&JsonValue>,
+    fmt: impl Fn(&str, &JsonValue, bool) -> String,
 ) {
-    let Some(schema) = schema else { return };
-    let Some(props) = schema.get("properties").and_then(JsonValue::as_object) else {
+    let Some(props) = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(JsonValue::as_object)
+    else {
         return;
     };
-    let required: BTreeSet<&str> = json_arr(schema, "required")
+    let req: BTreeSet<&str> = schema
+        .map_or(&[][..], |s| json_arr(s, "required"))
         .iter()
         .filter_map(JsonValue::as_str)
         .collect();
     for (name, prop) in props {
-        let label = format!(
-            "{prefix}:type={}:norn={}:scale={}:fmt={}:enum={}:const={}:req={}",
-            json_str(prop, "type", "any"),
-            json_str(prop, "nornType", ""),
-            prop.get("scale").and_then(JsonValue::as_u64).unwrap_or(0),
-            json_str(prop, "format", ""),
-            json_arr_len(prop, "enum"),
-            prop.get("const").is_some(),
-            required.contains(name.as_str()),
+        g.child(
+            parent,
+            edge,
+            fmt(name, prop, super::has_in(&req, name.as_str())),
         );
-        attach_child(g, parent, label, edge);
     }
 }
 
-/// Surface 3: Decision / Flow (`RuleIR v2` / JDM decision tables).
 fn adapt_decision(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
+    val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
     folds: &mut FoldFingerprints<'_>,
@@ -455,70 +319,115 @@ fn adapt_decision(
     let mut g = StructuralGraph::default();
     let root = g.add_node(format!(
         "decision:{}:trig={}:slice={}:scmd={}:prin={}:def={}",
-        json_str(json_val, "contract", "jdm"),
-        json_arr_len(json_val, "triggers"),
-        json_arr_len(json_val, "slice"),
-        json_arr_len(json_val, "sourceCommands"),
-        json_arr_len(json_val, "principalInputs"),
-        json_val.get("defaults").is_some_and(|v| !v.is_null()),
+        json_str(val, "contract", "jdm"),
+        json_arr(val, "triggers").len(),
+        json_arr(val, "slice").len(),
+        json_arr(val, "sourceCommands").len(),
+        json_arr(val, "principalInputs").len(),
+        val.get("defaults").is_some_and(|v| !v.is_null()),
     ));
-    attach_io_schemas(&mut g, root, json_val);
+    let fmt = |prefix: &'static str| {
+        move |_: &str, p: &JsonValue, req: bool| {
+            format!(
+                "{prefix}:type={}:norn={}:scale={}:fmt={}:enum={}:const={}:req={req}",
+                json_str(p, "type", "any"),
+                json_str(p, "nornType", ""),
+                p.get("scale").and_then(JsonValue::as_u64).unwrap_or(0),
+                json_str(p, "format", ""),
+                json_arr(p, "enum").len(),
+                p.get("const").is_some(),
+            )
+        }
+    };
+    attach_schema(
+        &mut g,
+        root,
+        "has_input",
+        val.get("inputSchema"),
+        fmt("in_prop"),
+    );
+    attach_schema(
+        &mut g,
+        root,
+        "has_output",
+        val.get("outputSchema"),
+        fmt("out_prop"),
+    );
 
-    let nodes = json_val
+    let nodes = val
         .pointer("/graph/nodes")
-        .and_then(JsonValue::as_array)
-        .or_else(|| json_val.get("nodes").and_then(JsonValue::as_array));
-    let edges = json_val
+        .or_else(|| val.get("nodes"))
+        .and_then(JsonValue::as_array);
+    let edges = val
         .pointer("/graph/edges")
-        .and_then(JsonValue::as_array)
-        .or_else(|| json_val.get("edges").and_then(JsonValue::as_array));
-
+        .or_else(|| val.get("edges"))
+        .and_then(JsonValue::as_array);
     if let Some(nodes) = nodes {
-        let mut node_indices: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut switch_branches: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-        for node in nodes {
-            let kind = json_str(node, "type", "node");
-            let n_idx = match kind {
-                "decisionTableNode" => {
-                    attach_decision_table_node(env, node, &mut g, root, predicates)
-                }
-                "expressionNode" => attach_expression_node(node, &mut g, root),
-                "decisionNode" => {
-                    attach_child(&mut g, root, folds.node_label(env, node), "has_node")
-                }
-                "switchNode" => {
-                    attach_switch_node(env, node, &mut g, root, predicates, &mut switch_branches)
-                }
-                _ => attach_child(&mut g, root, format!("jdm:{kind}"), "has_node"),
-            };
-            if let Some(id) = node.get("id").and_then(JsonValue::as_str) {
-                node_indices.insert(id, n_idx);
-            }
-        }
-        for edge in edges.into_iter().flatten() {
-            if let (Some(src), Some(dst)) = (
-                edge.get("sourceId").and_then(JsonValue::as_str),
-                edge.get("targetId").and_then(JsonValue::as_str),
-            ) && let Some(&d_idx) = node_indices.get(dst)
-            {
-                let s_idx = edge
-                    .get("sourceHandle")
-                    .and_then(JsonValue::as_str)
-                    .and_then(|h| switch_branches.get(&(src, h)).copied())
-                    .or_else(|| node_indices.get(src).copied());
-                if let Some(s_idx) = s_idx {
-                    g.add_edge(s_idx, d_idx, "jdm_edge");
-                }
-            }
-        }
-    } else if let Some(v1) = json_val.get("decision") {
-        let digest = CanonicalNormalizer::normalize(&v1.to_string()).digest;
-        attach_child(&mut g, root, format!("decision_v1:{digest}"), "has_v1");
+        attach_decision_graph(env, nodes, edges, &mut g, root, predicates, folds);
+    } else if let Some(v1) = val.get("decision") {
+        g.child(
+            root,
+            "has_v1",
+            format!(
+                "decision_v1:{}",
+                CanonicalNormalizer::normalize(&v1.to_string()).digest
+            ),
+        );
     }
     index.insert(IrSurface::Decision, &env.artifact_id, &g);
 }
 
-fn attach_decision_table_node(
+fn attach_decision_graph(
+    env: &ArtifactEnvelope,
+    nodes: &[JsonValue],
+    edges: Option<&Vec<JsonValue>>,
+    g: &mut StructuralGraph,
+    root: usize,
+    predicates: &mut Vec<ExtractedPredicate>,
+    folds: &mut FoldFingerprints<'_>,
+) {
+    let (mut node_idx, mut branches) = (BTreeMap::new(), BTreeMap::new());
+    for node in nodes {
+        let kind = json_str(node, "type", "node");
+        let idx = match kind {
+            "decisionTableNode" => attach_table(env, node, g, root, predicates),
+            "expressionNode" => {
+                let n = g.child(root, "has_node", "jdm:expressionNode");
+                for item in node
+                    .get("content")
+                    .map_or(&[][..], |c| json_arr(c, "expressions"))
+                {
+                    if let Some(v) = json_opt_str(item, "value") {
+                        g.child(
+                            n,
+                            "has_expr",
+                            format!("expr:{}", CanonicalNormalizer::normalize(v).digest),
+                        );
+                    }
+                }
+                n
+            }
+            "decisionNode" => g.child(root, "has_node", folds.node_label(env, node)),
+            "switchNode" => attach_switch(env, node, g, root, predicates, &mut branches),
+            _ => g.child(root, "has_node", format!("jdm:{kind}")),
+        };
+        if let Some(id) = json_opt_str(node, "id") {
+            node_idx.insert(id, idx);
+        }
+    }
+    for e in edges.into_iter().flatten() {
+        if let (Some(src), Some(dst)) = (json_opt_str(e, "sourceId"), json_opt_str(e, "targetId"))
+            && let Some(&d) = node_idx.get(dst)
+            && let Some(s) = json_opt_str(e, "sourceHandle")
+                .and_then(|h| branches.get(&(src, h)).copied())
+                .or_else(|| node_idx.get(src).copied())
+        {
+            g.add_edge(s, d, "jdm_edge");
+        }
+    }
+}
+
+fn attach_table(
     env: &ArtifactEnvelope,
     node: &JsonValue,
     g: &mut StructuralGraph,
@@ -531,140 +440,123 @@ fn attach_decision_table_node(
         .and_then(|c| c.get("passThrough"))
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
-    let label = format!("jdm:decisionTableNode:hit={hit}:pt={pt}");
-    let n_idx = attach_child(g, root, label, "has_node");
+    let n_idx = g.child(
+        root,
+        "has_node",
+        format!("jdm:decisionTableNode:hit={hit}:pt={pt}"),
+    );
     let Some(content) = content.filter(|c| c.is_object()) else {
         return n_idx;
     };
-    let table_id = json_str(node, "id", "table");
-    let inputs: Vec<(&str, Option<&str>)> = json_arr(content, "inputs")
+    let tid = json_str(node, "id", "table");
+    let inputs: Vec<_> = json_arr(content, "inputs")
         .iter()
         .filter_map(|i| {
-            let id = i.get("id")?.as_str()?;
-            let f = i
-                .get("field")
-                .and_then(JsonValue::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            Some((id, f))
+            Some((
+                json_opt_str(i, "id")?,
+                json_opt_str(i, "field")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ))
         })
         .collect();
-    let outputs: Vec<(&str, usize)> = json_arr(content, "outputs")
+    let outputs: Vec<_> = json_arr(content, "outputs")
         .iter()
         .filter_map(|o| {
-            let id = o.get("id")?.as_str()?;
             Some((
-                id,
-                attach_child(g, n_idx, "table_out_col".to_owned(), "has_out_col"),
+                json_opt_str(o, "id")?,
+                g.child(n_idx, "has_out_col", "table_out_col"),
             ))
         })
         .collect();
     for (row_idx, row) in json_arr(content, "rules").iter().enumerate() {
-        let Some(row_obj) = row.as_object() else {
-            continue;
-        };
-        let terms: Vec<String> = inputs
+        let Some(obj) = row.as_object() else { continue };
+        let terms: Vec<_> = inputs
             .iter()
             .filter_map(|&(col, field)| {
-                let t = row_obj.get(col)?.as_str()?.trim();
+                let t = obj.get(col)?.as_str()?.trim();
                 (!t.is_empty())
-                    .then(|| field.map_or_else(|| format!("({t})"), |f| unary_cell_to_expr(f, t)))
+                    .then(|| field.map_or_else(|| format!("({t})"), |f| unary_cell(f, t)))
             })
             .collect();
-        let expr_str = if terms.is_empty() {
+        let expr = if terms.is_empty() {
             "true".to_owned()
         } else {
             terms.join(" && ")
         };
-        let norm = CanonicalNormalizer::normalize(&expr_str);
-        let r_node = attach_child(g, n_idx, format!("row:{}", norm.digest), "has_row");
+        let norm = CanonicalNormalizer::normalize(&expr);
+        let r_node = g.child(n_idx, "has_row", format!("row:{}", norm.digest));
         for &(out_id, col_node) in &outputs {
-            if let Some(val) = row_obj.get(out_id) {
+            if let Some(val) = obj.get(out_id) {
                 let text = val
                     .as_str()
                     .map(str::trim)
                     .map_or_else(|| val.to_string(), str::to_owned);
                 if !text.is_empty() {
-                    let d = CanonicalNormalizer::normalize(&text).digest;
-                    let o_node = attach_child(g, r_node, format!("row_out:{d}"), "row_output");
+                    let o_node = g.child(
+                        r_node,
+                        "row_output",
+                        format!("row_out:{}", CanonicalNormalizer::normalize(&text).digest),
+                    );
                     g.add_edge(o_node, col_node, "binds_col");
                 }
             }
         }
-        predicates.push(ExtractedPredicate {
-            surface: IrSurface::Decision,
-            bucket: format!("{}#{table_id}", env.artifact_id),
-            unit_id: format!("{}#{table_id}#row:{row_idx}", env.artifact_id),
-            normalized: norm,
-        });
+        push_pred(
+            predicates,
+            IrSurface::Decision,
+            format!("{}#{tid}", env.artifact_id),
+            format!("{}#{tid}#row:{row_idx}", env.artifact_id),
+            norm,
+        );
     }
     n_idx
 }
 
-fn attach_expression_node(node: &JsonValue, g: &mut StructuralGraph, root: usize) -> usize {
-    let n_idx = attach_child(g, root, "jdm:expressionNode".to_owned(), "has_node");
-    let exprs: &[JsonValue] = node
-        .get("content")
-        .map_or(&[], |c| json_arr(c, "expressions"));
-    for item in exprs {
-        if let Some(val) = item.get("value").and_then(JsonValue::as_str) {
-            let d = CanonicalNormalizer::normalize(val).digest;
-            attach_child(g, n_idx, format!("expr:{d}"), "has_expr");
-        }
-    }
-    n_idx
-}
-
-fn attach_switch_node<'a>(
+fn attach_switch<'a>(
     env: &ArtifactEnvelope,
     node: &'a JsonValue,
     g: &mut StructuralGraph,
     root: usize,
     predicates: &mut Vec<ExtractedPredicate>,
-    switch_branches: &mut BTreeMap<(&'a str, &'a str), usize>,
+    branches: &mut BTreeMap<(&'a str, &'a str), usize>,
 ) -> usize {
-    let n_idx = attach_child(g, root, "jdm:switchNode".to_owned(), "has_node");
-    let switch_id = json_str(node, "id", "switch");
-    let stmts: &[JsonValue] = node
+    let (n_idx, sid) = (
+        g.child(root, "has_node", "jdm:switchNode"),
+        json_str(node, "id", "switch"),
+    );
+    for (idx, stmt) in node
         .get("content")
-        .map_or(&[], |c| json_arr(c, "statements"));
-    for (idx, stmt) in stmts.iter().enumerate() {
+        .map_or(&[][..], |c| json_arr(c, "statements"))
+        .iter()
+        .enumerate()
+    {
         let cond = json_str(stmt, "condition", "").trim();
         let b_node = if cond.is_empty() {
-            attach_child(g, n_idx, "switch_cond:default".to_owned(), "has_branch")
+            g.child(n_idx, "has_branch", "switch_cond:default")
         } else {
             let norm = CanonicalNormalizer::normalize(cond);
-            let b = attach_child(
-                g,
-                n_idx,
-                format!("switch_cond:{}", norm.digest),
-                "has_branch",
+            let b = g.child(n_idx, "has_branch", format!("switch_cond:{}", norm.digest));
+            push_pred(
+                predicates,
+                IrSurface::Decision,
+                format!("{}#{sid}", env.artifact_id),
+                format!("{}#{sid}#branch:{idx}", env.artifact_id),
+                norm,
             );
-            predicates.push(ExtractedPredicate {
-                surface: IrSurface::Decision,
-                bucket: format!("{}#{switch_id}", env.artifact_id),
-                unit_id: format!("{}#{switch_id}#branch:{idx}", env.artifact_id),
-                normalized: norm,
-            });
             b
         };
-        if let (Some(nid), Some(sid)) = (
-            node.get("id").and_then(JsonValue::as_str),
-            stmt.get("id").and_then(JsonValue::as_str),
-        ) {
-            switch_branches.insert((nid, sid), b_node);
+        if let (Some(nid), Some(st_id)) = (json_opt_str(node, "id"), json_opt_str(stmt, "id")) {
+            branches.insert((nid, st_id), b_node);
         }
     }
     n_idx
 }
 
-fn unary_cell_to_expr(field: &str, cell: &str) -> String {
-    if cell.starts_with("<=")
-        || cell.starts_with(">=")
-        || cell.starts_with("==")
-        || cell.starts_with("!=")
-        || cell.starts_with('<')
-        || cell.starts_with('>')
+fn unary_cell(field: &str, cell: &str) -> String {
+    if ["<=", ">=", "==", "!=", "<", ">"]
+        .iter()
+        .any(|op| cell.starts_with(op))
     {
         format!("{field} {cell}")
     } else if cell.contains(field) {
@@ -674,15 +566,13 @@ fn unary_cell_to_expr(field: &str, cell: &str) -> String {
     }
 }
 
-/// Surface 5: Access Policy (`PolicyRoot` / `AccessIr`).
 fn adapt_access(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
     decode_errors: &mut Vec<String>,
 ) {
-    let Ok(policy_root) = serde_json::from_value::<PolicyRoot>(json_val.clone()) else {
+    let Ok(policy_root) = env.payload.to_json_value().decode::<PolicyRoot>() else {
         decode_errors.push(format!("{}: failed to decode PolicyRoot", env.artifact_id));
         return;
     };
@@ -695,163 +585,142 @@ fn adapt_access(
     let mut g = StructuralGraph::default();
     let root = g.add_node(format!("policy:rules={}", policy.rules.len()));
     for rule in &policy.rules {
-        let cond_expr = if rule.all_of.is_empty() {
+        let cond = if rule.all_of.is_empty() {
             "true".to_owned()
         } else {
-            let parts: Vec<String> = rule
-                .all_of
+            rule.all_of
                 .iter()
                 .map(|c| serde_json::to_string(c).unwrap_or_default())
-                .collect();
-            parts.join(" && ")
+                .collect::<Vec<_>>()
+                .join(" && ")
         };
-        let norm = CanonicalNormalizer::normalize(&cond_expr);
-        let r_node = g.add_node(format!(
-            "rule:actions={}:cond={}",
-            rule.actions.len(),
-            norm.digest
-        ));
-        g.add_edge(root, r_node, "has_rule");
-        for action in &rule.actions {
-            predicates.push(ExtractedPredicate {
-                surface: IrSurface::Access,
-                bucket: format!("{}:{action}", rule.resource_type.as_str()),
-                unit_id: format!("{}#{}", policy.policy_id, rule.rule_id),
-                normalized: norm.clone(),
-            });
+        let norm = CanonicalNormalizer::normalize(&cond);
+        g.child(
+            root,
+            "has_rule",
+            format!("rule:actions={}:cond={}", rule.actions.len(), norm.digest),
+        );
+        for act in &rule.actions {
+            push_pred(
+                predicates,
+                IrSurface::Access,
+                format!("{}:{act}", rule.resource_type.as_str()),
+                format!("{}#{}", policy.policy_id, rule.rule_id),
+                norm.clone(),
+            );
         }
     }
     index.insert(IrSurface::Access, &policy.policy_id, &g);
 }
 
-/// Surface 6: Mapping (`MappingPayload`).
 fn adapt_mapping(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
+    val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
 ) {
     let mut g = StructuralGraph::default();
-    let root = g.add_node("mapping");
-    let bucket = json_val
-        .get("target")
-        .and_then(JsonValue::as_str)
-        .unwrap_or(&env.artifact_id)
-        .to_owned();
-    if let Some(fields) = json_val.get("fields").and_then(JsonValue::as_object) {
-        for (idx, (_name, spec)) in fields.iter().enumerate() {
-            let expr = spec
-                .get("expression")
-                .and_then(JsonValue::as_str)
+    let (root, bucket) = (
+        g.add_node("mapping"),
+        json_str(val, "target", &env.artifact_id),
+    );
+    if let Some(fields) = val.get("fields").and_then(JsonValue::as_object) {
+        for (idx, (_, spec)) in fields.iter().enumerate() {
+            let expr = json_opt_str(spec, "expression")
                 .or_else(|| spec.as_str())
                 .unwrap_or("");
             if expr.is_empty() {
-                let f_node = g.add_node("map_field:direct");
-                g.add_edge(root, f_node, "maps");
+                g.child(root, "maps", "map_field:direct");
             } else {
                 let norm = CanonicalNormalizer::normalize(expr);
-                let f_node = g.add_node(format!("map_field:{}", norm.digest));
-                g.add_edge(root, f_node, "maps");
-                predicates.push(ExtractedPredicate {
-                    surface: IrSurface::Mapping,
-                    bucket: bucket.clone(),
-                    unit_id: format!("{}#field:{idx}", env.artifact_id),
-                    normalized: norm,
-                });
+                g.child(root, "maps", format!("map_field:{}", norm.digest));
+                push_pred(
+                    predicates,
+                    IrSurface::Mapping,
+                    bucket,
+                    format!("{}#field:{idx}", env.artifact_id),
+                    norm,
+                );
             }
         }
     }
     index.insert(IrSurface::Mapping, &env.artifact_id, &g);
 }
 
-/// Surface 7: Question / Metric (`DerivedPayload`).
 fn adapt_question_metric(
     env: &ArtifactEnvelope,
-    json_val: &JsonValue,
+    val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
 ) {
     let mut g = StructuralGraph::default();
-    let kind = json_val
-        .get("kind")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("derived");
+    let kind = json_str(val, "kind", "derived");
     let root = g.add_node(format!("derived:{kind}"));
-    for expr_key in ["expression", "formula", "filter", "where"] {
-        if let Some(expr) = json_val.get(expr_key).and_then(JsonValue::as_str) {
+    for key in ["expression", "formula", "filter", "where"] {
+        if let Some(expr) = json_opt_str(val, key) {
             let norm = CanonicalNormalizer::normalize(expr);
-            let e_node = g.add_node(format!("{expr_key}:{}", norm.digest));
-            g.add_edge(root, e_node, expr_key);
-            predicates.push(ExtractedPredicate {
-                surface: IrSurface::QuestionMetric,
-                bucket: kind.to_owned(),
-                unit_id: format!("{}#{expr_key}", env.artifact_id),
-                normalized: norm,
-            });
+            g.child(root, key, format!("{key}:{}", norm.digest));
+            push_pred(
+                predicates,
+                IrSurface::QuestionMetric,
+                kind,
+                format!("{}#{key}", env.artifact_id),
+                norm,
+            );
         }
     }
     index.insert(IrSurface::QuestionMetric, &env.artifact_id, &g);
 }
 
-/// Surface 8: UI (`WidgetRoot`, `#38`).
-fn adapt_ui(
-    env: &ArtifactEnvelope,
-    json_val: &JsonValue,
-    index: &mut StructuralIndex,
-    decode_errors: &mut Vec<String>,
-) {
-    let Ok(widget) = serde_json::from_value::<WidgetRoot>(json_val.clone()) else {
+fn adapt_ui(env: &ArtifactEnvelope, index: &mut StructuralIndex, decode_errors: &mut Vec<String>) {
+    let Ok(w) = env.payload.to_json_value().decode::<WidgetRoot>() else {
         decode_errors.push(format!("{}: failed to decode WidgetRoot", env.artifact_id));
         return;
     };
     let mut g = StructuralGraph::default();
     let root = g.add_node(format!(
         "widget:states={}:deps={}:actions={}:perms={}",
-        widget.view_states.len(),
-        widget.data_dependencies.len(),
-        widget.action_bindings.len(),
-        widget.permissions.len()
+        w.view_states.len(),
+        w.data_dependencies.len(),
+        w.action_bindings.len(),
+        w.permissions.len()
     ));
-    if let Some(ux) = &widget.ux {
-        let ux_node = g.add_node(format!(
-            "ux:pages={}:bindings={}:actions={}:fields={}:forms={}",
-            ux.pages.len(),
-            ux.data_bindings.len(),
-            ux.action_bindings.len(),
-            ux.fields.len(),
-            ux.forms.len()
-        ));
-        g.add_edge(root, ux_node, "has_ux");
-        for binding in &ux.data_bindings {
-            let b_node = g.add_node(format!(
-                "binding:query={}",
-                serde_json::to_string(&binding.query).unwrap_or_default()
-            ));
-            g.add_edge(ux_node, b_node, "has_binding");
+    if let Some(ux) = &w.ux {
+        let ux_n = g.child(
+            root,
+            "has_ux",
+            format!(
+                "ux:pages={}:bindings={}:actions={}:fields={}:forms={}",
+                ux.pages.len(),
+                ux.data_bindings.len(),
+                ux.action_bindings.len(),
+                ux.fields.len(),
+                ux.forms.len()
+            ),
+        );
+        for b in &ux.data_bindings {
+            g.child(
+                ux_n,
+                "has_binding",
+                format!(
+                    "binding:query={}",
+                    serde_json::to_string(&b.query).unwrap_or_default()
+                ),
+            );
         }
-        for form in &ux.forms {
-            let f_node = g.add_node(format!(
-                "form:mode={:?}:inputs={}:sev={:?}:str={:?}",
-                form.mode,
-                form.input_names.len(),
-                form.submit.confirmation.severity,
-                form.submit.confirmation.strength
-            ));
-            g.add_edge(ux_node, f_node, "has_form");
+        for f in &ux.forms {
+            g.child(
+                ux_n,
+                "has_form",
+                format!(
+                    "form:mode={:?}:inputs={}:sev={:?}:str={:?}",
+                    f.mode,
+                    f.input_names.len(),
+                    f.submit.confirmation.severity,
+                    f.submit.confirmation.strength
+                ),
+            );
         }
     }
-    index.insert(IrSurface::Ui, &widget.widget_id, &g);
-}
-
-/// Surface 9: Trace (`TraceUnit`).
-fn trace_to_graph(trace: &TraceUnit) -> StructuralGraph {
-    let mut g = StructuralGraph::default();
-    let root = g.add_node(format!("trace:steps={}", trace.steps.len()));
-    let mut prev = root;
-    for step in &trace.steps {
-        let s_node = g.add_node(format!("step:{}:{}", step.kind, step.outcome));
-        g.add_edge(prev, s_node, "next");
-        prev = s_node;
-    }
-    g
+    index.insert(IrSurface::Ui, &w.widget_id, &g);
 }

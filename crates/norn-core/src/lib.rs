@@ -59,6 +59,7 @@
 
 mod abs;
 mod check;
+mod compiled;
 mod eval;
 mod footprint;
 pub mod lower_core;

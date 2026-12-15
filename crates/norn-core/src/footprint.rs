@@ -65,6 +65,12 @@ impl ReadSet {
         executed.reads.iter().all(|path| self.holds(path, false))
             && executed.exists.iter().all(|path| self.holds(path, true))
     }
+
+    /// Whether `path` is covered as an existence probe without allocating a
+    /// temporary [`Footprint`].
+    pub(crate) fn covers_exists(&self, path: &ReadPath) -> bool {
+        self.holds(path, true)
+    }
 }
 
 /// The static footprints of one program.
@@ -144,6 +150,9 @@ pub(crate) fn infer(
                 | Op::ReadSetting { .. } => {}
             }
         }
+    }
+    if all.reads.is_empty() && all.exists.is_empty() {
+        return Footprints::default();
     }
     let mut deps = Deps {
         program,
