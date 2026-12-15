@@ -2,7 +2,6 @@
 //! tenant scope resolution (`--org`/`--env`, else the enclosing `norn.json`
 //! `scope`), and the checker call with optional `--context` and `--base` packs.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -207,7 +206,7 @@ fn check_artifacts(
     };
     if let Some(output) = snapshot
         .as_ref()
-        .and_then(|(entry, _)| entry.read::<CommandOutput>())
+        .and_then(|(entry, _)| entry.read_command_output())
     {
         return Ok(output.into());
     }
@@ -230,7 +229,7 @@ fn check_artifacts(
         &mut budget,
     )?;
     if let Some((entry, _)) = snapshot {
-        entry.write(&run.output);
+        entry.write_command_output(&run.output);
     }
     Ok(run)
 }
@@ -518,20 +517,12 @@ fn read_project_options(
 
 /// Reads one artifact file exactly (its bytes are the receipt's source text).
 fn read_candidate_file(opened: std::fs::File, display_path: &Path) -> Result<String, String> {
-    let mut text = String::new();
-    opened
-        .take(MAX_CANDIDATE_FILE_BYTES.saturating_add(1))
-        .read_to_string(&mut text)
-        .map_err(|err| format!("{}: {err}", display_path.display()))?;
-    let used =
-        u64::try_from(text.len()).map_err(|err| format!("{}: {err}", display_path.display()))?;
-    if used > MAX_CANDIDATE_FILE_BYTES {
-        return Err(format!(
-            "{}: exceeds 16 MiB check input limit",
-            display_path.display()
-        ));
-    }
-    Ok(text)
+    crate::cell::read_file_bounded(
+        display_path,
+        opened,
+        MAX_CANDIDATE_FILE_BYTES,
+        "16 MiB check input limit",
+    )
 }
 
 /// A `*.json` file that may hold artifacts; a `norn.json` project manifest never does.

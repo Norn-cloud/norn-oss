@@ -725,32 +725,43 @@ struct EmittedArtifact {
 fn emitted_members(layers: &[ArtifactLayer]) -> BTreeMap<String, EmittedArtifact> {
     let mut out = BTreeMap::new();
     for artifact in layers.iter().flat_map(|layer| &layer.artifacts) {
-        let Ok(value) = serde_json::to_value(artifact) else {
-            continue;
-        };
-        let payload = value.get("payload");
-        let extension_definition = payload.and_then(|payload| payload.get("objectTypeExtension"));
-        let extension = extension_definition.is_some();
-        let definition = extension_definition
-            .or_else(|| payload.and_then(|payload| payload.get("objectType")))
-            .or_else(|| payload.and_then(|payload| payload.get("interface")));
+        let (extension, definition) =
+            if let norn_ir::ArtifactPayload::Entity(entity) = &artifact.payload {
+                let ext = entity.object_type_extension.as_value();
+                (
+                    ext.is_some(),
+                    ext.or_else(|| entity.object_type.as_value())
+                        .or_else(|| entity.interface.as_value()),
+                )
+            } else {
+                (false, None)
+            };
         let list = |name: &str| {
             definition
-                .and_then(|definition| definition.get(name))
-                .and_then(Value::as_array)
+                .and_then(norn_ir::JsonValue::as_object)
+                .and_then(|obj| obj.get(name))
+                .and_then(norn_ir::JsonValue::as_array)
                 .into_iter()
                 .flatten()
         };
         let mut members = BTreeSet::new();
         for name in ["properties", "links", "ownedCollections"] {
             for member in list(name) {
-                if let Some(id) = member.get("id").and_then(Value::as_str) {
+                if let Some(id) = member
+                    .as_object()
+                    .and_then(|obj| obj.get("id"))
+                    .and_then(norn_ir::JsonValue::as_string)
+                {
                     members.insert(id.to_owned());
                 }
             }
         }
         for key in list("identity") {
-            if let Some(name) = key.get("name").and_then(Value::as_str) {
+            if let Some(name) = key
+                .as_object()
+                .and_then(|obj| obj.get("name"))
+                .and_then(norn_ir::JsonValue::as_string)
+            {
                 members.insert(format!("key:{name}"));
             }
         }
@@ -856,9 +867,7 @@ impl SchemaImport {
     ///
     /// When an artifact does not serialize.
     pub fn canonical_json(&self) -> Result<String, serde_json::Error> {
-        let mut text = serde_json::to_string_pretty(&sorted_keys(serde_json::to_value(self)?))?;
-        text.push('\n');
-        Ok(text)
+        norn_ir::canonical::canonical_json_pretty_of(self).map_err(serde::ser::Error::custom)
     }
 
     /// The `SourceSchemaIR` as an artifact envelope (`<prefix>.source_schema`).
@@ -902,87 +911,11 @@ pub fn source_schema_envelope(
 }
 
 /// Rebuild every object with its keys in sorted order (independent of
-/// `serde_json`'s `preserve_order` feature) without recursion.
+/// `serde_json`'s `preserve_order` feature) via `norn_ir::canonical`.
 #[must_use]
 pub fn sorted_keys(value: Value) -> Value {
-    enum Frame {
-        Array {
-            remaining: std::vec::IntoIter<Value>,
-            built: Vec<Value>,
-        },
-        Object {
-            remaining: std::vec::IntoIter<(String, Value)>,
-            built: serde_json::Map<String, Value>,
-            current_key: String,
-        },
-    }
-
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut current = value;
-    loop {
-        match current {
-            Value::Array(items) => {
-                let mut remaining = items.into_iter();
-                if let Some(first) = remaining.next() {
-                    stack.push(Frame::Array {
-                        remaining,
-                        built: Vec::new(),
-                    });
-                    current = first;
-                    continue;
-                }
-                current = Value::Array(Vec::new());
-            }
-            Value::Object(map) => {
-                let mut entries: Vec<(String, Value)> = map.into_iter().collect();
-                entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-                let mut remaining = entries.into_iter();
-                if let Some((first_key, first_value)) = remaining.next() {
-                    stack.push(Frame::Object {
-                        remaining,
-                        built: serde_json::Map::new(),
-                        current_key: first_key,
-                    });
-                    current = first_value;
-                    continue;
-                }
-                current = Value::Object(serde_json::Map::new());
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-        }
-        loop {
-            match stack.pop() {
-                None => return current,
-                Some(Frame::Array {
-                    mut remaining,
-                    mut built,
-                }) => {
-                    built.push(current);
-                    if let Some(next) = remaining.next() {
-                        stack.push(Frame::Array { remaining, built });
-                        current = next;
-                        break;
-                    }
-                    current = Value::Array(built);
-                }
-                Some(Frame::Object {
-                    mut remaining,
-                    mut built,
-                    current_key,
-                }) => {
-                    built.insert(current_key, current);
-                    if let Some((next_key, next_value)) = remaining.next() {
-                        stack.push(Frame::Object {
-                            remaining,
-                            built,
-                            current_key: next_key,
-                        });
-                        current = next_value;
-                        break;
-                    }
-                    current = Value::Object(built);
-                }
-            }
-        }
-    }
+    norn_ir::canonical::canonical_json_pretty_of(&value)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(value)
 }

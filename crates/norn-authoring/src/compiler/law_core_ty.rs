@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
-use norn_ir::{DecimalLiteral, Rounding, UnitRef, UnitSystem, ValueLimits};
+use norn_ir::{DecimalLiteral, Rounding, UnitRef, UnitSystem};
 
 use super::def_helpers::SubjectSchema;
 use super::expr::{ExprError, TemporalKind};
+pub(super) use super::expr_render::{default_collection_max_items, default_text_max_bytes};
 use super::law_core::SubjectCoreMember;
 use super::schema::{SchemaNode, SchemaNodeKind};
 use super::value_schema::ValueSchema;
@@ -18,40 +19,12 @@ use super::value_types::{
 };
 
 const MAX_DECIMAL_SCALE: u8 = 28;
-const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
 const DEFAULT_SETTING_DECIMAL_SCALE: u8 = 6;
-
-/// Default bounded UTF-8 byte cap matching `norn-checker`'s `property_core_domain`.
-#[must_use]
-fn default_text_max_bytes() -> u32 {
-    u32::try_from(ValueLimits::DEFAULT.effective_string_max_bytes(None)).unwrap_or(u32::MAX)
-}
-
-/// Default bounded collection item cap matching `norn-ir`'s `ValueLimits::DEFAULT`.
-#[must_use]
-pub(super) fn default_collection_max_items() -> u32 {
-    ValueLimits::DEFAULT.effective_collection_max_items(None)
-}
 
 /// The widest exact 96-bit decimal at `scale` fraction digits.
 #[must_use]
 fn widest_decimal(scale: u8) -> Option<DecimalTy> {
-    if scale > MAX_DECIMAL_SCALE {
-        return None;
-    }
-    let split = MAX_MANTISSA_DIGITS.len().checked_sub(usize::from(scale))?;
-    let (whole, frac) = MAX_MANTISSA_DIGITS.split_at_checked(split)?;
-    let hi = if frac.is_empty() {
-        whole.to_owned()
-    } else {
-        format!("{whole}.{frac}")
-    };
-    Some(DecimalTy {
-        scale,
-        lo: DecimalLiteral(format!("-{hi}")),
-        hi: DecimalLiteral(hi),
-        rounding: None,
-    })
+    (scale <= MAX_DECIMAL_SCALE).then(|| norn_ir::v2::ty::widest_decimal(scale))
 }
 
 fn decimal_zero_text(scale: u8) -> String {
@@ -72,14 +45,11 @@ const fn convert_rounding(rounding: AuthoringRounding) -> Rounding {
     }
 }
 
-fn decimal_type_to_core(dec: &DecimalType) -> CoreType {
-    let scale = u8::try_from(dec.scale).unwrap_or(MAX_DECIMAL_SCALE);
-    let mut amount = widest_decimal(scale).unwrap_or_else(|| DecimalTy {
-        scale: 0,
-        lo: DecimalLiteral(format!("-{MAX_MANTISSA_DIGITS}")),
-        hi: DecimalLiteral(MAX_MANTISSA_DIGITS.to_owned()),
-        rounding: None,
-    });
+pub(super) fn decimal_type_to_core(dec: &DecimalType) -> CoreType {
+    let scale = u8::try_from(dec.scale)
+        .unwrap_or(MAX_DECIMAL_SCALE)
+        .min(MAX_DECIMAL_SCALE);
+    let mut amount = norn_ir::v2::ty::widest_decimal(scale);
     amount.rounding = dec.rounding.map(convert_rounding);
     if let Some(unit) = &dec.denomination.unit {
         let system = if unit.system == "qudt" {
@@ -703,6 +673,89 @@ pub(super) fn nearest_quotients_result_type(lhs: &CoreType, rhs: &CoreType) -> O
     })
 }
 
+pub(super) fn finish_try_mul<'a>(
+    left: &super::expr::Expr,
+    right: &super::expr::Expr,
+    root: impl Fn(&str) -> Option<&'a ValueSchema>,
+    mut lhs: super::law_core::Lowered,
+    mut rhs: super::law_core::Lowered,
+    mut bind: impl FnMut(CoreType, Op) -> Result<super::law_core::Lowered, ExprError>,
+) -> Result<super::law_core::Lowered, ExprError> {
+    cancel_rate_unit(left, right, root, &mut lhs, &mut rhs, &mut bind)?;
+    let result_ty = try_mul_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
+        ExprError::new(
+            "NORN-FLOW-TYPE",
+            "try_mul requires two exact decimal operands (at most one with a unit) whose scales sum to at most 28",
+        )
+    })?;
+    bind(
+        result_ty,
+        Op::Bin {
+            fun: BinOp::TryMul,
+            lhs: lhs.0,
+            rhs: rhs.0,
+        },
+    )
+}
+
+pub(super) fn finish_nearest_quotients(
+    lhs: &super::law_core::Lowered,
+    rhs: &super::law_core::Lowered,
+    mut bind: impl FnMut(CoreType, Op) -> Result<super::law_core::Lowered, ExprError>,
+) -> Result<super::law_core::Lowered, ExprError> {
+    let result_ty = nearest_quotients_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
+        ExprError::new(
+            "NORN-FLOW-TYPE",
+            "nearest_quotients requires two exact decimal operands with the same scale and unit",
+        )
+    })?;
+    bind(
+        result_ty,
+        Op::Bin {
+            fun: BinOp::NearestQuotients,
+            lhs: lhs.0,
+            rhs: rhs.0,
+        },
+    )
+}
+
+pub(super) fn is_valid_dst_policy(policy: &str) -> bool {
+    matches!(policy, "reject" | "earlier" | "later")
+}
+
+pub(super) fn validate_dst_policy_ty(ty: &CoreType) -> Result<(), ExprError> {
+    match ty {
+        CoreType::Enum { values }
+            if !values.is_empty() && values.iter().all(|value| is_valid_dst_policy(value)) =>
+        {
+            Ok(())
+        }
+        CoreType::Enum { .. } => Err(ExprError::new(
+            "NORN-FLOW-TYPE",
+            "resolveLocalTimestamp DST policy enum may contain only \"reject\", \"earlier\", or \"later\"",
+        )),
+        CoreType::Text { .. } => Err(ExprError::new(
+            "NORN-FLOW-TYPE",
+            "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")",
+        )),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => Err(ExprError::new(
+            "NORN-FLOW-TYPE",
+            "resolveLocalTimestamp requires a DST policy enum or valid string literal operand",
+        )),
+    }
+}
+
 impl super::law_core::LawLowerer<'_> {
     pub(super) fn lower_try_mul(
         &mut self,
@@ -710,27 +763,11 @@ impl super::law_core::LawLowerer<'_> {
         right: &super::expr::Expr,
         depth: usize,
     ) -> Result<super::law_core::Lowered, ExprError> {
-        let mut lhs = self.lower(left, depth)?;
-        let mut rhs = self.lower(right, depth)?;
+        let lhs = self.lower(left, depth)?;
+        let rhs = self.lower(right, depth)?;
         let subject = self.subject;
         let root = |name: &str| (name == "input").then_some(&subject.schema);
-        cancel_rate_unit(left, right, root, &mut lhs, &mut rhs, |ty, op| {
-            self.bind(ty, op)
-        })?;
-        let result_ty = try_mul_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
-            ExprError::new(
-                "NORN-FLOW-TYPE",
-                "try_mul requires two exact decimal operands (at most one with a unit) whose scales sum to at most 28",
-            )
-        })?;
-        self.bind(
-            result_ty,
-            Op::Bin {
-                fun: BinOp::TryMul,
-                lhs: lhs.0,
-                rhs: rhs.0,
-            },
-        )
+        finish_try_mul(left, right, root, lhs, rhs, |ty, op| self.bind(ty, op))
     }
 
     pub(super) fn lower_nearest_quotients(
@@ -742,20 +779,7 @@ impl super::law_core::LawLowerer<'_> {
         let lhs = self.lower(numerator, depth)?;
         let rhs = self.lower(denominator, depth)?;
         let (lhs, rhs) = self.align_operands(lhs, rhs)?;
-        let result_ty = nearest_quotients_result_type(&lhs.1, &rhs.1).ok_or_else(|| {
-            ExprError::new(
-                "NORN-FLOW-TYPE",
-                "nearest_quotients requires two exact decimal operands with the same scale and unit",
-            )
-        })?;
-        self.bind(
-            result_ty,
-            Op::Bin {
-                fun: BinOp::NearestQuotients,
-                lhs: lhs.0,
-                rhs: rhs.0,
-            },
-        )
+        finish_nearest_quotients(&lhs, &rhs, |ty, op| self.bind(ty, op))
     }
 }
 

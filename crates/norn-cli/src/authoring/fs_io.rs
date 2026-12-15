@@ -347,6 +347,31 @@ impl BoundedJsonArray {
         Ok(captured)
     }
 
+    /// Returns the raw canonical JSON bytes accumulated so far (without the closing `]\n`).
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self.out
+    }
+
+    /// Streams one or more pre-canonicalized comma-separated JSON elements verbatim.
+    pub(crate) fn push_raw_items(
+        &mut self,
+        label: &str,
+        raw_items: &[u8],
+        item_count: usize,
+        budget: &mut InvocationBudget,
+    ) -> Result<(), String> {
+        if item_count == 0 || raw_items.is_empty() {
+            return Ok(());
+        }
+        self.push_prefix(label, budget)?;
+        {
+            let mut writer = self.writer(label, budget);
+            writer.write_all(raw_items).map_err(|err| err.to_string())?;
+        }
+        self.count = self.count.saturating_add(item_count);
+        Ok(())
+    }
+
     /// Streams one pre-canonicalized JSON element verbatim through [`BoundedJsonWriter`].
     pub(crate) fn push_raw_json(
         &mut self,

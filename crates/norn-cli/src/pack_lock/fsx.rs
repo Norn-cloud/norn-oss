@@ -55,6 +55,32 @@ mod imp {
         }
     }
 
+    fn open_dir_at(dir: BorrowedFd<'_>, name: &str, shown: &str) -> Result<OwnedFd, String> {
+        openat(dir, name, final_dir_flags(), Mode::empty())
+            .map_err(|error| format!("{shown}: {error}"))
+    }
+
+    fn read_regular_at(dir: BorrowedFd<'_>, name: &str, shown: &str) -> Result<Vec<u8>, String> {
+        let fd = openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| format!("{shown}: {error}"))?;
+        let mut bytes = Vec::new();
+        std::fs::File::from(fd)
+            .take(
+                u64::try_from(MAX_BYTES)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+            )
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{shown}: {error}"))?;
+        oversized(&bytes, shown)?;
+        Ok(bytes)
+    }
+
     impl Root {
         pub(in super::super) fn open(path: &Path) -> Result<Self, String> {
             let canonical = path
@@ -169,26 +195,7 @@ mod imp {
                 Some(found) if found != FileType::RegularFile => {
                     Err(format!("{}: not a regular file", self.shown(rel)))
                 }
-                Some(_regular) => {
-                    let fd = openat(
-                        dir.as_fd(),
-                        name.as_str(),
-                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .map_err(|error| format!("{}: {error}", self.shown(rel)))?;
-                    let mut bytes = Vec::new();
-                    std::fs::File::from(fd)
-                        .take(
-                            u64::try_from(MAX_BYTES)
-                                .unwrap_or(u64::MAX)
-                                .saturating_add(1),
-                        )
-                        .read_to_end(&mut bytes)
-                        .map_err(|error| format!("{}: {error}", self.shown(rel)))?;
-                    oversized(&bytes, &self.shown(rel))?;
-                    Ok(Some(bytes))
-                }
+                Some(_regular) => read_regular_at(dir.as_fd(), &name, &self.shown(rel)).map(Some),
             }
         }
 
@@ -279,13 +286,7 @@ mod imp {
                     Err(format!("{}: not a directory", self.shown(rel)))
                 }
                 Some(_directory) => {
-                    let dir = openat(
-                        parent.as_fd(),
-                        name.as_str(),
-                        final_dir_flags(),
-                        Mode::empty(),
-                    )
-                    .map_err(|error| format!("{}: {error}", self.shown(rel)))?;
+                    let dir = open_dir_at(parent.as_fd(), &name, &self.shown(rel))?;
                     clear(self, &dir, rel, 0)?;
                     unlinkat(parent.as_fd(), name.as_str(), AtFlags::REMOVEDIR)
                         .map_err(|error| format!("{}: {error}", self.shown(rel)))
@@ -335,9 +336,7 @@ mod imp {
             };
             match kind {
                 FileType::Directory => {
-                    let child =
-                        openat(dir.as_fd(), name.as_str(), final_dir_flags(), Mode::empty())
-                            .map_err(|error| format!("{}: {error}", root.shown(&relative)))?;
+                    let child = open_dir_at(dir.as_fd(), &name, &root.shown(&relative))?;
                     walk(
                         root,
                         &child,
@@ -348,23 +347,7 @@ mod imp {
                     )?;
                 }
                 FileType::RegularFile => {
-                    let fd = openat(
-                        dir.as_fd(),
-                        name.as_str(),
-                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .map_err(|error| format!("{}: {error}", root.shown(&relative)))?;
-                    let mut bytes = Vec::new();
-                    std::fs::File::from(fd)
-                        .take(
-                            u64::try_from(MAX_BYTES)
-                                .unwrap_or(u64::MAX)
-                                .saturating_add(1),
-                        )
-                        .read_to_end(&mut bytes)
-                        .map_err(|error| format!("{}: {error}", root.shown(&relative)))?;
-                    oversized(&bytes, &root.shown(&relative))?;
+                    let bytes = read_regular_at(dir.as_fd(), &name, &root.shown(&relative))?;
                     files.insert(relative, bytes);
                     if files.len() > MAX_FILES {
                         return Err(format!("{}: more than {MAX_FILES} files", root.shown(base)));
@@ -410,8 +393,7 @@ mod imp {
             };
             if kind == FileType::Directory {
                 out.push((relative.clone(), true));
-                let child = openat(dir.as_fd(), name.as_str(), final_dir_flags(), Mode::empty())
-                    .map_err(|error| format!("{}: {error}", root.shown(&relative)))?;
+                let child = open_dir_at(dir.as_fd(), &name, &root.shown(&relative))?;
                 list(root, &child, base, &relative, depth.saturating_add(1), out)?;
             } else if kind == FileType::RegularFile {
                 out.push((relative, false));
@@ -437,8 +419,7 @@ mod imp {
         }
         for (name, kind) in entries(root, dir, shown)? {
             let removed = if kind == FileType::Directory {
-                let child = openat(dir.as_fd(), name.as_str(), final_dir_flags(), Mode::empty())
-                    .map_err(|error| format!("{}: {error}", root.shown(shown)))?;
+                let child = open_dir_at(dir.as_fd(), &name, &root.shown(shown))?;
                 clear(root, &child, shown, depth.saturating_add(1))?;
                 unlinkat(dir.as_fd(), name.as_str(), AtFlags::REMOVEDIR)
             } else {

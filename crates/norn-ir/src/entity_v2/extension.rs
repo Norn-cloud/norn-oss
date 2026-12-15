@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use super::link::Link;
 use super::object::{ObjectTypeName, Property};
-use crate::members::present_non_null;
 
 /// Grammar of an [`ExtensionNamespace`] (published as the schema `pattern`;
 /// `norn-checker` enforces it): one lower-case alphanumeric segment, without
@@ -30,31 +29,27 @@ impl ExtensionNamespace {
     }
 }
 
-/// Members one layer adds to an object type it does not own.
-///
-/// The members apply to the target and every subtype of it. An extension
-/// cannot remove, rename, or change a member of the target, and cannot add a
-/// key or an invariant: identity and invariants belong to the type's owner.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ObjectTypeExtension {
-    /// The namespace every added member id is prefixed with.
-    pub namespace: ExtensionNamespace,
-    /// The extended object type.
-    pub target: ObjectTypeName,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// Added properties; each id is `<namespace>__<name>`. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub properties: Vec<Property>,
-    /// Added links; each id, and each inverse role, is
-    /// `<namespace>__<name>`. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<Link>,
+crate::members::ir_types! {
+    /// Members one layer adds to an object type it does not own.
+    ///
+    /// The members apply to the target and every subtype of it. An extension
+    /// cannot remove, rename, or change a member of the target, and cannot add a
+    /// key or an invariant: identity and invariants belong to the type's owner.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ObjectTypeExtension {
+        /// The namespace every added member id is prefixed with.
+        pub namespace: ExtensionNamespace,
+        /// The extended object type.
+        pub target: ObjectTypeName,
+        opt pub description: String,
+        /// Added properties; each id is `<namespace>__<name>`. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub properties: Vec<Property>,
+        /// Added links; each id, and each inverse role, is
+        /// `<namespace>__<name>`. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub links: Vec<Link>,
+    }
 }

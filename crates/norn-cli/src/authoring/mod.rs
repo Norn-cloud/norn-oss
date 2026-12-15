@@ -33,7 +33,7 @@ use self::fs_io::{
 };
 #[cfg(unix)]
 pub(crate) use self::fs_io::{
-    final_dir_flags, format_dir_open_error, open_dir_components_no_follow,
+    final_dir_flags, format_dir_open_error, open_dir_components_no_follow, open_entry_no_follow,
 };
 use self::retained::validate_retained_definition;
 pub(crate) use self::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};

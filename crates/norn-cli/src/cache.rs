@@ -14,8 +14,11 @@ pub(crate) use norn_api::uploads::sha256_hex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-const SCHEMA: &str = "v1";
+const SCHEMA: &str = "v2";
 const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+const PROFILE_SHA256: &str = include_str!(concat!(env!("OUT_DIR"), "/profile_sha256.txt"));
+const HASH_HEX_LEN: usize = 64;
+const CMD_RECORD_HEADER_LEN: usize = 1 + 4 + HASH_HEX_LEN;
 
 #[derive(Debug, Args)]
 pub(crate) struct CacheArgs {
@@ -293,15 +296,65 @@ fn binary_fingerprint() -> Option<String> {
     };
     #[cfg(not(unix))]
     let identity = ();
-    let inputs = (
-        SCHEMA,
-        exe.as_os_str().as_encoded_bytes(),
-        modified.as_nanos(),
-        stat.len(),
-        identity,
-        sha256_hex(norn_authoring::PROFILE_JSON.as_bytes()),
-    );
-    Some(sha256_hex(serde_json::to_string(&inputs).ok()?.as_bytes()))
+    let mut key = KeyBuilder::new();
+    key.push_str(SCHEMA);
+    key.push_bytes(exe.as_os_str().as_encoded_bytes());
+    key.push_bytes(&modified.as_nanos().to_le_bytes());
+    key.push_u64(stat.len());
+    #[cfg(unix)]
+    {
+        key.push_u64(identity.0);
+        key.push_u64(identity.1);
+        key.push_bytes(&identity.2.to_le_bytes());
+        key.push_bytes(&identity.3.to_le_bytes());
+    }
+    key.push_str(PROFILE_SHA256);
+    Some(sha256_hex(key.as_bytes()))
+}
+
+/// Zero-`serde_json` length-prefixed binary cache key builder.
+#[derive(Default)]
+pub(crate) struct KeyBuilder(Vec<u8>);
+
+impl KeyBuilder {
+    pub(crate) fn new() -> Self {
+        Self(Vec::with_capacity(256))
+    }
+
+    pub(crate) fn push_bool(&mut self, value: bool) {
+        self.0.push(u8::from(value));
+    }
+
+    pub(crate) fn push_u64(&mut self, value: u64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(crate) fn push_bytes(&mut self, bytes: &[u8]) {
+        self.push_u64(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        self.0.extend_from_slice(bytes);
+    }
+
+    pub(crate) fn push_str(&mut self, text: &str) {
+        self.push_bytes(text.as_bytes());
+    }
+
+    pub(crate) fn push_opt_str(&mut self, text: Option<&str>) {
+        self.push_bool(text.is_some());
+        if let Some(text) = text {
+            self.push_str(text);
+        }
+    }
+
+    pub(crate) fn push_opt_path(&mut self, path: Option<&Path>) {
+        self.push_bool(path.is_some());
+        if let Some(path) = path {
+            self.push_bytes(path.as_os_str().as_encoded_bytes());
+        }
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 pub(crate) fn active() -> bool {
@@ -370,52 +423,208 @@ impl Entry {
         .flatten()
     }
 
-    pub(crate) fn read<T: DeserializeOwned>(&self) -> Option<T> {
-        let value = self.read_checked();
+    pub(crate) fn new_raw(stage: &'static str, key_bytes: &[u8]) -> Option<Self> {
+        with_cache(|cache| {
+            let mut full = Vec::with_capacity(
+                cache
+                    .fingerprint
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(key_bytes.len()),
+            );
+            full.extend_from_slice(cache.fingerprint.as_bytes());
+            full.push(0);
+            full.extend_from_slice(key_bytes);
+            let digest = sha256_hex(&full);
+            Self {
+                path: cache.dir.join(stage).join(digest),
+                stage,
+            }
+        })
+    }
+
+    fn key_bytes(&self) -> Option<[u8; HASH_HEX_LEN]> {
+        let key = self.path.file_name()?.to_str()?.as_bytes();
+        <[u8; HASH_HEX_LEN]>::try_from(key).ok()
+    }
+
+    fn record_stats(&self, hit: bool) {
         stats(self.stage, |stats| {
-            if value.is_some() {
+            if hit {
                 stats.hits = stats.hits.saturating_add(1);
             } else {
                 stats.misses = stats.misses.saturating_add(1);
             }
         });
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(&self) -> Option<T> {
+        let value = self.read_checked();
+        self.record_stats(value.is_some());
         value
     }
 
     fn read_checked<T: DeserializeOwned>(&self) -> Option<T> {
-        let record = crate::cell::read_regular_file_bounded(
+        let payload = self.read_raw_checked()?;
+        serde_json::from_slice(&payload).ok()
+    }
+
+    pub(crate) fn write(&self, value: &impl Serialize) {
+        if let Ok(payload) = norn_ir::canonical::canonical_json_of(value) {
+            self.write_raw(&payload);
+        }
+    }
+
+    /// Reads a raw key-bound binary record `[hash (64B)][payload]` with one SHA-256 pass.
+    pub(crate) fn read_raw(&self) -> Option<Vec<u8>> {
+        let payload = self.read_raw_checked();
+        self.record_stats(payload.is_some());
+        payload
+    }
+
+    fn read_raw_checked(&self) -> Option<Vec<u8>> {
+        let key = self.key_bytes()?;
+        let mut buf = crate::cell::read_regular_file_bytes_bounded(
             &self.path,
             MAX_ENTRY_BYTES,
             "cache entry size limit",
         )
         .ok()?;
-        let (checksum, payload) = record.split_once('\n')?;
-        (self.checksum(payload)? == checksum)
-            .then(|| serde_json::from_str(payload).ok())
-            .flatten()
-    }
-
-    pub(crate) fn write(&self, value: &impl Serialize) {
-        if let Ok(payload) = serde_json::to_string(value)
-            && let Some(checksum) = self.checksum(&payload)
-            && let Some(parent) = self.path.parent()
-            && create_private_dir(parent).is_ok()
-        {
-            drop(crate::authoring::atomic_io::write_file_atomic(
-                &self.path,
-                &format!("{checksum}\n{payload}"),
-            ));
-        }
-    }
-
-    /// Bind payload integrity to its key in case an entry is copied over another entry.
-    fn checksum(&self, payload: &str) -> Option<String> {
-        if u64::try_from(payload.len()).ok()?.saturating_add(65) > MAX_ENTRY_BYTES {
+        let header = buf.get_mut(..HASH_HEX_LEN)?;
+        let mut stored = [0_u8; HASH_HEX_LEN];
+        stored.copy_from_slice(header);
+        header.copy_from_slice(&key);
+        if sha256_hex(&buf).as_bytes() != stored {
             return None;
         }
-        let digest = sha256_hex(payload.as_bytes());
-        let key = self.path.file_name()?.to_str()?;
-        Some(sha256_hex(format!("{key}{digest}").as_bytes()))
+        Some(buf.split_off(HASH_HEX_LEN))
+    }
+
+    /// Writes a raw key-bound binary record `[hash (64B)][payload]` with one SHA-256 pass.
+    pub(crate) fn write_raw(&self, payload: &[u8]) {
+        let Some(key) = self.key_bytes() else {
+            return;
+        };
+        let total = HASH_HEX_LEN.saturating_add(payload.len());
+        if u64::try_from(total)
+            .ok()
+            .is_none_or(|len| len > MAX_ENTRY_BYTES)
+        {
+            return;
+        }
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        if create_private_dir(parent).is_err() {
+            return;
+        }
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&key);
+        buf.extend_from_slice(payload);
+        let digest = sha256_hex(&buf);
+        if let Some(header) = buf.get_mut(..HASH_HEX_LEN) {
+            header.copy_from_slice(digest.as_bytes());
+        } else {
+            return;
+        }
+        drop(crate::authoring::atomic_io::write_bytes_atomic(
+            &self.path, &buf,
+        ));
+    }
+
+    /// Reads a raw binary [`CommandOutput`] record `[exit_code][stderr_len][hash][stderr][stdout]`.
+    pub(crate) fn read_command_output(&self) -> Option<crate::authoring::CommandOutput> {
+        let output = self.read_command_output_checked();
+        self.record_stats(output.is_some());
+        output
+    }
+
+    fn read_command_output_checked(&self) -> Option<crate::authoring::CommandOutput> {
+        let key = self.key_bytes()?;
+        let mut buf = crate::cell::read_regular_file_bytes_bounded(
+            &self.path,
+            MAX_ENTRY_BYTES,
+            "cache entry size limit",
+        )
+        .ok()?;
+        let header = buf.get_mut(..CMD_RECORD_HEADER_LEN)?;
+        let exit_code = *header.first()?;
+        let len_bytes: [u8; 4] = header.get(1..5)?.try_into().ok()?;
+        let stderr_len = usize::try_from(u32::from_le_bytes(len_bytes)).ok()?;
+        let mut stored_hash = [0_u8; HASH_HEX_LEN];
+        stored_hash.copy_from_slice(header.get(5..CMD_RECORD_HEADER_LEN)?);
+        let stderr_end = CMD_RECORD_HEADER_LEN.checked_add(stderr_len)?;
+        if stderr_end > buf.len() {
+            return None;
+        }
+        let header = buf.get_mut(..CMD_RECORD_HEADER_LEN)?;
+        header.get_mut(..HASH_HEX_LEN)?.copy_from_slice(&key);
+        if let Some(slot) = header.get_mut(HASH_HEX_LEN) {
+            *slot = exit_code;
+        }
+        header
+            .get_mut(HASH_HEX_LEN.saturating_add(1)..CMD_RECORD_HEADER_LEN)?
+            .copy_from_slice(&len_bytes);
+        if sha256_hex(&buf).as_bytes() != stored_hash {
+            return None;
+        }
+        let stdout_bytes = buf.split_off(stderr_end);
+        let stderr_bytes = buf.split_off(CMD_RECORD_HEADER_LEN);
+        Some(crate::authoring::CommandOutput {
+            stdout: String::from_utf8(stdout_bytes).ok()?,
+            stderr: String::from_utf8(stderr_bytes).ok()?,
+            exit_code,
+        })
+    }
+
+    /// Writes a raw binary [`CommandOutput`] record `[exit_code][stderr_len][hash][stderr][stdout]`.
+    pub(crate) fn write_command_output(&self, output: &crate::authoring::CommandOutput) {
+        let Some(key) = self.key_bytes() else {
+            return;
+        };
+        let Ok(stderr_len) = u32::try_from(output.stderr.len()) else {
+            return;
+        };
+        let total = CMD_RECORD_HEADER_LEN
+            .saturating_add(output.stderr.len())
+            .saturating_add(output.stdout.len());
+        if u64::try_from(total)
+            .ok()
+            .is_none_or(|len| len > MAX_ENTRY_BYTES)
+        {
+            return;
+        }
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        if create_private_dir(parent).is_err() {
+            return;
+        }
+        let len_bytes = stderr_len.to_le_bytes();
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&key);
+        buf.push(output.exit_code);
+        buf.extend_from_slice(&len_bytes);
+        buf.extend_from_slice(output.stderr.as_bytes());
+        buf.extend_from_slice(output.stdout.as_bytes());
+        let digest = sha256_hex(&buf);
+        let Some(header) = buf.get_mut(..CMD_RECORD_HEADER_LEN) else {
+            return;
+        };
+        if let Some(slot) = header.first_mut() {
+            *slot = output.exit_code;
+        }
+        if let Some(slot) = header.get_mut(1..5) {
+            slot.copy_from_slice(&len_bytes);
+        }
+        if let Some(slot) = header.get_mut(5..CMD_RECORD_HEADER_LEN) {
+            slot.copy_from_slice(digest.as_bytes());
+        } else {
+            return;
+        }
+        drop(crate::authoring::atomic_io::write_bytes_atomic(
+            &self.path, &buf,
+        ));
     }
 }
 

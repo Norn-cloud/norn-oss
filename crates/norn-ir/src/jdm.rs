@@ -12,7 +12,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
-use crate::members::present_non_null;
 use crate::v2::core::CoreProgram;
 
 /// The JDM `contentType` emitted by `jdm-editor`.
@@ -61,98 +60,88 @@ pub struct JdmPosition {
     pub y: f64,
 }
 
-/// One JDM node, internally tagged by its JDM `type`.
-///
-/// Every variant carries the common `id`, `name`, and optional editor
-/// `position`; use [`JdmNode::id`], [`JdmNode::name`], and
-/// [`JdmNode::node_type`] instead of matching when only those are needed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum JdmNode {
-    /// Graph input. `content.schema` is the JDM JSON-Schema string, if any.
-    InputNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "JdmSchemaContent")]
-        content: Option<JdmSchemaContent>,
-    },
-    /// Graph output. `content.schema` is the JDM JSON-Schema string, if any.
-    OutputNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "JdmSchemaContent")]
-        content: Option<JdmSchemaContent>,
-    },
-    /// Named ZEN Expression assignments.
-    ExpressionNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        content: JdmExpressionContent,
-    },
-    /// Decision table with ZEN unary-test / expression cells.
-    DecisionTableNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        content: JdmDecisionTableContent,
-    },
-    /// Conditional branching on ZEN Expression statements.
-    SwitchNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        content: JdmSwitchContent,
-    },
-    /// Sub-decision: evaluates another decision graph by key.
-    DecisionNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        content: JdmSubDecisionContent,
-    },
-    /// JavaScript function node. Outside the Norn profile: decodable only so
-    /// the checker can reject it with a diagnostic; never executed.
-    FunctionNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        /// Opaque JDM source, either a source string (v1) or `{ "source" }` (v2).
-        content: JsonValue,
-    },
-    /// Custom (adapter-evaluated) node. Outside the Norn profile (v1):
-    /// decodable only so the checker can reject it with a diagnostic.
-    CustomNode {
-        id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<JdmPosition>,
-        content: JdmCustomNodeContent,
-    },
+crate::members::ir_types! {
+    /// One JDM node, internally tagged by its JDM `type`.
+    ///
+    /// Every variant carries the common `id`, `name`, and optional editor
+    /// `position`; use [`JdmNode::id`], [`JdmNode::name`], and
+    /// [`JdmNode::node_type`] instead of matching when only those are needed.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(
+        tag = "type",
+        rename_all = "camelCase",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum JdmNode {
+        /// Graph input. `content.schema` is the JDM JSON-Schema string, if any.
+        InputNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            opt content: JdmSchemaContent,
+        },
+        /// Graph output. `content.schema` is the JDM JSON-Schema string, if any.
+        OutputNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            opt content: JdmSchemaContent,
+        },
+        /// Named ZEN Expression assignments.
+        ExpressionNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            content: JdmExpressionContent,
+        },
+        /// Decision table with ZEN unary-test / expression cells.
+        DecisionTableNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            content: JdmDecisionTableContent,
+        },
+        /// Conditional branching on ZEN Expression statements.
+        SwitchNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            content: JdmSwitchContent,
+        },
+        /// Sub-decision: evaluates another decision graph by key.
+        DecisionNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            content: JdmSubDecisionContent,
+        },
+        /// JavaScript function node. Outside the Norn profile: decodable only so
+        /// the checker can reject it with a diagnostic; never executed.
+        FunctionNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            /// Opaque JDM source, either a source string (v1) or `{ "source" }` (v2).
+            content: JsonValue,
+        },
+        /// Custom (adapter-evaluated) node. Outside the Norn profile (v1):
+        /// decodable only so the checker can reject it with a diagnostic.
+        CustomNode {
+            id: String,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            position: Option<JdmPosition>,
+            content: JdmCustomNodeContent,
+        },
+    }
 }
 
 /// The JDM `type` discriminator of a [`JdmNode`].
@@ -282,33 +271,23 @@ pub enum JdmExecutionMode {
     Loop,
 }
 
-/// Decision-table content (`DecisionTableContent`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmDecisionTableContent {
-    pub hit_policy: JdmHitPolicy,
-    pub inputs: Vec<JdmTableInput>,
-    pub outputs: Vec<JdmTableOutput>,
-    /// Ordered rows; each carries a stable `_id`.
-    pub rules: Vec<JdmTableRow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_field: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JdmExecutionMode")]
-    pub execution_mode: Option<JdmExecutionMode>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    pub pass_through: Option<bool>,
+crate::members::ir_types! {
+    /// Decision-table content (`DecisionTableContent`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmDecisionTableContent {
+        pub hit_policy: JdmHitPolicy,
+        pub inputs: Vec<JdmTableInput>,
+        pub outputs: Vec<JdmTableOutput>,
+        /// Ordered rows; each carries a stable `_id`.
+        pub rules: Vec<JdmTableRow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub input_field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub output_path: Option<String>,
+        opt pub execution_mode: JdmExecutionMode,
+        opt pub pass_through: bool,
+    }
 }
 
 impl JdmDecisionTableContent {
@@ -319,89 +298,61 @@ impl JdmDecisionTableContent {
     }
 }
 
-/// A decision-table input column (`DecisionTableInputField`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmTableInput {
-    pub id: String,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub name: Option<String>,
-    /// Input path; absent means the column's cells are full expressions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    /// Editor column type (for example `"expression"`); ignored by evaluation.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub column_type: Option<String>,
-}
+crate::members::ir_types! {
+    /// A decision-table input column (`DecisionTableInputField`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmTableInput {
+        pub id: String,
+        opt pub name: String,
+        /// Input path; absent means the column's cells are full expressions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub field: Option<String>,
+        /// Editor column type (for example `"expression"`); ignored by evaluation.
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        pub column_type: Option<String>,
+    }
 
-/// A decision-table output column (`DecisionTableOutputField`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmTableOutput {
-    pub id: String,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub name: Option<String>,
-    pub field: String,
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub column_type: Option<String>,
-}
+    /// A decision-table output column (`DecisionTableOutputField`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmTableOutput {
+        pub id: String,
+        opt pub name: String,
+        pub field: String,
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        pub column_type: Option<String>,
+    }
 
-/// One decision-table row: a stable `_id`, an optional `_description`, and one
-/// typed Core program cell per present column id.
-///
-/// An absent input cell is a wildcard matching any value. For unary input cells
-/// (columns declaring `field`), the subject is `Op::Param` index 0 named `"$"`
-/// of the declared column type, bound exclusively by the evaluator; malformed
-/// present cells are rejected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct JdmTableRow {
-    #[serde(rename = "_id")]
-    pub id: String,
-    #[serde(
-        rename = "_description",
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    #[serde(flatten)]
-    pub cells: BTreeMap<String, CoreProgram>,
-}
+    /// One decision-table row: a stable `_id`, an optional `_description`, and one
+    /// typed Core program cell per present column id.
+    ///
+    /// An absent input cell is a wildcard matching any value. For unary input cells
+    /// (columns declaring `field`), the subject is `Op::Param` index 0 named `"$"`
+    /// of the declared column type, bound exclusively by the evaluator; malformed
+    /// present cells are rejected.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct JdmTableRow {
+        #[serde(rename = "_id")]
+        pub id: String,
+        #[serde(rename = "_description")]
+        opt pub description: String,
+        #[serde(flatten)]
+        pub cells: BTreeMap<String, CoreProgram>,
+    }
 
-/// Expression-node content (`ExpressionNodeContent`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmExpressionContent {
-    pub expressions: Vec<JdmExpression>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_field: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JdmExecutionMode")]
-    pub execution_mode: Option<JdmExecutionMode>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    pub pass_through: Option<bool>,
+    /// Expression-node content (`ExpressionNodeContent`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmExpressionContent {
+        pub expressions: Vec<JdmExpression>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub input_field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub output_path: Option<String>,
+        opt pub execution_mode: JdmExecutionMode,
+        opt pub pass_through: bool,
+    }
 }
 
 /// One `key = value` assignment of an expression node.
@@ -413,19 +364,15 @@ pub struct JdmExpression {
     pub value: CoreProgram,
 }
 
-/// Switch-node content (`SwitchNodeContent`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmSwitchContent {
-    /// Absent means `first`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JdmHitPolicy")]
-    pub hit_policy: Option<JdmHitPolicy>,
-    pub statements: Vec<JdmSwitchStatement>,
+crate::members::ir_types! {
+    /// Switch-node content (`SwitchNodeContent`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmSwitchContent {
+        /// Absent means `first`.
+        opt pub hit_policy: JdmHitPolicy,
+        pub statements: Vec<JdmSwitchStatement>,
+    }
 }
 
 /// One switch branch; edges leave the switch with `sourceHandle` = `id`.
@@ -440,41 +387,25 @@ pub struct JdmSwitchStatement {
     pub is_default: Option<bool>,
 }
 
-/// Sub-decision content (`DecisionNodeContent`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JdmSubDecisionContent {
-    /// Bounded ordered application of this existing sub-decision. Execution
-    /// remains refused until the ordered-fold semantics profile is supported.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "OrderedFold")]
-    pub ordered_fold: Option<OrderedFold>,
-    /// Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2
-    /// rule that the envelope declares as a required `rule` dependency. The
-    /// checker resolves it and bounds the sub-decision closure.
-    pub key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_field: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JdmExecutionMode")]
-    pub execution_mode: Option<JdmExecutionMode>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "bool")]
-    pub pass_through: Option<bool>,
+crate::members::ir_types! {
+    /// Sub-decision content (`DecisionNodeContent`).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct JdmSubDecisionContent {
+        /// Bounded ordered application of this existing sub-decision. Execution
+        /// remains refused until the ordered-fold semantics profile is supported.
+        opt pub ordered_fold: OrderedFold,
+        /// Key of the referenced decision graph: the `artifactId` of a `RuleIR` v2
+        /// rule that the envelope declares as a required `rule` dependency. The
+        /// checker resolves it and bounds the sub-decision closure.
+        pub key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub input_field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub output_path: Option<String>,
+        opt pub execution_mode: JdmExecutionMode,
+        opt pub pass_through: bool,
+    }
 }
 
 /// Custom-node content (`CustomNodeContent`). Decodable only for rejection.

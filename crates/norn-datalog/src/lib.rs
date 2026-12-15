@@ -5,6 +5,7 @@ pub mod dataflow;
 mod exec;
 pub mod graph;
 pub mod overlap;
+mod table;
 mod validate;
 
 pub use exec::{Evaluation, ExecBudget, Facts, Relation, Tuple, Usage, evaluate};

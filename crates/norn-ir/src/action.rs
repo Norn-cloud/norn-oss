@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, present_non_null};
+use crate::members::IrVersion01;
 use crate::rule::JsonObject;
 use crate::v2::core::{CoreProgram, Op, ReadPath};
 use crate::v2::idx::Idx;
@@ -28,120 +28,92 @@ use crate::{ActionAggregateInput, ActionEffectProgram, SliceDeclaration};
 
 pub use crate::v2::ingress::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT, V2ActionEnvelope};
 
-/// Typed payload of an `action` artifact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionRoot {
-    /// Stable action id; the projected MCP tool `name`.
-    pub action_id: String,
-    /// Human-readable display name; the MCP tool `title`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Model-facing description; the MCP tool `description`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Scope dimensions the caller must supply (fail closed).
-    pub scope_required: Vec<String>,
-    /// Whether repeating the action with the same input has no further effect.
-    pub idempotent: bool,
-    /// Whether the action appends a ledger event.
-    #[schemars(with = "bool")]
-    pub ledgered: ActionLedgerEffect,
-    /// Ledger category of the event the action appends.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger_category: Option<String>,
-    /// Closed action input schema, using the shared `number` + `nornType`
-    /// Decimal refinement with scale 0..=18. Transports carry these leaves as
-    /// exact JSON strings; the kernel decodes them before authorization or effects.
-    pub input_schema: JsonObject,
-    /// Closed JSON Schema of the action output.
-    pub output_schema: JsonObject,
-    /// Boolean Core program preconditions over the input and the declared
-    /// slice; all must hold before the action's effects are prepared.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preconditions: Vec<CoreProgram>,
-    /// Bounded object reads used by preconditions, resolved in the action's
-    /// commit against the versions they read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub slice: Vec<SliceDeclaration>,
-    /// Bounded exact folds over stored objects, read by preconditions
-    /// by name and resolved in the action's commit against the matched set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub aggregates: Vec<ActionAggregateInput>,
-    /// Ordered input derivations applied before validation and writing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub derive: Vec<ActionInputDerivation>,
-    /// Outbound commands enqueued atomically with this action call.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commands: Vec<ActionCommand>,
-    /// TXN-RULE-1: one pinned synchronous, facts-only RuleIR writer in the
-    /// action's atomic closure. Hosts without this execution profile refuse.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ActionRuleRef")]
-    pub synchronous_rule: Option<ActionRuleRef>,
-    /// The whitelisted effect program; the closed [`ActionEffectProgram`]
-    /// enum is the effect whitelist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_program: Option<ActionEffectProgram>,
-    /// One bounded quantity operation committed with the business effect.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ActionQuantityEffect")]
-    pub quantity_effect: Option<ActionQuantityEffect>,
-    /// Typed links to captured or proposed objects in the same checked commit.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub create_links: Vec<ActionCreateLink>,
-    /// Declared write set: every entity kind the action may change and
-    /// how. The checker verifies effect targets are a subset.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub writes: Vec<ActionWrite>,
-    /// Compensating action for reversal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compensation: Option<ActionCompensation>,
-    /// Access definition that authorizes the action.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<AccessRef>,
-    /// Authorization policy for internal slice and aggregate reads declared on this action.
-    #[serde(default, skip_serializing_if = "SliceReadPolicy::is_default")]
-    pub slice_read_policy: SliceReadPolicy,
-    /// ACTOR-INDEPENDENT-1: protected actor properties of the effect target
-    /// (for example a server-stamped creator) whose recorded principal must
-    /// differ from the verified principal executing this action. The kernel
-    /// compares the committed target values at commit; admission refuses a
-    /// property that a caller could write (one that is not protected).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub independent_of: Vec<crate::PropertyId>,
-    /// Closed UI-facing effect declarations that are not derivable from the
-    /// action's local write set or outbound commands.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ActionUiEffects")]
-    pub ui_effects: Option<ActionUiEffects>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ActionInterval")]
-    pub interval: Option<ActionInterval>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of an `action` artifact.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ActionRoot {
+        /// Stable action id; the projected MCP tool `name`.
+        pub action_id: String,
+        /// Human-readable display name; the MCP tool `title`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub title: Option<String>,
+        /// Model-facing description; the MCP tool `description`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        /// Scope dimensions the caller must supply (fail closed).
+        pub scope_required: Vec<String>,
+        /// Whether repeating the action with the same input has no further effect.
+        pub idempotent: bool,
+        /// Whether the action appends a ledger event.
+        #[schemars(with = "bool")]
+        pub ledgered: ActionLedgerEffect,
+        /// Ledger category of the event the action appends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub ledger_category: Option<String>,
+        /// Closed action input schema, using the shared `number` + `nornType`
+        /// Decimal refinement with scale 0..=18. Transports carry these leaves as
+        /// exact JSON strings; the kernel decodes them before authorization or effects.
+        pub input_schema: JsonObject,
+        /// Closed JSON Schema of the action output.
+        pub output_schema: JsonObject,
+        /// Boolean Core program preconditions over the input and the declared
+        /// slice; all must hold before the action's effects are prepared.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub preconditions: Vec<CoreProgram>,
+        /// Bounded object reads used by preconditions, resolved in the action's
+        /// commit against the versions they read.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub slice: Vec<SliceDeclaration>,
+        /// Bounded exact folds over stored objects, read by preconditions
+        /// by name and resolved in the action's commit against the matched set.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub aggregates: Vec<ActionAggregateInput>,
+        /// Ordered input derivations applied before validation and writing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub derive: Vec<ActionInputDerivation>,
+        /// Outbound commands enqueued atomically with this action call.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub commands: Vec<ActionCommand>,
+        /// TXN-RULE-1: one pinned synchronous, facts-only RuleIR writer in the
+        /// action's atomic closure. Hosts without this execution profile refuse.
+        opt pub synchronous_rule: ActionRuleRef,
+        /// The whitelisted effect program; the closed [`ActionEffectProgram`]
+        /// enum is the effect whitelist.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub effect_program: Option<ActionEffectProgram>,
+        /// One bounded quantity operation committed with the business effect.
+        opt pub quantity_effect: ActionQuantityEffect,
+        /// Typed links to captured or proposed objects in the same checked commit.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub create_links: Vec<ActionCreateLink>,
+        /// Declared write set: every entity kind the action may change and
+        /// how. The checker verifies effect targets are a subset.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub writes: Vec<ActionWrite>,
+        /// Compensating action for reversal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub compensation: Option<ActionCompensation>,
+        /// Access definition that authorizes the action.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub access: Option<AccessRef>,
+        /// Authorization policy for internal slice and aggregate reads declared on this action.
+        #[serde(default, skip_serializing_if = "SliceReadPolicy::is_default")]
+        pub slice_read_policy: SliceReadPolicy,
+        /// ACTOR-INDEPENDENT-1: protected actor properties of the effect target
+        /// (for example a server-stamped creator) whose recorded principal must
+        /// differ from the verified principal executing this action. The kernel
+        /// compares the committed target values at commit; admission refuses a
+        /// property that a caller could write (one that is not protected).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub independent_of: Vec<crate::PropertyId>,
+        /// Closed UI-facing effect declarations that are not derivable from the
+        /// action's local write set or outbound commands.
+        opt pub ui_effects: ActionUiEffects,
+        opt pub interval: ActionInterval,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// Authorization policy for internal slice and aggregate reads declared on an action.
@@ -587,40 +559,30 @@ pub enum ActionUiEffect {
     },
 }
 
-/// One declarative outbound command produced by an action call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionCommand {
-    /// The source system connector to perform this command against.
-    pub connector: String,
-    /// The closed operation to perform.
-    pub operation: ActionCommandOperation,
-    /// The source document type, for example `Sales Order`.
-    pub doctype: String,
-    /// Core program yielding the source document name. Required for submit,
-    /// update, and cancel operations; optional for create.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub name: Option<CoreProgram>,
-    /// Source fields whose values are derived from the action input.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub fields: BTreeMap<String, CoreProgram>,
-    /// Expected source version for a guarded update. The evaluated value is
-    /// carried as `expectedModified` to the connector perform contract.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CoreProgram")]
-    pub expected_modified: Option<CoreProgram>,
-    /// Owner-scoped child-table replacements declared by this command.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub child_merges: Vec<ActionCommandChildMerge<CoreProgram>>,
+crate::members::ir_types! {
+    /// One declarative outbound command produced by an action call.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ActionCommand {
+        /// The source system connector to perform this command against.
+        pub connector: String,
+        /// The closed operation to perform.
+        pub operation: ActionCommandOperation,
+        /// The source document type, for example `Sales Order`.
+        pub doctype: String,
+        /// Core program yielding the source document name. Required for submit,
+        /// update, and cancel operations; optional for create.
+        opt pub name: CoreProgram,
+        /// Source fields whose values are derived from the action input.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub fields: BTreeMap<String, CoreProgram>,
+        /// Expected source version for a guarded update. The evaluated value is
+        /// carried as `expectedModified` to the connector perform contract.
+        opt pub expected_modified: CoreProgram,
+        /// Owner-scoped child-table replacements declared by this command.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub child_merges: Vec<ActionCommandChildMerge<CoreProgram>>,
+    }
 }
 
 /// A declarative owner-scoped complete desired set for one source child table.
@@ -749,27 +711,23 @@ pub struct ToolEffectHints {
     pub idempotent_hint: Option<bool>,
 }
 
-/// A closed quantity intent. Ledger/template identities come from the admitted
-/// definition; callers supply only schema-checked values and optimistic fences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionQuantityEffect {
-    /// Fixed cell-local ledger selected by the installer.
-    pub ledger_id: String,
-    /// Input field carrying the complete v2 balance-version read set. This
-    /// transport field is excluded from an upsert's business property writes.
-    /// When omitted, the host resolves current balance versions inside its
-    /// single-writer commit transaction.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::members::present_non_null"
-    )]
-    #[schemars(with = "String")]
-    pub balance_versions_field: Option<String>,
-    /// The admitted operation; configuration, opening posts and partial
-    /// resolution are intentionally outside the ordinary action vocabulary.
-    pub operation: ActionQuantityOperation,
+crate::members::ir_types! {
+    /// A closed quantity intent. Ledger/template identities come from the admitted
+    /// definition; callers supply only schema-checked values and optimistic fences.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ActionQuantityEffect {
+        /// Fixed cell-local ledger selected by the installer.
+        pub ledger_id: String,
+        /// Input field carrying the complete v2 balance-version read set. This
+        /// transport field is excluded from an upsert's business property writes.
+        /// When omitted, the host resolves current balance versions inside its
+        /// single-writer commit transaction.
+        opt pub balance_versions_field: String,
+        /// The admitted operation; configuration, opening posts and partial
+        /// resolution are intentionally outside the ordinary action vocabulary.
+        pub operation: ActionQuantityOperation,
+    }
 }
 
 /// Ordinary quantity-backed actions can reserve or fully post a reservation.
@@ -820,35 +778,25 @@ pub struct ActionQuantityParameter {
     pub scale: crate::WholeNumber,
 }
 
-/// Declare a typed link inside the action's checked proposal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionCreateLink {
-    /// Optional source written by the same synchronous proposal.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::members::present_non_null"
-    )]
-    #[schemars(with = "ActionLinkSource")]
-    pub source: Option<ActionLinkSource>,
-    /// Link declared on the source object type.
-    pub link: String,
-    /// Fixed concrete target type.
-    pub target_type: String,
-    /// Required input field naming a single captured or proposed target.
-    /// Mutually exclusive with [`Self::target_ids_field`].
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub target_id_field: String,
-    /// Optional string-array input field naming multiple targets for a `to: "many"` link.
-    /// Mutually exclusive with [`Self::target_id_field`].
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::members::present_non_null"
-    )]
-    #[schemars(with = "String")]
-    pub target_ids_field: Option<String>,
+crate::members::ir_types! {
+    /// Declare a typed link inside the action's checked proposal.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ActionCreateLink {
+        /// Optional source written by the same synchronous proposal.
+        opt pub source: ActionLinkSource,
+        /// Link declared on the source object type.
+        pub link: String,
+        /// Fixed concrete target type.
+        pub target_type: String,
+        /// Required input field naming a single captured or proposed target.
+        /// Mutually exclusive with [`Self::target_ids_field`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub target_id_field: String,
+        /// Optional string-array input field naming multiple targets for a `to: "many"` link.
+        /// Mutually exclusive with [`Self::target_id_field`].
+        opt pub target_ids_field: String,
+    }
 }
 
 impl ActionCreateLink {

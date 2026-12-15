@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::present_non_null;
-
 /// Locale-keyed user-facing text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
@@ -42,22 +40,18 @@ pub struct WidgetMessageText {
     pub msg: WidgetMessage,
 }
 
-/// One source message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetMessage {
-    /// [`message_id`] of `source` and `context`.
-    pub id: String,
-    /// The text as written, in the contract's source language.
-    pub source: String,
-    /// What tells this use of the text apart from another use of the same text.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub context: Option<String>,
+crate::members::ir_types! {
+    /// One source message.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct WidgetMessage {
+        /// [`message_id`] of `source` and `context`.
+        pub id: String,
+        /// The text as written, in the contract's source language.
+        pub source: String,
+        /// What tells this use of the text apart from another use of the same text.
+        opt pub context: String,
+    }
 }
 
 impl WidgetText {

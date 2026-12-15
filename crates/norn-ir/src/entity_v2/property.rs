@@ -32,7 +32,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::MarkingId;
-use crate::members::{WholeNumber, present_non_null};
+use crate::members::WholeNumber;
 use crate::rule::JsonObject;
 
 /// Grammar of a [`PropertyTypeName`] (published as the schema `pattern`;
@@ -81,30 +81,26 @@ impl DecimalLiteral {
     }
 }
 
-/// A reusable, named property type: the unit of reuse across object types
-/// (Foundry "shared property type", LinkML `type`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PropertyTypeDef {
-    /// Unique name within the artifact set (and against registry names).
-    pub name: PropertyTypeName,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-    /// The value kind.
-    #[serde(rename = "type")]
-    pub property_type: PropertyType,
-    /// Constraints on values of this type. Omitted when empty.
-    #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
-    pub constraints: PropertyConstraints,
-    /// Classification markings applied to every property using this type.
-    /// Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markings: Vec<MarkingId>,
+crate::members::ir_types! {
+    /// A reusable, named property type: the unit of reuse across object types
+    /// (Foundry "shared property type", LinkML `type`).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct PropertyTypeDef {
+        /// Unique name within the artifact set (and against registry names).
+        pub name: PropertyTypeName,
+        opt pub description: String,
+        /// The value kind.
+        #[serde(rename = "type")]
+        pub property_type: PropertyType,
+        /// Constraints on values of this type. Omitted when empty.
+        #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
+        pub constraints: PropertyConstraints,
+        /// Classification markings applied to every property using this type.
+        /// Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub markings: Vec<MarkingId>,
+    }
 }
 
 /// METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type.
@@ -143,130 +139,96 @@ impl PropertyAdditivity {
     }
 }
 
-/// The value kind of a property, tagged by `kind`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum PropertyType {
-    /// A Unicode string, optionally in a well-known [`TextFormat`].
-    Text {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "TextFormat")]
-        format: Option<TextFormat>,
-    },
-    /// A signed 64-bit integer.
-    Integer {
-        /// Explicit aggregation contract; a missing declaration fails closed.
-        #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
-        additivity: PropertyAdditivity,
-    },
-    /// An exact decimal with a fixed number of fraction digits, optionally a
-    /// quantity in a declared unit.
-    Decimal {
-        /// Explicit aggregation contract; units do not imply additivity.
-        #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
-        additivity: PropertyAdditivity,
-        /// Fraction digits every value is held at (`2` for cents). At most 28,
-        /// the exact range of ZEN Expression's decimal (checked by
-        /// `norn-checker`).
-        scale: WholeNumber,
-        /// VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "crate::Rounding")]
-        rounding: Option<crate::Rounding>,
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "UnitRef")]
-        unit: Option<UnitRef>,
-        /// Authoritative currency path relative to the object holding this amount.
-        /// Monetary decimals declare this instead of a quantity unit. Metrics
-        /// must verify this source; descriptions and names carry no semantics.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "crate::metric::DimensionPath")]
-        currency_source: Option<crate::metric::DimensionPath>,
-        /// VAL-RATE: currency per this unit, distinct from a quantity's `unit`.
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "UnitRef")]
-        per_unit: Option<UnitRef>,
-        /// METRIC-UNIT-PARTITION-1: the sibling properties whose values
-        /// together are this quantity's unit, when it has no static `unit`.
-        /// Aggregating questions must group by or fix each of them.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unit_source: Vec<super::object::PropertyId>,
-    },
-    /// VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale.
-    DecimalBinding {
-        /// Same-name members in one interface bind identically.
-        group: String,
-    },
-    /// `true` or `false`.
-    Boolean {},
-    /// An instant in time with an explicit timezone policy.
-    Timestamp {
-        /// How the offset is held. Required: there is no ambient timezone.
-        timezone: TimezonePolicy,
-    },
-    /// An ISO 8601 calendar date (`YYYY-MM-DD`) with no time and no zone.
-    Date {},
-    /// An exact elapsed duration (fixed-length units only; calendar periods
-    /// such as months are not durations).
-    Duration {},
-    /// One of a closed set of string values.
-    Enum {
-        /// Declared values, in presentation order; unique and non-empty.
-        values: Vec<EnumValue>,
-    },
-    /// A closed structured value. Every member is present; nullability of
-    /// the containing property applies to the whole record.
-    Record { members: Vec<RecordMember> },
-    /// Opaque JSON (an extension payload), optionally described by a JSON
-    /// Schema document the checker does not interpret.
-    JsonExt {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "JsonObject")]
-        schema: Option<JsonObject>,
-    },
-    /// The shared property type (local or registry) with this name.
-    Ref {
-        /// The referenced [`PropertyTypeDef`] name.
-        name: PropertyTypeName,
-        /// METRIC-ADDITIVITY-REF-1: the aggregation contract at this use
-        /// site. It may only refine a referenced type that declares none, and
-        /// applies only when the ref resolves to an integer or decimal.
-        #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
-        additivity: PropertyAdditivity,
-        /// METRIC-UNIT-PARTITION-1: the unit source at this use site, for a
-        /// ref that resolves to a decimal declaring none of its own.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unit_source: Vec<super::object::PropertyId>,
-    },
+crate::members::ir_types! {
+    /// The value kind of a property, tagged by `kind`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "kebab-case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum PropertyType {
+        /// A Unicode string, optionally in a well-known [`TextFormat`].
+        Text {
+            opt format: TextFormat,
+        },
+        /// A signed 64-bit integer.
+        Integer {
+            /// Explicit aggregation contract; a missing declaration fails closed.
+            #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
+            additivity: PropertyAdditivity,
+        },
+        /// An exact decimal with a fixed number of fraction digits, optionally a
+        /// quantity in a declared unit.
+        Decimal {
+            /// Explicit aggregation contract; units do not imply additivity.
+            #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
+            additivity: PropertyAdditivity,
+            /// Fraction digits every value is held at (`2` for cents). At most 28,
+            /// the exact range of ZEN Expression's decimal (checked by
+            /// `norn-checker`).
+            scale: WholeNumber,
+            /// VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.
+            opt rounding: crate::Rounding,
+            opt unit: UnitRef,
+            /// Authoritative currency path relative to the object holding this amount.
+            /// Monetary decimals declare this instead of a quantity unit. Metrics
+            /// must verify this source; descriptions and names carry no semantics.
+            opt currency_source: crate::metric::DimensionPath,
+            /// VAL-RATE: currency per this unit, distinct from a quantity's `unit`.
+            opt per_unit: UnitRef,
+            /// METRIC-UNIT-PARTITION-1: the sibling properties whose values
+            /// together are this quantity's unit, when it has no static `unit`.
+            /// Aggregating questions must group by or fix each of them.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            unit_source: Vec<super::object::PropertyId>,
+        },
+        /// VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale.
+        DecimalBinding {
+            /// Same-name members in one interface bind identically.
+            group: String,
+        },
+        /// `true` or `false`.
+        Boolean {},
+        /// An instant in time with an explicit timezone policy.
+        Timestamp {
+            /// How the offset is held. Required: there is no ambient timezone.
+            timezone: TimezonePolicy,
+        },
+        /// An ISO 8601 calendar date (`YYYY-MM-DD`) with no time and no zone.
+        Date {},
+        /// An exact elapsed duration (fixed-length units only; calendar periods
+        /// such as months are not durations).
+        Duration {},
+        /// One of a closed set of string values.
+        Enum {
+            /// Declared values, in presentation order; unique and non-empty.
+            values: Vec<EnumValue>,
+        },
+        /// A closed structured value. Every member is present; nullability of
+        /// the containing property applies to the whole record.
+        Record { members: Vec<RecordMember> },
+        /// Opaque JSON (an extension payload), optionally described by a JSON
+        /// Schema document the checker does not interpret.
+        JsonExt {
+            opt schema: JsonObject,
+        },
+        /// The shared property type (local or registry) with this name.
+        Ref {
+            /// The referenced [`PropertyTypeDef`] name.
+            name: PropertyTypeName,
+            /// METRIC-ADDITIVITY-REF-1: the aggregation contract at this use
+            /// site. It may only refine a referenced type that declares none, and
+            /// applies only when the ref resolves to an integer or decimal.
+            #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
+            additivity: PropertyAdditivity,
+            /// METRIC-UNIT-PARTITION-1: the unit source at this use site, for a
+            /// ref that resolves to a decimal declaring none of its own.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            unit_source: Vec<super::object::PropertyId>,
+        },
+    }
 }
 
 impl PropertyType {
@@ -461,76 +423,42 @@ pub enum UnitSystem {
     Qudt,
 }
 
-/// One declared value of an `enum` property.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EnumValue {
-    /// The stored value; stable once published.
-    pub value: String,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub description: Option<String>,
-}
+crate::members::ir_types! {
+    /// One declared value of an `enum` property.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EnumValue {
+        /// The stored value; stable once published.
+        pub value: String,
+        opt pub description: String,
+    }
 
-/// Constraints on the values of a property type.
-///
-/// Applicability (checked by `norn-checker`): `min`/`max` apply to `integer`
-/// and `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;
-/// `nullable` applies to every kind. Through a `ref` they apply to the
-/// referenced type's kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PropertyConstraints {
-    /// Whether a value may be absent (`null`). Defaults to `false`; the
-    /// canonical form omits `false`.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub nullable: bool,
-    /// Inclusive lower bound.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "DecimalLiteral")]
-    pub min: Option<DecimalLiteral>,
-    /// Inclusive upper bound.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "DecimalLiteral")]
-    pub max: Option<DecimalLiteral>,
-    /// Minimum length in Unicode scalar values.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WholeNumber")]
-    pub min_length: Option<WholeNumber>,
-    /// Maximum length in Unicode scalar values.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WholeNumber")]
-    pub max_length: Option<WholeNumber>,
-    /// A regular expression the value must contain a match for (JSON Schema
-    /// `pattern` semantics: unanchored; write `^…$` for a full match). The
-    /// dialect is `regex-lite`, the ZEN Expression pure profile's engine.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub pattern: Option<String>,
+    /// Constraints on the values of a property type.
+    ///
+    /// Applicability (checked by `norn-checker`): `min`/`max` apply to `integer`
+    /// and `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;
+    /// `nullable` applies to every kind. Through a `ref` they apply to the
+    /// referenced type's kind.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct PropertyConstraints {
+        /// Whether a value may be absent (`null`). Defaults to `false`; the
+        /// canonical form omits `false`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub nullable: bool,
+        /// Inclusive lower bound.
+        opt pub min: DecimalLiteral,
+        /// Inclusive upper bound.
+        opt pub max: DecimalLiteral,
+        /// Minimum length in Unicode scalar values.
+        opt pub min_length: WholeNumber,
+        /// Maximum length in Unicode scalar values.
+        opt pub max_length: WholeNumber,
+        /// A regular expression the value must contain a match for (JSON Schema
+        /// `pattern` semantics: unanchored; write `^…$` for a full match). The
+        /// dialect is `regex-lite`, the ZEN Expression pure profile's engine.
+        opt pub pattern: String,
+    }
 }
 
 impl PropertyConstraints {

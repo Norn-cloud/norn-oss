@@ -10,7 +10,8 @@ use serde_json::Value;
 use super::expr::{BinaryOp, BinderId, CallFn, ClosureFn, CompareOp, Expr, ExprError, LogicalOp};
 use super::law_core::{LawLowerer, Lowered};
 use super::law_core_ty::{
-    expect_bool, join_blocks, join_core_types, retype_in, sum_accumulator_shape,
+    expect_bool, is_valid_dst_policy, join_blocks, join_core_types, retype_in,
+    sum_accumulator_shape, validate_dst_policy_ty,
 };
 
 /// Maximum static Unicode scalar prefix length accepted by `Op::Take`.
@@ -866,36 +867,8 @@ impl LawLowerer<'_> {
             return Ok(id);
         }
         let (id, ty) = self.lower(expr, depth)?;
-        match ty {
-            CoreType::Enum { values }
-                if !values.is_empty() && values.iter().all(|value| is_valid_dst_policy(value)) =>
-            {
-                Ok(id)
-            }
-            CoreType::Enum { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy enum may contain only \"reject\", \"earlier\", or \"later\"",
-            )),
-            CoreType::Text { .. } => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")",
-            )),
-            CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::Option { .. }
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt => Err(ExprError::new(
-                "NORN-FLOW-TYPE",
-                "resolveLocalTimestamp requires a DST policy enum or valid string literal operand",
-            )),
-        }
+        validate_dst_policy_ty(&ty)?;
+        Ok(id)
     }
 
     fn lower_date(
@@ -959,10 +932,6 @@ impl LawLowerer<'_> {
         }
         Ok((lhs, rhs))
     }
-}
-
-fn is_valid_dst_policy(policy: &str) -> bool {
-    matches!(policy, "reject" | "earlier" | "later")
 }
 
 fn parse_static_take_count(expr: &Expr) -> Result<u32, ExprError> {

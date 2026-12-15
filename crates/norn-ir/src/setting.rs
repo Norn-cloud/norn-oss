@@ -17,7 +17,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::{IrVersion01, present_non_null};
+use crate::members::IrVersion01;
 use crate::rule::JsonObject;
 use crate::{Decimal, DecimalLiteral, JsonValue, RuntimeValue, RuntimeValueError};
 
@@ -123,45 +123,29 @@ impl SettingValue {
     }
 }
 
-/// The wire form of [`SettingRoot`]: `valueType` and `value` side by side.
-#[derive(Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(rename = "SettingRoot")]
-struct SettingRootWire {
-    setting_version: IrVersion01,
-    setting_key: String,
-    value_type: SettingValueType,
-    /// The value, whose JSON type agrees with `valueType`. A `json` setting
-    /// may be `null`.
-    value: JsonValue,
-    effective_from: String,
-    /// Must sort after `effectiveFrom` (checker rule).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    effective_to: Option<String>,
-    /// The setting version this one replaces.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "SettingSupersedes")]
-    supersedes: Option<SettingSupersedes>,
-    review: SettingReview,
-    /// Scope dimensions the caller must supply (fail closed).
-    scope_required: Vec<String>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// The wire form of [`SettingRoot`]: `valueType` and `value` side by side.
+    #[derive(Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    #[schemars(rename = "SettingRoot")]
+    struct SettingRootWire {
+        setting_version: IrVersion01,
+        setting_key: String,
+        value_type: SettingValueType,
+        /// The value, whose JSON type agrees with `valueType`. A `json` setting
+        /// may be `null`.
+        value: JsonValue,
+        effective_from: String,
+        /// Must sort after `effectiveFrom` (checker rule).
+        opt effective_to: String,
+        /// The setting version this one replaces.
+        opt supersedes: SettingSupersedes,
+        review: SettingReview,
+        /// Scope dimensions the caller must supply (fail closed).
+        scope_required: Vec<String>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt extensions: JsonObject,
+    }
 }
 
 impl TryFrom<SettingRootWire> for SettingRoot {
@@ -282,35 +266,19 @@ pub struct SettingSupersedes {
     pub additional: JsonObject,
 }
 
-/// Review state of a setting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingReview {
-    pub state: SettingReviewState,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub reviewed_by: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub reviewed_at: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub reason: Option<String>,
-    /// Members the validator does not check, kept verbatim.
-    #[serde(flatten)]
-    pub additional: JsonObject,
+crate::members::ir_types! {
+    /// Review state of a setting.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SettingReview {
+        pub state: SettingReviewState,
+        opt pub reviewed_by: String,
+        opt pub reviewed_at: String,
+        opt pub reason: String,
+        /// Members the validator does not check, kept verbatim.
+        #[serde(flatten)]
+        pub additional: JsonObject,
+    }
 }
 
 /// Review states of a setting.

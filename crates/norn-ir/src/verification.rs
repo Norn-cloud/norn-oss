@@ -8,7 +8,6 @@ pub mod guarantees;
 /// Translation-preservation goals and their proof status.
 pub mod translation;
 
-use crate::members::present_non_null;
 use crate::{IrVersion01, ProvenanceSource};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,60 +44,50 @@ pub fn effective_law_instance_schema() -> schemars::Schema {
     schemars::schema_for!(EffectiveLawInstance)
 }
 
-/// One protected law; its predicates use the subject's `self` environment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LawIR {
-    /// Wire format version.
-    pub law_version: IrVersion01,
-    /// Stable identity, preserved by all authoring faces.
-    pub id: String,
-    /// Principal or registry owner of changes to this law.
-    pub owner: String,
-    /// Reporting severity, independent of proof status.
-    pub severity: LawSeverity,
-    /// Reviewed explanation.
-    pub rationale: String,
-    /// Source and interpretation provenance.
-    pub provenance: LawProvenance,
-    /// Applicability, independent of the artifact's authorization scope.
-    pub scope: LawScope,
-    /// Exact ontology object type whose record is bound as `self`.
-    pub subject: String,
-    /// Optional pointwise activation predicate (not an edge trigger).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "crate::v2::core::CoreProgram")]
-    pub condition: Option<crate::v2::core::CoreProgram>,
-    /// Admitted temporal wrapper.
-    pub modality: LawModality,
-    /// Optional progress bound.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "LawTiming")]
-    pub timing: Option<LawTiming>,
-    /// Predicate or exact ontology-bound behavior/invariant identity.
-    pub response: LawResponse,
-    /// The law owner's declared exception tree. Omitted when empty, and an
-    /// explicit `[]` is refused, so a law without exceptions has exactly one
-    /// encoding and keeps its canonical bytes and pin.
-    #[serde(
-        default,
-        deserialize_with = "nonempty_exceptions",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    #[schemars(length(min = 1))]
-    pub exceptions: Vec<LawException>,
-    /// Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.
-    /// Omitted when empty so laws without settings keep their canonical bytes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settings: Vec<LawSettingBinding>,
+crate::members::ir_types! {
+    /// One protected law; its predicates use the subject's `self` environment.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LawIR {
+        /// Wire format version.
+        pub law_version: IrVersion01,
+        /// Stable identity, preserved by all authoring faces.
+        pub id: String,
+        /// Principal or registry owner of changes to this law.
+        pub owner: String,
+        /// Reporting severity, independent of proof status.
+        pub severity: LawSeverity,
+        /// Reviewed explanation.
+        pub rationale: String,
+        /// Source and interpretation provenance.
+        pub provenance: LawProvenance,
+        /// Applicability, independent of the artifact's authorization scope.
+        pub scope: LawScope,
+        /// Exact ontology object type whose record is bound as `self`.
+        pub subject: String,
+        /// Optional pointwise activation predicate (not an edge trigger).
+        opt pub condition: crate::v2::core::CoreProgram,
+        /// Admitted temporal wrapper.
+        pub modality: LawModality,
+        /// Optional progress bound.
+        opt pub timing: LawTiming,
+        /// Predicate or exact ontology-bound behavior/invariant identity.
+        pub response: LawResponse,
+        /// The law owner's declared exception tree. Omitted when empty, and an
+        /// explicit `[]` is refused, so a law without exceptions has exactly one
+        /// encoding and keeps its canonical bytes and pin.
+        #[serde(
+            default,
+            deserialize_with = "nonempty_exceptions",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        #[schemars(length(min = 1))]
+        pub exceptions: Vec<LawException>,
+        /// Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.
+        /// Omitted when empty so laws without settings keep their canonical bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub settings: Vec<LawSettingBinding>,
+    }
 }
 
 /// How a governing law selects the effective instant for a bound `Norn.setting`.
@@ -304,34 +293,18 @@ pub enum LawSeverity {
     Warning,
 }
 
-/// Reviewed law provenance; optional members are absent rather than synthesized nulls.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LawProvenance {
-    /// Existing source taxonomy.
-    pub source: ProvenanceSource,
-    /// Original source path or reviewed source document.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub source_path: Option<String>,
-    /// Reviewing/authoring principal.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub actor_id: Option<String>,
-    /// Source timestamp, never read from a clock by this library.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub created_at: Option<String>,
+crate::members::ir_types! {
+    /// Reviewed law provenance; optional members are absent rather than synthesized nulls.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LawProvenance {
+        /// Existing source taxonomy.
+        pub source: ProvenanceSource,
+        /// Original source path or reviewed source document.
+        opt pub source_path: String,
+        /// Reviewing/authoring principal.
+        opt pub actor_id: String,
+        /// Source timestamp, never read from a clock by this library.
+        opt pub created_at: String,
+    }
 }
