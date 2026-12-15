@@ -14,14 +14,6 @@ path = "src/lib.rs"
 name = "suites"
 path = "tests/suites.rs"
 
-[features]
-native-proof-driver = []
-
-[[bin]]
-name = "norn-proof-quint"
-path = "src/bin/norn-proof-quint.rs"
-required-features = ["native-proof-driver"]
-
 [[example]]
 name = "jewelry_demo"
 test = true

@@ -314,8 +314,6 @@
   "crates/norn-checker/src/obligations/lifecycle/finite.rs:loop-linear-scan": 3,
   "crates/norn-checker/src/obligations/lifecycle/graph.rs:loop-linear-scan": 2,
   "crates/norn-checker/src/obligations/lifecycle/soundness.rs:loop-linear-scan": 1,
-  "crates/norn-checker/src/obligations/quint/driver.rs:loop-heavy-work": 1,
-  "crates/norn-checker/src/obligations/quint/driver.rs:loop-linear-scan": 3,
   "crates/norn-checker/src/obligations/specialisation.rs:loop-linear-scan": 2,
   "crates/norn-checker/src/obligations/specialisation/footprint.rs:loop-linear-scan": 4,
   "crates/norn-checker/src/obligations/translation.rs:loop-heavy-work": 1,
