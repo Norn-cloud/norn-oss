@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::DecimalLiteral;
 use norn_ir::v2::proof::SourceSpan;
-use tsrs_ast::{Kind, Node, SourceFile};
+use tsrs_ast::{Kind, Node, SourceFile, is_const_type_reference};
 use tsrs_core::P;
 
 use super::SDK_MODULE;
-use crate::compiler::def_helpers::DefinitionCompiler;
 use crate::compiler::types::{
     CompileError, is_string_literal_like, relative_virtual_path, source_location_of,
 };
@@ -263,8 +262,24 @@ impl Scope {
         Ok(())
     }
 
-    pub(super) fn unwrap(node: P<Node>) -> P<Node> {
-        DefinitionCompiler::unwrap(node)
+    pub(super) fn unwrap(mut expr: P<Node>) -> P<Node> {
+        loop {
+            let kind = expr.kind();
+            if kind == Kind::ParenthesizedExpression {
+                expr = expr.as_parenthesized_expression().expression();
+            } else if kind == Kind::SatisfiesExpression {
+                expr = expr.as_satisfies_expression().expression;
+            } else if kind == Kind::AsExpression {
+                let as_expr = expr.as_as_expression();
+                if is_const_type_reference(as_expr.type_) {
+                    expr = as_expr.expression;
+                } else {
+                    return expr;
+                }
+            } else {
+                return expr;
+            }
+        }
     }
 
     /// Follows top-level `const` bindings to the expression they name.

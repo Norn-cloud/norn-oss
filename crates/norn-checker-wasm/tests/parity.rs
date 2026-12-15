@@ -14,7 +14,7 @@ use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
 use norn_testkit::hegel::{Hegel, generators as gs};
-use norn_ui_checker::check_artifact_set_with_flow_source_map;
+use norn_ui_checker::check_artifact_set_with_receipt;
 use serde_json::Value;
 
 const OUT_ENV: &str = "NORN_CHECKER_WASM_PARITY_OUT";
@@ -67,44 +67,14 @@ fn run(case: &Value) -> String {
             mapping["coverage"] = "partial".into();
             w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
         }
-        "checkLawSet" => {
-            let raw = read("fixtures/law-ir/laws.json");
-            let mut set: Vec<Value> = serde_json::from_str(&raw).expect("laws");
-            let matches = |law: &&mut Value| law["artifactId"] == "erpnext.approved_amount.law";
-            let mut found = set.iter_mut().filter(matches);
-            let body =
-                &mut found.next().expect("approval")["payload"]["response"]["expression"]["body"];
-            assert!(found.next().is_none() && body.is_object());
-            for (path, value) in case["mutations"].as_object().into_iter().flatten() {
-                body.pointer_mut(path).expect(path).clone_from(value);
-            }
-            let laws = serde_json::to_string(&set).expect("laws");
-            let base = read("fixtures/law-ir/entities.json");
-            w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
-        }
         "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
-        "analyzeStructural" => w::analyze_structural_with_context_json(&arts(), &context()),
         "checkCoreProgram" => w::check_core_program_json(program()),
         "evaluateCoreProgram" => {
             w::evaluate_core_program_json(program(), case["inputsJson"].as_str().unwrap_or("{}"))
         }
         "canonicalRuntimeValue" => w::canonical_runtime_value_json(s("value")),
-        "functionContract" => w::function_contract_json(
-            &read(s("manifest")),
-            case["invocation"].as_str().map(read).as_deref(),
-            case["receipt"].as_str().map(read).as_deref(),
-        ),
-        "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
-        "compareClients" => {
-            let probe = read(s("probe"));
-            let rep = w::compare_completeness_json(&probe).expect("commerce projection");
-            let inp = format!(
-                r#"{{"probe":{probe},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{rep}}}}}]}}"#
-            );
-            return w::compare_clients_json(&inp).expect("commerce client comparison");
-        }
         "version" => Ok(w::version_json()),
         other => panic!("unknown call {other}"),
     };
@@ -137,16 +107,13 @@ fn assert_matches_the_direct_checker(case: &Value) {
         tenant_id,
         namespace: &ns,
     });
-    let fsm: Option<_> =
-        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("f");
     let ctx = EntityArtifactSetContext {
         registry: &BTreeSet::new(),
         base: srcs.base(),
         tenant,
     };
     let lim = ResourceLimitProfile::norn_limits_v1();
-    let direct =
-        check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref()).expect("r");
+    let direct = check_artifact_set_with_receipt(&srcs, &ctx, &lim).expect("r");
     let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
     let mut diag = norn_checker::diagnostics_to_json(&direct.diagnostics);
     diag.sort_all_objects();

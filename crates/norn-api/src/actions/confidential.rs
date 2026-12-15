@@ -11,17 +11,18 @@
 use norn_cell::{compute::lineage::keyed_receipt_handle, engine::SqlEngine};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::label::IntegrityLevel;
-use norn_ir::{ActionRoot, JsonValue, MarkingId};
+use norn_ir::{ActionRoot, JsonValue, MarkingId, RuntimeValue};
 use norn_kernel::ActionOutcome;
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
 
-use super::{ActionCallOutcome, ActionCommit, ActionReceipt, ActionRequest, TraceContext};
+use super::{ActionCallOutcome, ActionCommit, ActionReceipt};
 use crate::host::DevHost;
 
 /// Whether `action` declares `confidentialOutcome` markings that `actor` lacks
 /// `norn.reveal` clearance to observe. Fails closed (`true`) if the declaration
 /// is malformed or references an undeclared/untrusted marking.
-pub(super) fn should_redact_outcome<E: SqlEngine>(
+#[must_use]
+pub fn should_redact_outcome<E: SqlEngine>(
     host: &DevHost<E>,
     policy: &V2Policy,
     action: &ActionRoot,
@@ -50,27 +51,31 @@ pub(super) fn should_redact_outcome<E: SqlEngine>(
 }
 
 /// Build the constant-shape opaque receipt for an uncleared caller.
-pub(super) fn opaque_receipt(
+#[must_use]
+pub fn opaque_receipt(
     action_id: &str,
-    request: &ActionRequest,
+    idempotency_key: &str,
     outcome: &ActionOutcome,
     key: &[u8],
 ) -> ActionReceipt {
     let record = match outcome {
         ActionOutcome::Committed { record, .. } | ActionOutcome::Replayed { record } => record,
     };
-    let material = format!("confidential:{action_id}/{}", request.idempotency_key);
+    let material = format!("confidential:{action_id}/{idempotency_key}");
     ActionReceipt {
         outcome: ActionCallOutcome::Accepted,
+        action_id: action_id.to_owned(),
+        idempotency_key: idempotency_key.to_owned(),
         object_type: record.object.object_type.as_str().to_owned(),
         object_id: record.object.key.clone(),
         version: 0,
         receipt: ActionCommit {
-            receipt_hash: keyed_receipt_handle(key, &material),
             commit_seq: 0,
-            recorded_at_ms: 0,
+            receipt_hash: keyed_receipt_handle(key, &material),
+            definitions_version: 0,
+            model_hash: String::new(),
         },
-        trace: record.trace.clone().map(TraceContext::from),
+        output: RuntimeValue::Null,
     }
 }
 

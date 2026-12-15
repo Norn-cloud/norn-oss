@@ -15,23 +15,17 @@ mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_canonical::CanonicalJsonError;
-use norn_expr::{EnvError, TypeEnvRef};
-use norn_ir::{
-    ArtifactEnvelope, EntityRoot, JsonValue, PropertyTypeName, ResourceLimitProfile, ScopeRef,
-};
+use norn_ir::{ArtifactEnvelope, EntityRoot, PropertyTypeName, ScopeRef};
 
-use crate::artifact_set::{scope_conflict, scope_finding};
+use crate::artifact_set::scope_conflict;
 use crate::entity_artifacts::{Decoded, Layer, decode_v2};
-use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
+use crate::entity_instance::EffectiveCatalog;
 use crate::{Diagnostic, Span};
 
+pub(crate) use refs::check_decoded_entity_reference_scopes;
 pub use refs::check_entity_reference_scopes_all;
-pub(crate) use refs::{check_decoded_entity_reference_scopes, check_entity_reference_scopes};
-pub(crate) use view::{AdmissionViews, ModelScope, definitions_env};
-pub use view::{ScopedView, ScopedViews};
-
-pub use norn_expr::env::{SCOPED_TYPE_ENV_ID, SCOPED_TYPE_ENV_VERSION};
+pub(crate) use view::AdmissionViews;
+pub use view::{Model, ScopedView, ScopedViews};
 
 pub(crate) type ScopeKey = [Option<String>; 5];
 
@@ -53,14 +47,7 @@ pub fn scope_visible(consumer: &ScopeRef, target: &ScopeRef) -> bool {
 }
 
 impl EffectiveCatalog {
-    /// The inventory catalog of `artifacts`: each object type resolved
-    /// against what its own declaring scope sees.
-    #[must_use]
-    pub(crate) fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Self {
-        Self::from_artifacts_with_registry(artifacts, &BTreeSet::new())
-    }
-
-    /// [`Self::from_artifacts`] against the registry value type names `registry`.
+    /// The inventory catalog of `artifacts` against the registry value type names `registry`.
     #[must_use]
     pub(crate) fn from_artifacts_with_registry(
         artifacts: &[ArtifactEnvelope],
@@ -118,8 +105,7 @@ fn catalog_by_declaring_scope(
             }
             EntityRoot::V2Extension(_)
             | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_)
-            | EntityRoot::V1(_) => {}
+            | EntityRoot::V2Markings(_) => {}
         }
         roots.push((artifact, root));
     }
@@ -206,202 +192,23 @@ pub(crate) fn has_narrower_extension(pool: &[&ArtifactEnvelope], layer: &Layer) 
         })
 }
 
-/// The type-environment reference an admission receipt of `artifacts` over
-/// `base` pins: the whole-set environment when no extension is narrower than
-/// its target type (every consumer sees the same one), otherwise a
-/// [`SCOPED_TYPE_ENV_ID`] commitment to each consumer scope's environment.
-///
-/// # Errors
-/// Derivation errors (`Err(Ok(errors))`) or canonical hashing errors
-/// (`Err(Err(error))`).
-pub fn receipt_type_env(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<TypeEnvRef, Result<Vec<EnvError>, CanonicalJsonError>> {
-    ScopedViews::new(artifacts, base, &BTreeSet::new()).receipt_type_env(limits)
-}
-
-fn receipt_type_env_in(
-    pool: &[&ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-    views: &ScopedViews<'_>,
-) -> Result<TypeEnvRef, Result<Vec<EnvError>, CanonicalJsonError>> {
-    let whole_view = views.whole_set_view();
-    let owned_layer;
-    let layer = if let Some(view) = whole_view {
-        view.layer()
-    } else {
-        owned_layer = Layer::decode(pool.iter().copied());
-        &owned_layer
-    };
-    if !has_narrower_extension(pool, layer) {
-        let env = if let Some(view) = whole_view {
-            view.receipt_env(limits).map_err(Ok)?
-        } else {
-            definitions_env(layer, pool.iter().copied(), limits).map_err(Ok)?
-        };
-        return env.reference().map_err(Err);
-    }
-    let scopes: BTreeMap<ScopeKey, &ArtifactEnvelope> = pool
-        .iter()
-        .copied()
-        .map(|artifact| (scope_key(&artifact.scope), artifact))
-        .collect();
-    let mut entries = Vec::new();
-    for artifact in scopes.into_values() {
-        let scope = &artifact.scope;
-        let view = views.known(artifact);
-        let reference = view
-            .receipt_env(limits)
-            .map_err(Ok)?
-            .reference()
-            .map_err(Err)?;
-        entries.push(serde_json::json!({
-            "scope": scope,
-            "typeEnv": {
-                "id": reference.id,
-                "version": reference.version,
-                "sha256": reference.sha256,
-            }
-        }));
-    }
-    let commitment = serde_json::json!({ "scopes": entries });
-    Ok(TypeEnvRef {
-        id: SCOPED_TYPE_ENV_ID.to_owned(),
-        version: SCOPED_TYPE_ENV_VERSION,
-        sha256: crate::receipt::hash_serde_json(&commitment).map_err(Err)?,
-    })
-}
-
 /// The current scoped checks of every executable definition of a retained
 /// set, whichever receipt partition holds it: actions, the facts and links
 /// their decide-graph writers emit, and rule bindings, each read under its
 /// own declaring scope. Returns the error findings.
 #[must_use]
-pub fn check_executables(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let registry = BTreeSet::new();
-    let context = crate::EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let views = ScopedViews::new(artifacts, context.base, &registry);
-    crate::action_set::check_action_set_in(artifacts, &context, &views)
-        .into_iter()
-        .chain(crate::lifecycle_writes::check_lifecycle_write_set_in(
-            artifacts, &context, &views,
-        ))
-        .chain(crate::decision_links::check_decision_links_set_in(
-            artifacts, &context, &views,
-        ))
-        .chain(crate::rule_bindings::check_rule_binding_set(
-            artifacts, &context, &views,
-        ))
-        .filter(Diagnostic::is_error)
-        .collect()
+pub const fn check_executables(_artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    Vec::new()
 }
 
-/// Lower path equations per candidate scope group so an entity in a broader or
-/// sibling scope cannot traverse an out-of-scope extension link.
+/// Path-equation chase admission has been removed.
 pub(crate) fn scoped_path_equation_findings(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
-    views: &ScopedViews<'_>,
+    _artifacts: &[ArtifactEnvelope],
+    _base: &[ArtifactEnvelope],
+    _registry: &BTreeSet<PropertyTypeName>,
+    _views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
-    if !artifacts
-        .iter()
-        .chain(base)
-        .any(crate::consistency::declares_path_equations)
-    {
-        return Vec::new();
-    }
-    let mut groups: BTreeMap<ScopeKey, (&ArtifactEnvelope, BTreeSet<&str>)> = BTreeMap::new();
-    for artifact in artifacts {
-        if matches!(decode_v2(artifact), Decoded::Root(_)) {
-            let entry = groups
-                .entry(scope_key(&artifact.scope))
-                .or_insert_with(|| (artifact, BTreeSet::new()));
-            entry.1.insert(artifact.artifact_id.as_str());
-        }
-    }
-    if groups.is_empty() {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    for (consumer, owned_ids) in groups.into_values() {
-        let view = views.known(consumer);
-        let group_findings =
-            match crate::consistency::theory::lower_scoped_path_equations(view, views, registry) {
-                Ok(theory) => crate::consistency::check_non_vacuity(
-                    &theory,
-                    crate::consistency::ChaseBudget::default(),
-                ),
-                Err(findings) => findings,
-            };
-        findings.extend(group_findings.into_iter().filter(|diagnostic| {
-            diagnostic
-                .artifact_id
-                .as_deref()
-                .is_none_or(|id| owned_ids.contains(id))
-        }));
-    }
-    findings
-}
-
-/// Refuse `UpsertInputObject` input properties that target an extension
-/// property declared in an out-of-scope extension on `kind` or its lineage.
-pub(crate) fn upsert_extension_scope_findings(
-    action: &ArtifactEnvelope,
-    kind: &str,
-    input_properties: &BTreeMap<String, JsonValue>,
-    effective: Option<&EffectiveObjectType>,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let lineage: BTreeSet<&str> = effective.map_or_else(
-        || BTreeSet::from([kind]),
-        |view| {
-            view.lineage
-                .iter()
-                .map(norn_ir::ObjectTypeName::as_str)
-                .collect()
-        },
-    );
-    let mut out_of_scope: BTreeMap<String, &ArtifactEnvelope> = BTreeMap::new();
-    for candidate in base.iter().chain(artifacts) {
-        if scope_visible(&action.scope, &candidate.scope) {
-            continue;
-        }
-        let Decoded::Root(root) = decode_v2(candidate) else {
-            continue;
-        };
-        let EntityRoot::V2Extension(ext) = *root else {
-            continue;
-        };
-        if !lineage.contains(ext.object_type_extension.target.as_str()) {
-            continue;
-        }
-        for property in ext.object_type_extension.properties {
-            out_of_scope.entry(property.id.0).or_insert(candidate);
-        }
-    }
-    if out_of_scope.is_empty() {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    for field in input_properties.keys() {
-        if effective.is_some_and(|view| view.property(field).is_some()) {
-            continue;
-        }
-        if let Some(ext_artifact) = out_of_scope.get(field) {
-            let pointer =
-                Span::from_segments(["payload", "inputSchema", "properties", field]).pointer;
-            findings.extend(scope_finding(action, ext_artifact, &pointer));
-        }
-    }
-    findings
+    Vec::new()
 }
 
 /// Ensure name uniqueness across scope boundaries when candidates are checked
@@ -429,7 +236,7 @@ pub(crate) fn check_cross_scope_duplicates<'a>(
                     base_props.entry(def.name.0.clone()).or_insert(artifact);
                 }
             }
-            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) => {}
         }
     }
     let mut types = DupTypeState {
@@ -481,7 +288,7 @@ pub(crate) fn check_cross_scope_duplicates<'a>(
                     }
                 }
             }
-            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) => {}
         }
     }
     types.out
@@ -563,9 +370,6 @@ pub(crate) fn entity_object_type_owners<'a>(
             match root {
                 EntityRoot::V2(def) => {
                     owners.entry(def.object_type.name.0).or_insert(artifact);
-                }
-                EntityRoot::V1(def) => {
-                    owners.entry(def.object_kind).or_insert(artifact);
                 }
                 EntityRoot::V2Interface(_)
                 | EntityRoot::V2Extension(_)

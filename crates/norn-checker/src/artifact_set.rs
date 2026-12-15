@@ -1,122 +1,22 @@
-//! The artifact-set resolver: the first T3 step. It turns a
-//! candidate set of artifacts, checked against its installed base, into a
-//! **resolved set** — every reference pinned to exactly one artifact — or
-//! reports why it cannot.
-//!
-//! # Identity and closure
-//!
-//! An artifact's identity is its `(artifactId, version)` pair. A resolved set
-//! holds at most one version of each artifact id, and no candidate redefines
-//! an artifact id of the installed base: base artifacts (registry packages,
-//! already-installed layers) are read-only (2026-09-25 ruling §27).
-//!
-//! References are the envelope's `dependencies` and, for a composition
-//! `business_pack`, its `payload.artifacts` members. Versions are **exact**:
-//! the 2026-08-27 T3 tier asks for "exact dependency/version closure", so a
-//! reference resolves only to the artifact with the same id *and* version, in
-//! the candidate set or the base. Registry packages are semver-versioned, but
-//! choosing a version from a range is the registry's install step, and semver
-//! monotonicity is a T4 (BAC plan) rule; neither is resolution, so no semver
-//! ordering is needed here.
-//!
-//! A required reference must resolve. An optional (`required: false`)
-//! dependency may be absent, but when an artifact with its id is present it
-//! must match the pinned version and kind. Malformed references (blank id,
-//! missing or blank version) are T2 findings of the per-artifact check
-//! (`ir.validation.invalid_dependency`) and are skipped here, as is an
-//! artifact's same-version *dependency* on itself, which the per-artifact
-//! check also rejects. A composition pack that lists itself (its own id and
-//! version) among its `payload.artifacts` has no per-artifact check, so the
-//! resolver reports it as a one-artifact [`codes::DEPENDENCY_CYCLE`] at that
-//! member: a pack that contains itself has no installation order, exactly
-//! like a longer cycle.
-//!
-//! # Kind compatibility
-//!
-//! A reference names the kind of its target, which must be the resolved
-//! artifact's kind ([`codes::KIND_MISMATCH`]), and the referring kind must be
-//! allowed to reference that kind at all ([`may_reference`],
-//! [`codes::KIND_INCOMPATIBLE`]). Each row follows from what the kind
-//! *is* in the 2026-09-25 ruling (§3 decisions, §4 emergent flows, §5 the four
-//! verbs):
-//!
-//! | from | may reference | why |
-//! | --- | --- | --- |
-//! | `entity` | `entity` | The data model: supertypes, interfaces, link targets, and property type catalogs are all `entity` artifacts. It references nothing behavioural. |
-//! | `relation` | `entity`, `relation` | A relation (v1) joins entity types; it may refine another relation. |
-//! | `derived` | `entity`, `relation`, `derived` | A pure view over source facts and other views; no IO, so no actions, connectors, or rules. |
-//! | `setting` | `entity`, `relation`, `setting` | A typed configuration value, possibly per entity type or layered on another setting; it does not behave. |
-//! | `rule` | `entity`, `relation`, `derived`, `setting`, `rule`, `action`, `connector`, `mapping` | A pure decision. Declared guarded source commands bind a connector and mapping; graph command records only activate these capabilities. Other external commands continue through actions. |
-//! | `action` | `entity`, `relation`, `derived`, `setting`, `rule`, `policy`, `connector`, `action` | A command handler: it writes facts, is guarded by rules and policies, reads views and settings, performs through a connector binding (§5 `perform`), and may invoke other actions. |
-//! | `connector` | `entity`, `relation`, `setting`, `rule`, `action`, `connector`, `mapping` | Lowers to ordinary actions (AGENTS.md): it observes facts into entities and relations (§5 `observe`), maps with rules or mappings, binds actions it performs, and may build on another connector. |
-//! | `policy` | `entity`, `relation`, `derived`, `setting`, `rule`, `action`, `policy` | Authorizes actions on entities and relations, with context from views, settings, and rules; it may compose other policies. |
-//! | `widget` | `entity`, `relation`, `derived`, `setting`, `rule`, `action`, `policy`, `widget` | A read surface over the model that invokes actions (never raw mutations), shows policy outcomes, and may embed widgets. No connectors: a widget never reaches outside the kernel. |
-//! | `customization` | every kind but `business_pack` | A constrained overlay on any definition; packs are composed, not customized. |
-//! | `business_pack` | every kind | A pack composes any artifact, including other packs. |
-//! | `source_schema` | nothing | Discovery evidence: what a source declares and what Norn measured. |
-//! | `mapping` | `entity`, `source_schema`, `business_pack` | Source mappings bind a schema by hash and name entity targets; law interpretations pin their source and target ontology packs. |
-//!
-//! # Cycles
-//!
-//! Candidates must form a dependency DAG, so the resolved set has an
-//! installation order (dependencies first). Each strongly connected group of
-//! candidates is reported once as [`codes::DEPENDENCY_CYCLE`]. Inheritance and
-//! inverse-link cycles between entity definitions are name-level rules of the
-//! entity model and are reported by the per-kind set check below.
-//!
-//! # Scope compatibility
-//!
-//! Scope fails closed (2026-08-27 ruling: org and tenant scope are explicit at
-//! every boundary). An artifact sees another when every scope dimension the
-//! referenced artifact sets (`orgId`, `tenantId`, `workspaceId`,
-//! `environmentId`, `businessUnitId`) is set to the same value on the
-//! referring artifact ([`scope_conflict`]): a narrower artifact may reference
-//! a broader one, never the reverse or a sibling. So a tenant layer sees the
-//! registry layer it builds on, but a registry artifact never references a
-//! tenant's, one tenant never references another's, and no reference crosses
-//! an org or environment. After resolution every resolved reference is
-//! checked ([`codes::INCOMPATIBLE_SCOPE`]); the action set check applies the
-//! same rule to the object types an action writes
-//! ([`crate::action_set`]).
-//!
-//! # Per-kind set checks
-//!
-//! [`check_artifact_set`] is the recommended entry point: it resolves the set
-//! and, when resolution succeeds, runs the set checks over it —
-//! [`crate::check_entity_artifacts`] (per-artifact checks plus the `EntityIR`
-//! v2 whole-model check against the same base), the scope compatibility of
-//! every resolved reference, the `RuleIR` v2 sub-decision closure check
-//! ([`crate::jdm_profile::check_sub_decision_closures`]), the `ActionIR`
-//! effect and write-set check ([`crate::action_set::check_action_set`]), and
-//! the lifecycle writes of decide graphs
-//! ([`crate::lifecycle_writes::check_lifecycle_write_set`]), and the source
-//! schema and mapping check ([`crate::mapping::check_mapping_artifacts`]). When
-//! resolution fails it reports the resolution findings with the per-artifact
-//! checks only, because set semantics over an unresolved set are not
-//! meaningful.
+//! Artifact-set dependency resolution, scope compatibility, and Ring-0 admission phases.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity,
-    PackArtifactKind, PackArtifactRef, ScopeRef,
+    ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, DiagnosticSeverity, ScopeRef,
 };
 
-use crate::entity_artifacts::EntityArtifactSetContext;
+use crate::entity_artifacts::{EntityArtifactSetContext, dedupe_findings};
 use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
-mod bindings;
-pub use pack_instances::{BindingReview, review_pack_bindings};
-mod pack_instances;
 pub(crate) mod parallel;
 mod timing;
 
 pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
 
-use admission::{check_phases, check_phases_merged};
+use admission::check_phases;
 use timing::Observe;
 
 /// Diagnostic codes emitted by [`resolve_artifact_set`].
@@ -223,13 +123,6 @@ pub fn resolve_artifact_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
 ) -> Result<ResolvedArtifactSet<'a>, Vec<Diagnostic>> {
-    resolve_artifact_set_with_scopes(artifacts, base).map(|(resolved, _)| resolved)
-}
-
-pub(super) fn resolve_artifact_set_with_scopes<'a>(
-    artifacts: &'a [ArtifactEnvelope],
-    base: &'a [ArtifactEnvelope],
-) -> Result<(ResolvedArtifactSet<'a>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let pools = Pools {
         artifacts,
         base,
@@ -237,7 +130,6 @@ pub(super) fn resolve_artifact_set_with_scopes<'a>(
         base_by_id: index_by_id(base),
     };
     let mut findings = identity_findings(artifacts, &pools.base_by_id);
-    let mut ref_scope_findings = Vec::new();
 
     let mut edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut base_dependencies = BTreeSet::new();
@@ -259,11 +151,6 @@ pub(super) fn resolve_artifact_set_with_scopes<'a>(
             }
             match pools.resolve(owner, &reference) {
                 Ok(Some(Target::Candidate(index))) => {
-                    if let Some(target) = artifacts.get(index)
-                        && let Some(sf) = scope_finding(owner, target, &reference.pointer)
-                    {
-                        ref_scope_findings.push(sf);
-                    }
                     if index != owner_index {
                         targets.insert(index);
                     } else if reference.origin == ReferenceOrigin::PackMember {
@@ -279,11 +166,6 @@ pub(super) fn resolve_artifact_set_with_scopes<'a>(
                     }
                 }
                 Ok(Some(Target::Base(index))) => {
-                    if let Some(target) = base.get(index)
-                        && let Some(sf) = scope_finding(owner, target, &reference.pointer)
-                    {
-                        ref_scope_findings.push(sf);
-                    }
                     base_dependencies.insert(index);
                 }
                 Ok(None) => {}
@@ -308,16 +190,13 @@ pub(super) fn resolve_artifact_set_with_scopes<'a>(
     base_dependencies.dedup_by(|left, right| {
         left.artifact_id == right.artifact_id && left.version == right.version
     });
-    Ok((
-        ResolvedArtifactSet {
-            artifacts: order
-                .into_iter()
-                .filter_map(|index| artifacts.get(index))
-                .collect(),
-            base_dependencies,
-        },
-        ref_scope_findings,
-    ))
+    Ok(ResolvedArtifactSet {
+        artifacts: order
+            .into_iter()
+            .filter_map(|index| artifacts.get(index))
+            .collect(),
+        base_dependencies,
+    })
 }
 
 /// Expand protected roots through dependencies, members, instance releases
@@ -332,7 +211,20 @@ pub fn protected_closure<'a>(
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots)?;
+    let mut protected = roots.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for artifact in &resolved.artifacts {
+            if protected.contains(&artifact.artifact_id) {
+                for dep in &artifact.dependencies {
+                    if protected.insert(dep.artifact_id.clone()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
     Ok(resolved
         .artifacts
         .into_iter()
@@ -362,7 +254,7 @@ pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
-    check_phases_merged(artifacts, context, None, Observe(None), |_, _, _, _| ()).0
+    check_artifact_set_using(artifacts, context, &mut crate::check_artifact)
 }
 
 /// Run the same admission as [`check_artifact_set`] with phase observations.
@@ -372,27 +264,16 @@ pub fn check_artifact_set_observed(
     context: &EntityArtifactSetContext<'_>,
     observer: &CheckObserver<'_>,
 ) -> Vec<Diagnostic> {
-    check_phases_merged(
+    let observe = Observe(Some(observer));
+    let phases = check_phases(
         artifacts,
         context,
-        None,
-        Observe(Some(observer)),
+        &mut crate::check_artifact,
+        observe,
         |_, _, _, _| (),
     )
-    .0
-}
-
-pub(crate) fn check_artifact_set_with_views<T: Default>(
-    artifacts: &[ArtifactEnvelope],
-    context: &EntityArtifactSetContext<'_>,
-    higher_ring: impl for<'a> FnOnce(
-        &'a [ArtifactEnvelope],
-        &EntityArtifactSetContext<'a>,
-        &crate::entity_scopes::ScopedViews<'a>,
-        bool,
-    ) -> T,
-) -> (Vec<Diagnostic>, T) {
-    check_phases_merged(artifacts, context, None, Observe(None), higher_ring)
+    .0;
+    observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
 }
 
 /// Complete Ring-0 artifact-set findings partitioned by phase for higher rings.
@@ -418,7 +299,14 @@ pub fn check_artifact_set_ring0_phases(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Ring0ArtifactSetPhases {
-    check_phases(artifacts, context, None, Observe(None), |_, _, _, _| ()).0
+    check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        Observe(None),
+        |_, _, _, _| (),
+    )
+    .0
 }
 
 /// Run Ring-0 admission, then pass its shared scoped views to a higher ring
@@ -434,7 +322,13 @@ pub fn check_artifact_set_ring0_phases_with<T: Default>(
         bool,
     ) -> T,
 ) -> (Ring0ArtifactSetPhases, T) {
-    check_phases(artifacts, context, None, Observe(None), higher_ring)
+    check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        Observe(None),
+        higher_ring,
+    )
 }
 
 /// Run phased Ring-0 admission with observations for a higher-ring caller.
@@ -447,7 +341,7 @@ pub fn check_artifact_set_ring0_phases_observed(
     check_phases(
         artifacts,
         context,
-        None,
+        &mut crate::check_artifact,
         Observe(Some(observer)),
         |_, _, _, _| (),
     )
@@ -459,50 +353,25 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    check_phases_merged(
-        artifacts,
-        context,
-        Some(local),
-        Observe(None),
-        |_, _, _, _| (),
-    )
-    .0
+    merge_phases(check_phases(artifacts, context, local, Observe(None), |_, _, _, _| ()).0)
 }
 
-type NormalizedSlice<'a> = (Cow<'a, [ArtifactEnvelope]>, Vec<(usize, Vec<Diagnostic>)>);
+fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {
+    dedupe_findings(
+        phases
+            .per_artifact
+            .into_iter()
+            .flatten()
+            .chain(phases.pre_ux_set)
+            .chain(phases.post_ux_set),
+    )
+}
 
-fn normalize_artifacts_cow<'a>(
-    artifacts: &'a [ArtifactEnvelope],
-    findings: &mut Vec<Diagnostic>,
-) -> NormalizedSlice<'a> {
-    let mut owned: Option<Vec<ArtifactEnvelope>> = None;
-    let mut per_index_errors = Vec::new();
-    for (index, artifact) in artifacts.iter().enumerate() {
-        match crate::layout::normalize_artifact_cow(artifact) {
-            Ok((Cow::Borrowed(_), _layout)) => {
-                if let Some(vec) = &mut owned {
-                    vec.push(artifact.clone());
-                }
-            }
-            Ok((Cow::Owned(normalized), _layout)) => {
-                let vec = owned.get_or_insert_with(|| {
-                    let mut prefix = Vec::with_capacity(artifacts.len());
-                    prefix.extend(artifacts.get(..index).into_iter().flatten().cloned());
-                    prefix
-                });
-                vec.push(normalized);
-            }
-            Err(layout_findings) => {
-                findings.extend(layout_findings.iter().cloned());
-                per_index_errors.push((index, layout_findings));
-                if let Some(vec) = &mut owned {
-                    vec.push(artifact.clone());
-                }
-            }
-        }
-    }
-    let normalized = owned.map_or(Cow::Borrowed(artifacts), Cow::Owned);
-    (normalized, per_index_errors)
+fn normalize_artifacts(
+    artifacts: &[ArtifactEnvelope],
+    _findings: &mut Vec<Diagnostic>,
+) -> Vec<ArtifactEnvelope> {
+    artifacts.to_vec()
 }
 
 /// The first scope dimension, as `(wire name, referenced value, referring
@@ -553,6 +422,32 @@ pub(crate) fn scope_finding(
         artifact_id: Some(owner.artifact_id.clone()),
         remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::CheckScope),
     })
+}
+
+/// Scope compatibility of every resolved reference of every candidate.
+fn scope_findings(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let pools = Pools {
+        artifacts,
+        base,
+        artifacts_by_id: index_by_id(artifacts),
+        base_by_id: index_by_id(base),
+    };
+    let mut findings = Vec::new();
+    for owner in artifacts {
+        for reference in references(owner) {
+            let target = match pools.resolve(owner, &reference) {
+                Ok(Some(Target::Candidate(index))) => artifacts.get(index),
+                Ok(Some(Target::Base(index))) => base.get(index),
+                Ok(None) | Err(_) => None,
+            };
+            if let Some(finding) =
+                target.and_then(|target| scope_finding(owner, target, &reference.pointer))
+            {
+                findings.push(finding);
+            }
+        }
+    }
+    findings
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -667,37 +562,24 @@ impl Pools<'_> {
 /// version, an undecodable member list) and a same-version self-dependency
 /// are T2 findings of the per-artifact check and are skipped.
 fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
-    let dependencies =
-        artifact
-            .dependencies
-            .iter()
-            .enumerate()
-            .filter_map(|(index, dependency)| {
-                let version = dependency.version.clone()?;
-                Some(Reference {
-                    artifact_id: dependency.artifact_id.clone(),
-                    kind: dependency.kind.clone(),
-                    version,
-                    origin: if dependency.required {
-                        ReferenceOrigin::RequiredDependency
-                    } else {
-                        ReferenceOrigin::OptionalDependency
-                    },
-                    pointer: format!("/dependencies/{index}"),
-                })
-            });
-    let members = pack_members(artifact)
-        .into_iter()
+    artifact
+        .dependencies
+        .iter()
         .enumerate()
-        .map(|(index, member)| Reference {
-            artifact_id: member.artifact_id,
-            kind: pack_kind(member.kind),
-            version: member.version,
-            origin: ReferenceOrigin::PackMember,
-            pointer: format!("/payload/artifacts/{index}"),
-        });
-    dependencies
-        .chain(members)
+        .filter_map(|(index, dependency)| {
+            let version = dependency.version.clone()?;
+            Some(Reference {
+                artifact_id: dependency.artifact_id.clone(),
+                kind: dependency.kind.clone(),
+                version,
+                origin: if dependency.required {
+                    ReferenceOrigin::RequiredDependency
+                } else {
+                    ReferenceOrigin::OptionalDependency
+                },
+                pointer: format!("/dependencies/{index}"),
+            })
+        })
         .filter(|reference| {
             let self_dependency = reference.origin != ReferenceOrigin::PackMember
                 && reference.artifact_id == artifact.artifact_id
@@ -709,47 +591,8 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
         .collect()
 }
 
-/// The `payload.artifacts` members of a composition `business_pack`.
-fn pack_members(artifact: &ArtifactEnvelope) -> Vec<PackArtifactRef> {
-    let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
-        return Vec::new();
-    };
-    payload
-        .artifacts
-        .as_value()
-        .and_then(|members| {
-            serde_json::to_value(members)
-                .and_then(serde_json::from_value)
-                .ok()
-        })
-        .unwrap_or_default()
-}
-
-pub(crate) const fn pack_kind(kind: PackArtifactKind) -> ArtifactKind {
-    match kind {
-        PackArtifactKind::Entity => ArtifactKind::Entity,
-        PackArtifactKind::Relation => ArtifactKind::Relation,
-        PackArtifactKind::Action => ArtifactKind::Action,
-        PackArtifactKind::Rule => ArtifactKind::Rule,
-        PackArtifactKind::Connector => ArtifactKind::Connector,
-        PackArtifactKind::Widget => ArtifactKind::Widget,
-        PackArtifactKind::Customization => ArtifactKind::Customization,
-        PackArtifactKind::Setting => ArtifactKind::Setting,
-        PackArtifactKind::BusinessPack => ArtifactKind::BusinessPack,
-        PackArtifactKind::Policy => ArtifactKind::Policy,
-        PackArtifactKind::SourceSchema => ArtifactKind::SourceSchema,
-        PackArtifactKind::Mapping => ArtifactKind::Mapping,
-        PackArtifactKind::Law => ArtifactKind::Law,
-        PackArtifactKind::DefinedConcept => ArtifactKind::DefinedConcept,
-        PackArtifactKind::Labels => ArtifactKind::Labels,
-        PackArtifactKind::Derived => ArtifactKind::Derived,
-        PackArtifactKind::Model => ArtifactKind::Model,
-    }
-}
-
 /// The wire name of a kind (`business_pack`).
-#[must_use]
-pub const fn kind_name(kind: &ArtifactKind) -> &'static str {
+const fn kind_name(kind: &ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Entity => "entity",
         ArtifactKind::Relation => "relation",

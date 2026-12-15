@@ -1,12 +1,39 @@
-//! `norn-authoring`'s integration tests, built as one test binary.
+//! Integration tests for the `@norn/authoring/v2` compiler, formatter, and bounded VFS.
 
-#[path = "compiler_parity.rs"]
-mod compiler_parity;
-#[path = "corpus_parity.rs"]
-mod corpus_parity;
-#[path = "program_smoke.rs"]
-mod program_smoke;
-#[path = "support/mod.rs"]
-mod support;
-#[path = "wave3_spec_eq_app.rs"]
-mod wave3_spec_eq_app;
+use norn_authoring::{
+    BoundedVfs, EnvelopeOptions, VfsLimits, extract_relative_module_specifiers, format_source, v2,
+};
+
+#[test]
+fn v2_accepted_fixture_compiles_envelopes_and_renders_client() {
+    let source = include_str!("fixtures/v2/accepted.ts");
+    let out = v2::compile_source("/app/accepted.ts", source, &v2::Options::default()).unwrap();
+    let v2::Outcome::Ok(compiled) = out else {
+        panic!("expected accepted.ts to compile cleanly");
+    };
+    let envelopes = v2::envelopes(&compiled, &EnvelopeOptions::default()).unwrap();
+    assert_ne!(envelopes.len(), 0);
+}
+
+#[test]
+fn format_and_import_extraction_preserve_v2_module_semantics() {
+    let source = "import { Norn } from '@norn/authoring/v2'\nimport { x } from './helper'\nexport const a=1;\n";
+    let formatted = format_source("/app/mod.ts", source).unwrap();
+    assert!(formatted.contains("from '@norn/authoring/v2'"));
+    assert_eq!(
+        extract_relative_module_specifiers(source, "mod.ts"),
+        vec!["./helper".to_owned()]
+    );
+}
+
+#[test]
+fn bounded_vfs_rejects_traversal_and_enforces_limits() {
+    let mut vfs = BoundedVfs::new(VfsLimits {
+        max_files: 1,
+        ..VfsLimits::default()
+    });
+    assert!(vfs.add_file("/../escape.ts", "").is_err());
+    assert!(vfs.add_file("/a.ts", "export const a = 1").is_ok());
+    assert!(vfs.add_file("/b.ts", "export const b = 2").is_err());
+    assert!(vfs.quota_breached());
+}

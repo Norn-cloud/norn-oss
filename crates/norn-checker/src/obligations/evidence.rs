@@ -10,7 +10,33 @@ pub const STALE_EVIDENCE: &str = "core.laws.stale_evidence";
 const PROFILE_LIMIT: usize = 65_536;
 const RESULT_LIMIT: usize = 1_048_576;
 
-pub use norn_ir::verification::evidence::{EvidencePins, EvidenceRecord, EvidenceTool};
+/// Identity of the actual runner, supplied by its trusted controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceTool {
+    pub id: String,
+    pub version: String,
+    pub implementation_sha256: String,
+}
+
+/// Complete run identity. Fields are untrusted wire data, not proof capabilities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidencePins {
+    pub challenge_sha256: String,
+    pub goal_index: u32,
+    pub goal_sha256: String,
+    pub tool: EvidenceTool,
+    pub bounds_json: String,
+    pub seed: u64,
+}
+
+/// A result and its source identity. Deserializing or matching it grants no status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceRecord {
+    pub pins: EvidencePins,
+    pub challenge_json: String,
+    pub result_json: String,
+    pub result_sha256: String,
+}
 
 /// Pin freshness only. Neither variant means proved, checked or bounded-pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

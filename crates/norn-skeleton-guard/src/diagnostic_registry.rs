@@ -168,6 +168,102 @@ fn declared_modules(root: &Path, out: &mut Vec<Violation>) -> Result<Vec<String>
     Ok(groups)
 }
 
+fn validate_decl(
+    fields: (&str, &str, &str, &str, &str),
+    valid: bool,
+    rel: &str,
+    out: &mut Vec<Violation>,
+) -> Value {
+    let (code, tier, severity, text, since) = fields;
+    if !valid
+        || code.split('.').count() != 3
+        || !code.split('.').all(is_code_seg)
+        || !matches!(tier, "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7")
+        || text.trim().is_empty()
+        || since.trim().is_empty()
+    {
+        msg(
+            out,
+            rel,
+            format!("{code}: invalid code identity or diagnostic metadata"),
+        );
+    }
+    json!({ "code": code, "tier": tier, "severity": severity, "message": text, "since": since })
+}
+
+fn severity_str(name: &str) -> Option<&'static str> {
+    match name {
+        "Error" => Some("error"),
+        "Warning" => Some("warning"),
+        "Info" => Some("info"),
+        _ => None,
+    }
+}
+
+fn parse_macro_decls(
+    tokens: &proc_macro2::TokenStream,
+    rel: &str,
+    out: &mut Vec<Violation>,
+) -> Vec<Value> {
+    struct Row {
+        code: syn::LitStr,
+        tier: syn::Ident,
+        sev: syn::Ident,
+        text: syn::LitStr,
+        since: syn::LitStr,
+    }
+    struct Rows(Vec<Row>);
+    impl syn::parse::Parse for Rows {
+        fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+            let mut rows = Vec::new();
+            while !input.is_empty() {
+                let code: syn::LitStr = input.parse()?;
+                let _ = input.parse::<syn::Token![,]>()?;
+                let tier: syn::Ident = input.parse()?;
+                let _ = input.parse::<syn::Token![,]>()?;
+                let sev: syn::Ident = input.parse()?;
+                let _ = input.parse::<syn::Token![,]>()?;
+                let text: syn::LitStr = input.parse()?;
+                let _ = input.parse::<syn::Token![,]>()?;
+                let since: syn::LitStr = input.parse()?;
+                let _ = input.parse::<syn::Token![;]>()?;
+                rows.push(Row {
+                    code,
+                    tier,
+                    sev,
+                    text,
+                    since,
+                });
+            }
+            Ok(Self(rows))
+        }
+    }
+    let Ok(Rows(rows)) = syn::parse2::<Rows>(tokens.clone()) else {
+        msg(out, rel, "invalid decls! macro row syntax");
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            let Some(sev) = severity_str(&row.sev.to_string()) else {
+                msg(out, rel, format!("{}: invalid severity", row.code.value()));
+                return None;
+            };
+            Some(validate_decl(
+                (
+                    &row.code.value(),
+                    &row.tier.to_string(),
+                    sev,
+                    &row.text.value(),
+                    &row.since.value(),
+                ),
+                true,
+                rel,
+                out,
+            ))
+        })
+        .collect()
+}
+
 fn parse_decl(expr: &syn::Expr, rel: &str, out: &mut Vec<Violation>) -> Option<Value> {
     let syn::Expr::Struct(rec) = expr else {
         msg(out, rel, "expected CodeDecl struct literal");
@@ -194,12 +290,7 @@ fn parse_decl(expr: &syn::Expr, rel: &str, out: &mut Vec<Violation>) -> Option<V
             "severity" if severity.is_none() => {
                 severity = path_pair(&f.expr)
                     .filter(|(o, _)| o == "Severity")
-                    .and_then(|(_, v)| match v.as_str() {
-                        "Error" => Some("error"),
-                        "Warning" => Some("warning"),
-                        "Info" => Some("info"),
-                        _ => None,
-                    });
+                    .and_then(|(_, v)| severity_str(&v));
             }
             "message" if text.is_none() => text = str_lit(&f.expr),
             "since" if since.is_none() => since = str_lit(&f.expr),
@@ -212,25 +303,12 @@ fn parse_decl(expr: &syn::Expr, rel: &str, out: &mut Vec<Violation>) -> Option<V
         msg(out, rel, "incomplete or invalid CodeDecl fields");
         return None;
     };
-    if !valid
-        || code.split('.').count() != 3
-        || !code.split('.').all(is_code_seg)
-        || !matches!(
-            tier.as_str(),
-            "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7"
-        )
-        || text.trim().is_empty()
-        || since.trim().is_empty()
-    {
-        msg(
-            out,
-            rel,
-            format!("{code}: invalid code identity or diagnostic metadata"),
-        );
-    }
-    Some(
-        json!({ "code": code, "tier": tier, "severity": severity, "message": text, "since": since }),
-    )
+    Some(validate_decl(
+        (&code, &tier, severity, &text, &since),
+        valid,
+        rel,
+        out,
+    ))
 }
 
 fn read_codes(root: &Path, out: &mut Vec<Violation>) -> Result<BTreeMap<String, Value>, String> {
@@ -239,7 +317,31 @@ fn read_codes(root: &Path, out: &mut Vec<Violation>) -> Result<BTreeMap<String, 
         let rel = format!("{CODES}/{module}.rs");
         let syntax = read_ast(root, &rel)?;
         let mut found = false;
+        let mut insert_val = |val: Value, out: &mut Vec<Violation>| {
+            let Some(code) = jstr(&val, "code").map(str::to_owned) else {
+                return;
+            };
+            match codes.entry(code) {
+                Entry::Vacant(s) => {
+                    s.insert(val);
+                }
+                Entry::Occupied(s) => msg(out, &rel, format!("duplicate code {}", s.key())),
+            }
+        };
         for item in &syntax.items {
+            if let syn::Item::Macro(m) = item
+                && m.mac.path.is_ident("decls")
+            {
+                if found {
+                    msg(out, &rel, "duplicate CODES constant");
+                    continue;
+                }
+                found = true;
+                for val in parse_macro_decls(&m.mac.tokens, &rel, out) {
+                    insert_val(val, out);
+                }
+                continue;
+            }
             let syn::Item::Const(d) = item else { continue };
             if d.ident != "CODES" {
                 continue;
@@ -257,15 +359,7 @@ fn read_codes(root: &Path, out: &mut Vec<Violation>) -> Result<BTreeMap<String, 
                 let Some(val) = parse_decl(elem, &rel, out) else {
                     continue;
                 };
-                let Some(code) = jstr(&val, "code").map(str::to_owned) else {
-                    continue;
-                };
-                match codes.entry(code) {
-                    Entry::Vacant(s) => {
-                        s.insert(val);
-                    }
-                    Entry::Occupied(s) => msg(out, &rel, format!("duplicate code {}", s.key())),
-                }
+                insert_val(val, out);
             }
         }
         if !found {

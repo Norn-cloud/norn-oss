@@ -9,12 +9,11 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use super::atomic_io::write_file_atomic_in_trusted_dir;
 use super::fs_io::{
-    InvocationBudget, SourceLang, classify_source_file, display_posix_path, is_declaration_file,
-    is_formattable_file, read_opened_file_budgeted,
+    InvocationBudget, PinnedSourceTarget, SourceLang, TrustedDir, classify_source_file,
+    display_posix_path, is_declaration_file, is_formattable_file, open_source_target_pinned,
+    read_opened_file_budgeted, write_file_atomic_in_trusted_dir,
 };
-use super::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
 use super::{CommandOutput, FmtArgs};
 
 struct PendingFmtWrite {

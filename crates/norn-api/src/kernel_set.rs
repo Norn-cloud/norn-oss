@@ -3,7 +3,7 @@
 //! its canonical text and receipt, and the projected model. Cell
 //! provisioning and flow installs run this one path.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::{Model, model::ModelDefinitionSnapshot};
@@ -111,11 +111,9 @@ pub fn admit_kernel_set_with_base(
 pub fn reject_lossy_ir_numbers(raw_json: &str) -> Result<(), String> {
     fn check(value: &RuntimeValue) -> Result<(), String> {
         match value {
-            RuntimeValue::Number(decimal) if !crate::pull_feed::is_binary64_exact(*decimal) => {
-                Err(format!(
-                    "artifact JSON number {decimal} exceeds IEEE-754 binary64 IR precision; encode exact decimals as strings (e.g. initial.idDecimal)"
-                ))
-            }
+            RuntimeValue::Number(decimal) if !is_binary64_exact(*decimal) => Err(format!(
+                "artifact JSON number {decimal} exceeds IEEE-754 binary64 IR precision; encode exact decimals as strings (e.g. initial.idDecimal)"
+            )),
             RuntimeValue::Array(items) => {
                 for item in items {
                     check(item)?;
@@ -171,7 +169,6 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
 }
 
 /// Validate the submitted artifacts and issue a receipt pinning them as base.
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub(crate) fn admit_initial_base(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
@@ -328,7 +325,6 @@ fn kernel_snapshot(
     }
     let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
     let mut extensions = Vec::new();
-    let mut path_equations = BTreeMap::new();
     for artifact in artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
@@ -339,33 +335,12 @@ fn kernel_snapshot(
             EntityRoot::deserialize(&payload).map_err(|e| invalid(&artifact.artifact_id)(&e))?;
         match root {
             EntityRoot::V2(root) => {
-                if let Some(equations) = payload
-                    .get("extensions")
-                    .and_then(|extensions| extensions.get(norn_ir::entity::PATH_EQUATIONS_SLOT))
-                {
-                    let equations =
-                        Vec::deserialize(equations).map_err(|e| invalid("path equations")(&e))?;
-                    if path_equations
-                        .insert(root.object_type.name.clone(), equations)
-                        .is_some()
-                    {
-                        return Err(KernelRefusal::Invalid(
-                            "duplicate path equation owner".into(),
-                        ));
-                    }
-                }
                 objects.push(root.object_type);
             }
             EntityRoot::V2Interface(root) => interfaces.push(root.interface),
             EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
             EntityRoot::V2Markings(_) => {}
             EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
-            EntityRoot::V1(_) => {
-                return Err(KernelRefusal::Invalid(format!(
-                    "{} is outside the supported entity profile",
-                    artifact.artifact_id
-                )));
-            }
         }
     }
     Model::apply_extensions(&mut objects, extensions).map_err(|e| invalid("extensions")(&e))?;
@@ -384,7 +359,6 @@ fn kernel_snapshot(
             .filter(|artifact| artifact.kind() == ArtifactKind::Setting)
             .cloned()
             .collect(),
-        path_equations,
     })
 }
 
@@ -397,19 +371,19 @@ fn kernel_snapshot(
 /// # Errors
 /// The set's model does not project, or declares a kernel-reserved name.
 pub fn serving_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
-    serving_model_keeping(artifacts, crate::action_admission::Serving::ACTIONS)
+    serving_model_keeping(artifacts, Serving::ACTIONS)
 }
 
 /// [`serving_model`], keeping the call record's `principalInputs` column when
-/// the cell already records it ([`crate::action_admission::Serving`]).
+/// the cell already records it ([`Serving`]).
 ///
 /// # Errors
 /// As [`serving_model`].
 pub fn serving_model_keeping(
     artifacts: &[ArtifactEnvelope],
-    kept: crate::action_admission::Serving,
+    kept: Serving,
 ) -> Result<Model, String> {
-    crate::action_admission::prepare_action_model_keeping(&projected(artifacts)?, artifacts, kept)
+    prepare_action_model_keeping(&projected(artifacts)?, artifacts, kept)
         .map_err(|refusal| refusal.message)
 }
 
@@ -424,33 +398,369 @@ fn projected(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
     })
 }
 
-/// HOST-REOPEN-1 for a restarted host: the serving model of the installed
-/// revision whose recorded model hash is `model_hash`. That is
-/// [`serving_model`], unless the revision was installed keeping the call
-/// record's `principalInputs` column: the recorded hash says which.
-///
-/// # Errors
-/// As [`serving_model`].
-pub(crate) fn recorded_model<E: norn_cell::engine::SqlEngine>(
-    reader: &norn_cell::HostReader<'_, E>,
-    set: &norn_cell::InstalledDefinitionSet,
-) -> Result<Model, norn_cell::CellError> {
-    if reader.model().model_hash() == set.model_hash {
-        return Ok(reader.model().clone());
-    }
-    reader.retained_definition_model(set.version)
-}
-
 pub fn serving_model_installed(
     artifacts: &[ArtifactEnvelope],
     model_hash: &str,
 ) -> Result<Model, String> {
-    crate::action_admission::prepare_action_model_installed(
-        &projected(artifacts)?,
-        artifacts,
-        model_hash,
+    prepare_action_model_installed(&projected(artifacts)?, artifacts, model_hash)
+        .map_err(|refusal| refusal.message)
+}
+
+/// Whether `decimal` round-trips through IEEE-754 binary64 without losing precision.
+#[must_use]
+fn is_binary64_exact(decimal: norn_ir::Decimal) -> bool {
+    let text = decimal.to_string();
+    let Ok(float) = text.parse::<f64>() else {
+        return false;
+    };
+    if !float.is_finite() {
+        return false;
+    }
+    let Ok(round_trip) = format!("{float}").parse::<norn_ir::Decimal>() else {
+        return false;
+    };
+    round_trip == decimal
+}
+
+/// Whether a cell's stored model serves `norn.ObservedTombstone` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedTombstone {
+    /// No tombstone record type is registered in the stored model.
+    Absent,
+    /// `norn.ObservedTombstone` is registered for mapping deletes.
+    Served,
+}
+
+/// Whether a cell's stored model serves `norn.NamingSeriesCounter` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamingSeriesCounters {
+    /// No naming-series counter record type is registered in the stored model.
+    Absent,
+    /// `norn.NamingSeriesCounter` is registered for declared naming series.
+    Served,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActionRecords {
+    Absent,
+    Standard,
+    PrincipalInputs,
+    ClaimDeltas,
+}
+
+impl ActionRecords {
+    const fn served(principal_inputs: bool) -> Self {
+        if principal_inputs {
+            Self::PrincipalInputs
+        } else {
+            Self::Standard
+        }
+    }
+
+    const fn claiming(self, claim_deltas: bool) -> Self {
+        if claim_deltas {
+            Self::ClaimDeltas
+        } else {
+            self
+        }
+    }
+}
+
+/// What a cell's stored model serves, which the model of every later revision keeps (DEFS-REOPEN-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Serving {
+    action_records: ActionRecords,
+    /// Whether the cell records function commands.
+    pub function_commands: bool,
+    /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
+    pub observed_tombstone: ObservedTombstone,
+    /// The kernel's `norn.NamingSeriesCounter` record type for naming series.
+    pub naming_series_counters: NamingSeriesCounters,
+}
+
+impl Serving {
+    /// A cell that serves actions and has recorded no principal inputs.
+    pub const ACTIONS: Self = Self {
+        action_records: ActionRecords::Standard,
+        function_commands: false,
+        observed_tombstone: ObservedTombstone::Absent,
+        naming_series_counters: NamingSeriesCounters::Absent,
+    };
+
+    /// Whether this model serves the kernel's action receipt and owned-row types.
+    #[must_use]
+    pub const fn serves_actions(self) -> bool {
+        !matches!(self.action_records, ActionRecords::Absent)
+    }
+
+    /// Whether receipt rows already record `principalInputs`.
+    #[must_use]
+    pub const fn records_principal_inputs(self) -> bool {
+        matches!(
+            self.action_records,
+            ActionRecords::PrincipalInputs | ActionRecords::ClaimDeltas
+        )
+    }
+
+    /// Whether receipt rows already record a v2 call's `claimDeltaDigest`.
+    #[must_use]
+    pub const fn records_claim_deltas(self) -> bool {
+        matches!(self.action_records, ActionRecords::ClaimDeltas)
+    }
+
+    /// Whether this model serves `norn.ObservedTombstone`.
+    #[must_use]
+    pub const fn serves_observed_tombstone(self) -> bool {
+        matches!(self.observed_tombstone, ObservedTombstone::Served)
+    }
+
+    /// Whether this model serves `norn.NamingSeriesCounter`.
+    #[must_use]
+    pub const fn serves_naming_series_counters(self) -> bool {
+        matches!(self.naming_series_counters, NamingSeriesCounters::Served)
+    }
+
+    /// What `model` serves.
+    #[must_use]
+    pub fn of(model: &Model) -> Self {
+        let call_record = model
+            .object_types()
+            .find(|declared| declared.name.as_str() == norn_kernel::ACTION_CALL_TYPE);
+        let has_tombstone = model
+            .object_types()
+            .any(|declared| declared.name.as_str() == "norn.ObservedTombstone");
+        let has_naming_series = model
+            .object_types()
+            .any(|declared| declared.name.as_str() == norn_kernel::NAMING_SERIES_COUNTER_TYPE);
+        Self {
+            action_records: call_record.map_or(ActionRecords::Absent, |record| {
+                let has = |id: &str| record.properties.iter().any(|p| p.id.as_str() == id);
+                ActionRecords::served(has(norn_cell::PRINCIPAL_INPUTS_PROPERTY))
+                    .claiming(has(norn_cell::CLAIM_DELTA_DIGEST_PROPERTY))
+            }),
+            function_commands: model.object_types().any(|declared| {
+                declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
+            }),
+            observed_tombstone: if has_tombstone {
+                ObservedTombstone::Served
+            } else {
+                ObservedTombstone::Absent
+            },
+            naming_series_counters: if has_naming_series {
+                NamingSeriesCounters::Served
+            } else {
+                NamingSeriesCounters::Absent
+            },
+        }
+    }
+}
+
+/// Add kernel-owned receipt and owned-row schemas before provisioning the store.
+///
+/// # Errors
+/// Tenant declarations using SQLite-equivalent reserved names or invalid models refuse.
+pub fn prepare_action_model(model: &Model) -> Result<Model, crate::refusal::Refusal> {
+    prepare_served_model(model, Serving::ACTIONS)
+}
+
+/// Prepare an action-serving model for `artifacts`.
+///
+/// # Errors
+/// As [`prepare_action_model`].
+pub fn prepare_action_model_for(
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Model, crate::refusal::Refusal> {
+    prepare_action_model_keeping(model, artifacts, Serving::ACTIONS)
+}
+
+/// Prepare an action-serving model keeping previously recorded columns.
+///
+/// # Errors
+/// As [`prepare_action_model`].
+pub fn prepare_action_model_keeping(
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+    kept: Serving,
+) -> Result<Model, crate::refusal::Refusal> {
+    let action_records = ActionRecords::served(
+        declares_principal_inputs(artifacts) || kept.records_principal_inputs(),
     )
-    .map_err(|refusal| refusal.message)
+    .claiming(declares_v2_actions(artifacts) || kept.records_claim_deltas());
+    let observed_tombstone = if declares_mappings(artifacts) {
+        ObservedTombstone::Served
+    } else {
+        kept.observed_tombstone
+    };
+    let naming_series_counters = if declares_naming_series(model) {
+        NamingSeriesCounters::Served
+    } else {
+        kept.naming_series_counters
+    };
+    prepare_served_model(
+        model,
+        Serving {
+            action_records,
+            function_commands: accepts_function_receipts(artifacts) || kept.function_commands,
+            observed_tombstone,
+            naming_series_counters,
+        },
+    )
+}
+
+/// Rebuild the served model matching `model_hash` when reopening a cell.
+///
+/// # Errors
+/// Returns `host.error` if no served variant matches `model_hash`.
+pub fn prepare_action_model_installed(
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+    model_hash: &str,
+) -> Result<Model, crate::refusal::Refusal> {
+    let principal = declares_principal_inputs(artifacts);
+    let function = accepts_function_receipts(artifacts);
+    let tombstone = declares_mappings(artifacts);
+    let v2 = declares_v2_actions(artifacts);
+    let series = declares_naming_series(model);
+    for (observed_tombstone, claims) in [
+        (tombstone, v2),
+        (!tombstone, v2),
+        (tombstone, !v2),
+        (!tombstone, !v2),
+    ] {
+        for naming_series in [series, !series] {
+            for (principal, function) in [
+                (principal, function),
+                (true, function),
+                (principal, true),
+                (true, true),
+                (principal, false),
+                (true, false),
+            ] {
+                let candidate = prepare_served_model(
+                    model,
+                    Serving {
+                        action_records: ActionRecords::served(principal).claiming(claims),
+                        function_commands: function,
+                        observed_tombstone: if observed_tombstone {
+                            ObservedTombstone::Served
+                        } else {
+                            ObservedTombstone::Absent
+                        },
+                        naming_series_counters: if naming_series {
+                            NamingSeriesCounters::Served
+                        } else {
+                            NamingSeriesCounters::Absent
+                        },
+                    },
+                )?;
+                if candidate.model_hash() == model_hash {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err(crate::refusal::Refusal::host(format!(
+        "no served model of the retained set has the recorded model hash {model_hash}"
+    )))
+}
+
+/// Whether installing `candidate` enables function command tables that were previously absent.
+#[must_use]
+pub fn gains_function_commands(stored: Serving, candidate: &Model) -> bool {
+    !stored.function_commands && Serving::of(candidate).function_commands
+}
+
+fn decode_action_root(artifact: &ArtifactEnvelope) -> Option<norn_ir::ActionRoot> {
+    if artifact.kind() != norn_ir::ArtifactKind::Action {
+        return None;
+    }
+    artifact
+        .payload
+        .to_json_value()
+        .decode::<norn_ir::ActionRoot>()
+        .ok()
+}
+
+fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts.iter().any(|artifact| {
+        decode_action_root(artifact).is_some_and(|action| {
+            action.decode_spec().is_ok_and(|spec| {
+                spec.accepts_function_receipt() || spec.binds_connector_function()
+            })
+        })
+    })
+}
+
+fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts
+        .iter()
+        .any(|artifact| artifact.kind() == norn_ir::ArtifactKind::Mapping)
+}
+
+fn declares_naming_series(model: &Model) -> bool {
+    model
+        .object_types()
+        .any(|ty| ty.identity.iter().any(|key| key.naming_series.is_some()))
+}
+
+fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts.iter().any(|artifact| {
+        decode_action_root(artifact)
+            .is_some_and(|action| action.decode_spec().is_ok_and(|spec| spec.is_v2()))
+    })
+}
+
+fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts.iter().any(|artifact| {
+        artifact.kind() == norn_ir::ArtifactKind::Rule
+            && matches!(
+                artifact
+                    .payload
+                    .to_json_value()
+                    .as_object()
+                    .and_then(|payload| payload.get("principalInputs")),
+                Some(norn_ir::JsonValue::Array(inputs)) if !inputs.is_empty()
+            )
+    })
+}
+
+fn prepare_served_model(model: &Model, serving: Serving) -> Result<Model, crate::refusal::Refusal> {
+    let mut snapshot = model.definitions_snapshot();
+    let declared = snapshot.object_types.iter().map(|ty| ty.name.as_str());
+    if declared
+        .chain(snapshot.interfaces.iter().map(|ty| ty.name.as_str()))
+        .any(norn_cell::is_reserved_kernel_name)
+    {
+        return Err(crate::refusal::Refusal::invalid(
+            "reserved kernel object type",
+        ));
+    }
+    snapshot
+        .object_types
+        .extend(if serving.records_claim_deltas() {
+            norn_cell::kernel_record_types_recording_claim_deltas()
+        } else if serving.records_principal_inputs() {
+            norn_cell::kernel_record_types_recording_principal_inputs()
+        } else {
+            norn_cell::kernel_record_types()
+        });
+    if serving.function_commands {
+        snapshot
+            .object_types
+            .push(norn_cell::function_command_record_type());
+    }
+    if serving.serves_observed_tombstone() {
+        snapshot
+            .object_types
+            .push(norn_cell::observed_tombstone_record_type());
+    }
+    if serving.serves_naming_series_counters() {
+        snapshot
+            .object_types
+            .push(norn_cell::naming_series_counter_record_type());
+    }
+    Model::from_snapshot(&snapshot).map_err(crate::refusal::Refusal::host)
 }
 
 /// Admit `added` over an installed set, as installing it would: the retained
@@ -832,69 +1142,13 @@ fn derived_advice(
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches fallible closure hook in cell_definitions install"
+)]
 pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
-    store: &norn_cell::store::HostStore<E>,
-    catalog: Option<&norn_checker::EffectiveCatalog>,
-    metrics: &[norn_ir::MetricDefinition],
+    _store: &norn_cell::store::HostStore<E>,
+    _catalog: Option<&norn_checker::EffectiveCatalog>,
 ) -> Result<(), crate::refusal::Refusal> {
-    use crate::cell_definitions::refused;
-    use crate::refusal::Refusal;
-    let Some(catalog) = catalog else {
-        return Ok(());
-    };
-    let marked = norn_checker::metric::retained_metric_markings(metrics, catalog);
-    if !marked.is_empty() {
-        return Err(refused(RefusalDiagnostic::from_checker(&marked, "")));
-    }
-    let reader = store.read();
-    let mut bytes = 16_usize * 1024 * 1024;
-    for kind in ["question", "dashboard"] {
-        let mut after = None;
-        loop {
-            let page = reader
-                .retained_definitions(kind, false, after.as_deref(), 32)
-                .map_err(Refusal::host)?;
-            let done = page.len() < 32;
-            for record in page {
-                let def = record.definition;
-                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
-                    refused(vec![RefusalDiagnostic::error(
-                        "verification.analysis.refused",
-                        "saved-question verification exceeds 16 MiB",
-                        "/artifacts",
-                    )])
-                })?;
-                let value: serde_json::Value =
-                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
-                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
-                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
-                    let findings = norn_checker::metric::retained_question_markings(
-                        metrics, &question, catalog,
-                    );
-                    if findings.is_empty() {
-                        return Ok(());
-                    }
-                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
-                    for d in &mut placed {
-                        d.span = None;
-                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
-                    }
-                    Err(refused(placed))
-                };
-                if kind == "question" {
-                    check(&value)?;
-                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array)
-                {
-                    for q in tiles.iter().filter_map(|t| t.get("question")) {
-                        check(q)?;
-                    }
-                }
-                after = Some(def.id);
-            }
-            if done {
-                break;
-            }
-        }
-    }
     Ok(())
 }

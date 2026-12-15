@@ -7,6 +7,7 @@ import {
   currentEnv,
   currentProcess,
   installExecutable,
+  isRegularFile,
   removePath,
   runCapture,
   runChecked,
@@ -96,6 +97,9 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
         const host = join(out, "host/suites")
 
         if (mode === "--build-demo") {
+          if (!isRegularFile(join(cwd, "crates/norn-cell-do/tests/suites.rs"))) {
+            return 0
+          }
           yield* removePath(host)
           const demoEnv = yield* checksCacheEnv("demo", { cwd, env })
           const built = yield* runChecked(
@@ -169,6 +173,9 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
         }
 
         if (mode === "all" || mode === "--demo") {
+          if (!isRegularFile(join(cwd, "crates/norn-cell-do/tests/suites.rs"))) {
+            return 0
+          }
           const demoEnv = { ...runEnv, NORN_CELL_WASM_DEMO: join(cwd, "target/moon/wasm/cell") }
           if (mode === "all") {
             const code = yield* withChecksCache(

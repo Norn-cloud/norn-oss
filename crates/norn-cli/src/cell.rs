@@ -323,27 +323,6 @@ pub(crate) fn read_regular_file_bounded(
     read_file_bounded(path, opened, limit, label)
 }
 
-/// Read every `*.json` regular file directly under `dir` in sorted name order,
-/// enforcing `total_limit` across the whole directory without following links.
-#[cfg(unix)]
-pub(super) fn read_json_dir_bounded(
-    dir: &Path,
-    total_limit: u64,
-    label: &str,
-) -> Result<Vec<String>, String> {
-    let shown = dir.display();
-    let target: PathBuf = dir.components().collect();
-    let opened = open_no_follow(rustix::fs::CWD, &target).map_err(|e| format!("{shown}: {e}"))?;
-    if !opened
-        .metadata()
-        .map_err(|e| format!("{shown}: {e}"))?
-        .is_dir()
-    {
-        return Err(format!("{shown}: not a directory"));
-    }
-    read_open_json_dir(&opened, dir, total_limit, label)
-}
-
 #[cfg(unix)]
 pub(crate) fn read_open_json_dir(
     opened: &std::fs::File,
@@ -376,11 +355,7 @@ pub(crate) fn read_open_json_dir(
 }
 
 #[cfg(not(unix))]
-pub(super) fn read_json_dir_bounded(
-    dir: &Path,
-    total_limit: u64,
-    label: &str,
-) -> Result<Vec<String>, String> {
+fn read_json_dir_bounded(dir: &Path, total_limit: u64, label: &str) -> Result<Vec<String>, String> {
     let shown = dir.display();
     let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("{shown}: {e}"))?;
     if meta.file_type().is_symlink() {

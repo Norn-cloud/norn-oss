@@ -1,20 +1,4 @@
 //! `norn-cell-restore`: the operator path for a cell its open refuses
-//! (`cell.unopenable`).
-//!
-//! - `norn-cell-restore diagnose <cell.sqlite>` reads the file and prints how
-//!   far its history is proven and the first ledger entry the store's own
-//!   value proofs refuse.
-//! - `norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir>
-//!   [--through N]` rebuilds the proven prefix of the cell's own export
-//!   journal into the absent target, through the typed replay a restore uses.
-//!   A prefix shorter than the journal drops commits, so it needs
-//!   `--through N` with N exactly the diagnosed `provenThrough`; a fully
-//!   proven journal restores whole without it.
-//!
-//! The source is opened read-only. Run either on a copy of the cell's file
-//! taken with the cell not serving, together with its `-wal` and `-shm`
-//! sidecars when present (a WAL tail left behind is a cut no check can see),
-//! and keep the printed report with the incident.
 
 use std::io::Write as _;
 use std::path::Path;

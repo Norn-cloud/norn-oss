@@ -13,11 +13,6 @@ use crate::system::{MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS
 
 impl<E: SqlEngine> HostReader<'_, E> {
     /// Current effective markings for concrete records in input order. The
-    /// caller must keep the batch at the same snapshot as the selected rows.
-    /// An incomplete current snapshot has no effective markings result.
-    ///
-    /// # Errors
-    /// As for the single-record effective markings read.
     pub fn effective_markings_batch(
         &self,
         world: &str,
@@ -36,9 +31,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// The current markings of the longest prefix of `records` whose marking
-    /// slots fit the evidence budget, sized and read in one statement so both
-    /// see one snapshot; `None` when the binding is too large.
     fn current_marking_chunk(
         &self,
         records: &[&ObjectRecord],
@@ -101,14 +93,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 }
 
-/// One statement that sizes and reads the requested records' current marking
-/// slots (`?1` world, `?2` binding, `?3` evidence budget). `charged` runs the
-/// same joins as the fetch and holds only positions and `octet_length`s: each
-/// row the fetch would return is charged [`EVIDENCE_ROW_BYTES`] plus the
-/// `octet_length` of every column it returns, integer columns included, as the
-/// tables are not STRICT. Only records in the longest prefix whose running
-/// total fits the budget return rows; the rest return none. Starts with SELECT
-/// so exclusive engines recognize a read-only statement.
 fn current_marking_sql() -> String {
     let joins = format!(
         "LEFT JOIN \"{VERSIONS}\" AS v ON v.world = ?1 AND v.root_type = q.root AND v.id = q.id

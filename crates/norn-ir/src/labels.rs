@@ -240,7 +240,85 @@ impl LabelCatalogRoot {
 /// registry membership). The same rule the law and question wording use.
 #[must_use]
 pub fn is_valid_locale_tag(tag: &str) -> bool {
-    crate::deontic::valid_locale_tag(tag)
+    const IRREGULAR: &[&str] = &[
+        "en-gb-oed",
+        "i-ami",
+        "i-bnn",
+        "i-default",
+        "i-enochian",
+        "i-hak",
+        "i-klingon",
+        "i-lux",
+        "i-mingo",
+        "i-navajo",
+        "i-pwn",
+        "i-tao",
+        "i-tay",
+        "i-tsu",
+        "sgn-be-fr",
+        "sgn-be-nl",
+        "sgn-ch-de",
+    ];
+    let lower = tag.to_ascii_lowercase();
+    if IRREGULAR.contains(&lower.as_str()) {
+        return true;
+    }
+    let mut parts = lower.split('-').peekable();
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    let alnum =
+        |s: &str| !s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let alpha = |s: &str| s.bytes().all(|b| b.is_ascii_alphabetic());
+    if language == "x" {
+        return parts.peek().is_some() && parts.all(alnum);
+    }
+    if !(2..=8).contains(&language.len()) || !alpha(language) {
+        return false;
+    }
+    if language.len() <= 3 {
+        for _ in 0..3 {
+            if parts.peek().is_some_and(|s| s.len() == 3 && alpha(s)) {
+                parts.next();
+            } else {
+                break;
+            }
+        }
+    }
+    if parts.peek().is_some_and(|s| s.len() == 4 && alpha(s)) {
+        parts.next();
+    }
+    if parts.peek().is_some_and(|s| {
+        (s.len() == 2 && alpha(s)) || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        parts.next();
+    }
+    let mut variants = std::collections::BTreeSet::new();
+    while parts.peek().is_some_and(|s| {
+        alnum(s) && (s.len() >= 5 || (s.len() == 4 && s.starts_with(|c: char| c.is_ascii_digit())))
+    }) {
+        if !variants.insert(parts.next()) {
+            return false;
+        }
+    }
+    let mut extensions = std::collections::BTreeSet::new();
+    while let Some(singleton) = parts.next() {
+        if singleton == "x" {
+            return parts.peek().is_some() && parts.all(alnum);
+        }
+        if singleton.len() != 1 || !alnum(singleton) || !extensions.insert(singleton) {
+            return false;
+        }
+        let mut has_subtag = false;
+        while parts.peek().is_some_and(|s| s.len() >= 2 && alnum(s)) {
+            parts.next();
+            has_subtag = true;
+        }
+        if !has_subtag {
+            return false;
+        }
+    }
+    true
 }
 
 /// One locale's resolved label for one target.

@@ -62,7 +62,8 @@ mod check;
 mod compiled;
 mod eval;
 mod footprint;
-pub mod lower_core;
+pub mod fuel;
+pub mod fuel_core;
 mod num;
 mod ops;
 mod pat;
@@ -73,7 +74,7 @@ pub mod scaled_policy;
 pub mod scaled_quotient;
 mod settings;
 mod tally;
-mod temporal;
+pub mod temporal;
 mod tokens;
 mod tzdb;
 mod value;
@@ -85,9 +86,14 @@ pub use eval::{
     eval_with_budget_in,
 };
 pub use footprint::{Footprints, ReadSet};
+pub use fuel::{EvaluationBudget, FuelExhausted, TurnFuel, sort_cost};
 pub use num::{MAX_MANTISSA, MAX_SCALE};
 pub use scaled::{QuotientRefusal, ScaledArithmetic, ScaledOp, ScaledRefusal};
 pub use settings::{SettingVersion, Settings};
-pub use temporal::{DstPolicy, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, resolve_local_timestamp};
+pub use temporal::{
+    DstPolicy, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, NAMING_SERIES_TZDB_VERSION, NamingSeriesDate,
+    TemporalError, naming_series_date_at, resolve_local_timestamp, timestamp_ordering_key,
+    validate_date, validate_timezone,
+};
 pub use tzdb::{PinnedTzdb, TZDB_RELEASE_2025B, TZDB_SHA256_2025B, TimeZoneResolver};
 pub use value::{Date, Dec, Value, add_months};

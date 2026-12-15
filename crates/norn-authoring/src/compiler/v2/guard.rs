@@ -14,8 +14,7 @@ use tsrs_core::P;
 
 use super::SDK_MODULE;
 use crate::ProfileDiagnostic;
-use crate::checker::resolve::pos_of;
-use crate::compiler::types::{CompilerLimits, diagnostic_for_node};
+use crate::compiler::types::{CompilerLimits, diagnostic_for_node, pos_of};
 
 const BRAND_TYPES: [&str; 9] = [
     "ObjectId",

@@ -262,28 +262,12 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
         ActionRefusal::TargetNotFound => Some("object.not_found"),
         ActionRefusal::V2Refused { .. } => Some("v2.refused"),
         ActionRefusal::InvalidInput { .. } => Some("action.invalid_input"),
-        ActionRefusal::Command(_)
-        | ActionRefusal::MissingScope { .. }
+        ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
-        | ActionRefusal::PrincipalInputUnavailable { .. }
-        | ActionRefusal::UncheckedWriter { .. }
-        | ActionRefusal::DerivationFailed { .. }
-        | ActionRefusal::InputBoundExceeded { .. }
-        | ActionRefusal::ExpressionBudgetExceeded { .. }
-        | ActionRefusal::SliceUnavailable { .. }
-        | ActionRefusal::AggregateBoundExceeded { .. }
-        | ActionRefusal::AggregateBytesExceeded { .. }
-        | ActionRefusal::AggregateUnavailable { .. }
         | ActionRefusal::SliceObjectMissing { .. }
-        | ActionRefusal::ParameterRefused { .. }
         | ActionRefusal::StalePreconditionRead { .. }
-        | ActionRefusal::StaleAggregateRead { .. }
-        | ActionRefusal::PreconditionFailed { .. }
-        | ActionRefusal::PreconditionEvaluationError { .. }
         | ActionRefusal::ApprovedIntentChanged
-        | ActionRefusal::KindMismatch { .. }
         | ActionRefusal::IdempotencyConflict { .. }
-        | ActionRefusal::WriteModeFailed { .. }
         | ActionRefusal::ReceiptRefused { .. }
         | ActionRefusal::Decision(_) => None,
     }

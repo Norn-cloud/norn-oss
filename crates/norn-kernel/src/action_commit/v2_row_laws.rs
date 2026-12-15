@@ -135,6 +135,32 @@ pub fn evaluate_row_law(
     Some(evaluate(law, &alias, read, settings))
 }
 
+/// Evaluate an object/interface invariant rule against a single post-write row.
+///
+/// # Errors
+/// Returns an error if admission, property conversion, or `norn-core` evaluation fails.
+pub(crate) fn evaluate_invariant_row(
+    law: &RulePayloadV3,
+    values: &norn_ir::RuntimeObject,
+) -> Result<bool, String> {
+    let alias = law
+        .slice
+        .first()
+        .map_or("self", |entry| entry.name.as_str());
+    let policy = V2Policy::default();
+    let settings = RowSettings {
+        policy: &policy,
+        today: today::<()>(0).map_err(|_err| "epoch date unavailable".to_owned())?,
+    };
+    let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
+        if !path.hops.is_empty() {
+            return Ok(None);
+        }
+        Ok(values.get(path.property.as_str()).cloned())
+    };
+    evaluate(law, alias, &mut read, &settings)
+}
+
 fn evaluate(
     law: &RulePayloadV3,
     alias: &str,

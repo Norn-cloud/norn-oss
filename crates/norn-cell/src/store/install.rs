@@ -1,0 +1,197 @@
+//! Preflight and verification of installed definition receipts and their quantity activations.
+
+use super::{
+    CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader, HostStore,
+    InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, SqlEngine, definition_by_version,
+    definition_event, preflight_marking_definition_changes, preflight_reveal_policy_changes,
+    validate_readmission, validate_readmission_transition, verify_admission_receipt,
+};
+
+fn active_install<E: SqlEngine>(
+    engine: &E,
+    version: u64,
+) -> Result<InstalledDefinitionSet, CellError> {
+    let active =
+        definition_by_version(engine, version)?.ok_or_else(|| CellError::LedgerCorrupt {
+            seq: version,
+            reason: "active definitions version has no retained set".to_owned(),
+        })?;
+    HostStore::read_pack_seal(engine, &active)?;
+    Ok(active)
+}
+
+fn verify_admission(
+    previous: Option<&InstalledDefinitionSet>,
+    install: &DefinitionInstallContext<'_>,
+) -> Result<(), CellError> {
+    if install.input.readmission.is_some() {
+        let prev = previous.ok_or_else(|| {
+            CellError::DefinitionReceiptInvalid(
+                "readmission requires an active definitions version".to_owned(),
+            )
+        })?;
+        validate_readmission(
+            prev,
+            install.candidate_model,
+            install.input,
+            install.expected_version,
+        )?;
+    } else if let Some(receipt) = &install.input.admission_receipt {
+        verify_admission_receipt(receipt, &install.input.receipt_sha256)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn preflight_definition_install<E: SqlEngine>(
+    engine: &E,
+    previous_model: &Model,
+    install: &DefinitionInstallContext<'_>,
+    actual_version: Option<u64>,
+    retained: Option<&crate::export::ExportRecord>,
+    cell_scope: Option<&str>,
+) -> Result<DefinitionPreflight, CellError> {
+    if install
+        .expected_version
+        .is_some_and(|exp| exp != actual_version.unwrap_or(0))
+    {
+        return Err(CellError::DefinitionVersionConflict {
+            expected: install.expected_version,
+            actual: actual_version,
+        });
+    }
+    let previous = actual_version
+        .map(|v| active_install(engine, v))
+        .transpose()?;
+    verify_admission(previous.as_ref(), install)?;
+    let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
+    let (candidate, cand_set, prev_set) = (
+        install.candidate_model,
+        install.input.canonical_set.as_str(),
+        previous.as_ref().map(|i| i.canonical_set.as_str()),
+    );
+    crate::definition_scope::check_candidate_in_scope(cand_set, candidate, &scope_ref)?;
+    candidate.check_governing_laws(cand_set)?;
+    let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
+    if let Some(requests) = &quantity {
+        let batch = CommitBatch {
+            world: MAIN_WORLD.to_owned(),
+            logical_time: install.input.installed_at,
+            ..CommitBatch::default()
+        };
+        for request in requests.iter() {
+            crate::quantity::plan(engine, &batch, request)?;
+        }
+    }
+    let migration = crate::migration::preflight_model_migration(
+        engine,
+        previous_model,
+        candidate,
+        (prev_set, cand_set),
+        retained,
+        (&scope_ref, None),
+        (!install.deferred_law_check).then_some(install.input.installed_at),
+    )?;
+    preflight_marking_definition_changes(previous_model, candidate)?;
+    preflight_reveal_policy_changes(prev_set, cand_set)?;
+    let version = actual_version
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(CellError::OutOfRange("definitions version"))?;
+    let commit_seq = HostReader::new(engine, previous_model).next_commit_seq()?;
+    Ok(DefinitionPreflight {
+        quantity,
+        installed: InstalledDefinitionSet {
+            version,
+            receipt_sha256: install.input.receipt_sha256.clone(),
+            admission_receipt: install.input.admission_receipt.clone(),
+            canonical_set: install.input.canonical_set.clone(),
+            registry: install.input.registry.clone(),
+            model_hash: candidate.model_hash().to_owned(),
+            ddl_hash: candidate.ddl_hash().to_owned(),
+            installed_at: install.input.installed_at,
+            commit_seq,
+            layout: install.input.layout.clone(),
+            layout_revision: 0,
+        },
+        migration,
+    })
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    pub(crate) fn verify_definition_install(
+        versions: &[InstalledDefinitionSet],
+        version_index: usize,
+        receipt: &Receipt,
+        record: &crate::export::ExportRecord,
+    ) -> Result<(), CellError> {
+        Self::verify_definition_install_model(versions, version_index, receipt, record).map(|_| ())
+    }
+
+    pub(crate) fn verify_definition_install_model(
+        versions: &[InstalledDefinitionSet],
+        version_index: usize,
+        receipt: &Receipt,
+        record: &crate::export::ExportRecord,
+    ) -> Result<Model, CellError> {
+        let version = versions
+            .get(version_index)
+            .ok_or(CellError::OutOfRange("definition history index"))?;
+        let corrupt = |reason: &str| CellError::LedgerCorrupt {
+            seq: version.commit_seq,
+            reason: reason.to_owned(),
+        };
+        let installation = record
+            .definition_install
+            .as_ref()
+            .ok_or_else(|| corrupt("installed definitions have no typed export record"))?;
+        if let Some(receipt_text) = &version.admission_receipt {
+            verify_admission_receipt(receipt_text, &version.receipt_sha256)?;
+        }
+        let prior = version_index.checked_sub(1).and_then(|i| versions.get(i));
+        if let Some(readmission) = &installation.readmission {
+            let prev =
+                prior.ok_or_else(|| corrupt("definition readmission has no prior version"))?;
+            if readmission.previous_receipt_sha256 != prev.receipt_sha256
+                || prev.canonical_set != version.canonical_set
+                || prev.registry != version.registry
+                || prev.model_hash != version.model_hash
+                || prev.ddl_hash != version.ddl_hash
+                || version.admission_receipt.is_none()
+            {
+                return Err(corrupt(
+                    "definition readmission changed its definitions or lost receipt evidence",
+                ));
+            }
+            validate_readmission_transition(prev, version, readmission)?;
+        }
+        let event = definition_event(
+            version.version,
+            (version.version > 1).then_some(version.version.saturating_sub(1)),
+            &version.receipt_sha256,
+            &version.registry,
+            &installation.diff,
+            installation.readmission.as_ref(),
+        )?;
+        let installed_model = Model::from_retained_snapshot(&installation.model)?;
+        installed_model.check_governing_laws(&version.canonical_set)?;
+        if installation.installed != *version
+            || record.receipt != *receipt
+            || installed_model.model_hash() != version.model_hash
+            || installed_model.ddl_hash() != version.ddl_hash
+            || record.model_hash != version.model_hash
+            || record.ddl_hash != version.ddl_hash
+            || !crate::quantity::install::verify_record(record, event)?
+            || record.batch.quantity
+                != crate::quantity::install::additions(
+                    prior.map(|p| p.canonical_set.as_str()),
+                    &version.canonical_set,
+                )?
+            || usize::try_from(receipt.body.event_count) != Ok(record.entries.len())
+        {
+            return Err(corrupt(
+                "definition history disagrees with its typed export record",
+            ));
+        }
+        Ok(installed_model)
+    }
+}

@@ -27,6 +27,19 @@ use crate::{
     scope::CellScope,
 };
 
+/// Dedicated role reserved for internal timer subjects, never assignable externally.
+pub const TIMER_ROLE: &str = "norn.timer";
+/// Prefix reserved for internal Norn service subjects.
+pub const RESERVED_SERVICE_PREFIX: &str = "service:norn.";
+/// Prefix reserved for internal timer idempotency keys.
+pub(crate) const TIMER_KEY_PREFIX: &str = "norn.timer/";
+
+/// Whether `subject` names a reserved internal Norn service principal.
+#[must_use]
+pub fn is_reserved_principal(subject: &str) -> bool {
+    subject == "service:norn.timer" || subject.starts_with(RESERVED_SERVICE_PREFIX)
+}
+
 /// Seconds of clock skew tolerated on `exp`, `nbf` and `iat`.
 pub const LEEWAY_SECONDS: u64 = 30;
 /// Longest token lifetime the host admits, whatever the issuer says.
@@ -137,6 +150,7 @@ pub fn is_valid_principal_attribute_value(value: &AttrValue) -> bool {
 }
 
 /// Where tokens come from and which keys may sign them.
+#[derive(Clone)]
 pub struct TokenVerifier {
     issuer: String,
     audience: String,
@@ -386,7 +400,7 @@ impl TokenVerifier {
         let roles = self.principal_roles(base_roles, &norn.domain_roles)?;
         let attributes = claim_attributes(&norn.attributes)?;
         let subject_id = format!("{prefix}:{}", custom.sub);
-        if crate::timers::is_reserved_principal(&subject_id) {
+        if is_reserved_principal(&subject_id) {
             return None;
         }
         let accountable_person = match norn.accountable_person.as_deref() {
@@ -432,7 +446,7 @@ impl TokenVerifier {
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             && !RESERVED_HOST_ROLES.contains(&role)
-            && role != crate::timers::TIMER_ROLE
+            && role != TIMER_ROLE
             && !role.starts_with("norn.")
             && !self
                 .roles

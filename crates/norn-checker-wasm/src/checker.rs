@@ -4,23 +4,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use norn_checker::agent::{AgentContext, ToolBinding, agent_payload_syntax, check_agent};
-use norn_checker::function::{
-    admit_function_manifest, check_function_invocation, check_function_receipt,
-    decode_function_invocation, decode_function_manifest, decode_function_receipt,
-};
 use norn_checker::receipt::{CHECKER_VERSION, EXPR_PROFILE, RECEIPT_FORMAT};
 use norn_checker::{
     DIAGNOSTICS_FORMAT, Diagnostic, EntityArtifactSetContext, TenantLayer, declared_lifecycles,
-    decode_artifact_json, diagnostics_to_json, entity_scopes::ScopedView,
+    decode_artifact_json, diagnostics_to_json,
 };
-use norn_ir::canonical::CanonicalJsonError;
-use norn_ir::function::Digest;
-use norn_ir::{
-    ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, PropertyTypeName,
-    ResourceLimitProfile,
-};
-use norn_ui_checker::check_artifact_set;
+use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,12 +25,6 @@ pub const CHECK_FORMAT: &str = "norn-checker-abi/check@1";
 
 /// Format tag of the [`canonical_runtime_value_json`] document.
 pub const RUNTIME_VALUE_FORMAT: &str = "norn-checker-abi/runtime-value@1";
-
-/// Format tag of the [`function_contract_json`] document.
-pub const FUNCTION_FORMAT: &str = "norn-checker-abi/function@1";
-
-/// Format tag of the [`check_agent_json`] document.
-pub const AGENT_FORMAT: &str = "norn-checker-abi/agent@1";
 
 /// Format tag of the [`restate_question_json`] and [`restate_dashboard_json`]
 /// documents.
@@ -97,9 +80,6 @@ struct ContextInput {
     /// The resource-limit profile; `norn.limits/1` when absent.
     #[serde(default)]
     limits: Option<ResourceLimitProfile>,
-    /// Optional non-executable flow projection bound into the checker receipt.
-    #[serde(default)]
-    flow_source_map: Option<FlowSourceMap>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,12 +161,6 @@ pub(crate) fn envelopes_or_invalid(
     })
 }
 
-fn has_errors(diagnostics: &[Diagnostic]) -> bool {
-    diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-}
-
 /// Render every lifecycle the `EntityIR` v2 object types in `artifacts_json`
 /// declare as a Mermaid `stateDiagram-v2`
 /// (`norn_projections::lifecycle_state_diagram`).
@@ -218,31 +192,6 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
     Ok(crate::abi_json(Value::Array(diagrams)))
 }
 
-/// LAW-EXAMPLE-1: the checker's verdict of one law (`LawIR` JSON) on one subject value
-/// (JSON, bound as `self`). Returns `{"ok":true,"verdict":...,"applied"?:[...]}` or
-/// `{"ok":false,"code":"law.example.unsupported","error":...}`; never throws.
-#[must_use]
-pub fn evaluate_law_json(law_json: &str, subject_json: &str) -> String {
-    use norn_checker::law_examples::{codes, evaluate};
-    let refused = |error: String| json!({"ok": false, "code": codes::UNSUPPORTED, "error": error});
-    let law = serde_json::from_str::<norn_ir::LawIR>(law_json).map_err(|error| error.to_string());
-    let subject = serde_json::from_str::<Value>(subject_json).map_err(|error| error.to_string());
-    let result = match (law, subject) {
-        (Ok(law), Ok(subject)) => match evaluate(&law, &subject) {
-            Ok(verdict) => {
-                let mut value = verdict.to_json();
-                if let Value::Object(object) = &mut value {
-                    object.insert("ok".into(), Value::Bool(true));
-                }
-                value
-            }
-            Err(error) => refused(error),
-        },
-        (Err(error), _) | (_, Err(error)) => refused(error),
-    };
-    crate::abi_json(result)
-}
-
 /// The exact runtime value (`norn_ir::RuntimeValue`) of one JSON
 /// document: its Norn1 canonical text and Norn1 hash. Numbers are exact
 /// decimals (96-bit, scale <= 28) parsed from their token text, so the same
@@ -269,201 +218,6 @@ pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
         "format": RUNTIME_VALUE_FORMAT,
         "canonical": canonical,
         "sha256": sha256,
-    })))
-}
-
-/// Prefix every finding's pointer with the record it was found in.
-fn in_record(record: &str, findings: Vec<Diagnostic>, out: &mut Vec<Diagnostic>) {
-    out.extend(findings.into_iter().map(|mut finding| {
-        if let Some(span) = &mut finding.span {
-            span.pointer = format!("/{record}{}", span.pointer);
-        }
-        finding
-    }));
-}
-
-fn digest_text(digest: Result<Digest, CanonicalJsonError>) -> Value {
-    digest.map_or(Value::Null, |digest| Value::String(digest.0))
-}
-
-/// Admit a Function contract: a manifest, and optionally
-/// the invocation command dispatched under it and the receipt returned for
-/// that command (`norn_checker::function`), with every canonical identity.
-///
-/// Returns `{"format", "admitted", "manifest", "invocation", "receipt",
-/// "diagnostics"}`. `manifest` is `{"digest", "executionProfile"}`,
-/// `invocation` `{"digest", "inputIdentity", "dependencyToken",
-/// "actionKey"}`, and `receipt` `{"digest", "resultIdentity"}`; each is
-/// `null` when its record is absent or does not decode, and the invocation
-/// and receipt are checked only against an admitted manifest. Finding
-/// pointers are prefixed with `/manifest`, `/invocation`, or `/receipt`.
-/// The identities are Norn1 domain hashes, byte-identical natively and on
-/// `wasm32`.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when a receipt is supplied without the
-/// invocation it is checked against. Undecodable records are findings.
-pub fn function_contract_json(
-    manifest_json: &str,
-    invocation_json: Option<&str>,
-    receipt_json: Option<&str>,
-) -> Result<String, AbiError> {
-    if receipt_json.is_some() && invocation_json.is_none() {
-        return Err(invalid(
-            "receiptJson",
-            "a receipt is admitted only against the invocation it is bound to; pass invocationJson",
-        ));
-    }
-    let mut findings = Vec::new();
-    let manifest = match decode_function_manifest(manifest_json) {
-        Ok(manifest) => Some(manifest),
-        Err(decode) => {
-            in_record("manifest", decode, &mut findings);
-            None
-        }
-    };
-    let manifest_doc = manifest.as_ref().map_or(Value::Null, |manifest| {
-        json!({
-            "digest": digest_text(manifest.content_digest()),
-            "executionProfile": digest_text(manifest.execution_profile_digest()),
-        })
-    });
-    let admitted = manifest
-        .as_ref()
-        .and_then(|manifest| match admit_function_manifest(manifest) {
-            Ok(admitted) => Some(admitted),
-            Err(rejected) => {
-                in_record("manifest", rejected, &mut findings);
-                None
-            }
-        });
-    let invocation = invocation_json.and_then(|text| match decode_function_invocation(text) {
-        Ok(invocation) => Some(invocation),
-        Err(decode) => {
-            in_record("invocation", decode, &mut findings);
-            None
-        }
-    });
-    let invocation_doc = invocation.as_ref().map_or(Value::Null, |invocation| {
-        json!({
-            "digest": digest_text(invocation.content_digest()),
-            "inputIdentity": digest_text(invocation.input_identity()),
-            "dependencyToken": digest_text(invocation.dependency.digest()),
-            "actionKey": manifest
-                .as_ref()
-                .map_or(Value::Null, |manifest| digest_text(invocation.action_key(manifest))),
-        })
-    });
-    if let (Some(invocation), Some(admitted)) = (&invocation, &admitted) {
-        in_record(
-            "invocation",
-            check_function_invocation(invocation, admitted),
-            &mut findings,
-        );
-    }
-    let receipt = receipt_json.and_then(|text| match decode_function_receipt(text) {
-        Ok(receipt) => Some(receipt),
-        Err(decode) => {
-            in_record("receipt", decode, &mut findings);
-            None
-        }
-    });
-    let receipt_doc = receipt.as_ref().map_or(Value::Null, |receipt| {
-        json!({
-            "digest": digest_text(receipt.content_digest()),
-            "resultIdentity": digest_text(receipt.result_identity()),
-        })
-    });
-    if let (Some(receipt), Some(invocation), Some(admitted)) = (&receipt, &invocation, &admitted) {
-        in_record(
-            "receipt",
-            check_function_receipt(receipt, invocation, admitted),
-            &mut findings,
-        );
-    }
-    Ok(crate::abi_json(json!({
-        "format": FUNCTION_FORMAT,
-        "admitted": admitted.is_some() && !has_errors(&findings),
-        "manifest": manifest_doc,
-        "invocation": invocation_doc,
-        "receipt": receipt_doc,
-        "diagnostics": diagnostics_to_json(&findings),
-    })))
-}
-
-/// The `context` argument of [`check_agent_json`].
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AgentContextInput {
-    /// The model allowlist.
-    models: BTreeSet<String>,
-    /// The org's tool bindings, resolved by the host to installed connectors.
-    bindings: Vec<BindingInput>,
-    /// The admitted law ids.
-    laws: BTreeSet<String>,
-    /// The resource-limit profile; `norn.limits/1` when absent.
-    #[serde(default)]
-    limits: Option<ResourceLimitProfile>,
-}
-
-/// One `bindings` entry of [`check_agent_json`]'s context.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BindingInput {
-    id: String,
-    connector: String,
-    manifest_digest: Digest,
-}
-
-/// Admit an agent definition payload (decision,
-/// `norn_checker::agent::check_agent`).
-///
-/// `agent_json` is the payload's JSON text, read with exact numbers.
-/// `context_json` is host-supplied only: `{"models", "bindings", "laws",
-/// "limits"?}` — the model allowlist, the org's tool bindings as
-/// `{"id", "connector", "manifestDigest"}` resolved to installed connectors
-/// and their manifests by digest, the admitted law ids, and a resource-limit
-/// profile (default `norn.limits/1`). Registry-ready: the same function backs
-/// the `agent` validator of `/v1/definitions:admit`.
-///
-/// Returns `{"format", "admitted", "diagnostics"}`: `diagnostics` is the
-/// `norn-checker/diagnostics@1` document with `agent.validation.*` codes and
-/// pointers into the payload; `admitted` is true when no finding is an error.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when `agent_json` is not JSON or `context_json`
-/// is not a well-formed context (unknown members, a blank binding id or
-/// connector, a malformed `manifestDigest`, or an id bound twice). An invalid
-/// agent is a finding, never an error.
-pub fn check_agent_json(agent_json: &str, context_json: &str) -> Result<String, AbiError> {
-    agent_payload_syntax(agent_json).map_err(|detail| invalid("agent", detail))?;
-    let context: AgentContextInput = serde_json::from_value(parse_json("context", context_json)?)
-        .map_err(|error| invalid("context", error.to_string()))?;
-    let bindings = context
-        .bindings
-        .into_iter()
-        .map(|binding| ToolBinding {
-            id: binding.id,
-            connector: binding.connector,
-            manifest_digest: binding.manifest_digest,
-        })
-        .collect();
-    let context = AgentContext::new(
-        context.models,
-        bindings,
-        context.laws,
-        context
-            .limits
-            .unwrap_or_else(ResourceLimitProfile::norn_limits_v1),
-    )
-    .map_err(|detail| invalid("context", detail))?;
-    let findings = check_agent(agent_json, &context);
-    Ok(crate::abi_json(json!({
-        "format": AGENT_FORMAT,
-        "admitted": !has_errors(&findings),
-        "diagnostics": diagnostics_to_json(&findings),
     })))
 }
 
@@ -595,222 +349,4 @@ pub fn version_json() -> String {
         "receiptFormat": RECEIPT_FORMAT,
         "exprProfile": EXPR_PROFILE,
     }))
-}
-
-/// Read-only explain projection for native CLI, MCP and editor consumers.
-/// `context` has the same installed base, registry and tenant semantics as check.
-/// Callers must authorize the entire supplied definition set before calling.
-/// # Errors
-/// Refuses malformed JSON and unknown selector kinds; declaration failures are diagnostics.
-pub fn explain_artifact_set_json(
-    artifacts_json: &str,
-    context_json: &str,
-    kind: &str,
-    id: &str,
-    options_json: &str,
-) -> Result<String, AbiError> {
-    use norn_ir::explain::ExplainKind;
-    if artifacts_json
-        .len()
-        .saturating_add(context_json.len())
-        .saturating_add(options_json.len())
-        > 8_388_608
-    {
-        return Err(invalid("artifacts", "explain input exceeds 8 MiB"));
-    }
-    let kind = match kind {
-        "action" => ExplainKind::Action,
-        "law" => ExplainKind::Law,
-        "concept" => ExplainKind::Concept,
-        _ => return Err(invalid("kind", "expected action, law or concept")),
-    };
-    let sources = norn_ir::RuntimeValue::from_json_text(artifacts_json)
-        .map_err(|error| invalid("artifacts", error.to_string()))?;
-    let sources = sources
-        .as_array()
-        .ok_or_else(|| invalid("artifacts", "expected array"))?;
-    let raw_context = norn_ir::RuntimeValue::from_json_text(context_json)
-        .map_err(|error| invalid("context", error.to_string()))?;
-    let base_sources = raw_context
-        .as_object()
-        .and_then(|object| object.get("base"))
-        .and_then(norn_ir::RuntimeValue::as_array)
-        .map_or_default(Vec::as_slice);
-    let context = parse_context(context_json)?;
-    if context
-        .limits
-        .as_ref()
-        .is_some_and(|limits| *limits != ResourceLimitProfile::norn_limits_v1())
-    {
-        return Err(invalid(
-            "context.limits",
-            "explain uses norn.limits/1 qualification limits",
-        ));
-    }
-    let base = explain_sources(base_sources).map_err(|diagnostics| {
-        invalid(
-            "context.base",
-            diagnostics
-                .iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })?;
-    let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
-        tenant_id: &tenant.tenant_id,
-        namespace: &tenant.namespace,
-    });
-    let set = EntityArtifactSetContext {
-        registry: &context.registry,
-        base: &base,
-        tenant,
-    };
-    let options: norn_ir::explain::ExplainOptions = serde_json::from_str(options_json)
-        .map_err(|error| invalid("options", error.to_string()))?;
-    let result = explain_sources(sources)
-        .and_then(|artifacts| norn_ui_checker::explain(&artifacts, &set, kind, id))
-        .and_then(|mut report| {
-            norn_checker::explain::render_wording(&mut report, &options)?;
-            Ok(report)
-        });
-    let response = match result {
-        Ok(report) => {
-            json!({"format":"norn/explain@2", "admitted":true, "report":report, "diagnostics": []})
-        }
-        Err(diagnostics) => {
-            json!({"format":"norn/explain@2", "admitted":false, "report":null, "diagnostics":diagnostics.iter().map(Diagnostic::to_json_v2).collect::<Vec<_>>()})
-        }
-    };
-    let bytes = norn_ir::canonical::canonical_json_of(&response)
-        .map_err(|error| invalid("explain", error.to_string()))?;
-    String::from_utf8(bytes).map_err(|error| invalid("explain", error.to_string()))
-}
-
-fn explain_sources(
-    sources: &[norn_ir::RuntimeValue],
-) -> Result<Vec<ArtifactEnvelope>, Vec<Diagnostic>> {
-    sources
-        .iter()
-        .map(|source| {
-            norn_checker::layout::prepare_artifact_source(source.clone())
-                .map(|prepared| prepared.artifact)
-        })
-        .collect()
-}
-
-/// Format tag of [`admit_question_json`] output.
-pub const QUESTION_FORMAT: &str = "norn-checker-abi/question@1";
-
-/// Admit a proposed question against a world: `artifacts_json` is the world's
-/// entity envelopes (the catalog), `metrics_json` its metric definitions and
-/// `question_json` one `QuestionIR`. Runs `check_metrics_and_questions` and
-/// `metric::compute::admit` (the same admission the cell uses) and returns
-/// `{"format", "admitted", "diagnostics", "plan"}`. The artifact set is
-/// checked first (`check_artifact_set`, as one installed layer); its error
-/// findings refuse the question. `plan` is the checked question with its
-/// grain, the sums it reduces to and the full metric declarations used; it is
-/// `null` when refused. Nothing is evaluated: admission is not a result.
-///
-/// # Errors
-///
-/// [`AbiError`] when an argument is not JSON of the expected shape.
-pub fn admit_question_json(
-    artifacts_json: &str,
-    metrics_json: &str,
-    question_json: &str,
-) -> Result<String, AbiError> {
-    let artifacts = parse_array("artifacts", artifacts_json)?;
-    let refused = |findings: &[Diagnostic]| {
-        crate::abi_json(
-            json!({ "format": QUESTION_FORMAT, "admitted": false, "diagnostics": diagnostics_to_json(findings), "plan": null }),
-        )
-    };
-    let envelopes = match decode_envelopes(&artifacts) {
-        Ok(envelopes) => envelopes,
-        Err(findings) => return Ok(refused(&findings)),
-    };
-    let metrics: Vec<norn_ir::MetricDefinition> = serde_json::from_str(metrics_json)
-        .map_err(|error| invalid("metrics", error.to_string()))?;
-    let question: norn_ir::QuestionIR = serde_json::from_str(question_json)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    let registry = BTreeSet::new();
-    let set_findings = check_artifact_set(
-        &envelopes,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    );
-    if has_errors(&set_findings) {
-        return Ok(refused(&set_findings));
-    }
-    let view = ScopedView::declaring(question.object_set.as_str(), &envelopes, &registry);
-    match norn_checker::metric::compute::admit(&metrics, &question, view.catalog(), 100) {
-        Err(findings) => Ok(refused(&findings)),
-        Ok(plan) => {
-            let output = json!({
-                "format": QUESTION_FORMAT,
-                "admitted": true,
-                "diagnostics": diagnostics_to_json(&[]),
-                "plan": {
-                    "grain": plan.grain(),
-                    "question": plan.question(),
-                    "sums": plan.sums().iter().map(|sum| json!({ "metric": sum.name, "property": sum.property.id })).collect::<Vec<_>>(),
-                    "metrics": plan.definitions(),
-                },
-            });
-            Ok(crate::abi_json(output))
-        }
-    }
-}
-
-fn metric_declarations(metrics_json: &str) -> Result<Vec<norn_ir::MetricDefinition>, AbiError> {
-    serde_json::from_str(metrics_json).map_err(|error| invalid("metrics", error.to_string()))
-}
-
-fn restatement_document(text: &str) -> String {
-    let sha256 = norn_checker::metric::restate::restatement_sha256(text);
-    crate::abi_json(json!({ "format": RESTATEMENT_FORMAT, "text": text, "sha256": sha256 }))
-}
-
-/// A question in plain words, for sign-off
-/// (`norn_checker::metric::restate::restate_question`).
-///
-/// `question_json` is a `QuestionIR`; `metrics_json` is the array of metric
-/// declarations it is read with. Returns `{"format", "text", "sha256"}`,
-/// `sha256` being lower-case hex SHA-256 of the text's UTF-8 bytes.
-///
-/// # Errors
-///
-/// Invalid JSON, or a question that cannot be restated (an undeclared or
-/// inline metric, a malformed timestamp).
-pub fn restate_question_json(question_json: &str, metrics_json: &str) -> Result<String, AbiError> {
-    let question: norn_ir::QuestionIR = serde_json::from_str(question_json)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    let metrics = metric_declarations(metrics_json)?;
-    let text = norn_checker::metric::restate::restate_question(&question, &metrics)
-        .map_err(|error| invalid("question", error.to_string()))?;
-    Ok(restatement_document(&text))
-}
-
-/// A dashboard in plain words, for sign-off
-/// (`norn_checker::metric::restate::restate_dashboard`): its title, then one
-/// numbered line per tile, then one line per control.
-///
-/// `payload_json` is the dashboard definition's payload; `metrics_json` as
-/// for [`restate_question_json`]. Returns `{"format", "text", "sha256"}`.
-/// The payload text itself is restated, so a control's numbers are read as
-/// exact decimals, digit for digit as the cell reads them at admission.
-///
-/// # Errors
-///
-/// Invalid JSON, a payload of another shape, or an undeclared metric.
-pub fn restate_dashboard_json(payload_json: &str, metrics_json: &str) -> Result<String, AbiError> {
-    parse_json("payload", payload_json)?;
-    let metrics = metric_declarations(metrics_json)?;
-    let text = norn_checker::metric::restate::restate_dashboard(payload_json, &metrics)
-        .map_err(|error| invalid("payload", error.to_string()))?;
-    Ok(restatement_document(&text))
 }

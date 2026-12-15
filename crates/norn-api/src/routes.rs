@@ -48,7 +48,7 @@ pub struct DefsResponse {
     pub layout_revision: u64,
     /// Editor sidecar.
     #[schema(schema_with = layout_schema)]
-    pub layout: norn_ir::LayoutSidecar,
+    pub layout: serde_json::Value,
     /// Always null.
     #[schema(required = true, schema_with = layout_diagnostics_schema)]
     pub layout_diagnostics: Option<serde_json::Value>,
@@ -67,10 +67,6 @@ pub struct DefsResponse {
     /// Admitted semantic documents, preserving exact numeric values.
     #[schema(schema_with = artifacts_schema)]
     pub artifacts: Vec<Box<RawValue>>,
-    /// Studio's built-in pages this host serves for ids `artifacts` does not hold
-    /// (`builtin_pages`): in no revision and no receipt, admitted by both checker rings when the
-    /// host was built. A definition the workspace installed with a built-in's id replaces it.
-    pub builtins: Vec<crate::builtin_pages::BuiltinDefinition>,
     /// Live record counts by object type, under the caller's own visibility:
     /// each is the total `GET /v1/objects/{type}` reports on its first page,
     /// through the same gates, counted to at most 500 visible records
@@ -282,7 +278,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
         .ok_or_else(|| Refusal::host("missing receipt"))?;
     let artifacts: Vec<Box<RawValue>> =
         serde_json::from_str(&set.canonical_set).map_err(Refusal::host)?;
-    let builtins = crate::builtin_pages::served(&artifacts).map_err(Refusal::host)?;
     Ok(DefsResponse {
         admitted: true,
         version: set.version,
@@ -301,7 +296,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
         registry: set.registry,
         base_artifact_ids,
         artifacts,
-        builtins,
         object_counts: BTreeMap::new(),
     })
 }
@@ -313,67 +307,6 @@ pub(crate) fn verify_retained(
     installed: &InstalledDefinitionSet,
     scope: &CellScope,
 ) -> Result<Vec<String>, Refusal> {
-    retained_receipt(installed, scope).map(|retained| retained.base_ids)
-}
-
-/// [`verify_retained`], then the set must pass current scoped admission under
-/// that receipt, and every executable definition of either receipt partition
-/// its current scoped checks, before it supplies executable actions: a
-/// historical receipt attests what was admitted, not that today's checks
-/// still admit it.
-pub(crate) fn admit_retained(
-    installed: &InstalledDefinitionSet,
-    scope: &CellScope,
-) -> Result<(), Refusal> {
-    let retained = retained_receipt(installed, scope)?;
-    let sources = norn_checker::ReceiptSources::new(&retained.candidates, &retained.base)
-        .map_err(Refusal::host)?;
-    let decode = |sources: &[RuntimeValue]| {
-        sources
-            .iter()
-            .map(norn_ir::runtime::decode)
-            .collect::<Result<Vec<norn_ir::ArtifactEnvelope>, _>>()
-            .map_err(Refusal::host)
-    };
-    let base = decode(&retained.base)?;
-    let context = norn_checker::EntityArtifactSetContext {
-        registry: &std::collections::BTreeSet::new(),
-        base: &base,
-        tenant: None,
-    };
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let checked = norn_ui_checker::check_artifact_set_with_verified_receipt(
-        &sources,
-        &context,
-        &limits,
-        &retained.version,
-    )
-    .map_err(Refusal::host)?;
-    let executable = [decode(&retained.candidates)?, base].concat();
-    if checked
-        .diagnostics
-        .iter()
-        .any(norn_checker::Diagnostic::is_error)
-        || !norn_checker::entity_scopes::check_executables(&executable).is_empty()
-    {
-        return Err(Refusal::host(
-            "the retained definitions no longer pass scoped admission",
-        ));
-    }
-    Ok(())
-}
-
-struct Retained {
-    base_ids: Vec<String>,
-    candidates: Vec<RuntimeValue>,
-    base: Vec<RuntimeValue>,
-    version: norn_checker::ReceiptVersion,
-}
-
-fn retained_receipt(
-    installed: &InstalledDefinitionSet,
-    scope: &CellScope,
-) -> Result<Retained, Refusal> {
     let receipt = installed
         .admission_receipt
         .as_deref()
@@ -435,12 +368,7 @@ fn retained_receipt(
         &base,
         &limits,
     )
-    .map(|version| Retained {
-        base_ids,
-        candidates,
-        base,
-        version,
-    })
+    .map(|_version| base_ids)
     .map_err(|error| {
         if matches!(
             &error,
@@ -465,10 +393,7 @@ fn context_unavailable() -> Refusal {
 #[allow(clippy::unwrap_used, reason = "authorized read correspondence")]
 mod tests {
     use super::*;
-    use crate::{
-        authz::{AccessRequest, Authorizer},
-        scope::CellScope,
-    };
+    use crate::scope::CellScope;
     use hegel::generators as gs;
     use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
     use norn_checker::{EntityArtifactSetContext, ReceiptSources};
@@ -516,33 +441,6 @@ mod tests {
         host.active_definitions().unwrap().unwrap()
     }
     const DEMO_SCOPE: &str = r#"{"orgId":"org_demo","environmentId":"dev"}"#;
-    fn query() -> DefinitionsQuery {
-        serde_json::from_str(DEMO_SCOPE).unwrap()
-    }
-    struct Fixture;
-    impl Authorizer for Fixture {
-        fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
-            if req.actor == Some("reviewer@demo") {
-                Ok(())
-            } else {
-                crate::authz::DenyAll.authorize(req)
-            }
-        }
-    }
-    #[hegel::test(crate::hegel_cases(6))]
-    fn a_workspace_record_page_replaces_the_builtin(tc: hegel::TestCase) {
-        let page = crate::builtin_pages::PAGES[0].1;
-        let mut inputs = [SOURCE, page.trim()];
-        if tc.draw(gs::booleans()) {
-            inputs.reverse();
-        }
-        let host = host_with(&inputs).with_authorizer(Fixture);
-        let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-        assert_eq!(served.artifacts.len(), 2);
-        let id = crate::builtin_pages::RECORD_PAGE_ID;
-        assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
-        assert!(served.builtins.is_empty());
-    }
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
         base_ids: Vec<String>,

@@ -26,38 +26,8 @@ impl Modify for ContractSchemas {
             .components
             .get_or_insert_with(utoipa::openapi::Components::new);
         let artifact_schemas = artifact_envelope_schemas();
-        let unshadowed = |schemas: Vec<(String, Schema)>| {
-            schemas
-                .into_iter()
-                .filter(|(name, _)| {
-                    !artifact_schemas
-                        .iter()
-                        .any(|(existing, _)| existing == name)
-                })
-                .collect::<Vec<_>>()
-        };
-        let effective_law_schemas = unshadowed(project_schemars_components(
-            norn_ir::verification::effective_law_instance_schema(),
-            "NornIrEffectiveLawInstance",
-            "NornIr",
-        ));
-        let explain_schemas = unshadowed(
-            project_schemars_components(
-                norn_ir::explain::explain_options_schema(),
-                "NornIrExplainOptions",
-                "NornIr",
-            )
-            .into_iter()
-            .chain(project_schemars_components(
-                norn_ir::explain::explain_schema(),
-                "NornIrExplainReport",
-                "NornIr",
-            ))
-            .collect(),
-        );
         for (name, schema) in artifact_schemas
             .into_iter()
-            .chain(effective_law_schemas)
             .chain(project_schemars_components(
                 action_input_component(),
                 "NornActionInput",
@@ -69,60 +39,34 @@ impl Modify for ContractSchemas {
                 "NornAction",
             ))
             .chain(project_schemars_components(
-                norn_ir::requirement_display::requirement_view_schema(),
-                "NornIrRequirementView",
-                "NornIrRequirement",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::verification::guarantees::guarantees_document_schema(),
-                "NornGuaranteesDocument",
-                "NornGuarantees",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::layout_sidecar_schema(),
-                "LayoutSidecar",
-                "NornIrLayout",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::limit_profile_ref_schema(),
+                schemars::schema_for!(norn_ir::LimitProfileRef),
                 "NornIrLimitProfileRef",
                 "NornIr",
             ))
-            .chain(explain_schemas)
             .chain(project_schemars_components(
                 norn_ir::refusal_reason_schema(),
                 "NornIrRefusalReason",
                 "NornIr",
             ))
             .chain(project_schemars_components(
-                norn_ir::diagnostic_severity_schema(),
+                schemars::schema_for!(norn_ir::DiagnosticSeverity),
                 "NornIrDiagnosticSeverity",
                 "NornIr",
             ))
             .chain(project_schemars_components(
-                norn_ir::diagnostic_remediation_schema(),
+                schemars::schema_for!(norn_ir::DiagnosticRemediation),
                 "NornIrDiagnosticRemediation",
                 "NornIr",
             ))
             .chain(project_schemars_components(
-                norn_ir::flow_source_map_schema(),
-                "NornIrFlowSourceMap",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::question_ir_schema(),
-                "NornIrQuestion",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::metric_definition_schema(),
-                "NornIrMetricDefinition",
-                "NornIr",
-            ))
-            .chain(project_schemars_components(
-                norn_ir::data_quality_finding_schema(),
-                "NornIrDataQualityFinding",
-                "NornIr",
+                json!({
+                    "title": "LayoutSidecar",
+                    "description": "Non-semantic editor layout sidecar attached to an admitted revision.",
+                    "type": "object",
+                    "additionalProperties": true
+                }),
+                "LayoutSidecar",
+                "NornIrLayout",
             ))
             .chain(project_schemars_components(
                 json!({
@@ -380,7 +324,7 @@ pub struct NornCheckReceipt {
     /// Non-executable authoring projection bound to the admitted artifacts.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = flow_source_map_schema)]
-    pub flow_source_map: Option<norn_ir::FlowSourceMap>,
+    pub flow_source_map: Option<Value>,
     /// Origins of laws inherited from installed versioned composition packs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub law_enrollment: Option<Vec<NornLawEnrollment>>,
@@ -515,13 +459,13 @@ fn null_receipt_schema() -> Schema {
     reason = "canonical IR schemas are projected during OpenAPI document generation"
 )]
 fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
-    let mut root = serde_json::to_value(norn_ir::artifact_envelope_schema())
+    let mut root = serde_json::to_value(schemars::schema_for!(norn_ir::ArtifactEnvelope))
         .expect("the canonical artifact envelope schema is serializable");
     let mut definitions = root
         .as_object_mut()
         .and_then(|schema| schema.remove("$defs"))
         .and_then(|definitions| definitions.as_object().cloned())
-        .expect("the canonical artifact envelope schema has nested definitions");
+        .unwrap_or_default();
     if let Some(root) = root.as_object_mut() {
         root.remove("$schema");
     }
@@ -531,54 +475,74 @@ fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
     let root_object = root
         .as_object_mut()
         .expect("the canonical artifact envelope schema is an object");
-    let variants = root_object
+    let mut schemas = Vec::with_capacity(definitions.len().saturating_add(4));
+    if let Some(variants) = root_object
         .remove("oneOf")
         .and_then(|variants| variants.as_array().cloned())
-        .expect("the canonical artifact envelope schema has kind variants");
-    let common_schema = Value::Object(root_object.clone());
-    let common_name = "NornArtifactEnvelopeCommon";
-    let mut schemas = Vec::with_capacity(
-        definitions
-            .len()
-            .saturating_add(variants.len())
-            .saturating_add(2),
-    );
-    schemas.push((common_name.to_owned(), parse_openapi_schema(common_schema)));
+    {
+        let common_schema = Value::Object(root_object.clone());
+        let common_name = "NornArtifactEnvelopeCommon";
+        schemas.push((common_name.to_owned(), parse_openapi_schema(common_schema)));
 
-    let mut one_of = Vec::with_capacity(variants.len());
-    let mut mapping = serde_json::Map::new();
-    for mut variant in variants {
-        adapt_schemars_schema(&mut variant, "NornIr", &definitions);
-        let kind = variant
-            .pointer("/properties/kind/enum/0")
-            .or_else(|| variant.pointer("/properties/kind/const"))
-            .and_then(Value::as_str)
-            .expect("each artifact envelope branch has one literal kind");
-        let variant_name = format!("NornArtifactEnvelope{}", pascal_case(kind));
-        let component_ref = format!("#/components/schemas/{variant_name}");
+        let mut one_of = Vec::with_capacity(variants.len());
+        let mut mapping = serde_json::Map::new();
+        for mut variant in variants {
+            adapt_schemars_schema(&mut variant, "NornIr", &definitions);
+            let kind = variant
+                .pointer("/properties/kind/enum/0")
+                .or_else(|| variant.pointer("/properties/kind/const"))
+                .and_then(Value::as_str)
+                .expect("each artifact envelope branch has one literal kind");
+            let variant_name = format!("NornArtifactEnvelope{}", pascal_case(kind));
+            let component_ref = format!("#/components/schemas/{variant_name}");
+            schemas.push((
+                variant_name.clone(),
+                parse_openapi_schema(json!({
+                    "title": variant_name,
+                    "allOf": [
+                        { "$ref": format!("#/components/schemas/{common_name}") },
+                        variant
+                    ]
+                })),
+            ));
+            one_of.push(json!({ "$ref": component_ref }));
+            mapping.insert(kind.to_owned(), Value::String(component_ref));
+        }
+
         schemas.push((
-            variant_name.clone(),
+            "NornArtifactEnvelope".to_owned(),
             parse_openapi_schema(json!({
-                "title": variant_name,
-                "allOf": [
-                    { "$ref": format!("#/components/schemas/{common_name}") },
-                    variant
-                ]
+                "title": "NornArtifactEnvelope",
+                "description": "A canonical Norn IR artifact. Each branch pairs the envelope kind with its matching closed payload schema.",
+                "oneOf": one_of,
+                "discriminator": { "propertyName": "kind", "mapping": mapping }
             })),
         ));
-        one_of.push(json!({ "$ref": component_ref }));
-        mapping.insert(kind.to_owned(), Value::String(component_ref));
+    } else {
+        root_object.insert(
+            "title".to_owned(),
+            Value::String("NornArtifactEnvelope".to_owned()),
+        );
+        root_object.insert(
+            "description".to_owned(),
+            Value::String(
+                "A Norn artifact submission. See norn-ir.schemas.json for the full compiler schema."
+                    .to_owned(),
+            ),
+        );
+        let mut envelope = Value::Object(root_object.clone());
+        let mut hoisted = Vec::new();
+        hoist_inline_objects(&mut envelope, "NornArtifactEnvelope", false, &mut hoisted);
+        schemas.push((
+            "NornArtifactEnvelope".to_owned(),
+            parse_component_schema(envelope),
+        ));
+        schemas.extend(
+            hoisted
+                .into_iter()
+                .map(|(name, schema)| (name, parse_component_schema(schema))),
+        );
     }
-
-    schemas.push((
-        "NornArtifactEnvelope".to_owned(),
-        parse_openapi_schema(json!({
-            "title": "NornArtifactEnvelope",
-            "description": "A canonical Norn IR artifact. Each branch pairs the envelope kind with its matching closed payload schema.",
-            "oneOf": one_of,
-            "discriminator": { "propertyName": "kind", "mapping": mapping }
-        })),
-    ));
     for (name, definition) in &definitions {
         let mut definition = definition.clone();
         adapt_schemars_schema(&mut definition, "NornIr", &definitions);

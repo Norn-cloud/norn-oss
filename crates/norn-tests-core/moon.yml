@@ -6,7 +6,6 @@ project:
     - norn-checker
     - norn-core
     - norn-datalog
-    - norn-formats
     - norn-ir
     - norn-kernel
     - norn-match

@@ -6,8 +6,6 @@ mod norn_builtins;
 mod norn_core;
 #[path = "../../norn-datalog/tests/suites.rs"]
 mod norn_datalog;
-#[path = "../../norn-formats/tests/suites.rs"]
-mod norn_formats;
 #[path = "../../norn-match/tests/suites.rs"]
 mod norn_match;
 #[path = "../../norn-mc/tests/suites.rs"]

@@ -22,14 +22,6 @@ impl<'a> TypeIndex<'a> {
     ) -> (BTreeSet<PropertyTypeName>, BTreeSet<MarkingId>) {
         structured_metadata_with(ty, |name| self.0.get(name).copied())
     }
-
-    pub(crate) fn resolve(
-        &self,
-        ty: &'a PropertyType,
-        registry: &BTreeSet<PropertyTypeName>,
-    ) -> ResolvedType<'a> {
-        resolve_with(ty, registry, |name| self.0.get(name).copied())
-    }
 }
 
 pub(super) fn structured_metadata_with<'a>(
@@ -109,11 +101,8 @@ pub(super) fn resolve_with<'a>(
                 current = &def.property_type;
                 continue;
             }
-            Some(_) => TypeResolution::Unresolved { direct: false },
             None if registry.get(name).is_some() => TypeResolution::Registry,
-            None => TypeResolution::Unresolved {
-                direct: visited.is_empty(),
-            },
+            Some(_) | None => TypeResolution::Unresolved,
         };
         return ResolvedType {
             resolution,

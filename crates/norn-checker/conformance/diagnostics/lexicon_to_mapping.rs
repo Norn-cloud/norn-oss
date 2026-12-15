@@ -1,634 +1,94 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "lexicon.lint.ambiguous_alias",
-        tier: Tier::T2,
-        severity: Severity::Warning,
-        message: "two targets share the same normalized alias in one locale",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lexicon.lint.glossary_violation",
-        tier: Tier::T2,
-        severity: Severity::Warning,
-        message: "a translated label omits a locked glossary term or fixed locale translation",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lexicon.validation.placeholder_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a translated UI string or plural form does not match the reference placeholder set",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.cancellation_dead_end",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an exception could cancel a deadline where no declared good or compensated ending is proved reachable: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.compensation_not_closed",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle run can end cancelled, compensated or breached without compensating a dispatched effect: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.completion_unknown",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "a lifecycle ending is reachable from a state only through a guarded transition: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.deadline_without_remedy",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle timer leads to a state from which no ending is reachable: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.fact_guarded",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a fact transition has a guard, so it could be refused: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.fact_refused",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a governing law refuses a fact transition: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.invalid_ending",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle ending is malformed: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.invalid_event",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle external event is malformed: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.invalid_module_name",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a generated Quint module name is not a plain identifier: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.invalid_trigger",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle transition trigger or compensation is invalid: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.law_blocked_exit",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "governing laws refuse every exit of a reachable lifecycle state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.no_ending",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "a lifecycle declares no terminal or resting state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.product_limit",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the composed UI and lifecycle machine exceeds its state bound: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.sync_conflict",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a UI and lifecycle sync table names one UI edge twice: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.timer_cycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle cycle fires on timers alone: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.trap",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "no lifecycle ending is reachable from a reachable state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.unhandled_event",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a reachable lifecycle state neither handles nor ignores a declared event: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.soundness.wait_without_deadline",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle state only waits on external events and has no deadline: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.dead_end_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "state {state} has no outgoing transition; declare one or list it as terminal",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.default_not_initial",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the default {state} of {property} is not an initial state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.drops_guard",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "transition {id} drops the inherited guard {guard}; a subtype restates every inherited guard and may only append its own",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.duplicate_lifecycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "property {property} already has a lifecycle on this type",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.duplicate_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "state {state} is listed twice in {member}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.duplicate_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{from} -> {to} is already declared by another transition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.duplicate_transition_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "transition id {id} is declared twice in this lifecycle",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.empty_guard",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a guard of transition {id} is blank",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.empty_initial",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a lifecycle declares at least one initial state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.empty_transition_source",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "transition {id} has no source state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.invalid_guard",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "guard {index} of transition {id} is not a ZEN Expression: {error}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.invalid_guard_diagnostic",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "guardRefusalCode must retain an inherited registered runtime error",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.invalid_transition_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "transition id {id} must match [a-z][a-z0-9_]*",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.path_property_violated",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a declared path to {target} avoids {via}; structural trace [transition, state]: {trace}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.property_computed",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "lifecycle property {property} is computed; a lifecycle governs a stored property that rules write",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.property_not_enum",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "lifecycle property {property} must be a local enum; its values are the states",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.property_nullable",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "lifecycle property {property} is nullable; every object is in a state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.self_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "transition {id} leaves and enters {state}; a transition changes the state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.terminal_has_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "transition {id} leaves the terminal state {state}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.undeclared_write",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{writer} writes {property} from {from} to {to}, which is not a declared transition of its lifecycle",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.unknown_property",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "lifecycle property {property} is not a property of the type",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.unknown_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{state} is not a value of the lifecycle property's enum",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.unreachable_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "state {state} is not reachable from an initial state",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.widens_initial",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "initial state {state} is not an initial state of the inherited lifecycle",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "lifecycle.validation.widens_transition",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "transition {id} is not a transition of the inherited lifecycle; a subtype may only drop transitions",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.interpretation.invalid_endpoint",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "interpretation endpoint {artifactId} requires one retained business pack, an exact required dependency and matching version/content identity",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.interpretation.unsupported",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "law interpretations require member conformance and preservation obligations",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.expression_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{expression}: {detail} ({code})",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.interface_not_implemented",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{objectType} does not implement the interface artifact {interface}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.invalid_entitlement_condition",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "condition link {link} must target {expectedTarget}, got {actualTarget}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.invalid_entitlement_grantee",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "entitlement grantee kind and object type must match a canonical identity type",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.invalid_entitlement_join",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "entitlement join {join} has an invalid alias, key, provenance, or field type",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.invalid_nesting",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "dataset {dataset} is not a declared child table of {parent} held in its field {field}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.invalid_on_delete",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "onDelete {state} of {property} is not a terminal state of {objectType}'s lifecycle",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.lifecycle_member",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{property} of {objectType}: a lifecycle property changes only through a lifecycle rule",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.link_claim_type_missing",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "map {map} declares links, but norn.ObservedLinkClaim is not an object type of the set or the base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.link_target_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "link {link} of {objectType} targets {target}, which does not admit {produced}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.read_only_member",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{property} of {objectType} is computed and read-only",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.source_hash_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "source schema {schemaId} version {version} hashes to {actual}, not the bound {sha256}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.undeclared_dependency",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "artifact reference {artifactId} is not a required, exact-version dependency",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unencodable_member",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "property {property} of {objectType} has no action-input encoding",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_dataset",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "dataset {dataset} is not declared by the source schema",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_entitlement_field",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "entitlement mapping references an undeclared or unbound source field",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_field",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "dataset {dataset} has no field {field}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_interface",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{artifactId} is not an entity artifact defining an interface",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_member",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{objectType} has no {what} {member}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_object_type",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{entity} is not an entity artifact defining an available object type",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unknown_source_acl_field",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "source ACL mirror references a field its dataset does not declare",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.model.unresolved_source",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "source schema {schemaId} version {version} is not a source_schema artifact of the set or the base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.runtime.evaluation_failed",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "map {map}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.runtime.invalid_key",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "map {map}: {expression} yielded {value}, not a non-empty string",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.runtime.invalid_record",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "map {map}: field {field} {reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.runtime.observed_out_of_band",
-        tier: Tier::T6,
-        severity: Severity::Warning,
-        message: "the observed lifecycle snapshot from {source} for {objectType}/{key}.{property} ({from} -> {to}) has no unique shortest declared path; mappingVersion={mappingVersion}, observedAt={observedAt}, reason={reason}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.duplicate_map",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "map id {id} is declared twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.duplicate_member",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "map {id} has two rules for member {member}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.empty_scope",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{member} must not be empty",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.incomplete_entitlement_snapshot",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "entitlement mappings require every source and join dataset in the complete snapshot",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.interface_out_of_scope",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "map {id} targets interface artifact {interface}, which is not in the mapping's interfaces",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_document",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the document is not a MappingIR document: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_entitlement_map",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "entitlement map {map} has an invalid declaration",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_expression",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{expression} does not compile: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "map id {id} is not a member id",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_identity_binding",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "identity binding needs a unique source key, party.Person reference, and review evidence",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_key",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "mapping id {artifactId} contains '@' or version {version} is not SemVer, so the key {key} is ambiguous",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_required_link",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "required relationship {link} has no exact target key",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.invalid_source_acl",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "source ACL mirror is not fail-closed: TTL out of bounds, a public or invalid id, a duplicated binding, or no owner, reader, or writer field",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.lifecycle_rule_shape",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "map {id} lifecycle {property} must specify exactly one of state or transition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.validation.unknown_target_map",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "link {link} joins to map {map}, which the mapping does not declare",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "mapping.vendor.invalid_contract",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "vendor-qualified mapping has an invalid sparse source contract: {detail}",
-        since: "0.1.0",
-    },
-];
+decls! {
+    "lexicon.lint.ambiguous_alias", T2, Warning, "two targets share the same normalized alias in one locale", "0.2.0";
+    "lexicon.lint.glossary_violation", T2, Warning, "a translated label omits a locked glossary term or fixed locale translation", "0.2.0";
+    "lexicon.validation.placeholder_mismatch", T2, Error, "a translated UI string or plural form does not match the reference placeholder set", "0.2.0";
+    "lifecycle.soundness.cancellation_dead_end", T2, Error, "an exception could cancel a deadline where no declared good or compensated ending is proved reachable: {detail}", "0.2.0";
+    "lifecycle.soundness.compensation_not_closed", T2, Error, "a lifecycle run can end cancelled, compensated or breached without compensating a dispatched effect: {detail}", "0.2.0";
+    "lifecycle.soundness.completion_unknown", T2, Info, "a lifecycle ending is reachable from a state only through a guarded transition: {detail}", "0.2.0";
+    "lifecycle.soundness.deadline_without_remedy", T2, Error, "a lifecycle timer leads to a state from which no ending is reachable: {detail}", "0.2.0";
+    "lifecycle.soundness.fact_guarded", T2, Error, "a fact transition has a guard, so it could be refused: {detail}", "0.2.0";
+    "lifecycle.soundness.fact_refused", T2, Error, "a governing law refuses a fact transition: {detail}", "0.2.0";
+    "lifecycle.soundness.invalid_ending", T2, Error, "a lifecycle ending is malformed: {detail}", "0.2.0";
+    "lifecycle.soundness.invalid_event", T2, Error, "a lifecycle external event is malformed: {detail}", "0.2.0";
+    "lifecycle.soundness.invalid_module_name", T2, Error, "a generated Quint module name is not a plain identifier: {detail}", "0.2.0";
+    "lifecycle.soundness.invalid_trigger", T2, Error, "a lifecycle transition trigger or compensation is invalid: {detail}", "0.2.0";
+    "lifecycle.soundness.law_blocked_exit", T2, Error, "governing laws refuse every exit of a reachable lifecycle state: {detail}", "0.2.0";
+    "lifecycle.soundness.no_ending", T2, Info, "a lifecycle declares no terminal or resting state: {detail}", "0.2.0";
+    "lifecycle.soundness.product_limit", T2, Error, "the composed UI and lifecycle machine exceeds its state bound: {detail}", "0.2.0";
+    "lifecycle.soundness.sync_conflict", T2, Error, "a UI and lifecycle sync table names one UI edge twice: {detail}", "0.2.0";
+    "lifecycle.soundness.timer_cycle", T2, Error, "a lifecycle cycle fires on timers alone: {detail}", "0.2.0";
+    "lifecycle.soundness.trap", T2, Error, "no lifecycle ending is reachable from a reachable state: {detail}", "0.2.0";
+    "lifecycle.soundness.unhandled_event", T2, Error, "a reachable lifecycle state neither handles nor ignores a declared event: {detail}", "0.2.0";
+    "lifecycle.soundness.wait_without_deadline", T2, Error, "a lifecycle state only waits on external events and has no deadline: {detail}", "0.2.0";
+    "lifecycle.validation.dead_end_state", T2, Error, "state {state} has no outgoing transition; declare one or list it as terminal", "0.1.0";
+    "lifecycle.validation.default_not_initial", T2, Error, "the default {state} of {property} is not an initial state", "0.1.0";
+    "lifecycle.validation.drops_guard", T3, Error, "transition {id} drops the inherited guard {guard}; a subtype restates every inherited guard and may only append its own", "0.1.0";
+    "lifecycle.validation.duplicate_lifecycle", T2, Error, "property {property} already has a lifecycle on this type", "0.1.0";
+    "lifecycle.validation.duplicate_state", T2, Error, "state {state} is listed twice in {member}", "0.1.0";
+    "lifecycle.validation.duplicate_transition", T2, Error, "{from} -> {to} is already declared by another transition", "0.1.0";
+    "lifecycle.validation.duplicate_transition_id", T2, Error, "transition id {id} is declared twice in this lifecycle", "0.1.0";
+    "lifecycle.validation.empty_guard", T2, Error, "a guard of transition {id} is blank", "0.1.0";
+    "lifecycle.validation.empty_initial", T2, Error, "a lifecycle declares at least one initial state", "0.1.0";
+    "lifecycle.validation.empty_transition_source", T2, Error, "transition {id} has no source state", "0.1.0";
+    "lifecycle.validation.invalid_guard", T2, Error, "guard {index} of transition {id} is not a ZEN Expression: {error}", "0.1.0";
+    "lifecycle.validation.invalid_guard_diagnostic", T2, Error, "guardRefusalCode must retain an inherited registered runtime error", "0.1.0";
+    "lifecycle.validation.invalid_transition_id", T2, Error, "transition id {id} must match [a-z][a-z0-9_]*", "0.1.0";
+    "lifecycle.validation.path_property_violated", T2, Error, "a declared path to {target} avoids {via}; structural trace [transition, state]: {trace}", "0.1.0";
+    "lifecycle.validation.property_computed", T2, Error, "lifecycle property {property} is computed; a lifecycle governs a stored property that rules write", "0.1.0";
+    "lifecycle.validation.property_not_enum", T2, Error, "lifecycle property {property} must be a local enum; its values are the states", "0.1.0";
+    "lifecycle.validation.property_nullable", T2, Error, "lifecycle property {property} is nullable; every object is in a state", "0.1.0";
+    "lifecycle.validation.self_transition", T2, Error, "transition {id} leaves and enters {state}; a transition changes the state", "0.1.0";
+    "lifecycle.validation.terminal_has_transition", T2, Error, "transition {id} leaves the terminal state {state}", "0.1.0";
+    "lifecycle.validation.undeclared_write", T3, Error, "{writer} writes {property} from {from} to {to}, which is not a declared transition of its lifecycle", "0.1.0";
+    "lifecycle.validation.unknown_property", T2, Error, "lifecycle property {property} is not a property of the type", "0.1.0";
+    "lifecycle.validation.unknown_state", T2, Error, "{state} is not a value of the lifecycle property's enum", "0.1.0";
+    "lifecycle.validation.unreachable_state", T2, Error, "state {state} is not reachable from an initial state", "0.1.0";
+    "lifecycle.validation.widens_initial", T3, Error, "initial state {state} is not an initial state of the inherited lifecycle", "0.1.0";
+    "lifecycle.validation.widens_transition", T3, Error, "transition {id} is not a transition of the inherited lifecycle; a subtype may only drop transitions", "0.1.0";
+    "mapping.interpretation.invalid_endpoint", T3, Error, "interpretation endpoint {artifactId} requires one retained business pack, an exact required dependency and matching version/content identity", "0.2.0";
+    "mapping.interpretation.unsupported", T3, Error, "law interpretations require member conformance and preservation obligations", "0.2.0";
+    "mapping.model.expression_type", T3, Error, "{expression}: {detail} ({code})", "0.1.0";
+    "mapping.model.interface_not_implemented", T3, Error, "{objectType} does not implement the interface artifact {interface}", "0.1.0";
+    "mapping.model.invalid_entitlement_condition", T3, Error, "condition link {link} must target {expectedTarget}, got {actualTarget}", "0.2.0";
+    "mapping.model.invalid_entitlement_grantee", T3, Error, "entitlement grantee kind and object type must match a canonical identity type", "0.2.0";
+    "mapping.model.invalid_entitlement_join", T3, Error, "entitlement join {join} has an invalid alias, key, provenance, or field type", "0.2.0";
+    "mapping.model.invalid_nesting", T3, Error, "dataset {dataset} is not a declared child table of {parent} held in its field {field}", "0.1.0";
+    "mapping.model.invalid_on_delete", T3, Error, "onDelete {state} of {property} is not a terminal state of {objectType}'s lifecycle", "0.1.0";
+    "mapping.model.lifecycle_member", T3, Error, "{property} of {objectType}: a lifecycle property changes only through a lifecycle rule", "0.1.0";
+    "mapping.model.link_claim_type_missing", T3, Error, "map {map} declares links, but norn.ObservedLinkClaim is not an object type of the set or the base", "0.1.0";
+    "mapping.model.link_target_mismatch", T3, Error, "link {link} of {objectType} targets {target}, which does not admit {produced}", "0.1.0";
+    "mapping.model.read_only_member", T3, Error, "{property} of {objectType} is computed and read-only", "0.1.0";
+    "mapping.model.source_hash_mismatch", T3, Error, "source schema {schemaId} version {version} hashes to {actual}, not the bound {sha256}", "0.1.0";
+    "mapping.model.undeclared_dependency", T3, Error, "artifact reference {artifactId} is not a required, exact-version dependency", "0.1.0";
+    "mapping.model.unencodable_member", T3, Error, "property {property} of {objectType} has no action-input encoding", "0.1.0";
+    "mapping.model.unknown_dataset", T3, Error, "dataset {dataset} is not declared by the source schema", "0.1.0";
+    "mapping.model.unknown_entitlement_field", T3, Error, "entitlement mapping references an undeclared or unbound source field", "0.2.0";
+    "mapping.model.unknown_field", T3, Error, "dataset {dataset} has no field {field}", "0.1.0";
+    "mapping.model.unknown_interface", T3, Error, "{artifactId} is not an entity artifact defining an interface", "0.1.0";
+    "mapping.model.unknown_member", T3, Error, "{objectType} has no {what} {member}", "0.1.0";
+    "mapping.model.unknown_object_type", T3, Error, "{entity} is not an entity artifact defining an available object type", "0.1.0";
+    "mapping.model.unknown_source_acl_field", T3, Error, "source ACL mirror references a field its dataset does not declare", "0.2.0";
+    "mapping.model.unresolved_source", T3, Error, "source schema {schemaId} version {version} is not a source_schema artifact of the set or the base", "0.1.0";
+    "mapping.runtime.evaluation_failed", T6, Error, "map {map}: {detail}", "0.1.0";
+    "mapping.runtime.invalid_key", T6, Error, "map {map}: {expression} yielded {value}, not a non-empty string", "0.1.0";
+    "mapping.runtime.invalid_record", T6, Error, "map {map}: field {field} {reason}", "0.1.0";
+    "mapping.runtime.observed_out_of_band", T6, Warning, "the observed lifecycle snapshot from {source} for {objectType}/{key}.{property} ({from} -> {to}) has no unique shortest declared path; mappingVersion={mappingVersion}, observedAt={observedAt}, reason={reason}", "0.1.0";
+    "mapping.validation.duplicate_map", T2, Error, "map id {id} is declared twice", "0.1.0";
+    "mapping.validation.duplicate_member", T2, Error, "map {id} has two rules for member {member}", "0.1.0";
+    "mapping.validation.empty_scope", T2, Error, "{member} must not be empty", "0.1.0";
+    "mapping.validation.incomplete_entitlement_snapshot", T2, Error, "entitlement mappings require every source and join dataset in the complete snapshot", "0.2.0";
+    "mapping.validation.interface_out_of_scope", T2, Error, "map {id} targets interface artifact {interface}, which is not in the mapping's interfaces", "0.1.0";
+    "mapping.validation.invalid_document", T2, Error, "the document is not a MappingIR document: {detail}", "0.1.0";
+    "mapping.validation.invalid_entitlement_map", T2, Error, "entitlement map {map} has an invalid declaration", "0.2.0";
+    "mapping.validation.invalid_expression", T2, Error, "{expression} does not compile: {detail}", "0.1.0";
+    "mapping.validation.invalid_id", T2, Error, "map id {id} is not a member id", "0.1.0";
+    "mapping.validation.invalid_identity_binding", T2, Error, "identity binding needs a unique source key, party.Person reference, and review evidence", "0.2.0";
+    "mapping.validation.invalid_key", T3, Error, "mapping id {artifactId} contains '@' or version {version} is not SemVer, so the key {key} is ambiguous", "0.1.0";
+    "mapping.validation.invalid_required_link", T6, Error, "required relationship {link} has no exact target key", "0.2.0";
+    "mapping.validation.invalid_source_acl", T2, Error, "source ACL mirror is not fail-closed: TTL out of bounds, a public or invalid id, a duplicated binding, or no owner, reader, or writer field", "0.2.0";
+    "mapping.validation.lifecycle_rule_shape", T2, Error, "map {id} lifecycle {property} must specify exactly one of state or transition", "0.1.0";
+    "mapping.validation.unknown_target_map", T2, Error, "link {link} joins to map {map}, which the mapping does not declare", "0.1.0";
+    "mapping.vendor.invalid_contract", T2, Error, "vendor-qualified mapping has an invalid sparse source contract: {detail}", "0.1.0";
+}

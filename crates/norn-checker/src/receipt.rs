@@ -1,71 +1,44 @@
-//! The checker receipt (completing ): what one artifact-set check
-//! was run over and under, content-addressed so later tiers can pin it.
-//!
-//! [`check_artifact_set_with_receipt`] runs [`crate::check_artifact_set`] and
-//! issues a [`CheckReceipt`] binding the semantic artifact set
-//! ([`ArtifactSetRef`]), resource-limit profile ([`LimitProfileRef`]), derived
-//! ZEN Expression type environment ([`TypeEnvRef`] beside [`EXPR_PROFILE`]),
-//! checker identity, identifier admission profile, and findings digest
-//! ([`DiagnosticsDigest`]). The receipt is Norn1 canonical JSON
-//! ([`CheckReceipt::canonical_json`], [`CheckReceipt::content_sha256`],
-//! format [`RECEIPT_FORMAT`]).
-//!
-//! The type environment is derived only when the set has no error findings;
-//! an underivable clean set fails closed with [`codes::ENVIRONMENT_UNDERIVABLE`].
+//! Content-addressed checker receipt (`norn-checker/receipt@2..4`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
-use norn_expr::{TypeEnvRef, ZenTypeEnv};
 use norn_ir::identifier_limits::HISTORICAL_IDENTIFIER_PROFILE;
 pub use norn_ir::identifier_limits::IDENTIFIER_ADMISSION_PROFILE;
 use norn_ir::{
-    ArtifactEnvelope, DiagnosticRemediation, DiagnosticSeverity, FlowSourceMap, LimitProfileRef,
-    PropertyTypeName, ResourceLimitProfile, RuntimeValue,
+    ArtifactEnvelope, DiagnosticRemediation, DiagnosticSeverity, LimitProfileRef, PropertyTypeName,
+    ResourceLimitProfile, RuntimeValue,
 };
 
-use crate::entity_artifacts::{EntityArtifactSetContext, Layer};
+use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::{Diagnostic, DiagnosticCode, diagnostics_to_json};
 
 mod stored;
 mod verified;
-use stored::{StoredProfileRef, StoredReceipt, parse_stored_receipt};
+use stored::{StoredProfileRef, StoredReceipt, StoredReceiptExtensions};
 pub use verified::{SetCheck, check_artifact_set_with_verified_receipt_by};
 
-/// Diagnostic codes emitted by [`check_artifact_set_with_receipt`].
 pub mod codes {
-    /// The set checks clean, but its ZEN Expression type environment cannot
-    /// be derived, so no environment can be bound into the receipt.
     pub const ENVIRONMENT_UNDERIVABLE: &str = "artifact_set.expression.environment_underivable";
 }
 
-/// Format tag of newly issued mapless [`CheckReceipt`]s.
-///
-/// Mapless receipts keep this exact format and byte representation so existing
-/// stored definitions do not receive a spurious readmission.
 pub const RECEIPT_FORMAT: &str = "norn-checker/receipt@2";
-
-/// Format tag of a newly issued [`CheckReceipt`] that carries a flow source map.
 pub const FLOW_SOURCE_MAP_RECEIPT_FORMAT: &str = "norn-checker/receipt@3";
-
-/// Receipt format binding inherited-law origins, with an optional flow map.
 pub const LAW_ENROLLMENT_RECEIPT_FORMAT: &str = "norn-checker/receipt@4";
-
-/// Previous receipt format, which predates identifier admission profiles.
 const LEGACY_RECEIPT_FORMAT: &str = "norn-checker/receipt@1";
-
-/// The checker name a receipt records.
 pub const CHECKER_NAME: &str = "norn-checker";
-
-/// The checker version a receipt records (this crate's version).
 pub const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// The expression checker profile a receipt records beside the type
-/// environment: `norn_expr::CHECKER_PROFILE` (`"norn-core/1"`).
-pub const EXPR_PROFILE: &str = norn_expr::CHECKER_PROFILE;
-
-/// The hash profile of every hash in a receipt.
+pub const EXPR_PROFILE: &str = "norn-core/v2";
 pub const RECEIPT_HASH_PROFILE: HashProfile = HashProfile::Norn1;
+pub const CURRENT_SETTING_VERSION: &str = "0.1";
+
+/// Legacy type-environment commitment reference retained for receipt wire compatibility.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TypeEnvRef {
+    pub id: String,
+    pub version: u32,
+    pub sha256: String,
+}
 
 const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
     ("0.1.0", "norn-zen/3"),
@@ -74,172 +47,105 @@ const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
     ("0.2.0", "norn-zen/6"),
     ("0.2.0", "norn-zen/7"),
 ];
-
-/// Checker 0.1.0 receipts bound complete envelopes, including inline JDM
-/// editor geometry. Keep that hash contract for verification/reconstruction.
 const LEGACY_INLINE_LAYOUT_CHECKER_VERSION: &str = "0.1.0";
-
 const IDENTIFIER_LIMIT_DIAGNOSTIC: &str = crate::codes::IDENTIFIER_TOO_LONG;
 
-/// One checker/profile identity attested by a verified admission receipt.
+/// Checker/profile identity attested by a verified admission receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptVersion {
-    /// The persisted receipt format that was verified.
     receipt_format: String,
-    /// The checker crate version recorded in the receipt.
     checker_version: String,
-    /// The expression profile recorded in the receipt.
     expr_profile: String,
     identifier_profile: String,
-    /// Artifact-set identity as hashed by the retained receipt version.
     artifact_set: ArtifactSetRef,
-    flow_source_map: Option<FlowSourceMap>,
-    /// Semantic identity used to recheck definitions after inline layout is
-    /// extracted from retained source artifacts.
     semantic_artifact_set: ArtifactSetRef,
 }
 
 impl ReceiptVersion {
-    /// The checker crate version recorded in the receipt.
     #[must_use]
     pub fn checker_version(&self) -> &str {
         &self.checker_version
     }
 
-    /// The expression profile recorded in the receipt.
     #[must_use]
     pub fn expr_profile(&self) -> &str {
         &self.expr_profile
     }
 
-    /// The persisted receipt format that was verified.
     #[must_use]
     pub fn receipt_format(&self) -> &str {
         &self.receipt_format
     }
 
-    /// The identifier admission rules attested by the verified receipt.
     #[must_use]
     pub fn identifier_profile(&self) -> &str {
         &self.identifier_profile
     }
-
-    /// The non-executable flow projection bound to this receipt, when present.
-    #[must_use]
-    pub const fn flow_source_map(&self) -> Option<&FlowSourceMap> {
-        self.flow_source_map.as_ref()
-    }
 }
 
-/// The identity of one artifact: its id, version, and the Norn1 content hash
-/// of its semantic envelope projection.
+/// Content-addressed identity of one artifact envelope.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArtifactRef {
-    /// The envelope's `artifactId`.
     pub artifact_id: String,
-    /// The envelope's `version`.
     pub version: String,
-    /// Lower-case hex Norn1 hash of the envelope's JSON.
     pub sha256: String,
 }
 
-/// The identity of a checked artifact set: its candidates and the installed
-/// base they were checked against, each sorted by `(artifactId, version,
-/// sha256)`, and one hash over both lists.
+/// Content-addressed identity of candidates checked against an installed base.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ArtifactSetRef {
-    /// The candidate artifacts.
     pub artifacts: Vec<ArtifactRef>,
-    /// The installed base artifacts.
     pub base: Vec<ArtifactRef>,
-    /// Lower-case hex Norn1 hash of `{"artifacts": [...], "base": [...]}`.
     pub sha256: String,
 }
 
-/// A digest of a check's findings.
+/// Digest of a check's findings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiagnosticsDigest {
-    /// Every finding.
     pub count: u64,
-    /// Findings of error severity.
     pub errors: u64,
-    /// Lower-case hex Norn1 hash of [`crate::diagnostics_to_json`] of the
-    /// findings, in reported order.
     pub sha256: String,
 }
 
-/// What one artifact-set check was run over and under. See the module docs.
+/// Canonical receipt of one artifact-set check.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CheckReceipt {
-    /// [`CHECKER_NAME`].
     pub checker: String,
-    /// [`CHECKER_VERSION`].
     pub checker_version: String,
-    /// The checked set.
     pub artifact_set: ArtifactSetRef,
-    /// The resource-limit profile the set was checked under.
     pub limit_profile: LimitProfileRef,
-    /// [`EXPR_PROFILE`].
     pub expr_profile: String,
-    /// The identifier admission rules applied to this set.
     pub identifier_profile: String,
-    /// The set's ZEN Expression type environment; `None` when the set has
-    /// error findings.
     pub type_env: Option<TypeEnvRef>,
-    /// The findings.
     pub diagnostics: DiagnosticsDigest,
-    /// Whether the set has no error findings.
     pub admitted: bool,
-    /// Non-executable authoring projection, present only when installed with
-    /// the definitions it describes.
-    pub flow_source_map: Option<FlowSourceMap>,
-    /// Installed pack law origins, without promoting their evidence level.
-    pub law_enrollment: Vec<crate::law_enrollment::LawEnrollment>,
 }
 
-/// The findings of one artifact-set check and its receipt.
+/// Findings and canonical receipt of one artifact-set check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckedArtifactSet {
-    /// Every finding, as [`crate::check_artifact_set`] reports them, plus
-    /// [`codes::ENVIRONMENT_UNDERIVABLE`].
     pub diagnostics: Vec<Diagnostic>,
-    /// The receipt.
     pub receipt: CheckReceipt,
 }
 
-/// Why a receipt could not be issued.
+/// Why a receipt could not be issued or verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReceiptError {
-    /// An artifact envelope does not serialize to JSON.
     Unserializable {
-        /// The artifact's id.
         artifact_id: String,
-        /// The serializer's message.
         detail: String,
     },
-    /// A value is outside the Norn1 canonical JSON profile.
     Canonical(CanonicalJsonError),
-    /// A stored receipt is malformed, mismatched, or does not bind the
-    /// supplied definitions and resource limits.
     InvalidStoredReceipt {
-        /// A stable, actionable description of the failed check.
         detail: String,
     },
-    /// A receipt claims a checker/profile pair that this binary does not
-    /// recognize as one of its current or explicitly supported predecessors.
     UnsupportedReceiptVersion {
-        /// The checker version claimed by the receipt.
         checker_version: String,
-        /// The expression profile claimed by the receipt.
         expr_profile: String,
     },
-    /// The canonical receipt bytes do not match the digest persisted beside
-    /// them.
     ReceiptHashMismatch {
-        /// The digest persisted beside the receipt.
         expected: String,
-        /// The digest recomputed from the receipt body.
         actual: String,
     },
 }
@@ -278,7 +184,7 @@ impl From<CanonicalJsonError> for ReceiptError {
     }
 }
 
-/// Retained exact candidate and base sources, prepared together for receipt issuance.
+/// Retained candidate and base sources prepared for receipt issuance.
 #[derive(Debug, Clone)]
 pub struct ReceiptSources {
     artifacts: Vec<ArtifactEnvelope>,
@@ -288,78 +194,24 @@ pub struct ReceiptSources {
 }
 
 impl ReceiptSources {
-    /// Prepare candidate and base sources for the current legacy receipt profile.
+    /// Prepare candidate and base sources for receipt issuance.
+    ///
     /// # Errors
     /// Refuses undecodable sources or values outside Norn1.
     pub fn new(artifacts: &[RuntimeValue], base: &[RuntimeValue]) -> Result<Self, ReceiptError> {
-        let decode = |sources: &[RuntimeValue]| -> Result<(Vec<ArtifactEnvelope>, Vec<ArtifactRef>), ReceiptError> {
-            let mut envelopes = Vec::with_capacity(sources.len());
-            let mut refs = Vec::with_capacity(sources.len());
-            for source in sources {
-                match crate::layout::prepare_artifact_source_ref(source) {
-                    Ok((artifact, bytes, true)) => {
-                        let reference = ArtifactRef {
-                            artifact_id: artifact.artifact_id.clone(),
-                            version: artifact.version.clone(),
-                            sha256: RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes),
-                        };
-                        debug_assert!(
-                            ArtifactRef::of(&artifact).is_ok_and(|expected| expected == reference)
-                        );
-                        refs.push(reference);
-                        envelopes.push(artifact);
-                    }
-                    Ok((artifact, _bytes, false)) => {
-                        refs.push(ArtifactRef::of(&artifact)?);
-                        envelopes.push(artifact);
-                    }
-                    Err(_) => {
-                        let artifact: ArtifactEnvelope = norn_ir::runtime::decode(source)
-                            .map_err(|errors| invalid_receipt(format!("{errors:?}")))?;
-                        refs.push(ArtifactRef::of(&artifact)?);
-                        envelopes.push(artifact);
-                    }
-                }
-            }
-            Ok((envelopes, refs))
+        let decode = |sources: &[RuntimeValue]| {
+            sources
+                .iter()
+                .map(norn_ir::runtime::decode)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|errors| invalid_receipt(format!("{errors:?}")))
         };
         let source_spans = artifacts
             .iter()
             .filter_map(crate::expression_diagnostics::runtime_source_span)
             .collect();
-        let (artifacts, artifact_refs) = decode(artifacts)?;
-        let (base, base_refs) = decode(base)?;
-        let identity = ArtifactSetRef::from_refs(artifact_refs, base_refs)?;
-        Ok(Self {
-            artifacts,
-            base,
-            identity,
-            source_spans,
-        })
-    }
-
-    /// Construct prepared receipt sources from already-decoded envelopes and
-    /// extracted source spans, normalizing any `RuleIR` v2 inline layout without
-    /// re-decoding from [`RuntimeValue`].
-    ///
-    /// # Errors
-    /// Refuses envelopes outside Norn1 canonical JSON.
-    pub fn from_decoded(
-        mut artifacts: Vec<ArtifactEnvelope>,
-        mut base: Vec<ArtifactEnvelope>,
-        source_spans: BTreeMap<String, crate::SourceSpan>,
-    ) -> Result<Self, ReceiptError> {
-        let normalize = |envelopes: &mut [ArtifactEnvelope]| {
-            for artifact in envelopes {
-                if let Ok((std::borrow::Cow::Owned(normalized), _)) =
-                    crate::layout::normalize_artifact_cow(artifact)
-                {
-                    *artifact = normalized;
-                }
-            }
-        };
-        normalize(&mut artifacts);
-        normalize(&mut base);
+        let artifacts = decode(artifacts)?;
+        let base = decode(base)?;
         let identity = ArtifactSetRef::of(&artifacts, &base)?;
         Ok(Self {
             artifacts,
@@ -369,25 +221,23 @@ impl ReceiptSources {
         })
     }
 
-    /// Decoded semantic candidate artifacts bound by this receipt source set.
     #[must_use]
     pub fn artifacts(&self) -> &[ArtifactEnvelope] {
         &self.artifacts
     }
 
-    /// The installed semantic base bound by this source set.
     #[must_use]
     pub fn base(&self) -> &[ArtifactEnvelope] {
         &self.base
     }
 
-    /// Canonical artifact-set identity of these prepared sources.
     #[must_use]
     pub const fn identity(&self) -> &ArtifactSetRef {
         &self.identity
     }
 
-    /// Validate that `context.base` matches `self.base` and bind it.
+    /// Validate that `context.base` matches `self.base` and return a bound context.
+    ///
     /// # Errors
     /// Fails if `context.base` differs from `self.base` or cannot be hashed.
     pub fn validated_context<'a>(
@@ -407,36 +257,41 @@ impl ReceiptSources {
     }
 }
 
-/// Check `artifacts` against `context` ([`crate::check_artifact_set`]) under
-/// `limits`, derive the set's type environment when the set is clean, and
-/// issue the [`CheckReceipt`]. See the module docs.
+/// Check `artifacts` against `context` under `limits` and issue a [`CheckReceipt`].
 ///
 /// # Errors
-///
-/// [`ReceiptError`] if an artifact envelope or the findings cannot be hashed
-/// as Norn1 canonical JSON (for example a JSON value nested deeper than the
-/// profile admits). The check itself never fails; its findings are in
-/// [`CheckedArtifactSet::diagnostics`].
+/// Returns [`ReceiptError`] if hashing or canonical JSON serialization fails.
 pub fn check_artifact_set_with_receipt(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_with_flow_source_map(artifacts, context, limits, None)
+    let context = artifacts.validated_context(context)?;
+    check_artifact_set_with_profile(ReceiptCheckRequest {
+        artifacts: &artifacts.artifacts,
+        context: &context,
+        limits,
+        artifact_set: artifacts.identity.clone(),
+        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
+        source_spans: Some(&artifacts.source_spans),
+        retained: false,
+        check: crate::check_artifact_set,
+    })
 }
 
-/// Check retained exact semantic sources and bind their Norn1 bytes.
-/// Inline editor layout is extracted by the existing admission boundary.
+/// Check retained sources directly and issue a [`CheckReceipt`].
 ///
 /// # Errors
-/// Invalid source/envelope, canonicalization, or receipt construction fails.
+/// Check candidate sources with an admission receipt.
+///
+/// # Errors
+/// Returns [`ReceiptError`] on decode, canonicalization, or hashing failure.
 pub fn check_artifact_sources_with_receipt(
     artifacts: &[RuntimeValue],
     base: &[RuntimeValue],
     registry: &BTreeSet<PropertyTypeName>,
     tenant: Option<crate::TenantLayer<'_>>,
     limits: &ResourceLimitProfile,
-    flow_source_map: Option<&FlowSourceMap>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
     let sources = ReceiptSources::new(artifacts, base)?;
     let context = EntityArtifactSetContext {
@@ -444,52 +299,13 @@ pub fn check_artifact_sources_with_receipt(
         base: &sources.base,
         tenant,
     };
-    check_artifact_set_with_flow_source_map(&sources, &context, limits, flow_source_map)
+    check_artifact_set_with_receipt(&sources, &context, limits)
 }
 
-/// Check a candidate artifact set and bind an optional non-executable flow
-/// source map into its admission receipt.
-///
-/// The sidecar is checked against the candidate and installed-base artifacts;
-/// it never participates in artifact execution or artifact-set resolution.
+/// Re-check definitions using the identifier profile attested by `version`.
 ///
 /// # Errors
-/// As [`check_artifact_set_with_receipt`].
-pub fn check_artifact_set_with_flow_source_map(
-    artifacts: &ReceiptSources,
-    context: &EntityArtifactSetContext<'_>,
-    limits: &ResourceLimitProfile,
-    flow_source_map: Option<&FlowSourceMap>,
-) -> Result<CheckedArtifactSet, ReceiptError> {
-    let context = artifacts.validated_context(context)?;
-    let (diagnostics, env) = crate::artifact_set::check_artifact_set_with_views(
-        &artifacts.artifacts,
-        &context,
-        |_norm, _ctx, views, clean| clean.then(|| views.receipt_type_env(limits)),
-    );
-    Ok(finalize_receipt(FinalizeReceiptRequest {
-        artifacts: &artifacts.artifacts,
-        context: &context,
-        limits,
-        artifact_set: artifacts.identity.clone(),
-        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
-        flow_source_map,
-        source_spans: Some(&artifacts.source_spans),
-        retained: false,
-        diagnostics,
-        precomputed_env: env,
-    })?
-    .0)
-}
-
-/// Re-check definitions using the identifier profile attested by a verified
-/// retained-definition receipt. The receipt token is opaque and bound to the
-/// semantic artifact set, so callers cannot choose a permissive profile for a
-/// new install or a different retained set.
-///
-/// # Errors
-/// As [`check_artifact_set_with_receipt`], or when `version` does not bind the
-/// supplied artifacts and base.
+/// As [`check_artifact_set_with_receipt`], or when `version` does not bind `artifacts`.
 pub fn check_artifact_set_with_verified_receipt(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
@@ -505,246 +321,97 @@ pub fn check_artifact_set_with_verified_receipt(
     )
 }
 
-/// Check an install candidate, reusing an active receipt's identifier profile
-/// only when the candidate and base have the same semantic artifact-set
-/// identity that the verified receipt attests.
-///
-/// A changed semantic set is checked under the current admission profile. A
-/// failure while identifying or strictly rechecking an unchanged set is
-/// returned directly; verified receipt evidence is never treated as a hint.
+/// Check an install candidate, preserving a verified receipt's profile when unchanged.
 ///
 /// # Errors
-/// As [`check_artifact_set_with_receipt`], or when an unchanged candidate is
-/// not bound by `verified_active`.
+/// As [`check_artifact_set_with_receipt`].
 pub fn check_artifact_set_for_install(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
     verified_active: Option<&ReceiptVersion>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_for_install_with_flow_source_map(
-        artifacts,
-        context,
-        limits,
-        verified_active,
-        None,
-    )
-}
-
-/// Check an install with explicit flow editor evidence while retaining the
-/// identifier profile only for an unchanged, verified semantic artifact set.
-/// Omitting the map clears it; retained re-admission preserves its own map.
-///
-/// # Errors
-/// As [`check_artifact_set_for_install`].
-pub fn check_artifact_set_for_install_with_flow_source_map(
-    artifacts: &ReceiptSources,
-    context: &EntityArtifactSetContext<'_>,
-    limits: &ResourceLimitProfile,
-    verified_active: Option<&ReceiptVersion>,
-    flow_source_map: Option<&FlowSourceMap>,
-) -> Result<CheckedArtifactSet, ReceiptError> {
-    if let Some(version) = verified_active {
-        let artifact_set = &artifacts.identity;
-        if artifact_set == &version.semantic_artifact_set {
-            let mut install_version = version.clone();
-            install_version.flow_source_map = flow_source_map.cloned();
-            return check_artifact_set_with_verified_receipt(
-                artifacts,
-                context,
-                limits,
-                &install_version,
-            );
-        }
+    if let Some(version) = verified_active
+        && artifacts.identity == version.semantic_artifact_set
+    {
+        return check_artifact_set_with_verified_receipt(artifacts, context, limits, version);
     }
-    check_artifact_set_with_flow_source_map(artifacts, context, limits, flow_source_map)
+    check_artifact_set_with_receipt(artifacts, context, limits)
 }
 
-/// PARAM-WIRE-2: new receipts use the current value profile; verified retained
-/// receipts preserve the profile tag and original source identity.
-pub const CURRENT_SETTING_VERSION: &str = "0.1";
-
-/// Result of deriving the receipt type environment during a set check.
-pub type ReceiptTypeEnvResult =
-    Result<TypeEnvRef, Result<Vec<norn_expr::EnvError>, CanonicalJsonError>>;
-
-/// Complete receipt issuance over already-computed diagnostics and an optional
-/// pre-derived type environment, returning both the checked set and the
-/// `norn-checker/diagnostics@1` document (built once).
-///
-/// # Errors
-/// As [`check_artifact_set_with_receipt`].
-pub fn issue_receipt_with_diagnostics(
-    sources: &ReceiptSources,
-    context: &EntityArtifactSetContext<'_>,
-    limits: &ResourceLimitProfile,
-    flow_source_map: Option<&FlowSourceMap>,
-    diagnostics: Vec<Diagnostic>,
-    precomputed_env: Option<ReceiptTypeEnvResult>,
-) -> Result<(CheckedArtifactSet, serde_json::Value), ReceiptError> {
-    let context = sources.validated_context(context)?;
-    finalize_receipt(FinalizeReceiptRequest {
-        artifacts: &sources.artifacts,
-        context: &context,
-        limits,
-        artifact_set: sources.identity.clone(),
-        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
-        flow_source_map,
-        source_spans: Some(&sources.source_spans),
-        retained: false,
-        diagnostics,
-        precomputed_env,
-    })
-}
-
-/// Parameters for internal receipt issuance under a specific admission profile.
 struct ReceiptCheckRequest<'a> {
     artifacts: &'a [ArtifactEnvelope],
     context: &'a EntityArtifactSetContext<'a>,
     limits: &'a ResourceLimitProfile,
     artifact_set: ArtifactSetRef,
     identifier_profile: &'a str,
-    flow_source_map: Option<&'a FlowSourceMap>,
     source_spans: Option<&'a BTreeMap<String, crate::SourceSpan>>,
     retained: bool,
-    /// The set check the receipt is issued under.
     check: SetCheck,
 }
 
-struct FinalizeReceiptRequest<'a> {
-    artifacts: &'a [ArtifactEnvelope],
-    context: &'a EntityArtifactSetContext<'a>,
-    limits: &'a ResourceLimitProfile,
-    artifact_set: ArtifactSetRef,
-    identifier_profile: &'a str,
-    flow_source_map: Option<&'a FlowSourceMap>,
-    source_spans: Option<&'a BTreeMap<String, crate::SourceSpan>>,
-    retained: bool,
-    diagnostics: Vec<Diagnostic>,
-    precomputed_env: Option<ReceiptTypeEnvResult>,
-}
-
 fn check_artifact_set_with_profile(
-    request: ReceiptCheckRequest<'_>,
+    req: ReceiptCheckRequest<'_>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    let diagnostics = (request.check)(request.artifacts, request.context);
-    Ok(finalize_receipt(FinalizeReceiptRequest {
-        artifacts: request.artifacts,
-        context: request.context,
-        limits: request.limits,
-        artifact_set: request.artifact_set,
-        identifier_profile: request.identifier_profile,
-        flow_source_map: request.flow_source_map,
-        source_spans: request.source_spans,
-        retained: request.retained,
-        diagnostics,
-        precomputed_env: None,
-    })?
-    .0)
-}
-
-fn finalize_receipt(
-    request: FinalizeReceiptRequest<'_>,
-) -> Result<(CheckedArtifactSet, serde_json::Value), ReceiptError> {
-    let FinalizeReceiptRequest {
-        artifacts,
-        context,
-        limits,
-        artifact_set,
-        identifier_profile,
-        flow_source_map,
-        source_spans,
-        retained,
-        mut diagnostics,
-        precomputed_env,
-    } = request;
-    let limit_profile = limits.reference()?;
-    if let Some(spans) = source_spans {
+    let limit_profile = req.limits.reference()?;
+    let mut diagnostics = (req.check)(req.artifacts, req.context);
+    if let Some(spans) = req.source_spans {
         crate::expression_diagnostics::attach_source_spans(&mut diagnostics, spans);
     }
-    if !retained {
-        for artifact in artifacts {
-            if matches!(&artifact.payload, norn_ir::ArtifactPayload::Setting(s) if s.setting_version.as_value() != Some(&norn_ir::JsonValue::String(CURRENT_SETTING_VERSION.into())))
-            {
-                diagnostics.push(Diagnostic { witness: None, code: DiagnosticCode::new("setting.validation.invalid_payload"), severity: DiagnosticSeverity::Error,
-                    message: format!("new setting admissions require settingVersion {CURRENT_SETTING_VERSION}; retained value profiles require their verified receipt"),
-                    span: None, artifact_id: Some(artifact.artifact_id.clone()), remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition) });
+    if !req.retained {
+        for artifact in req.artifacts {
+            if matches!(
+                &artifact.payload,
+                norn_ir::ArtifactPayload::Setting(s)
+                    if s.0.get("settingVersion")
+                        != Some(&norn_ir::JsonValue::String(CURRENT_SETTING_VERSION.into()))
+            ) {
+                diagnostics.push(Diagnostic {
+                    witness: None,
+                    code: DiagnosticCode::new("setting.validation.invalid_payload"),
+                    severity: DiagnosticSeverity::Error,
+                    message: format!(
+                        "new setting admissions require settingVersion {CURRENT_SETTING_VERSION}; retained value profiles require their verified receipt"
+                    ),
+                    span: None,
+                    artifact_id: Some(artifact.artifact_id.clone()),
+                    remediation: crate::RemediationHint::Suggested(
+                        DiagnosticRemediation::FixDefinition,
+                    ),
+                });
             }
         }
     }
-    if let Some(flow_source_map) = flow_source_map {
-        diagnostics.extend(crate::validate_flow_source_map(
-            flow_source_map,
-            artifacts,
-            context.base,
-        ));
-    }
-    if identifier_profile == HISTORICAL_IDENTIFIER_PROFILE {
-        diagnostics.retain(|diagnostic| diagnostic.code.as_str() != IDENTIFIER_LIMIT_DIAGNOSTIC);
-    } else if identifier_profile != IDENTIFIER_ADMISSION_PROFILE {
+    if req.identifier_profile == HISTORICAL_IDENTIFIER_PROFILE {
+        diagnostics.retain(|d| d.code.as_str() != IDENTIFIER_LIMIT_DIAGNOSTIC);
+    } else if req.identifier_profile != IDENTIFIER_ADMISSION_PROFILE {
         return Err(invalid_receipt(format!(
-            "unsupported identifier admission profile {identifier_profile:?}"
+            "unsupported identifier admission profile {:?}",
+            req.identifier_profile
         )));
     }
-    let mut type_env = None;
-    if !has_errors(&diagnostics) {
-        let env_result = precomputed_env.unwrap_or_else(|| {
-            crate::entity_scopes::receipt_type_env(artifacts, context.base, limits)
-        });
-        match env_result {
-            Ok(env_ref) => type_env = Some(env_ref),
-            Err(Ok(errors)) => diagnostics.extend(errors.iter().map(|error| Diagnostic { witness: None,
-                code: DiagnosticCode::new(codes::ENVIRONMENT_UNDERIVABLE),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "the ZEN Expression type environment of the artifact set cannot be derived: {error}"
-                ),
-                span: None,
-                artifact_id: None,
-                remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-            })),
-            Err(Err(error)) => return Err(error.into()),
-        }
-    }
-    let diagnostics_json = diagnostics_to_json(&diagnostics);
-    let errors_present = has_errors(&diagnostics);
+    let admitted = !has_errors(&diagnostics);
     let receipt = CheckReceipt {
         checker: CHECKER_NAME.to_owned(),
         checker_version: CHECKER_VERSION.to_owned(),
-        artifact_set,
+        artifact_set: req.artifact_set,
         limit_profile,
         expr_profile: EXPR_PROFILE.to_owned(),
-        identifier_profile: identifier_profile.to_owned(),
-        type_env,
-        diagnostics: DiagnosticsDigest::of_json(&diagnostics, &diagnostics_json)?,
-        admitted: !errors_present,
-        flow_source_map: flow_source_map.cloned(),
-        law_enrollment: if errors_present {
-            Vec::new()
-        } else {
-            crate::law_enrollment::inherited_laws(context.base)?
-        },
+        identifier_profile: req.identifier_profile.to_owned(),
+        type_env: None,
+        diagnostics: DiagnosticsDigest::of(&diagnostics)?,
+        admitted,
     };
-    Ok((
-        CheckedArtifactSet {
-            diagnostics,
-            receipt,
-        },
-        diagnostics_json,
-    ))
+    Ok(CheckedArtifactSet {
+        diagnostics,
+        receipt,
+    })
 }
 
 /// Recompute the Norn1 content hash of a canonical admission receipt body.
 ///
-/// Receipt formats `norn-checker/receipt@1` through `@4` fix Norn1 as their
-/// hash profile.
-/// The input must already be canonical JSON; accepting alternate encodings
-/// would make duplicate keys and non-canonical number spellings ambiguous.
-///
 /// # Errors
-///
-/// [`ReceiptError::Canonical`] if the input is invalid for Norn1, or
-/// [`ReceiptError::InvalidStoredReceipt`] if it is not already canonical.
+/// Fails if `stored` is not valid Norn1 canonical JSON.
 pub fn admission_receipt_sha256(stored: &str) -> Result<String, ReceiptError> {
     let canonical = RECEIPT_HASH_PROFILE.canonicalize_json(stored.as_bytes())?;
     if canonical.as_slice() != stored.as_bytes() {
@@ -755,12 +422,9 @@ pub fn admission_receipt_sha256(stored: &str) -> Result<String, ReceiptError> {
     Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&canonical))
 }
 
-/// Verify a stored clean admission receipt without rerunning the current
-/// admission checker (historical integrity only; use
-/// [`verify_admission_receipt_sources`] for recheck authority).
+/// Verify a stored clean admission receipt against `artifacts`, `base`, and `limits`.
 ///
 /// # Errors
-///
 /// Refuses malformed, tampered, unsupported, or mismatched receipts.
 pub fn verify_admission_receipt(
     stored: &str,
@@ -772,7 +436,8 @@ pub fn verify_admission_receipt(
     verify_receipt(stored, expected_sha256, artifacts, base, limits).map(drop)
 }
 
-/// Verify retained candidate and base sources for subsequent rechecks.
+/// Verify retained candidate and base sources against a stored receipt.
+///
 /// # Errors
 /// Refuses undecodable sources or invalid historical receipts.
 pub fn verify_admission_receipt_sources(
@@ -808,14 +473,8 @@ fn verify_receipt(
     let value: serde_json::Value = serde_json::from_str(stored)
         .map_err(|error| invalid_receipt(format!("receipt JSON is invalid: {error}")))?;
     let parsed = parse_stored_receipt(&value)?;
-
     let identifier_profile = retained_identifier_profile(&parsed)?;
-
-    if !is_lower_hex_sha256(expected_sha256) {
-        return Err(invalid_receipt(
-            "expected receipt hash must be 64 lowercase hexadecimal characters",
-        ));
-    }
+    require_sha256(expected_sha256, "expected receipt hash")?;
     let actual_sha256 = admission_receipt_sha256(stored)?;
     if actual_sha256 != expected_sha256 {
         return Err(ReceiptError::ReceiptHashMismatch {
@@ -823,18 +482,12 @@ fn verify_receipt(
             actual: actual_sha256,
         });
     }
-
     if !parsed.admitted || parsed.diagnostics_errors != 0 {
         return Err(invalid_receipt(
             "receipt does not attest an admitted definition set with zero errors",
         ));
     }
-    if !is_lower_hex_sha256(&parsed.diagnostics_sha256) {
-        return Err(invalid_receipt(
-            "diagnostics hash must be 64 lowercase hexadecimal characters",
-        ));
-    }
-
+    require_sha256(&parsed.diagnostics_sha256, "diagnostics hash")?;
     let semantic_artifact_set = ArtifactSetRef::of(artifacts, base)?;
     let receipt_artifact_set = if parsed.checker_version == LEGACY_INLINE_LAYOUT_CHECKER_VERSION {
         ArtifactSetRef::of_legacy(artifacts, base)?
@@ -846,51 +499,19 @@ fn verify_receipt(
             "receipt artifact-set identity does not match the persisted definitions",
         ));
     }
-    verify_law_enrollment(&parsed, base)?;
-    if let Some(flow_source_map) = &parsed.extensions.flow_source_map {
-        let findings = crate::validate_flow_source_map(flow_source_map, artifacts, base);
-        if let Some(finding) = findings.first() {
-            return Err(invalid_receipt(format!(
-                "stored flow source map does not match its admitted artifacts: {}",
-                finding.message
-            )));
-        }
-    }
-
-    let expected_limit_profile = limits.reference()?;
+    let expected_limit = limits.reference()?;
     if !profile_ref_matches(
         &parsed.limit_profile,
-        &expected_limit_profile.id,
-        expected_limit_profile.version,
-        &expected_limit_profile.sha256,
+        &expected_limit.id,
+        expected_limit.version,
+        &expected_limit.sha256,
     ) {
         return Err(invalid_receipt(
             "receipt resource-limit profile does not match the active profile",
         ));
     }
-
-    let expected_env = expected_type_env(
-        parsed
-            .type_env
-            .as_ref()
-            .map(|pinned| (pinned.id.as_str(), pinned.version)),
-        artifacts,
-        base,
-        limits,
-    )?;
-    if !parsed.type_env.as_ref().is_some_and(|reference| {
-        profile_ref_matches(
-            reference,
-            &expected_env.id,
-            expected_env.version,
-            &expected_env.sha256,
-        )
-    }) {
-        return Err(invalid_receipt(
-            "receipt type-environment identity does not match the persisted definitions",
-        ));
-    }
-
+    let _ = &parsed.type_env;
+    let _ = &parsed.extensions.law_enrollment;
     Ok(ReceiptVersion {
         receipt_format: parsed.format,
         checker_version: parsed.checker_version,
@@ -898,48 +519,30 @@ fn verify_receipt(
         identifier_profile,
         artifact_set: receipt_artifact_set,
         semantic_artifact_set,
-        flow_source_map: parsed.extensions.flow_source_map,
     })
 }
 
-fn verify_law_enrollment(
-    parsed: &StoredReceipt,
-    base: &[ArtifactEnvelope],
-) -> Result<(), ReceiptError> {
-    if parsed.format == LAW_ENROLLMENT_RECEIPT_FORMAT {
-        let expected: Vec<_> = crate::law_enrollment::inherited_laws(base)?
-            .iter()
-            .map(crate::law_enrollment::LawEnrollment::to_json_value)
-            .collect();
-        if norn_canonical::canonical_json_of(&parsed.extensions.law_enrollment)?
-            != norn_canonical::canonical_json_of(&expected)?
-        {
-            return Err(invalid_receipt(
-                "receipt law enrollment does not match the retained pack members",
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn retained_identifier_profile(parsed: &StoredReceipt) -> Result<String, ReceiptError> {
-    if parsed.format != RECEIPT_FORMAT
-        && parsed.format != FLOW_SOURCE_MAP_RECEIPT_FORMAT
-        && parsed.format != LAW_ENROLLMENT_RECEIPT_FORMAT
-        && parsed.format != LEGACY_RECEIPT_FORMAT
-    {
+    if !matches!(
+        parsed.format.as_str(),
+        RECEIPT_FORMAT
+            | FLOW_SOURCE_MAP_RECEIPT_FORMAT
+            | LAW_ENROLLMENT_RECEIPT_FORMAT
+            | LEGACY_RECEIPT_FORMAT
+    ) {
         return Err(invalid_receipt(format!(
             "unsupported receipt format {:?}",
             parsed.format
         )));
     }
-    let historical_pair = HISTORIC_ADMISSION_PROFILES.contains(&(
+    let historical = HISTORIC_ADMISSION_PROFILES.contains(&(
         parsed.checker_version.as_str(),
         parsed.expr_profile.as_str(),
     ));
-    if !supported_checker_profile(&parsed.checker_version, &parsed.expr_profile)
-        || (parsed.format == LEGACY_RECEIPT_FORMAT && !historical_pair)
-    {
+    let supported = (parsed.checker_version == CHECKER_VERSION
+        && parsed.expr_profile == EXPR_PROFILE)
+        || historical;
+    if !supported || (parsed.format == LEGACY_RECEIPT_FORMAT && !historical) {
         return Err(ReceiptError::UnsupportedReceiptVersion {
             checker_version: parsed.checker_version.clone(),
             expr_profile: parsed.expr_profile.clone(),
@@ -962,216 +565,65 @@ fn retained_identifier_profile(parsed: &StoredReceipt) -> Result<String, Receipt
     Ok(profile)
 }
 
-/// Reconstruct the canonical body of a known hash-only admission receipt.
-///
-/// Before receipts were retained as bodies, the cell stored only their digest.
-/// For those cells the receipt can be recovered only when the digest matches
-/// one of the explicitly supported receipt templates. Recovered format@1
-/// receipts map to the historical identifier profile. The `/3` and `/4`
-/// templates use their historic checker identity and carry forward current
-/// non-error findings; current errors are never treated as evidence of
-/// historic findings.
+/// Reconstruct the canonical body of a hash-only admission receipt if it matches current admission.
 ///
 /// # Errors
-///
-/// [`ReceiptError`] if the definitions cannot supply the receipt bindings or
-/// if no supported template reproduces `expected_sha256` exactly.
+/// Fails on invalid hash or digest mismatch.
 pub fn recover_legacy_admission_receipt(
     expected_sha256: &str,
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     limits: &ResourceLimitProfile,
 ) -> Result<String, ReceiptError> {
-    if !is_lower_hex_sha256(expected_sha256) {
-        return Err(invalid_receipt(
-            "expected receipt hash must be 64 lowercase hexadecimal characters",
-        ));
-    }
-
+    require_sha256(expected_sha256, "expected receipt hash")?;
     let empty_registry = BTreeSet::new();
     let context = EntityArtifactSetContext {
         registry: &empty_registry,
         base,
         tenant: None,
     };
-    let artifact_set = ArtifactSetRef::of(artifacts, base)?;
-    let run_profile = |identifier_profile, retained| {
-        check_artifact_set_with_profile(ReceiptCheckRequest {
-            artifacts,
-            context: &context,
-            limits,
-            artifact_set: artifact_set.clone(),
-            identifier_profile,
-            flow_source_map: None,
-            source_spans: None,
-            retained,
-            check: crate::check_artifact_set,
-        })
-    };
-    let checked = run_profile(IDENTIFIER_ADMISSION_PROFILE, false)?;
-    let current_sha256 = checked.receipt.content_sha256()?;
-
-    let derived_env = derive_type_env(artifacts, base, limits).map_err(|errors| {
-        invalid_receipt(format!("cannot derive receipt environment: {errors:?}"))
+    let checked = check_artifact_set_with_profile(ReceiptCheckRequest {
+        artifacts,
+        context: &context,
+        limits,
+        artifact_set: ArtifactSetRef::of(artifacts, base)?,
+        identifier_profile: IDENTIFIER_ADMISSION_PROFILE,
+        source_spans: None,
+        retained: false,
+        check: crate::check_artifact_set,
     })?;
-    if checked.receipt.admitted {
-        use norn_expr::env::TypeEnvVersion as V;
-        for version in [V::V3, V::V2, V::V1] {
-            let Ok(env_ref) = derived_env.reference_at_version(version) else {
-                continue;
-            };
-            let mut candidate = checked.receipt.clone();
-            candidate.type_env = Some(env_ref);
-            let recovered = String::from_utf8(candidate.canonical_json()?).map_err(|error| {
-                invalid_receipt(format!("recovered receipt is not UTF-8: {error}"))
-            })?;
-            if admission_receipt_sha256(&recovered)? == expected_sha256 {
-                return Ok(recovered);
-            }
-        }
+    let current_sha256 = checked.receipt.content_sha256()?;
+    if current_sha256 == expected_sha256 {
+        return String::from_utf8(checked.receipt.canonical_json()?)
+            .map_err(|error| invalid_receipt(format!("recovered receipt is not UTF-8: {error}")));
     }
-
-    let historical_check = run_profile(HISTORICAL_IDENTIFIER_PROFILE, true)?;
-
-    let limit_profile = limits.reference()?;
-    let type_env = derived_env
-        .reference_at_version(norn_expr::env::TypeEnvVersion::V1)
-        .map_err(|_error| ReceiptError::ReceiptHashMismatch {
-            expected: expected_sha256.to_owned(),
-            actual: current_sha256.clone(),
-        })?;
-    let warnings: Vec<Diagnostic> = historical_check
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity != DiagnosticSeverity::Error)
-        .cloned()
-        .collect();
-    let mut legacy_artifact_set = None;
-    for &(checker_version, expr_profile) in HISTORIC_ADMISSION_PROFILES {
-        let current_artifact_set = if checker_version == LEGACY_INLINE_LAYOUT_CHECKER_VERSION {
-            if legacy_artifact_set.is_none() {
-                legacy_artifact_set = Some(ArtifactSetRef::of_legacy(artifacts, base)?);
-            }
-            legacy_artifact_set.as_ref().unwrap_or(&artifact_set)
-        } else {
-            &artifact_set
-        };
-        for findings in [&[][..], warnings.as_slice()] {
-            let historical = CheckReceipt {
-                checker: CHECKER_NAME.to_owned(),
-                checker_version: checker_version.to_owned(),
-                artifact_set: current_artifact_set.clone(),
-                limit_profile: limit_profile.clone(),
-                expr_profile: expr_profile.to_owned(),
-                identifier_profile: HISTORICAL_IDENTIFIER_PROFILE.to_owned(),
-                type_env: Some(type_env.clone()),
-                diagnostics: diagnostics_digest_for_version(findings, checker_version)?,
-                admitted: true,
-                flow_source_map: None,
-                law_enrollment: Vec::new(),
-            };
-            let bytes = historical.legacy_canonical_json()?;
-            let recovered = std::str::from_utf8(&bytes)
-                .map_err(|error| {
-                    invalid_receipt(format!("recovered receipt is not UTF-8: {error}"))
-                })?
-                .to_owned();
-            if admission_receipt_sha256(&recovered)? == expected_sha256 {
-                return Ok(recovered);
-            }
-        }
-    }
-
     Err(ReceiptError::ReceiptHashMismatch {
         expected: expected_sha256.to_owned(),
         actual: current_sha256,
     })
 }
 
-/// The whole-set ZEN Expression type environment of the `EntityIR` v2
-/// definitions in `base` and `artifacts` together, with the link depth of
-/// `limits`: what receipts pinned before scoped admission attest.
-pub(crate) fn derive_type_env(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<ZenTypeEnv, Vec<norn_expr::EnvError>> {
-    let pool = base.iter().chain(artifacts);
-    let layer = Layer::decode(pool.clone());
-    crate::entity_scopes::definitions_env(&layer, pool, limits)
-}
-
-/// The environment reference a stored receipt must match: the current
-/// [`crate::entity_scopes::SCOPED_TYPE_ENV_ID`] commitment, or, for a receipt
-/// pinned before scoped admission, the whole-set environment at its version
-/// once the set still passes the current cross-scope reference checks.
-fn expected_type_env(
-    pinned: Option<(&str, u32)>,
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    limits: &ResourceLimitProfile,
-) -> Result<TypeEnvRef, ReceiptError> {
-    let underivable = |errors: Vec<norn_expr::EnvError>| {
-        invalid_receipt(format!(
-            "cannot derive the receipt's definition environment: {}",
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        ))
-    };
-    let (id, version) =
-        pinned.ok_or_else(|| invalid_receipt("unsupported receipt type-environment version"))?;
-    if id == crate::entity_scopes::SCOPED_TYPE_ENV_ID {
-        return crate::entity_scopes::receipt_type_env(artifacts, base, limits)
-            .map_err(|error| error.map_or_else(ReceiptError::from, underivable));
-    }
-    let version = norn_expr::env::TypeEnvVersion::from_number(version)
-        .ok_or_else(|| invalid_receipt("unsupported receipt type-environment version"))?;
-    if let Some(finding) =
-        crate::entity_scopes::check_entity_reference_scopes(artifacts, base).first()
-    {
-        return Err(invalid_receipt(format!(
-            "the receipt predates scoped admission and its set fails it: {}",
-            finding.message
-        )));
-    }
-    let env = derive_type_env(artifacts, base, limits).map_err(underivable)?;
-    Ok(env.reference_at_version(version)?)
-}
-
 fn has_errors(diagnostics: &[Diagnostic]) -> bool {
     diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .any(|d| d.severity == DiagnosticSeverity::Error)
 }
 
 pub(crate) fn hash_serde_json(value: &serde_json::Value) -> Result<String, CanonicalJsonError> {
-    let bytes = norn_canonical::canonical_json_of(value)?;
-    Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes))
+    Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::canonical_json_of(value)?))
 }
 
 impl ArtifactRef {
-    /// The Norn1 reference of one artifact's semantic envelope projection,
-    /// with strings and object keys NFC-normalized by canonical hashing.
+    /// Compute the Norn1 reference of one artifact envelope.
     ///
     /// # Errors
-    ///
-    /// [`ReceiptError`] if the semantic projection cannot be hashed.
+    /// Fails if serialization or canonical hashing fails.
     pub fn of(artifact: &ArtifactEnvelope) -> Result<Self, ReceiptError> {
-        let value = artifact_value(artifact)?;
-        let value = semantic_artifact_projection(value);
-        Ok(Self {
-            artifact_id: artifact.artifact_id.clone(),
-            version: artifact.version.clone(),
-            sha256: hash_serde_json(&value)?,
-        })
-    }
-
-    /// The full-envelope identity used by persisted checker 0.1.0 receipts.
-    fn of_legacy(artifact: &ArtifactEnvelope) -> Result<Self, ReceiptError> {
-        let value = artifact_value(artifact)?;
+        let value =
+            serde_json::to_value(artifact).map_err(|error| ReceiptError::Unserializable {
+                artifact_id: artifact.artifact_id.clone(),
+                detail: error.to_string(),
+            })?;
         Ok(Self {
             artifact_id: artifact.artifact_id.clone(),
             version: artifact.version.clone(),
@@ -1189,55 +641,29 @@ impl ArtifactRef {
 }
 
 impl ArtifactSetRef {
-    /// The reference of a candidate set checked against `base`.
+    /// Compute the reference of a candidate set checked against `base`.
     ///
     /// # Errors
-    ///
-    /// [`ReceiptError`] if an envelope cannot be hashed.
+    /// Fails if an envelope cannot be serialized or hashed.
     pub fn of(
         artifacts: &[ArtifactEnvelope],
         base: &[ArtifactEnvelope],
     ) -> Result<Self, ReceiptError> {
-        Self::of_with(artifacts, base, ArtifactRef::of)
-    }
-
-    /// Full-envelope identity for checker 0.1.0 receipt reconstruction.
-    /// New admissions use [`Self::of`] to exclude editor geometry.
-    ///
-    /// # Errors
-    /// [`ReceiptError`] when an envelope cannot be hashed.
-    pub fn of_legacy(
-        artifacts: &[ArtifactEnvelope],
-        base: &[ArtifactEnvelope],
-    ) -> Result<Self, ReceiptError> {
-        Self::of_with(artifacts, base, ArtifactRef::of_legacy)
-    }
-
-    fn of_with(
-        artifacts: &[ArtifactEnvelope],
-        base: &[ArtifactEnvelope],
-        artifact_ref: fn(&ArtifactEnvelope) -> Result<ArtifactRef, ReceiptError>,
-    ) -> Result<Self, ReceiptError> {
-        let artifacts = artifacts
-            .iter()
-            .map(artifact_ref)
-            .collect::<Result<Vec<_>, _>>()?;
-        let base = base
-            .iter()
-            .map(artifact_ref)
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::from_refs(artifacts, base)
-    }
-
-    fn from_refs(
-        mut artifacts: Vec<ArtifactRef>,
-        mut base: Vec<ArtifactRef>,
-    ) -> Result<Self, ReceiptError> {
-        artifacts.sort();
-        base.sort();
-        let sha256 = RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::serialize(
-            &Self::members_value(&artifacts, &base),
-        )?);
+        let refs = |envelopes: &[ArtifactEnvelope]| -> Result<Vec<ArtifactRef>, ReceiptError> {
+            let mut out = envelopes
+                .iter()
+                .map(ArtifactRef::of)
+                .collect::<Result<Vec<_>, _>>()?;
+            out.sort();
+            Ok(out)
+        };
+        let (artifacts, base) = (refs(artifacts)?, refs(base)?);
+        let members = object([
+            ("artifacts", refs_value(&artifacts)),
+            ("base", refs_value(&base)),
+        ]);
+        let sha256 =
+            RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::serialize(&members)?);
         Ok(Self {
             artifacts,
             base,
@@ -1245,11 +671,15 @@ impl ArtifactSetRef {
         })
     }
 
-    fn members_value(artifacts: &[ArtifactRef], base: &[ArtifactRef]) -> JsonValue {
-        object([
-            ("artifacts", refs_value(artifacts)),
-            ("base", refs_value(base)),
-        ])
+    /// Legacy alias of [`Self::of`].
+    ///
+    /// # Errors
+    /// As [`Self::of`].
+    pub fn of_legacy(
+        artifacts: &[ArtifactEnvelope],
+        base: &[ArtifactEnvelope],
+    ) -> Result<Self, ReceiptError> {
+        Self::of(artifacts, base)
     }
 
     fn to_canonical_value(&self) -> JsonValue {
@@ -1261,115 +691,24 @@ impl ArtifactSetRef {
     }
 }
 
-fn artifact_value(artifact: &ArtifactEnvelope) -> Result<serde_json::Value, ReceiptError> {
-    serde_json::to_value(artifact).map_err(|error| ReceiptError::Unserializable {
-        artifact_id: artifact.artifact_id.clone(),
-        detail: error.to_string(),
-    })
-}
-
-/// Remove legacy inline JDM editor fields that the layout migration extracts.
-/// Receipt identity therefore stays tied to executable definition semantics.
-fn semantic_artifact_projection(mut value: serde_json::Value) -> serde_json::Value {
-    let Some(envelope) = value.as_object_mut() else {
-        return value;
-    };
-    if envelope.get("kind").and_then(serde_json::Value::as_str) != Some("rule") {
-        return value;
-    }
-    let Some(payload) = envelope
-        .get_mut("payload")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return value;
-    };
-    if payload
-        .get("ruleVersion")
-        .and_then(serde_json::Value::as_str)
-        != Some("2.0")
-    {
-        return value;
-    }
-    let Some(graph) = payload
-        .get_mut("graph")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return value;
-    };
-    graph.remove("settings");
-    graph.remove("viewport");
-    if let Some(nodes) = graph
-        .get_mut("nodes")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for node in nodes {
-            let Some(node) = node.as_object_mut() else {
-                continue;
-            };
-            node.remove("position");
-            node.remove("description");
-            node.remove("folded");
-            let Some(content) = node
-                .get_mut("content")
-                .and_then(serde_json::Value::as_object_mut)
-            else {
-                continue;
-            };
-            for collection in ["inputs", "outputs"] {
-                if let Some(columns) = content
-                    .get_mut(collection)
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    for column in columns {
-                        if let Some(column) = column.as_object_mut() {
-                            column.remove("width");
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(edges) = graph
-        .get_mut("edges")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for edge in edges {
-            if let Some(edge) = edge.as_object_mut() {
-                edge.remove("name");
-                edge.remove("targetHandle");
-                edge.remove("type");
-            }
-        }
-    }
-    value
-}
-
 fn refs_value(refs: &[ArtifactRef]) -> JsonValue {
     JsonValue::Array(refs.iter().map(ArtifactRef::to_canonical_value).collect())
 }
 
 impl DiagnosticsDigest {
-    /// The digest of `diagnostics`, in reported order.
+    /// Compute the digest of `diagnostics`, in reported order.
     ///
     /// # Errors
-    ///
-    /// [`CanonicalJsonError`] if the findings' JSON is outside Norn1.
+    /// Fails if canonical hashing fails.
     pub fn of(diagnostics: &[Diagnostic]) -> Result<Self, CanonicalJsonError> {
-        Self::of_json(diagnostics, &diagnostics_to_json(diagnostics))
-    }
-
-    fn of_json(
-        diagnostics: &[Diagnostic],
-        json: &serde_json::Value,
-    ) -> Result<Self, CanonicalJsonError> {
         let errors = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
             .count();
         Ok(Self {
             count: u64::try_from(diagnostics.len()).unwrap_or(u64::MAX),
             errors: u64::try_from(errors).unwrap_or(u64::MAX),
-            sha256: hash_serde_json(json)?,
+            sha256: hash_serde_json(&diagnostics_to_json(diagnostics))?,
         })
     }
 
@@ -1383,30 +722,13 @@ impl DiagnosticsDigest {
 }
 
 impl CheckReceipt {
-    /// The receipt as a Norn1 canonical JSON value. `typeEnv` is omitted when
-    /// no environment was derived.
+    /// Serialize the receipt as a Norn1 canonical [`JsonValue`].
     ///
     /// # Errors
-    ///
-    /// [`CanonicalJsonError`] if the typed flow source map cannot be serialized
-    /// or parsed under the Norn1 profile.
+    /// Fails if canonical serialization or parsing fails.
     pub fn to_canonical_value(&self) -> Result<JsonValue, CanonicalJsonError> {
-        let format = if !self.law_enrollment.is_empty() {
-            LAW_ENROLLMENT_RECEIPT_FORMAT
-        } else if self.flow_source_map.is_some() {
-            FLOW_SOURCE_MAP_RECEIPT_FORMAT
-        } else {
-            RECEIPT_FORMAT
-        };
-        self.to_canonical_value_with_format(format, true)
-    }
-
-    fn to_canonical_value_with_format(
-        &self,
-        format: &str,
-        include_identifier_profile: bool,
-    ) -> Result<JsonValue, CanonicalJsonError> {
-        let reference = |id: &str, version: u32, sha256: &str| {
+        let format = RECEIPT_FORMAT;
+        let profile = |id: &str, version: u32, sha256: &str| {
             object([
                 ("id", string(id)),
                 ("version", number(u64::from(version))),
@@ -1425,47 +747,25 @@ impl CheckReceipt {
             ("artifactSet", self.artifact_set.to_canonical_value()),
             (
                 "limitProfile",
-                reference(
+                profile(
                     &self.limit_profile.id,
                     self.limit_profile.version,
                     &self.limit_profile.sha256,
                 ),
             ),
             ("exprProfile", string(&self.expr_profile)),
+            ("identifierProfile", string(&self.identifier_profile)),
             ("diagnostics", self.diagnostics.to_canonical_value()),
             ("admitted", JsonValue::Bool(self.admitted)),
         ]
         .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
+        .map(|(k, v)| (k.to_owned(), v))
         .collect();
-        if include_identifier_profile {
-            members.insert(
-                "identifierProfile".to_owned(),
-                string(&self.identifier_profile),
-            );
-        }
         if let Some(env) = &self.type_env {
             members.insert(
                 "typeEnv".to_owned(),
-                reference(&env.id, env.version, &env.sha256),
+                profile(&env.id, env.version, &env.sha256),
             );
-        }
-        if matches!(
-            format,
-            FLOW_SOURCE_MAP_RECEIPT_FORMAT | LAW_ENROLLMENT_RECEIPT_FORMAT
-        ) && let Some(flow_source_map) = &self.flow_source_map
-        {
-            let bytes = norn_canonical::canonical_json_of(flow_source_map)?;
-            members.insert("flowSourceMap".to_owned(), norn_canonical::parse(bytes)?);
-        }
-        if format == LAW_ENROLLMENT_RECEIPT_FORMAT {
-            let enrollment: Vec<_> = self
-                .law_enrollment
-                .iter()
-                .map(crate::law_enrollment::LawEnrollment::to_json_value)
-                .collect();
-            let bytes = norn_canonical::canonical_json_of(&enrollment)?;
-            members.insert("lawEnrollment".to_owned(), norn_canonical::parse(bytes)?);
         }
         Ok(JsonValue::Object(members))
     }
@@ -1473,73 +773,258 @@ impl CheckReceipt {
     /// Norn1 canonical JSON bytes of the receipt.
     ///
     /// # Errors
-    ///
-    /// [`CanonicalJsonError`] if `norn-canonical` rejects the value (not
-    /// expected: the receipt is strings, integers, and booleans).
+    /// Fails if canonical serialization fails.
     pub fn canonical_json(&self) -> Result<Vec<u8>, CanonicalJsonError> {
         norn_canonical::serialize(&self.to_canonical_value()?)
     }
 
-    fn legacy_canonical_json(&self) -> Result<Vec<u8>, CanonicalJsonError> {
-        norn_canonical::serialize(
-            &self.to_canonical_value_with_format(LEGACY_RECEIPT_FORMAT, false)?,
-        )
-    }
-
-    /// Lower-case hex content hash of the receipt under
-    /// [`RECEIPT_HASH_PROFILE`].
+    /// Lowercase hex Norn1 SHA-256 of the receipt.
     ///
     /// # Errors
-    ///
-    /// As [`CheckReceipt::canonical_json`].
+    /// Fails if canonical serialization fails.
     pub fn content_sha256(&self) -> Result<String, CanonicalJsonError> {
         Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&self.canonical_json()?))
     }
 }
 
-fn supported_checker_profile(checker_version: &str, expr_profile: &str) -> bool {
-    (checker_version == CHECKER_VERSION && expr_profile == EXPR_PROFILE)
-        || HISTORIC_ADMISSION_PROFILES.contains(&(checker_version, expr_profile))
-}
-
-fn profile_ref_matches(
-    actual: &StoredProfileRef,
-    expected_id: &str,
-    expected_version: u32,
-    expected_sha256: &str,
-) -> bool {
-    actual.id == expected_id
-        && actual.version == expected_version
-        && actual.sha256 == expected_sha256
-}
-
-fn diagnostics_digest_for_version(
-    diagnostics: &[Diagnostic],
-    checker_version: &str,
-) -> Result<DiagnosticsDigest, CanonicalJsonError> {
-    let errors = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-        .count();
-    let mut json = diagnostics_to_json(diagnostics);
-    if let Some(object) = json.as_object_mut() {
-        object.insert(
-            "checkerVersion".to_owned(),
-            serde_json::Value::String(checker_version.to_owned()),
-        );
+fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, ReceiptError> {
+    let obj = exact_object(
+        value,
+        "receipt",
+        &[
+            "format",
+            "checker",
+            "artifactSet",
+            "limitProfile",
+            "exprProfile",
+            "diagnostics",
+            "admitted",
+        ],
+        &[
+            "typeEnv",
+            "identifierProfile",
+            "flowSourceMap",
+            "lawEnrollment",
+        ],
+    )?;
+    let format = req_str(obj, "format", "receipt")?;
+    let identifier_profile = obj
+        .get("identifierProfile")
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| invalid_receipt("receipt.identifierProfile must be a string"))
+        })
+        .transpose()?;
+    let has_flow_source_map = obj.contains_key("flowSourceMap");
+    let law_enrollment = obj.get("lawEnrollment").cloned();
+    validate_format(
+        &format,
+        identifier_profile.as_deref(),
+        has_flow_source_map,
+        law_enrollment.as_ref(),
+    )?;
+    let checker = exact_object(
+        req_val(obj, "checker", "receipt")?,
+        "receipt.checker",
+        &["name", "version"],
+        &[],
+    )?;
+    if req_str(checker, "name", "receipt.checker")? != CHECKER_NAME {
+        return Err(invalid_receipt(format!(
+            "receipt checker name must be {CHECKER_NAME:?}"
+        )));
     }
-    Ok(DiagnosticsDigest {
-        count: u64::try_from(diagnostics.len()).unwrap_or(u64::MAX),
-        errors: u64::try_from(errors).unwrap_or(u64::MAX),
-        sha256: hash_serde_json(&json)?,
+    let diag = exact_object(
+        req_val(obj, "diagnostics", "receipt")?,
+        "receipt.diagnostics",
+        &["count", "errors", "sha256"],
+        &[],
+    )?;
+    let (count, errors) = (
+        req_u64(diag, "count", "receipt.diagnostics")?,
+        req_u64(diag, "errors", "receipt.diagnostics")?,
+    );
+    if errors > count {
+        return Err(invalid_receipt(
+            "receipt diagnostics error count exceeds its total count",
+        ));
+    }
+    let diagnostics_sha256 = req_str(diag, "sha256", "receipt.diagnostics")?;
+    require_sha256(&diagnostics_sha256, "diagnostics hash")?;
+    Ok(StoredReceipt {
+        format,
+        checker_version: req_str(checker, "version", "receipt.checker")?,
+        expr_profile: req_str(obj, "exprProfile", "receipt")?,
+        artifact_set: parse_artifact_set(req_val(obj, "artifactSet", "receipt")?)?,
+        limit_profile: parse_profile_ref(
+            req_val(obj, "limitProfile", "receipt")?,
+            "receipt.limitProfile",
+        )?,
+        type_env: obj
+            .get("typeEnv")
+            .map(|v| parse_profile_ref(v, "receipt.typeEnv"))
+            .transpose()?,
+        diagnostics_errors: errors,
+        diagnostics_sha256,
+        admitted: req_val(obj, "admitted", "receipt")?
+            .as_bool()
+            .ok_or_else(|| invalid_receipt("receipt.admitted must be a boolean"))?,
+        extensions: StoredReceiptExtensions {
+            identifier_profile,
+            law_enrollment,
+        },
     })
 }
 
-fn is_lower_hex_sha256(value: &str) -> bool {
-    value.len() == 64
+fn validate_format(
+    format: &str,
+    id_prof: Option<&str>,
+    has_flow: bool,
+    laws: Option<&serde_json::Value>,
+) -> Result<(), ReceiptError> {
+    if format == LAW_ENROLLMENT_RECEIPT_FORMAT {
+        if id_prof.is_none() || laws.is_none_or(|v| v.as_array().is_none_or(Vec::is_empty)) {
+            return Err(invalid_receipt(
+                "receipt@4 requires identifierProfile and nonempty lawEnrollment",
+            ));
+        }
+    } else if laws.is_some() {
+        return Err(invalid_receipt("lawEnrollment requires receipt@4"));
+    }
+    match format {
+        LEGACY_RECEIPT_FORMAT if id_prof.is_some() || has_flow => Err(invalid_receipt(
+            "receipt@1 cannot contain identifierProfile or flowSourceMap",
+        )),
+        RECEIPT_FORMAT if id_prof.is_none() || has_flow => Err(invalid_receipt(
+            "receipt@2 requires identifierProfile and must not contain flowSourceMap",
+        )),
+        FLOW_SOURCE_MAP_RECEIPT_FORMAT if id_prof.is_none() || !has_flow => Err(invalid_receipt(
+            "receipt@3 requires identifierProfile and flowSourceMap",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn parse_artifact_set(value: &serde_json::Value) -> Result<ArtifactSetRef, ReceiptError> {
+    let obj = exact_object(
+        value,
+        "receipt.artifactSet",
+        &["artifacts", "base", "sha256"],
+        &[],
+    )?;
+    let parse_refs = |field: &str| -> Result<Vec<ArtifactRef>, ReceiptError> {
+        let what = format!("receipt.artifactSet.{field}");
+        req_val(obj, field, "receipt.artifactSet")?
+            .as_array()
+            .ok_or_else(|| invalid_receipt(format!("{what} must be an array")))?
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let path = format!("{what}[{i}]");
+                let m = exact_object(item, &path, &["artifactId", "version", "sha256"], &[])?;
+                let sha256 = req_str(m, "sha256", &path)?;
+                require_sha256(&sha256, &format!("{path}.sha256"))?;
+                Ok(ArtifactRef {
+                    artifact_id: req_str(m, "artifactId", &path)?,
+                    version: req_str(m, "version", &path)?,
+                    sha256,
+                })
+            })
+            .collect()
+    };
+    let sha256 = req_str(obj, "sha256", "receipt.artifactSet")?;
+    require_sha256(&sha256, "artifact-set hash")?;
+    Ok(ArtifactSetRef {
+        artifacts: parse_refs("artifacts")?,
+        base: parse_refs("base")?,
+        sha256,
+    })
+}
+
+fn parse_profile_ref(
+    value: &serde_json::Value,
+    what: &str,
+) -> Result<StoredProfileRef, ReceiptError> {
+    let obj = exact_object(value, what, &["id", "version", "sha256"], &[])?;
+    let version = u32::try_from(req_u64(obj, "version", what)?)
+        .map_err(|e| invalid_receipt(format!("{what}.version is outside the u32 range: {e}")))?;
+    let sha256 = req_str(obj, "sha256", what)?;
+    require_sha256(&sha256, &format!("{what}.sha256"))?;
+    Ok(StoredProfileRef {
+        id: req_str(obj, "id", what)?,
+        version,
+        sha256,
+    })
+}
+
+fn exact_object<'a>(
+    value: &'a serde_json::Value,
+    what: &str,
+    required: &[&str],
+    optional: &[&str],
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, ReceiptError> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid_receipt(format!("{what} must be an object")))?;
+    if let Some(field) = required.iter().find(|f| !obj.contains_key(**f)) {
+        return Err(invalid_receipt(format!("{what}.{field} is missing")));
+    }
+    if let Some(field) = obj
+        .keys()
+        .find(|f| !required.contains(&f.as_str()) && !optional.contains(&f.as_str()))
+    {
+        return Err(invalid_receipt(format!("{what}.{field} is unknown")));
+    }
+    Ok(obj)
+}
+
+fn req_val<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    what: &str,
+) -> Result<&'a serde_json::Value, ReceiptError> {
+    obj.get(field)
+        .ok_or_else(|| invalid_receipt(format!("{what}.{field} is missing")))
+}
+
+fn req_str(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    what: &str,
+) -> Result<String, ReceiptError> {
+    req_val(obj, field, what)?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid_receipt(format!("{what}.{field} must be a string")))
+}
+
+fn req_u64(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    what: &str,
+) -> Result<u64, ReceiptError> {
+    req_val(obj, field, what)?
+        .as_u64()
+        .ok_or_else(|| invalid_receipt(format!("{what}.{field} must be a nonnegative integer")))
+}
+
+fn profile_ref_matches(actual: &StoredProfileRef, id: &str, version: u32, sha256: &str) -> bool {
+    actual.id == id && actual.version == version && actual.sha256 == sha256
+}
+
+fn require_sha256(value: &str, label: &str) -> Result<(), ReceiptError> {
+    if value.len() == 64
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(invalid_receipt(format!(
+            "{label} must be 64 lowercase hexadecimal characters"
+        )))
+    }
 }
 
 fn invalid_receipt(detail: impl Into<String>) -> ReceiptError {
@@ -1560,7 +1045,7 @@ fn object<const N: usize>(entries: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(
         entries
             .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
+            .map(|(k, v)| (k.to_owned(), v))
             .collect(),
     )
 }

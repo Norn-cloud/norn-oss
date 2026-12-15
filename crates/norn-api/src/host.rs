@@ -1,14 +1,11 @@
 //! One already-opened tenant cell shared by authorized transport adapters.
 mod definition_cache;
-mod dispute_resolve;
-use definition_cache::{CachedCatalog, CachedRetained, CachedViewResults, CachedViews};
+use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 mod install_backfill;
 mod pack_seal;
-pub use pack_seal::PackSeal;
-mod source_capture;
 use crate::{
-    action_admission::Serving,
     authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, bind_result_authz, read_denied},
+    kernel_set::Serving,
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
@@ -17,8 +14,8 @@ use norn_cell::{
     engine::SqlEngine,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
-use norn_kernel::{Command, FactEvent, ObservationEvent, Observed};
-pub use source_capture::{DisputeFallbackState, SourceCaptureError, SourceCapturePlan};
+use norn_kernel::{Command, FactEvent, Observed};
+pub use pack_seal::PackSeal;
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},
@@ -38,19 +35,13 @@ pub struct DevHost<E: SqlEngine> {
     pseudonyms: Option<crate::privacy::PseudonymKey>,
     /// Catalog of declared markings, keyed by receipt and foreign-write revision.
     markings: Mutex<Option<CachedCatalog>>,
-    /// ADMIT-CACHE-1: verified actions for the active receipt and foreign-write
-    /// revision. A model install clears the cache.
-    retained: Mutex<Option<CachedRetained>>,
     /// Parsed `Norn.view` index keyed by active definitions identity and
     /// foreign-write revision. A model install clears the cache.
     views: Mutex<Option<CachedViews>>,
     /// Bounded cache of answered `Norn.view` rows keyed by definitions
     /// identity, database revision, clearance, limit, and visible row keys.
     view_results: Mutex<CachedViewResults>,
-    pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
-    /// Mirrored source ACLs every read of a governed type intersects.
-    pub(crate) source_acl: Option<Arc<crate::source_acl::SourceAclMirror>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
@@ -173,6 +164,16 @@ pub struct IngestReport {
 }
 
 impl IngestReport {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            outcomes: Vec::with_capacity(capacity),
+            next: None,
+            pages: 0,
+            commits: 0,
+            work_ms: 0,
+        }
+    }
+
     fn charge(&mut self, commit_ms: u64) {
         self.commits = self.commits.saturating_add(1);
         self.work_ms = self.work_ms.saturating_add(commit_ms);
@@ -212,12 +213,9 @@ impl<E: SqlEngine> DevHost<E> {
             reads: RwLock::new(()),
             pseudonyms: None,
             markings: Mutex::new(None),
-            retained: Mutex::new(None),
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
-            scenarios: crate::scenarios::Registry::new(),
             scenario,
-            source_acl: None,
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
         })
@@ -242,11 +240,13 @@ impl<E: SqlEngine> DevHost<E> {
         self.rebind_authorizer(Arc::new(authorizer));
         self
     }
-    /// Enforce `mirror`'s source ACLs on every read of a type it governs.
-    #[must_use]
-    pub fn with_source_acl(mut self, mirror: Arc<crate::source_acl::SourceAclMirror>) -> Self {
-        self.source_acl = Some(mirror);
-        self
+
+    /// What this host's open cell serves.
+    ///
+    /// # Errors
+    /// The cell is fenced or its lock is poisoned.
+    pub fn serving(&self) -> Result<Serving, Refusal> {
+        Ok(Serving::of(self.cell()?.owner().model()))
     }
     /// Key this cell's pseudonyms with `secret` (the host's lineage key);
     /// a secret shorter than 32 bytes keys none, and pseudonyms redact.
@@ -331,17 +331,7 @@ impl<E: SqlEngine> DevHost<E> {
                 access: &bound,
             })
             .is_ok();
-        let norn = matches && allowed;
-        self.source_acl.as_ref().map_or(norn, |mirror| {
-            let (actor, resource) = (&access.principal().subject_id, access.resource());
-            let read = crate::source_acl::SourceAclRead {
-                actor,
-                capability: request.capability,
-                object_type: &resource.object_type,
-                id: &resource.id,
-            };
-            mirror.admits(&read, norn, &|marking| self.reveals(actor, marking))
-        })
+        matches && allowed
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
@@ -353,26 +343,6 @@ impl<E: SqlEngine> DevHost<E> {
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
         Refusal::check_scrub(cell.owner().scrub_status())?;
         Ok(CellGuard(guard))
-    }
-
-    /// One trusted local fixture capture, retaining the same store and host
-    /// profile across intake, actions, and reads. The existing observing guard
-    /// serializes capture/consumption against reads and restores the action profile.
-    /// Compiled only for the `norn test` scenario harness.
-    #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
-    pub(crate) fn capture_local_observation(
-        &self,
-        observed: &Observed<RuntimeValue>,
-        mapping: &norn_cell::mapping_bundle::MappingInput,
-        now: norn_kernel::LogicalTime,
-    ) -> Result<(String, bool), Refusal> {
-        let _epoch = self.definition_read()?;
-        self.observing(|cell| {
-            cell.advance_to(now);
-            let (id, fresh) = cell.inject_mapping_bundle(observed, mapping)?;
-            cell.process_mapping_outcome(&id)?;
-            Ok((id, !fresh))
-        })
     }
 
     /// Capture source rows and map them through the cell's own mapping path,
@@ -631,19 +601,12 @@ impl<E: SqlEngine> DevHost<E> {
     /// for reads in flight.
     fn observing<T>(
         &self,
-        step: impl FnOnce(
-            &mut norn_cell::SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, E>,
-        ) -> Result<T, CellError>,
+        step: impl FnOnce(&mut ActionCell<E>) -> Result<T, CellError>,
     ) -> Result<T, Refusal> {
         self.observing_raw(step)?.map_err(Refusal::host)
     }
 
-    fn observing_raw<T>(
-        &self,
-        step: impl FnOnce(
-            &mut norn_cell::SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, E>,
-        ) -> T,
-    ) -> Result<T, Refusal> {
+    fn observing_raw<T>(&self, step: impl FnOnce(&mut ActionCell<E>) -> T) -> Result<T, Refusal> {
         self.let_waiting_requests_in();
         let _pinned = if READING.with(std::cell::Cell::get) > 0 {
             None
@@ -652,17 +615,9 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let mut slot = self.cell.lock().map_err(Refusal::host)?;
         let cell = slot
-            .take()
+            .as_mut()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        let mut observing: norn_cell::SqliteCell<
-            ObservationEvent,
-            RuntimeObject,
-            RuntimeObject,
-            E,
-        > = cell.into_profile();
-        let result = step(&mut observing);
-        *slot = Some(observing.into_profile());
-        Ok(result)
+        Ok(step(cell))
     }
 
     /// Pin a read to one snapshot until the guard drops (INGEST-YIELD-1): a
@@ -992,10 +947,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// Tell the authorizer the model changed, under the write epoch the
     /// caller holds, with the cell it just installed into.
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
-        match self.retained.lock() {
-            Ok(mut cached) => *cached = None,
-            Err(poisoned) => *poisoned.into_inner() = None,
-        }
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,
@@ -1131,77 +1082,4 @@ fn groupable(
             .or_insert(input)
             == input
     })
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "page framing scenarios"
-)]
-mod page_tests {
-    use super::*;
-    use crate::pull::{Row, observation};
-    use hegel::generators as gs;
-    use norn_cell::mapping_bundle::MappingInput;
-    use serde_json::json;
-    use std::collections::{BTreeMap, BTreeSet};
-
-    fn entry(id: &str, dataset: &str) -> (Observed<RuntimeValue>, MappingInput) {
-        let profile = json!({"source": "erpnext", "pipeline": "norn-pull/1", "feeds": []});
-        let input = json!({"mapping": "erpnext.rest.mapping", "dataset": dataset,
-            "connectorInstance": "sandbox", "partition": dataset, "recordedAt": "2026-11-12T00:00:00.000Z"});
-        let row = Row {
-            dataset: "items".into(),
-            source_id: id.into(),
-            version: "1".into(),
-            payload: RuntimeValue::Object(BTreeMap::new()),
-        };
-        let sealed = observation(&serde_json::from_value(profile).expect("profile"), &row, 0);
-        let input = serde_json::from_value(input).expect("input");
-        (sealed.expect("sealed"), input)
-    }
-
-    #[hegel::test(crate::hegel_cases(256))]
-    fn framing_preserves_order_identity_and_bounds(tc: hegel::TestCase) {
-        let keys = norn_testkit::hegel::tuples!(crate::ints::<u8>(0, 2), crate::ints::<u16>(0, 79));
-        let rows = tc.draw(gs::vecs(keys).max_size(149));
-        let (independent, shared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
-        let count = tc.draw(crate::ints::<usize>(1, 1200));
-        let prefix = |d: u8| {
-            if shared {
-                String::new()
-            } else {
-                format!("{d}:")
-            }
-        };
-        let entries = rows
-            .iter()
-            .map(|&(d, k)| entry(&format!("{}{k}", prefix(d)), &d.to_string()));
-        let batch: Vec<_> = entries.collect();
-        let framed = pages(&batch, independent);
-        let mut indices = Vec::new();
-        for (dataset, page) in &framed {
-            assert!(!page.is_empty() && page.len() <= PAGE_ROWS);
-            assert!(page.windows(2).all(|p| p[0].0 < p[1].0));
-            let mut ids = BTreeSet::new();
-            for (i, r) in page {
-                assert!(*dataset == &batch[*i].1 && ids.insert(&r.provenance.source_id));
-                indices.push(*i);
-            }
-        }
-        let clash = |&(d, k): &(u8, u16)| rows.iter().any(|&(e, j)| k == j && d != e);
-        let overlap = shared && rows.iter().any(clash);
-        if independent && !overlap {
-            indices.sort_unstable();
-            let mut s = BTreeSet::new();
-            let mut order: Vec<_> = framed.iter().map(|(d, _)| &d.dataset).collect();
-            order.dedup();
-            let first = batch.iter().map(|b| &b.1.dataset).filter(|&d| s.insert(d));
-            assert!(order.into_iter().eq(first));
-        }
-        assert!(indices.into_iter().eq(0..batch.len()));
-        let many: Vec<_> = (0..count).map(|i| entry(&i.to_string(), "items")).collect();
-        assert_eq!(pages(&many, true).len(), count.div_ceil(PAGE_ROWS));
-    }
 }

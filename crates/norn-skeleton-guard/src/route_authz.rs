@@ -127,10 +127,12 @@ fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
         match field("authz").and_then(|e| variant(e, "AuthzPolicy")) {
             Some(p) if p == "CellAuthz" => {}
             Some(p) if p == "PublicHealth" => {
-                if method.as_deref() != Some("GET") || tpl.as_deref() != Some("/healthz") {
+                if method.as_deref() != Some("GET")
+                    || !matches!(tpl.as_deref(), Some("/healthz" | "/readyz"))
+                {
                     out.push(diag(
                         "route-public-unapproved",
-                        "PublicHealth only for GET /healthz",
+                        "PublicHealth only for GET /healthz or /readyz",
                     ));
                 }
             }

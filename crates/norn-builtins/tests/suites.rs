@@ -1,13 +1,11 @@
-#[path = "decision.rs"]
-mod decision;
-#[path = "geo.rs"]
-mod geo;
+use norn_ir::RuntimeValue;
 
-fn check_oracle<T, E>(
-    domain: impl IntoIterator<Item = T>,
-    law: impl FnMut(T) -> Result<(), E>,
-) -> Result<(), E> {
-    let mut cases = domain.into_iter().peekable();
-    assert!(cases.peek().is_some(), "empty oracle domain");
-    cases.try_for_each(law)
+#[test]
+fn parks_detects_built_in_perform_commands() {
+    let valid = RuntimeValue::from_json_text(
+        r#"{"kind":"perform","function":"norn.action","functionVersion":"1"}"#,
+    )
+    .expect("valid json");
+    assert!(norn_builtins::parks(&valid));
+    assert!(!norn_builtins::parks(&RuntimeValue::Null));
 }

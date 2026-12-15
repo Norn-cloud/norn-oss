@@ -1,4 +1,4 @@
-use super::{MCP_EXPLORE_INSTRUCTIONS, MCP_INSTRUCTIONS, ParamKind, TOOL_SPECS, build_argv};
+use super::{MCP_INSTRUCTIONS, ParamKind, TOOL_SPECS, build_argv};
 use crate::test_support::{TICKET_TS, TempWorkspace, assert_hegel};
 use crate::{Cli, authoring::InvocationBudget, authoring::TrustedDir};
 use clap::CommandFactory as _;
@@ -19,7 +19,7 @@ fn platform_tools_list_stays_within_token_budget() {
     let catalog = crate::mcp::capabilities_catalog_for(None, Path::new(".")).unwrap();
     let text = String::from_utf8(catalog.canonical_json().unwrap()).unwrap();
     assert!(text.len() <= TOOLS_LIST_MAX_BYTES, "{}B", text.len());
-    assert!(MCP_INSTRUCTIONS.len() <= 160 && MCP_EXPLORE_INSTRUCTIONS.len() <= 200);
+    assert!(MCP_INSTRUCTIONS.len() <= 160);
     let bad = "\"description\":\"\"|additionalProperties|Quint|ZEN";
     assert!(bad.split('|').all(|s| !text.contains(s)), "{text}");
 }

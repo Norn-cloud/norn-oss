@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use norn_ir::{FactChange, RuntimeValue};
 
 use crate::cell_host::{
-    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactWrite, JsonObject,
-    LinkReadExpectation, LinkWrite,
+    CellCommit, CellHost, FactExpectation, FactKey, FactWrite, JsonObject, LinkReadExpectation,
+    LinkWrite,
 };
 
 use super::host_failure;
@@ -17,9 +17,7 @@ pub(super) struct ReceiptEffect {
 }
 
 /// RECEIPT-EFFECT-1: resolve the input's receipt reference through the host and
-/// turn the authenticated result into the declared property changes. Nothing
-/// is consumed here; [`super::commit_effect`] consumes the acceptance's delivery in
-/// the same commit as the transition.
+/// turn the authenticated result into the declared property changes.
 pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
     host: &H,
     action_id: &str,
@@ -73,9 +71,7 @@ pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
 }
 
 /// RECEIPT-EFFECT-1: the receipt's delivery joins the transition's commit, with
-/// every reconciliation pin as a compare-and-swap read. The host's pending
-/// check makes this the receipt's only consumption; a refused commit applies
-/// neither the transition nor the consumption.
+/// every reconciliation pin as a compare-and-swap read.
 pub(super) fn consume_receipt<X>(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     already_consumes: bool,
@@ -88,23 +84,8 @@ pub(super) fn consume_receipt<X>(
             reason: crate::receipt_binding::ReceiptRefusal::BindingMismatch,
         });
     }
-    merge_receipt_pins(catalog, &acceptance.reads, writes, reads)?;
-    Ok(acceptance.consumed.clone())
-}
-
-/// Each receipt pin joins the commit's expectations by canonical identity
-/// (hierarchy root and key): a pin on a supertype of an object the
-/// commit writes or reads as its concrete type is that same expectation, so
-/// a pin at the same version adds nothing (reads stay disjoint from writes)
-/// and a pin at another version is a stale read.
-pub(super) fn merge_receipt_pins<X>(
-    catalog: &crate::decision_commit::TypeCatalog<'_>,
-    pins: &[FactExpectation],
-    writes: &[FactWrite],
-    reads: &mut Vec<FactExpectation>,
-) -> Result<(), ActionRefusal<X>> {
     let model = crate::CommitModel::new(catalog);
-    for pin in pins {
+    for pin in &acceptance.reads {
         let canonical = model.canonical(&pin.key);
         let expected = writes
             .iter()
@@ -118,180 +99,19 @@ pub(super) fn merge_receipt_pins<X>(
             });
         match expected {
             Some(version) if version != pin.expected => {
-                return Err(ActionRefusal::StalePreconditionRead {
-                    key: pin.key.clone(),
-                    link: None,
-                });
+                return Err(ActionRefusal::Decision(
+                    crate::decision_commit::DecisionRefusal::Stale {
+                        key: pin.key.clone(),
+                        expected: pin.expected,
+                        current: version,
+                    },
+                ));
             }
             Some(_) => {}
             None => reads.push(pin.clone()),
         }
     }
-    Ok(())
-}
-
-/// Target's pre-commit version from `slice`, matched by canonical identity.
-pub(super) fn target_before_version(
-    catalog: &crate::decision_commit::TypeCatalog<'_>,
-    slice: &crate::decision_commit::FactSlice,
-    target: &FactKey,
-) -> crate::cell_host::FactVersion {
-    let model = crate::CommitModel::new(catalog);
-    let canonical = model.canonical(target);
-    slice
-        .iter()
-        .find(|(key, _)| model.canonical(key) == canonical)
-        .map_or(crate::cell_host::FactVersion::ABSENT, |(_, state)| {
-            state.version
-        })
-}
-
-/// Ensure an untouched action target is CAS-verified inside the commit transaction,
-/// matching existing writes and reads by canonical identity.
-pub(super) fn ensure_target_read(
-    catalog: &crate::decision_commit::TypeCatalog<'_>,
-    target: &FactKey,
-    before: crate::cell_host::FactVersion,
-    writes: &[FactWrite],
-    reads: &mut Vec<FactExpectation>,
-) {
-    let model = crate::CommitModel::new(catalog);
-    let canonical = model.canonical(target);
-    if !writes
-        .iter()
-        .any(|write| model.canonical(&write.key) == canonical)
-        && !reads
-            .iter()
-            .any(|read| model.canonical(&read.key) == canonical)
-    {
-        reads.push(FactExpectation {
-            key: target.clone(),
-            expected: before,
-        });
-    }
-}
-
-/// Exact target version at `receipt.seq`: written version (matched by canonical
-/// identity) or CAS-verified pre-commit version.
-pub(super) fn committed_target_version(
-    catalog: &crate::decision_commit::TypeCatalog<'_>,
-    receipt: &crate::cell_host::CommitReceipt,
-    target: &FactKey,
-    before: crate::cell_host::FactVersion,
-) -> crate::cell_host::FactVersion {
-    let model = crate::CommitModel::new(catalog);
-    let canonical = model.canonical(target);
-    receipt
-        .written
-        .iter()
-        .find(|written| model.canonical(&written.key) == canonical)
-        .map_or(before, |written| written.version)
-}
-
-pub(super) fn precondition_read_refusal<X>(
-    error: &CommitError<X>,
-    precondition_reads: &BTreeSet<FactKey>,
-) -> Option<ActionRefusal<X>> {
-    if let CommitError::PredicateReadConflict { object_type } = error {
-        return Some(ActionRefusal::StaleAggregateRead {
-            object_type: object_type.clone(),
-        });
-    }
-    let stale_fact = match error {
-        CommitError::Conflict { key, .. } if precondition_reads.contains(key) => Some(key.clone()),
-        CommitError::Conflict { key, .. } => precondition_reads
-            .iter()
-            .find(|read| crate::snapshot_observe::tombstone_key(read) == *key)
-            .cloned(),
-        CommitError::ClassifiedLinkMutation
-        | CommitError::IdentityReuse
-        | CommitError::IdentityCollision { .. }
-        | CommitError::AtomicBoundary { .. }
-        | CommitError::AtomicDeliveryBoundary { .. }
-        | CommitError::ImmutableObject { .. }
-        | CommitError::LifecycleInitialization { .. }
-        | CommitError::OwnedRowsProtected { .. }
-        | CommitError::DuplicateKey { .. }
-        | CommitError::NotPending { .. }
-        | CommitError::ReceiptNotAccepted { .. }
-        | CommitError::DuplicateLink { .. }
-        | CommitError::IdentifierTooLong { .. }
-        | CommitError::LinkConflict { .. }
-        | CommitError::LinkReadConflict { .. }
-        | CommitError::UnsupportedLinkRead { .. }
-        | CommitError::DuplicateLinkRead { .. }
-        | CommitError::LinkReadTooLarge { .. }
-        | CommitError::InvalidLinkRead { .. }
-        | CommitError::PredicateReadConflict { .. }
-        | CommitError::UnsupportedPredicateRead { .. }
-        | CommitError::InvalidPredicateRead { .. }
-        | CommitError::DanglingLink { .. }
-        | CommitError::LinkTarget { .. }
-        | CommitError::LinkCardinality { .. }
-        | CommitError::LinkRequired { .. }
-        | CommitError::TypeMismatch { .. }
-        | CommitError::EffectiveValues { .. }
-        | CommitError::TraversalLimitExceeded { .. }
-        | CommitError::AccountingPosting { .. }
-        | CommitError::InvariantViolation { .. }
-        | CommitError::InvariantBudgetExceeded { .. }
-        | CommitError::Law { .. }
-        | CommitError::InvariantModel { .. }
-        | CommitError::ObservationAuthorization
-        | CommitError::EventLimitExceeded { .. }
-        | CommitError::Overflow
-        | CommitError::Host(_) => None,
-    };
-    let stale_link = match error {
-        CommitError::LinkReadConflict { source_key, link }
-        | CommitError::UnsupportedLinkRead { source_key, link } => {
-            Some((source_key.clone(), link.clone()))
-        }
-        CommitError::ClassifiedLinkMutation
-        | CommitError::IdentityReuse
-        | CommitError::IdentityCollision { .. }
-        | CommitError::AtomicBoundary { .. }
-        | CommitError::AtomicDeliveryBoundary { .. }
-        | CommitError::ImmutableObject { .. }
-        | CommitError::LifecycleInitialization { .. }
-        | CommitError::OwnedRowsProtected { .. }
-        | CommitError::DuplicateKey { .. }
-        | CommitError::NotPending { .. }
-        | CommitError::ReceiptNotAccepted { .. }
-        | CommitError::Conflict { .. }
-        | CommitError::DuplicateLink { .. }
-        | CommitError::IdentifierTooLong { .. }
-        | CommitError::LinkConflict { .. }
-        | CommitError::DuplicateLinkRead { .. }
-        | CommitError::LinkReadTooLarge { .. }
-        | CommitError::InvalidLinkRead { .. }
-        | CommitError::PredicateReadConflict { .. }
-        | CommitError::UnsupportedPredicateRead { .. }
-        | CommitError::InvalidPredicateRead { .. }
-        | CommitError::DanglingLink { .. }
-        | CommitError::LinkTarget { .. }
-        | CommitError::LinkCardinality { .. }
-        | CommitError::LinkRequired { .. }
-        | CommitError::TypeMismatch { .. }
-        | CommitError::EffectiveValues { .. }
-        | CommitError::TraversalLimitExceeded { .. }
-        | CommitError::AccountingPosting { .. }
-        | CommitError::InvariantViolation { .. }
-        | CommitError::InvariantBudgetExceeded { .. }
-        | CommitError::Law { .. }
-        | CommitError::InvariantModel { .. }
-        | CommitError::ObservationAuthorization
-        | CommitError::EventLimitExceeded { .. }
-        | CommitError::Overflow
-        | CommitError::Host(_) => None,
-    };
-    if let Some(key) = stale_fact {
-        return Some(ActionRefusal::StalePreconditionRead { key, link: None });
-    }
-    stale_link.map(|(key, link)| ActionRefusal::StalePreconditionRead {
-        key,
-        link: Some(link),
-    })
+    Ok(acceptance.consumed.clone())
 }
 
 /// One patched `(target, property)` and the operands its value reads.
@@ -320,8 +140,7 @@ impl ActionWriteLineage {
     }
 }
 
-/// Kernel-owned attribution for direct reference validation. It cannot cross a
-/// serialized commit boundary or be constructed by an action caller.
+/// Kernel-owned attribution for direct reference validation.
 #[derive(Debug)]
 pub struct ActionReferenceReads {
     pub(super) reads: Vec<FactExpectation>,
@@ -341,8 +160,7 @@ pub struct ActionReferenceReads {
 
 impl ActionReferenceReads {
     /// Canonical order-independent digest of the governing law artifacts used
-    /// when this proof was constructed. Hosts reject precision when their
-    /// enforced governing-law set differs from the kernel's catalog.
+    /// when this proof was constructed.
     pub(crate) fn governing_laws_digest<'a>(
         laws: impl IntoIterator<Item = &'a norn_ir::ArtifactEnvelope>,
     ) -> Option<String> {
@@ -363,14 +181,13 @@ impl ActionReferenceReads {
     }
 
     /// Exact property operands proved by the kernel's expression analysis.
-    /// Empty properties preserve an independent patch target's identity only.
     #[must_use]
     pub fn property_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.property_reads
     }
 
     /// The per-property split of [`Self::property_reads`], when the kernel
-    /// proved one. A host that ignores it keeps the sound whole-target union.
+    /// proved one.
     #[must_use]
     pub const fn write_lineage(&self) -> Option<&ActionWriteLineage> {
         self.lineage.as_ref()
@@ -378,8 +195,7 @@ impl ActionReferenceReads {
 
     /// Known classification markings that the verified caller holds
     /// `norn.reveal` authority for on a non-`CreateOnly` governed action
-    /// mutating links. Empty when the action is `CreateOnly`, lacks `access`,
-    /// or mutates no links.
+    /// mutating links.
     #[must_use]
     pub fn cleared_link_markings(&self) -> &BTreeSet<String> {
         &self.cleared_link_markings
@@ -405,7 +221,7 @@ impl ActionReferenceReads {
     }
 
     /// Whether the kernel built this proof against the exact governing-law and
-    /// retained-setting set the host enforces inside its commit transaction.
+    /// retained-setting set.
     #[must_use]
     pub fn matches_governing_laws_and_settings(
         &self,
@@ -430,7 +246,6 @@ impl ActionReferenceReads {
     }
 
     /// Add ordinary CAS/lineage guards without changing any authorized output.
-    /// An overlapping guard restores whole-object lineage for that source.
     pub fn with_read_guards<E, C, I>(
         mut self,
         commit: &mut CellCommit<E, C, I>,

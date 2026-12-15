@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 
 use serde_json::{Map, Number, Value};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Maximum safe IEEE-754 integer (`2^53 - 1`), matching JavaScript `Number.MAX_SAFE_INTEGER`.
@@ -246,30 +245,6 @@ fn write_escaped_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Returns the exact UTF-8 byte length of `text` as a quoted, JSON-escaped
-/// string matching [`write_escaped_string`].
-#[must_use]
-pub(crate) fn escaped_json_string_len(text: &str) -> usize {
-    let mut len = 2_usize;
-    for ch in text.chars() {
-        let extra = match ch {
-            '"' | '\\' | '\u{0008}' | '\u{000C}' | '\n' | '\r' | '\t' => 2,
-            c if u32::from(c) < 0x20 => 6,
-            c => c.len_utf8(),
-        };
-        len = len.saturating_add(extra);
-    }
-    len
-}
-
-/// Returns the exact UTF-8 byte length of `num` formatted by [`write_number`].
-#[must_use]
-pub(crate) fn js_number_len(num: &Number) -> usize {
-    let mut buf = String::new();
-    write_number(num, &mut buf);
-    buf.len()
-}
-
 fn write_js_f64(value: f64, out: &mut String) {
     if value.abs().to_bits() == 0 {
         out.push('0');
@@ -438,12 +413,6 @@ fn write_compact(value: &Value, out: &mut String) {
     }
 }
 
-/// Computes the lower-case hexadecimal `SHA-256` digest of `bytes`.
-#[must_use]
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    norn_canonical::hex::encode(&Sha256::digest(bytes))
-}
-
 /// Computes the lower-case 64-hex `Norn1` `SHA-256` hash of `value` through
 /// `norn_canonical::HashProfile::Norn1` for the exact canonical subset,
 /// returning `None` when `value` falls outside it (for example control
@@ -474,64 +443,6 @@ fn is_norn1_subset(value: &Value) -> bool {
     }
 }
 
-/// Returns `true` if `value` is a valid `snake_case` identifier matching `[a-z][a-z0-9_]*`.
-#[must_use]
-pub(crate) fn is_snake_ident(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_lowercase()
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-}
-
-/// Returns `true` if `value` is a dotted lower-case identifier with at least
-/// two `[a-z][a-z0-9_]*` segments.
-#[must_use]
-pub(crate) fn is_dotted_lower_id(value: &str) -> bool {
-    let mut count = 0_usize;
-    for segment in value.split('.') {
-        if !is_snake_ident(segment) {
-            return false;
-        }
-        count = count.saturating_add(1);
-    }
-    count >= 2
-}
-
-/// Returns `true` if `value` matches `OBJECT_TYPE_NAME`: dotted lower-case
-/// namespace segments followed by a `PascalCase` type name (`commerce.SalesOrder`).
-#[must_use]
-pub(crate) fn is_object_type_name(value: &str) -> bool {
-    let Some((namespace, type_name)) = value.rsplit_once('.') else {
-        return false;
-    };
-    if !namespace.split('.').all(is_snake_ident) {
-        return false;
-    }
-    is_pascal_ident(type_name)
-}
-
-/// Returns `true` if `value` matches `PROPERTY_TYPE_NAME`: dotted lower-case
-/// namespace segments followed by a lower-case `snake_case` name (`commerce.tax_category`).
-#[must_use]
-pub(crate) fn is_property_type_name(value: &str) -> bool {
-    let Some((namespace, prop_name)) = value.rsplit_once('.') else {
-        return false;
-    };
-    namespace.split('.').all(is_snake_ident) && is_snake_ident(prop_name)
-}
-
-/// Returns `true` if `value` matches `[A-Z][A-Za-z0-9]*`.
-#[must_use]
-pub(crate) fn is_pascal_ident(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_uppercase() && bytes.all(|b| b.is_ascii_alphanumeric())
-}
-
 /// Computes the `Norn1` `SHA-256` hash of `value` through
 /// `norn_canonical::HashProfile::Norn1`, returning `None` if canonical JSON
 /// formatting or `norn-canonical` hashing refuses `value`.
@@ -550,8 +461,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        canonical_json, compact_canonical_json, escaped_json_string_len, norn_canonical_hash,
-        norn1_sha256, to_canonical_json,
+        canonical_json, compact_canonical_json, norn_canonical_hash, norn1_sha256,
+        to_canonical_json,
     };
 
     #[test]
@@ -566,7 +477,6 @@ mod tests {
             let quoted = json!(text);
             let expected = format!(r#"{{"{small}":true,"{large}":{number},"z":[{quoted},0]}}"#);
             assert_eq!(compact_canonical_json(&doc).ok(), Some(expected.clone()));
-            assert_eq!(escaped_json_string_len(&text), quoted.to_string().len());
             let pretty: Option<serde_json::Value> = canonical_json(&doc)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok());

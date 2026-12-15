@@ -16,9 +16,25 @@ mod table;
 mod validate;
 
 pub use exec::{Evaluation, ExecBudget, Facts, Relation, Tuple, Usage, evaluate};
-pub use norn_ir::facts::Value;
 use serde::{Deserialize, Serialize};
 pub use validate::{Budget, Code, Diagnostic, Group, Plan, validate};
+
+/// Finite constants shared with the Datalog AST. No executable expressions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Value {
+    /// Verbatim declared identifier or metadata text.
+    Text(String),
+    /// A declared Boolean flag.
+    Bool(bool),
+    /// Exact envelope scope; absent dimensions remain absent, never wildcards.
+    Scope(norn_ir::ScopeRef),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Version {

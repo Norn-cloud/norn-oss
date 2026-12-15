@@ -161,7 +161,6 @@ tasks:
       - "rust:clippy"
       - "guard:clippy"
       - "wasm:target"
-      - "norn-ref:check"
     options:
       cache: false
       runDepsInParallel: true

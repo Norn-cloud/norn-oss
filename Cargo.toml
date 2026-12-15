@@ -15,11 +15,8 @@ members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-formats",
-  "crates/norn-intake-gateway",
   "crates/norn-ir",
   "crates/norn-kernel",
-  "crates/norn-kpi-bench",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
@@ -27,8 +24,7 @@ members = [
   "crates/norn-testkit",
   "crates/norn-tests-core",
   "crates/norn-tests-runtime",
-  "crates/norn-ui-checker",
-  "crates/norn-workers"
+  "crates/norn-ui-checker"
 ]
 default-members = [
   "crates/norn-api",
@@ -46,11 +42,8 @@ default-members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-formats",
-  "crates/norn-intake-gateway",
   "crates/norn-ir",
   "crates/norn-kernel",
-  "crates/norn-kpi-bench",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
@@ -58,8 +51,7 @@ default-members = [
   "crates/norn-testkit",
   "crates/norn-tests-core",
   "crates/norn-tests-runtime",
-  "crates/norn-ui-checker",
-  "crates/norn-workers"
+  "crates/norn-ui-checker"
 ]
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
 # its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency

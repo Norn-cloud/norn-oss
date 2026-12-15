@@ -1326,8 +1326,6 @@ export function verifyInventoryAndParity(
     }
 
     const expectedHeavySubstrings: readonly { readonly pkg: string; readonly kind: RustTargetKind; readonly match: string }[] = [
-      { pkg: "norn-api", kind: "lib", match: "native_evidence" },
-      { pkg: "norn-cell", kind: "lib", match: "outbox_generations::native_tests" },
       { pkg: "norn-cell", kind: "lib", match: "suites::" },
       { pkg: "norn-cli", kind: "bin", match: "" },
       { pkg: "norn-checker", kind: "lib", match: "" },
@@ -1335,8 +1333,6 @@ export function verifyInventoryAndParity(
       { pkg: "norn-cell", kind: "test", match: "vopr::" },
       { pkg: "norn-cell", kind: "test", match: "dpor_cell_interleavings::" },
       { pkg: "norn-cell", kind: "lib", match: "dst_protocols::" },
-      { pkg: "norn-cell-do", kind: "test", match: "faults::" },
-      { pkg: "norn-tests-runtime", kind: "test", match: "pack_mbt_adversarial::" },
     ]
     for (const exp of expectedHeavySubstrings) {
       const found = activeRust.some(

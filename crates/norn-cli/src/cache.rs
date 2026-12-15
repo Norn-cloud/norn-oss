@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 
 const SCHEMA: &str = "v2";
 const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
-const PROFILE_SHA256: &str = include_str!(concat!(env!("OUT_DIR"), "/profile_sha256.txt"));
+const PROFILE_TAG: &str = "norn-v2";
 const HASH_HEX_LEN: usize = 64;
 const CMD_RECORD_HEADER_LEN: usize = 1 + 4 + HASH_HEX_LEN;
 
@@ -34,7 +34,6 @@ struct Invocation {
     args: CacheArgs,
     cache: OnceLock<Option<Cache>>,
     stages: Option<Mutex<BTreeMap<&'static str, StageStats>>>,
-    effect_fingerprints: Mutex<BTreeMap<PathBuf, Option<String>>>,
 }
 
 #[derive(Default)]
@@ -77,7 +76,6 @@ pub(crate) fn begin(args: CacheArgs, timings: bool) {
         args,
         cache: OnceLock::new(),
         stages: (timings || enabled("NORN_TIMINGS")).then(Mutex::default),
-        effect_fingerprints: Mutex::default(),
     }))));
 }
 
@@ -308,7 +306,7 @@ fn binary_fingerprint() -> Option<String> {
         key.push_bytes(&identity.2.to_le_bytes());
         key.push_bytes(&identity.3.to_le_bytes());
     }
-    key.push_str(PROFILE_SHA256);
+    key.push_str(PROFILE_TAG);
     Some(sha256_hex(key.as_bytes()))
 }
 
@@ -359,38 +357,6 @@ impl KeyBuilder {
 
 pub(crate) fn active() -> bool {
     with_cache(|_| ()).is_some()
-}
-
-/// Memoizes a pinned `effect` directory fingerprint for the current CLI invocation.
-///
-/// Post-mount revalidation on a compile cache miss must bypass this helper so concurrent
-/// edits during mounting are still detected.
-pub(crate) fn memoized_effect_fingerprint(
-    effect_dir: &Path,
-    compute: impl FnOnce(&Path) -> Option<String>,
-) -> Option<String> {
-    let existing = INVOCATION.with_borrow(|current| {
-        let current = current.0.as_ref()?;
-        let map = current
-            .effect_fingerprints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(effect_dir).cloned()
-    });
-    if let Some(cached) = existing {
-        return cached;
-    }
-    let computed = compute(effect_dir);
-    INVOCATION.with_borrow(|current| {
-        if let Some(current) = current.0.as_ref() {
-            let mut map = current
-                .effect_fingerprints
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(effect_dir.to_path_buf(), computed.clone());
-        }
-    });
-    computed
 }
 
 fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {

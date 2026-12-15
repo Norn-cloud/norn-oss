@@ -38,7 +38,16 @@ pub(crate) fn writes(scope: String, logical_time: u64, writes: Vec<FactWriteRow>
     }
 }
 
-pub(crate) use super::rest::{cell_scope as demo_scope, physical_scope};
+pub(crate) fn physical_scope(org: &str, env: &str) -> norn_api::scope::CellScope {
+    norn_api::scope::CellScope {
+        org_id: org.into(),
+        environment_id: env.into(),
+    }
+}
+
+pub(crate) fn demo_scope() -> norn_api::scope::CellScope {
+    physical_scope("org_demo", "dev")
+}
 
 pub(crate) fn query_scope(org: Option<&str>, env: Option<&str>) -> ScopeQuery {
     ScopeQuery {

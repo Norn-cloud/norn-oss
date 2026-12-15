@@ -1,5 +1,4 @@
-//! Link endpoint occurrence/identity lineage and newly-created occurrence
-//! propagation helpers for [`crate::write::Writer`].
+//! Link endpoint occurrence/identity lineage and newly-created occurrence propagation.
 
 use std::collections::BTreeSet;
 
@@ -10,8 +9,6 @@ use crate::store::{FactWriteRow, LinkChange};
 use crate::system::LINK_MARKINGS;
 use crate::write::Writer;
 
-/// Host-verified link lineage passed from `SqliteCell` into one commit
-/// transaction.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HostLinkContext<'a> {
     pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
@@ -30,45 +27,10 @@ impl<'a> HostLinkContext<'a> {
     }
 }
 
-/// Per-commit link marking state held by [`Writer`].
 #[derive(Default)]
 pub(crate) struct WriterLinkContext<'a> {
     pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
     pub(crate) extra_read_markings: BTreeSet<String>,
-}
-
-fn resolve_created_type<'a, E: SqlEngine>(
-    writer: &'a Writer<'_, E>,
-    object_type: &'a str,
-    key: &str,
-) -> &'a str {
-    writer
-        .batch
-        .writes
-        .iter()
-        .map(FactWriteRow::target)
-        .chain(writer.batch.facts.iter().map(Writer::<E>::fact_target))
-        .find(|(ty, id)| *id == key && writer.model.is_a(ty, object_type))
-        .map_or(object_type, |(ty, _)| ty)
-}
-
-fn resolve_live_endpoint<E: SqlEngine>(
-    writer: &Writer<'_, E>,
-    object_type: &str,
-    key: &str,
-) -> Result<Option<String>, CellError> {
-    if writer.model.has_type(object_type) {
-        return writer.live(object_type, key);
-    }
-    for def in writer.model.object_types() {
-        let candidate = def.name.as_str();
-        if writer.model.is_a(candidate, object_type)
-            && let Some(concrete) = writer.live(candidate, key)?
-        {
-            return Ok(Some(concrete));
-        }
-    }
-    Ok(None)
 }
 
 fn endpoint_lineage<E: SqlEngine>(
@@ -76,43 +38,61 @@ fn endpoint_lineage<E: SqlEngine>(
     object_type: &str,
     key: &str,
 ) -> Result<BTreeSet<String>, CellError> {
-    let reader = writer.reader();
-    if let Some(concrete_type) = resolve_live_endpoint(writer, object_type, key)? {
-        let version = reader.version(writer.world, &concrete_type, key)?;
+    let live = if writer.model.has_type(object_type) {
+        writer.live(object_type, key)?
+    } else {
+        let mut found = None;
+        for def in writer.model.object_types() {
+            let cand = def.name.as_str();
+            if writer.model.is_a(cand, object_type)
+                && let Some(c) = writer.live(cand, key)?
+            {
+                found = Some(c);
+                break;
+            }
+        }
+        found
+    };
+    if let Some(concrete) = live {
+        let version = writer.reader().version(writer.world, &concrete, key)?;
         if version != 0 {
             let read = norn_kernel::FactExpectation {
-                key: norn_kernel::FactKey::new(&concrete_type, key),
+                key: norn_kernel::FactKey::new(&concrete, key),
                 expected: norn_kernel::FactVersion(version),
             };
             return writer.property_lineage_markings(&read, &[]);
         }
     }
-    let created_type = resolve_created_type(writer, object_type, key);
-    if !writer.model.has_type(created_type) {
+    let created = writer
+        .batch
+        .writes
+        .iter()
+        .map(FactWriteRow::target)
+        .chain(writer.batch.facts.iter().map(Writer::<E>::fact_target))
+        .find(|(ty, id)| *id == key && writer.model.is_a(ty, object_type))
+        .map_or(object_type, |(ty, _)| ty);
+    if !writer.model.has_type(created) {
         return Ok(BTreeSet::new());
     }
-    let mut labels = writer.model.object_markings(created_type)?;
-    let identity = writer.model.identity_properties(created_type)?;
+    let mut labels = writer.model.object_markings(created)?;
+    let identity = writer.model.identity_properties(created)?;
     if !identity.is_empty() {
-        let prop_markings = writer.model.effective_property_markings(created_type)?;
-        for property in identity {
-            if let Some(markings) = prop_markings.get(&property) {
-                labels.extend(markings.iter().cloned());
+        let prop_markings = writer.model.effective_property_markings(created)?;
+        for prop in identity {
+            if let Some(m) = prop_markings.get(&prop) {
+                labels.extend(m.iter().cloned());
             }
         }
     }
     Ok(labels)
 }
 
-/// Collect object-level, occurrence, and identity key markings for every
-/// endpoint referenced by this batch's link mutations without flattening
-/// unrelated non-key classified properties.
 pub(crate) fn endpoint_markings<E: SqlEngine>(
     writer: &Writer<'_, E>,
 ) -> Result<BTreeSet<String>, CellError> {
     let mut labels = BTreeSet::new();
     for change in &writer.batch.links {
-        let (source_type, link, source_key, target_type, target_key) = match change {
+        let (src_ty, link, src, tgt_ty, tgt) = match change {
             LinkChange::Add {
                 object_type,
                 link,
@@ -135,26 +115,23 @@ pub(crate) fn endpoint_markings<E: SqlEngine>(
                 target.as_str(),
             ),
         };
-        let resolved_target = match target_type {
+        let tgt_ty = match tgt_ty {
             Some(ty) => ty,
-            None => writer.model.link(source_type, link)?.0.target.as_str(),
+            None => writer.model.link(src_ty, link)?.0.target.as_str(),
         };
-        labels.extend(endpoint_lineage(writer, source_type, source_key)?);
-        labels.extend(endpoint_lineage(writer, resolved_target, target_key)?);
+        labels.extend(endpoint_lineage(writer, src_ty, src)?);
+        labels.extend(endpoint_lineage(writer, tgt_ty, tgt)?);
     }
     Ok(labels)
 }
 
-/// Effective dynamic and schema markings on `key` at `version` for
-/// `properties` (`Some(&[])` for occurrence only; `Some(props)` for occurrence
-/// plus those properties, where the empty liveness property names occurrence
-/// alone; `None` for occurrence plus all properties).
 pub(crate) fn fact_property_markings<E: SqlEngine>(
-    reader: &crate::read::HostReader<'_, E>,
+    reader: &HostReader<'_, E>,
     key: &norn_kernel::FactKey,
     version: norn_kernel::FactVersion,
     properties: Option<&[&str]>,
 ) -> Result<Option<BTreeSet<String>>, CellError> {
+    let unknown = || "norn.unknown-lineage".to_owned();
     let Some(mut labels) = reader.fact_occurrence_markings(
         crate::MAIN_WORLD,
         key.object_type.as_str(),
@@ -162,37 +139,34 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
         Some(version.0),
     )?
     else {
-        return Ok(Some(BTreeSet::from(["norn.unknown-lineage".to_owned()])));
+        return Ok(Some(BTreeSet::from([unknown()])));
     };
-    let Some(snapshot) = reader.effective_markings(
+    let Some(snap) = reader.effective_markings(
         crate::MAIN_WORLD,
         key.object_type.as_str(),
         &key.key,
         Some(version.0),
     )?
     else {
-        labels.insert("norn.unknown-lineage".to_owned());
+        labels.insert(unknown());
         return Ok(Some(labels));
     };
     match properties {
         Some(props) => {
-            for &prop in props.iter().filter(|prop| !prop.is_empty()) {
-                match snapshot.get(prop) {
-                    Some(markings) => labels.extend(markings.iter().cloned()),
+            for &prop in props.iter().filter(|p| !p.is_empty()) {
+                match snap.get(prop) {
+                    Some(m) => labels.extend(m.iter().cloned()),
                     None => {
-                        labels.insert("norn.unknown-lineage".to_owned());
+                        labels.insert(unknown());
                     }
                 }
             }
         }
-        None => labels.extend(snapshot.values().flatten().cloned()),
+        None => labels.extend(snap.values().flatten().cloned()),
     }
     Ok(Some(labels))
 }
 
-/// Propagate inherited markings onto occurrence lineage when a newly created
-/// keyless row carries classified influence, so unmarked readers cannot
-/// observe row existence.
 pub(crate) fn apply_created_occurrence_lineage<E: SqlEngine>(
     writer: &Writer<'_, E>,
     created: bool,
@@ -224,21 +198,21 @@ fn read_link_table_markings<E: SqlEngine>(
     target: &str,
 ) -> Result<BTreeSet<String>, CellError> {
     let raw: Option<String> = conn.query_optional(
-        &format!(
-            "SELECT \"markings\" FROM \"{LINK_MARKINGS}\" WHERE \"world\" = ?1 AND \"link_table\" = ?2 AND \"source\" = ?3 AND \"target\" = ?4"
-        ),
+        &format!("SELECT \"markings\" FROM \"{LINK_MARKINGS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"),
         params![world, link_table, source, target],
-        |row| row.get(0),
+        |r| r.get(0),
     )?;
-    let Some(raw) = raw else {
-        return Ok(BTreeSet::new());
-    };
-    let parsed: Vec<String> = serde_json::from_str(&raw).map_err(CellError::Json)?;
-    Ok(parsed.into_iter().collect())
+    raw.map_or_else(
+        || Ok(BTreeSet::new()),
+        |s| {
+            Ok(serde_json::from_str::<Vec<String>>(&s)
+                .map_err(CellError::Json)?
+                .into_iter()
+                .collect())
+        },
+    )
 }
 
-/// Record live-link creation evidence and per-link classification markings
-/// atomically inside [`Writer::apply_links`].
 pub(crate) fn record_link_metadata<E: SqlEngine>(
     writer: &Writer<'_, E>,
     link_table: &str,
@@ -254,32 +228,14 @@ pub(crate) fn record_link_metadata<E: SqlEngine>(
         target,
         creation,
     )?;
-    record_link_markings(
-        writer,
-        link_table,
-        (source, target),
-        (is_add, replaces_same_edge),
-    )
-}
-
-/// Persist or clear per-link classification markings on `_norn_link_markings`.
-/// Observation-consuming mapping commits keep static mapping links exempt;
-/// non-observation commits persist the union of previous edge markings (on
-/// in-place replacement) and the commit's `link_read_markings`.
-fn record_link_markings<E: SqlEngine>(
-    writer: &Writer<'_, E>,
-    link_table: &str,
-    (source, target): (&str, &str),
-    (is_add, replaces_same_edge): (bool, bool),
-) -> Result<(), CellError> {
+    let delete_sql = format!(
+        "DELETE FROM \"{LINK_MARKINGS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"
+    );
     if !is_add {
-        writer.conn.execute(
-            &format!(
-                "DELETE FROM \"{LINK_MARKINGS}\" WHERE \"world\" = ?1 AND \"link_table\" = ?2 AND \"source\" = ?3 AND \"target\" = ?4"
-            ),
+        return writer.conn.execute(
+            &delete_sql,
             params![writer.world, link_table, source, target],
-        )?;
-        return Ok(());
+        );
     }
     if matches!(
         writer.batch.consumes,
@@ -294,49 +250,37 @@ fn record_link_markings<E: SqlEngine>(
     };
     labels.extend(writer.link_read_markings.iter().cloned());
     if labels.is_empty() {
-        writer.conn.execute(
-            &format!(
-                "DELETE FROM \"{LINK_MARKINGS}\" WHERE \"world\" = ?1 AND \"link_table\" = ?2 AND \"source\" = ?3 AND \"target\" = ?4"
-            ),
+        return writer.conn.execute(
+            &delete_sql,
             params![writer.world, link_table, source, target],
-        )?;
-        return Ok(());
+        );
     }
-    let ordered: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let encoded = serde_json::to_string(&ordered).map_err(CellError::Json)?;
+    let encoded = serde_json::to_string(&labels.iter().map(String::as_str).collect::<Vec<_>>())
+        .map_err(CellError::Json)?;
     writer.conn.execute(
-        &format!(
-            "INSERT INTO \"{LINK_MARKINGS}\" (\"world\", \"link_table\", \"source\", \"target\", \"markings\") VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (\"world\", \"link_table\", \"source\", \"target\") DO UPDATE SET \"markings\" = excluded.\"markings\""
-        ),
+        &format!("INSERT INTO \"{LINK_MARKINGS}\" (\"world\",\"link_table\",\"source\",\"target\",\"markings\") VALUES (?1,?2,?3,?4,?5) ON CONFLICT (\"world\",\"link_table\",\"source\",\"target\") DO UPDATE SET \"markings\"=excluded.\"markings\""),
         params![writer.world, link_table, source, target, encoded],
-    )?;
-    Ok(())
+    )
 }
 
-/// Collect every per-link classification marking carried by links traversed in
-/// `link_reads` so downstream writes and link mutations inherit them.
 pub(crate) fn traversed_link_markings<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     world: &str,
     link_reads: &[norn_kernel::LinkReadExpectation],
 ) -> Result<BTreeSet<String>, CellError> {
     let mut labels = BTreeSet::new();
-    for read in link_reads {
-        for target in &read.targets {
-            labels.extend(reader.link_markings(
-                world,
-                target.key.source.object_type.as_str(),
-                &target.key.link,
-                &target.key.source.key,
-                &target.key.target.key,
-            )?);
-        }
+    for t in link_reads.iter().flat_map(|r| &r.targets) {
+        labels.extend(reader.link_markings(
+            world,
+            t.key.source.object_type.as_str(),
+            &t.key.link,
+            &t.key.source.key,
+            &t.key.target.key,
+        )?);
     }
     Ok(labels)
 }
 
-/// Resolve per-link classification markings for a kernel [`norn_kernel::LinkKey`]
-/// in `MAIN_WORLD`.
 pub(crate) fn link_markings_for_key<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     key: &norn_kernel::LinkKey,
@@ -353,11 +297,7 @@ pub(crate) fn link_markings_for_key<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Classification markings persisted on one live link edge, or empty when
-    /// the edge carries no link-level markings.
-    ///
-    /// # Errors
-    /// Unknown link declaration or engine/decode failure.
+    /// Classification markings persisted on one live link edge.
     pub fn link_markings(
         &self,
         world: &str,

@@ -17,14 +17,10 @@ use crate::cache;
 enum CheckRule {
     StrictAnchoring,
     StructuralDuplicates,
-    Prove,
 }
 
 #[derive(Default, serde::Serialize)]
-pub(crate) struct CheckPolicy(
-    BTreeSet<CheckRule>,
-    #[serde(skip)] crate::data_path_lock::DataPathGate,
-);
+pub(crate) struct CheckPolicy(BTreeSet<CheckRule>);
 
 impl From<&crate::CheckArgs> for CheckPolicy {
     fn from(args: &crate::CheckArgs) -> Self {
@@ -35,25 +31,31 @@ impl From<&crate::CheckArgs> for CheckPolicy {
                 CheckRule::StructuralDuplicates,
                 args.artifact_input.forbid_structural_duplicates,
             ),
-            (CheckRule::Prove, args.proof.prove),
         ];
         Self(
             rules
                 .into_iter()
                 .filter_map(|(rule, enabled)| enabled.then_some(rule))
                 .collect(),
-            crate::data_path_lock::DataPathGate::from(&args.proof),
         )
     }
 }
 
 impl CheckPolicy {
-    pub(crate) fn prove(&self) -> bool {
-        self.0.contains(&CheckRule::Prove)
+    #[allow(
+        clippy::unused_self,
+        reason = "CheckPolicy compatibility shim for authoring"
+    )]
+    pub(crate) const fn prove(&self) -> bool {
+        false
     }
 
+    #[allow(
+        clippy::unused_self,
+        reason = "CheckPolicy compatibility shim for authoring"
+    )]
     pub(crate) const fn gates_data_paths(&self) -> bool {
-        self.1.is_active()
+        false
     }
 
     pub(crate) fn with_manifest(mut self, strict_anchoring: bool) -> Self {
@@ -94,18 +96,16 @@ impl CheckPolicy {
                     output = match rule {
                         CheckRule::StrictAnchoring => enforce_strict_anchoring(output),
                         CheckRule::StructuralDuplicates => enforce_structural_duplicates(output),
-                        CheckRule::Prove => output,
                     };
                 }
                 Ok::<_, String>((output.stdout, output.exit_code == 0))
             },
         )?;
-        let output = if admitted {
+        Ok(if admitted {
             CommandOutput::ok(report)
         } else {
             CommandOutput::refused(report)
-        };
-        Ok(self.1.apply(output, artifacts, context))
+        })
     }
 }
 

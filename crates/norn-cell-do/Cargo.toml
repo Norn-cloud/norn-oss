@@ -4,108 +4,23 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "shared hosted cell server, dev host and analytics daemon over the shared read services (ring 1)"
+description = "Compatibility re-export shim over unified norn-api cell runtime"
 autotests = false
 
 [lib]
 path = "src/lib.rs"
 crate-type = ["rlib"]
-doctest = false
-
-[[bin]]
-name = "norn-dev-host"
-path = "src/bin/norn-dev-host.rs"
-required-features = ["native"]
-test = false
-
-[[bin]]
-name = "norn-olapd"
-path = "src/bin/norn-olapd.rs"
-required-features = ["olapd"]
-test = false
-
-[[example]]
-name = "hosted_cell_scaling"
-path = "examples/hosted_cell_scaling.rs"
-required-features = ["native"]
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
 
 [dependencies]
-# Signed peer deliveries and durable transport receipts.
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 norn-api = { path = "../norn-api" }
-norn-cell = { path = "../norn-cell", default-features = false }
-norn-checker = { path = "../norn-checker" }
-norn-ui-checker = { path = "../norn-ui-checker" }
-norn-ir = { path = "../norn-ir" }
-# The kernel PDP and the Cedar schema projected from the cell model decide data reads.
-norn-kernel = { path = "../norn-kernel" }
-norn-projections = { path = "../norn-projections", features = ["data-science"] }
-# Query-string decoding for the fetch dispatch.
-# Reads a host token's key id to rate-limit JWKS refetches; never trusts it.
-base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-form_urlencoded = "1.2.2"
-http = "1.5.0"
-# RFC 9110 / 9112 HTTP/1.x request-line and header syntax parser.
-httparse = { version = "1.10.1", default-features = false, features = ["std"] }
-# Percent-decodes object path segments.
-percent-encoding = "2.3.2"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-norn-cell = { path = "../norn-cell", default-features = false, features = ["native"], optional = true }
-norn-olap-datafusion = { path = "../norn-olap-datafusion", optional = true }
-clap = { version = "4.6.7", features = ["derive"], optional = true }
-# The per-session dev token and lineage handle key.
-getrandom = "0.3.4"
-# `norn-olapd` reads a dataset from the presigned URL the cell minted; the
-# connection egress client (`connections::egress`) sends every outbound
-# connector call through it, pinned to the address it resolved and checked.
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
-# Connection vault (`connections::vault`): per-cell DEKs wrapped by the host
-# KEK, credentials sealed with AES-256-GCM. No `getrandom` feature: nonces
-# and keys come from the `getrandom` dependency above.
-aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
-# OAuth 2.0 authorization code + PKCE S256 (`connections::oauth`), sent
-# through the egress client; none of its bundled HTTP clients.
-oauth2 = { version = "=5.0.0", default-features = false }
-# OAuth state digests (`connections::service`).
-sha2 = "0.10.9"
-zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
-log = { version = "0.4.33", default-features = false, features = ["max_level_info", "release_max_level_info"] }
-# Egress URL checks, parsed as the host `fetch` parses them.
-url = { version = "2.5.8", default-features = false, features = ["std"] }
-
-# O_NOFOLLOW for the owner-only session files.
-[target.'cfg(unix)'.dependencies]
-libc = { version = "0.2.189", optional = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-norn-api = { path = "../norn-api", features = ["native"] }
-# The request-layer fault simulator (tests/faults.rs) drives the server over
-# norn-cell's test-only fault-injecting Durable Object engine.
-norn-cell = { path = "../norn-cell", default-features = false, features = ["native", "fault-injection"] }
-norn-testkit = { path = "../norn-testkit" }
-norn-cell-wasm = { path = "../norn-cell-wasm" }
-tempfile = "3.27.0"
-# Drives the export and restore of a cell in the approval recovery tests.
-tokio = { version = "1.53.1", features = ["rt"] }
 
 [features]
 default = ["native"]
-# Native SQLite (`norn_cell::engine::NativeEngine`) and the dev host over it.
-# No effect on wasm32, where these dependencies do not exist.
-native = ["dep:norn-cell", "dep:clap", "dep:libc"]
-# Local smoke builds only: lets the Worker accept fixture principals.
+native = ["norn-api/native"]
 fixtures = []
-# Shared marker enabling the `norn-olapd` binary for either analytics engine.
 olapd = []
-duckdb = ["olapd", "norn-cell/duckdb"]
-datafusion = ["olapd", "dep:norn-olap-datafusion", "norn-api/datafusion"]
+duckdb = ["olapd"]
+datafusion = ["olapd", "norn-api/datafusion"]
 
 [lints]
 workspace = true

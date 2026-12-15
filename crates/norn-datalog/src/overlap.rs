@@ -1,21 +1,15 @@
-use norn_ir::facts::Predicate as FactPredicate;
-
 use crate::{Atom, Literal, Mode, Predicate, Program, RelationKind, Rule, Term, Value, Version};
 
 #[must_use]
 pub fn declared_metadata_v1() -> Program {
-    let mut predicates: Vec<_> = [
-        FactPredicate::Extends,
-        FactPredicate::Field,
-        FactPredicate::Link,
-    ]
-    .into_iter()
-    .map(|predicate| Predicate {
-        name: predicate.name().to_owned(),
-        arity: predicate.arity(),
-        kind: RelationKind::Input,
-    })
-    .collect();
+    let mut predicates: Vec<_> = [("extends", 3), ("field", 6), ("link", 8)]
+        .into_iter()
+        .map(|(name, arity)| Predicate {
+            name: name.to_owned(),
+            arity,
+            kind: RelationKind::Input,
+        })
+        .collect();
     for (name, arity) in [
         ("ancestor", 3),
         ("inheritance_cycle", 2),
@@ -36,6 +30,9 @@ pub fn declared_metadata_v1() -> Program {
         rules,
     }
 }
+
+/// Canonical validation rule ID for registered inheritance cycles.
+pub const REGISTERED_INHERITANCE_CYCLE_RULE_ID: &str = "registered.inheritance.cycle";
 
 #[must_use]
 pub fn registered_inheritance_step_v1() -> Program {
@@ -66,7 +63,7 @@ pub fn registered_inheritance_step_v1() -> Program {
                 ],
             ),
             rule(
-                "registered.inheritance.cycle",
+                REGISTERED_INHERITANCE_CYCLE_RULE_ID,
                 Mode::Validation,
                 atom("inheritance_cycle", &["scope", "root"]),
                 vec![

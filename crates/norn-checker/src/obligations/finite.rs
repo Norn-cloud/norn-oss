@@ -6,7 +6,7 @@ use super::transition::{
     ScalarState,
 };
 use super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
-use norn_ir::{ActionRoot, ArtifactKind, LawIR};
+use norn_ir::{ActionRoot, ArtifactKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -321,14 +321,6 @@ fn extract_scaled_range(
     }
 }
 
-pub(super) fn expression(
-    program: &norn_ir::v2::core::CoreProgram,
-    fields: &BTreeMap<String, String>,
-    scale: u32,
-    alias: &str,
-) -> Result<String, String> {
-    expr::expression(program, fields, scale, alias)
-}
 #[allow(
     clippy::too_many_lines,
     reason = "one closed lowering profile with explicit refusal at every unsupported declaration"
@@ -589,29 +581,50 @@ fn lower(
         .iter()
         .find(|artifact| artifact.kind() == ArtifactKind::Law && artifact.artifact_id == law_id)
         .ok_or("governing law artifact absent")?;
-    let law: LawIR = serde_json::from_value(
-        serde_json::to_value(artifact.payload.to_json_value()).map_err(|_error| "law payload")?,
-    )
-    .map_err(|_error| "law payload")?;
+    let law =
+        serde_json::to_value(artifact.payload.to_json_value()).map_err(|_error| "law payload")?;
+    let law_subject = law
+        .get("subject")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("law payload")?;
     demand(
-        law.subject == subject,
+        law_subject == subject,
         "law outside selected writer subject",
     )?;
+    let empty_arr = |v: Option<&serde_json::Value>| {
+        v.is_none_or(|val| val.as_array().is_some_and(Vec::is_empty))
+    };
+    let scope = law.get("scope").and_then(serde_json::Value::as_object);
+    let scope_object_types_match = scope
+        .and_then(|s| s.get("objectTypes"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| {
+            arr.len() == 1 && arr.first().and_then(serde_json::Value::as_str) == Some(subject)
+        });
+    let scope_root_matches = scope
+        .and_then(|s| s.get("root"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|r| r.get("entity").and_then(serde_json::Value::as_str) == Some(subject));
     demand(
-        law.timing.is_none()
-            && law.exceptions.is_empty()
-            && law.scope.object_types == [subject]
-            && law.scope.lifecycle_states.is_empty()
-            && law.scope.commitments.is_empty()
-            && matches!(&law.scope.root, norn_ir::LawRoot::Entity(s) if s == subject),
+        law.get("timing").is_none_or(serde_json::Value::is_null)
+            && empty_arr(law.get("exceptions"))
+            && scope_object_types_match
+            && empty_arr(scope.and_then(|s| s.get("lifecycleStates")))
+            && empty_arr(scope.and_then(|s| s.get("commitments")))
+            && scope_root_matches,
         "unsupported law scope, timing or exceptions",
     )?;
-    let norn_ir::LawResponse::Predicate {
-        expression: predicate,
-    } = &law.response
-    else {
-        return Err("unsupported law response".into());
-    };
+    let resp = law
+        .get("response")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("unsupported law response")?;
+    let predicate: norn_ir::v2::core::CoreProgram =
+        if resp.get("kind").and_then(serde_json::Value::as_str) == Some("predicate") {
+            let expr_val = resp.get("expression").ok_or("unsupported law response")?;
+            serde_json::from_value(expr_val.clone()).map_err(|_err| "unsupported law response")?
+        } else {
+            return Err("unsupported law response".into());
+        };
     let self_bounds = expr::BoundedBounds {
         fields: &assignments,
         intervals: &field_bounds,
@@ -619,20 +632,29 @@ fn lower(
         unit: expected_unit.as_ref(),
         alias: "self",
     };
-    let response = expr::expression_bounded(predicate, &self_bounds)?;
+    let response = expr::expression_bounded(&predicate, &self_bounds)?;
     demand(response.range.is_none(), "Boolean law response required")?;
-    let response = match law.modality {
-        norn_ir::LawModality::Always {} => response.text,
-        norn_ir::LawModality::Never {} => format!("not({})", response.text),
-        norn_ir::LawModality::Eventually {} | norn_ir::LawModality::Until { .. } => {
-            return Err("unsupported temporal law".into());
-        }
+    let modality_kind = law
+        .get("modality")
+        .and_then(|m| {
+            m.as_str().or_else(|| {
+                m.as_object()
+                    .and_then(|o| o.get("kind").and_then(serde_json::Value::as_str))
+            })
+        })
+        .ok_or("unsupported temporal law")?;
+    let response = match modality_kind {
+        "always" => response.text,
+        "never" => format!("not({})", response.text),
+        _ => return Err("unsupported temporal law".into()),
     };
     let condition = law
-        .condition
-        .as_ref()
-        .map(|condition| {
-            let lowered = expr::expression_bounded(condition, &self_bounds)?;
+        .get("condition")
+        .filter(|v| !v.is_null())
+        .map(|cond_val| {
+            let cond: norn_ir::v2::core::CoreProgram = serde_json::from_value(cond_val.clone())
+                .map_err(|_err| "unsupported law condition".to_owned())?;
+            let lowered = expr::expression_bounded(&cond, &self_bounds)?;
             demand(lowered.range.is_none(), "Boolean law condition required")?;
             Ok::<_, String>(lowered.text)
         })

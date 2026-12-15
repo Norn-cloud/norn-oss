@@ -65,14 +65,13 @@ pub type JsonObject = norn_ir::RuntimeObject;
 pub type JsonValue = norn_ir::RuntimeValue;
 
 pub use crate::cell_host_proofs::{OwnedRowsCommitProof, QuantityFenceMode};
-use crate::constitution::{CommitAttribution, present_non_null as present};
+pub use crate::commit::CommitModel;
 use crate::effect::{CommandId, Effect, Generation, Timer, TimerId};
 use crate::observations::LogicalTime;
 pub use crate::predicate_read::{
     PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
     PredicateReadMember,
 };
-use crate::snapshot_observe::{ObservationAuthorization, ObservationEvent};
 
 /// Identity of one ontology object in a cell: its type and identity key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -110,6 +109,7 @@ impl fmt::Display for FactKey {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct FactVersion(pub u64);
 
@@ -562,10 +562,6 @@ pub struct CommitReceipt {
     /// Every written link and its new version, in write order; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<WrittenLinkVersion>,
-    /// C3: who the commit is attributed to; omitted when absent, `null` refused.
-    #[serde(default, deserialize_with = "present")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attribution: Option<CommitAttribution>,
 }
 
 /// A link's version after a commit wrote it.
@@ -823,14 +819,6 @@ pub enum CommitError<X> {
         /// The stable accounting authority refusal.
         reason: AccountingError,
     },
-    /// A retained direct law refuses a native write or unsupported law semantics.
-    #[error("{key}: {reason}")]
-    Law {
-        /// Proposed subject.
-        key: FactKey,
-        /// Stable law diagnostic.
-        reason: crate::governing_laws::LawEvaluationError,
-    },
     /// A final object value violates a declared object or interface
     /// invariant. The owning declaration and id form its stable identity.
     #[error("{key}: invariant {} on {:?} was refused: {message}", id.as_str(), owner)]
@@ -865,17 +853,6 @@ pub enum CommitError<X> {
         /// The unresolved interface name.
         interface: String,
     },
-    /// GRAPH-STATE-1: a first write's lifecycles do not begin in an admitted
-    /// initial state, an existing object's lifecycle state moves without a
-    /// recorded transition or changes in an immutable state, or the recorded
-    /// evidence does not replay to the written row.
-    #[error("{key}: the lifecycle write was refused: {refusal}")]
-    LifecycleInitialization {
-        /// The written object.
-        key: FactKey,
-        /// Why its lifecycle write was refused.
-        refusal: Box<crate::lifecycle_init::LifecycleInitRefusal>,
-    },
     /// An observed write did not match its opaque prepared authorization, or
     /// its findings differed from the shared final-state evaluation.
     #[error("observation authorization did not match its prepared commit")]
@@ -896,10 +873,6 @@ pub enum CommitError<X> {
     #[error("cell host failure")]
     Host(#[source] X),
 }
-
-pub(crate) use crate::cell_host_stage::Admission;
-pub use crate::cell_host_stage::{Authorized, Checked, CommitSeal, Committed, Proposed};
-pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commit_owned_rows};
 
 /// How a host orders commits that touch an object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1271,29 +1244,6 @@ pub trait CellHost {
             return Err(CommitError::ObservationAuthorization);
         }
         self.commit_owned_rows(commit, proof)
-    }
-
-    /// Commit a snapshot prepared by the kernel's observation reconciler.
-    /// The opaque authorization is scoped to the exact prepared writes; a
-    /// generic host implementation only accepts it when no invariant
-    /// findings need the observation-specific admission path.
-    ///
-    /// # Errors
-    ///
-    /// A [`CommitError`]; nothing was applied.
-    fn commit_observed(
-        &mut self,
-        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        authorization: ObservationAuthorization,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>>
-    where
-        Self::Event: From<ObservationEvent>,
-        Self::Input: Serialize,
-    {
-        if !authorization.validates(&commit) || authorization.has_findings() {
-            return Err(CommitError::ObservationAuthorization);
-        }
-        self.commit(commit)
     }
 
     /// **perform**: execute the oldest pending command idempotently, or `None` when empty.

@@ -1,291 +1,45 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "metric.validation.complexity_limit",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metric dependencies and link paths are bounded to 64 levels.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.currency_source_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metric currency must match the amount type's authoritative currency source.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Ratio dependencies must be acyclic.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.duplicate_metric",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metric names must be unique.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.fan_out",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "To-many dimensions require a symmetric aggregation strategy.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.grain_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Ratio operands must share their object and time grain.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.import_gap",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Interchange import requires explicit ontology or calculation semantics.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_additivity",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Additivity must match the measure algebra.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_conversion",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Conversion requires a target currency and a dimensionless decimal rate.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_currency",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Currency must bind a single-valued currency property.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_dimension",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Dimensions require a scalar property and compatible grain.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_filter",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The filter literal and operator must match the property contract.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_measure",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The aggregate requires a compatible property.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_name",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metric names must be lower-case identifiers, optionally namespaced.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_owner",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metrics require an explicit non-blank owner.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_policy",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Norn authorization or freshness policy is invalid.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.invalid_time",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The time axis must be a single-valued date or timestamp.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.mixed_currency",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Amounts in several currencies aggregate only per currency: group by the currency property, fix it with an eq filter, or convert explicitly.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.mixed_unit",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "METRIC-UNIT-PARTITION-1: the measure's unit is stored in sibling properties; group by each of them or fix each with an eq filter, so no aggregate mixes units.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.ontology_projection",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Generated semantic datasets or relationships differ from the ontology.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.partial_path",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Currency and rate inputs require total paths.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.ratio_aggregation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "METRIC-ADDITIVITY-1: aggregate the declared numerator and denominator separately, then divide their sums; averaging stored ratios is refused.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.undeclared_additivity",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "METRIC-ADDITIVITY-1: declare additivity on the numeric property type before aggregating; units do not establish additivity.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.unit_mismatch",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Ratio operand units and currencies must agree.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.unknown_metric",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The referenced metric does not exist.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.unknown_object",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The measure object type is unavailable.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.unknown_path",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Every path role and terminal property must resolve.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "metric.validation.unsupported_semantics",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Calculation requires semantics outside the admitted checker profile.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "model.admission.feature_kind",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's feature or target property has a kind a model cannot read",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.admission.prediction_type_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's predictions type does not hold its outputs, subject and model version",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.admission.unknown_feature",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's feature or target is not a property of its input object type",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.admission.unknown_input",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's input object type is not declared by the artifact set or the installed base",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.law.personal_data_never_trains",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model trains on a feature or target that carries personal data that is not pseudonymized",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.duplicate_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model lists a feature, output or contract id twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.invalid_contract",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model contract names no output or does not apply to its output's type",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.invalid_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model, input, feature, target, output or contract id is malformed",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.invalid_output",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model output is not an inline text, integer, decimal, boolean or enum column",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "model payload does not match its strict root",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.target_in_features",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's target is also one of its features",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.trust_without_contract",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a contract_checked model declares no contract",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "model.validation.unsupported_trust",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a model's trust is not opaque or contract_checked",
-        since: "0.1.0",
-    },
-];
+decls! {
+    "metric.validation.complexity_limit", T3, Error, "Metric dependencies and link paths are bounded to 64 levels.", "0.2.0";
+    "metric.validation.currency_source_mismatch", T3, Error, "Metric currency must match the amount type's authoritative currency source.", "0.2.0";
+    "metric.validation.cycle", T3, Error, "Ratio dependencies must be acyclic.", "0.2.0";
+    "metric.validation.duplicate_metric", T3, Error, "Metric names must be unique.", "0.2.0";
+    "metric.validation.fan_out", T3, Error, "To-many dimensions require a symmetric aggregation strategy.", "0.2.0";
+    "metric.validation.grain_mismatch", T3, Error, "Ratio operands must share their object and time grain.", "0.2.0";
+    "metric.validation.import_gap", T3, Error, "Interchange import requires explicit ontology or calculation semantics.", "0.2.0";
+    "metric.validation.invalid_additivity", T3, Error, "Additivity must match the measure algebra.", "0.2.0";
+    "metric.validation.invalid_conversion", T3, Error, "Conversion requires a target currency and a dimensionless decimal rate.", "0.2.0";
+    "metric.validation.invalid_currency", T3, Error, "Currency must bind a single-valued currency property.", "0.2.0";
+    "metric.validation.invalid_dimension", T3, Error, "Dimensions require a scalar property and compatible grain.", "0.2.0";
+    "metric.validation.invalid_filter", T3, Error, "The filter literal and operator must match the property contract.", "0.2.0";
+    "metric.validation.invalid_measure", T3, Error, "The aggregate requires a compatible property.", "0.2.0";
+    "metric.validation.invalid_name", T3, Error, "Metric names must be lower-case identifiers, optionally namespaced.", "0.2.0";
+    "metric.validation.invalid_owner", T3, Error, "Metrics require an explicit non-blank owner.", "0.2.0";
+    "metric.validation.invalid_policy", T3, Error, "Norn authorization or freshness policy is invalid.", "0.2.0";
+    "metric.validation.invalid_time", T3, Error, "The time axis must be a single-valued date or timestamp.", "0.2.0";
+    "metric.validation.mixed_currency", T3, Error, "Amounts in several currencies aggregate only per currency: group by the currency property, fix it with an eq filter, or convert explicitly.", "0.2.0";
+    "metric.validation.mixed_unit", T3, Error, "METRIC-UNIT-PARTITION-1: the measure's unit is stored in sibling properties; group by each of them or fix each with an eq filter, so no aggregate mixes units.", "0.2.0";
+    "metric.validation.ontology_projection", T3, Error, "Generated semantic datasets or relationships differ from the ontology.", "0.2.0";
+    "metric.validation.partial_path", T3, Error, "Currency and rate inputs require total paths.", "0.2.0";
+    "metric.validation.ratio_aggregation", T3, Error, "METRIC-ADDITIVITY-1: aggregate the declared numerator and denominator separately, then divide their sums; averaging stored ratios is refused.", "0.2.0";
+    "metric.validation.undeclared_additivity", T3, Error, "METRIC-ADDITIVITY-1: declare additivity on the numeric property type before aggregating; units do not establish additivity.", "0.2.0";
+    "metric.validation.unit_mismatch", T3, Error, "Ratio operand units and currencies must agree.", "0.2.0";
+    "metric.validation.unknown_metric", T3, Error, "The referenced metric does not exist.", "0.2.0";
+    "metric.validation.unknown_object", T3, Error, "The measure object type is unavailable.", "0.2.0";
+    "metric.validation.unknown_path", T3, Error, "Every path role and terminal property must resolve.", "0.2.0";
+    "metric.validation.unsupported_semantics", T3, Error, "Calculation requires semantics outside the admitted checker profile.", "0.2.0";
+    "model.admission.feature_kind", T2, Error, "a model's feature or target property has a kind a model cannot read", "0.1.0";
+    "model.admission.prediction_type_mismatch", T2, Error, "a model's predictions type does not hold its outputs, subject and model version", "0.1.0";
+    "model.admission.unknown_feature", T2, Error, "a model's feature or target is not a property of its input object type", "0.1.0";
+    "model.admission.unknown_input", T2, Error, "a model's input object type is not declared by the artifact set or the installed base", "0.1.0";
+    "model.law.personal_data_never_trains", T2, Error, "a model trains on a feature or target that carries personal data that is not pseudonymized", "0.1.0";
+    "model.validation.duplicate_id", T2, Error, "a model lists a feature, output or contract id twice", "0.1.0";
+    "model.validation.invalid_contract", T2, Error, "a model contract names no output or does not apply to its output's type", "0.1.0";
+    "model.validation.invalid_id", T2, Error, "a model, input, feature, target, output or contract id is malformed", "0.1.0";
+    "model.validation.invalid_output", T2, Error, "a model output is not an inline text, integer, decimal, boolean or enum column", "0.1.0";
+    "model.validation.invalid_payload", T2, Error, "model payload does not match its strict root", "0.1.0";
+    "model.validation.target_in_features", T2, Error, "a model's target is also one of its features", "0.1.0";
+    "model.validation.trust_without_contract", T2, Error, "a contract_checked model declares no contract", "0.1.0";
+    "model.validation.unsupported_trust", T2, Error, "a model's trust is not opaque or contract_checked", "0.1.0";
+}

@@ -4,11 +4,7 @@ dependsOn:
   - norn-api
   - norn-authoring
   - wasm
-  - norn-expr
-  - norn-formats
-  - norn-intake-gateway
   - norn-ir
-  - norn-workers
 project:
   devDependsOn:
     - norn-testkit

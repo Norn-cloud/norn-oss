@@ -3,6 +3,8 @@
     clippy::panic,
     dead_code,
     unreachable_pub,
+    unused_imports,
+    unused_macros,
     reason = "test support shared by several integration-test crates"
 )]
 
@@ -309,7 +311,9 @@ pub(crate) fn action_call_type() -> ObjectTypeDef {
             "effectiveInput",
             "derivedValues",
             "preconditionOutcomes",
+            "parameterPins",
             "rowOperations",
+            "trace",
         ]
         .iter()
         .map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})),

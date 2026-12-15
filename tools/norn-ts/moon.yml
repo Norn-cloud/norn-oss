@@ -9,49 +9,56 @@ tasks:
       - "bun.lock"
     options:
       cache: false
-  fixtures:
-    command: "bun scripts/ci/authoring.ts"
+  typecheck:
+    command: "bun run typecheck"
     inputs:
-      - "group://rust-shared"
-      - "group://crates-native"
-      - "!/tools/norn-ts/test/**/*"
-      - "/scripts/ci/authoring.ts"
+      - "package.json"
+      - "tsconfig.json"
+      - "src/**/*.ts"
+      - "test/**/*.ts"
+      - "templates/agent-v2/**/*.ts"
+      - "test-policy.ts"
     deps:
       - "~:install"
-      - "rust:native"
-    options:
-      runFromWorkspaceRoot: true
-  smoke:
-    script: |
-      NORN_BIN="$PWD/target/moon/native/norn" bun scripts/ci/authoring-tests.ts --smoke
-    deps:
-      - "rust:native"
+  lint:
+    command: "bun run lint"
     inputs:
-      - "group://rust-shared"
-      - "group://crates-native"
-      - "!/tools/norn-ts/test/**/*"
-      - "/fixtures/authoring_v2/domain_examples/**/*"
-      - "/scripts/ci/authoring-tests.ts"
-      - "/registry/packs/canon/artifacts/canon.Catalog.interface.json"
-    options:
-      runFromWorkspaceRoot: true
-      priority: high
-  # The low-core scheduler runs this entire dependency graph in its first pass.
+      - "package.json"
+      - "src/**/*.ts"
+      - "test/**/*.ts"
+      - "templates/agent-v2/**/*.ts"
+      - "test-policy.ts"
+      - "/tools/lint/oxlint.json"
+    deps:
+      - "~:install"
+      - "lint-ts:install"
   prepare:
     command: "noop"
     deps:
       - "~:install"
-      - "~:fixtures"
-      - "~:smoke"
-      - "rust:native"
-      - "wasm:checker"
     options:
       cache: false
-  # The Bun suite consumes only the checker. The separate host probe
-  # consumes only the cell package and can run alongside the suite.
+  suite:
+    command: "bun test"
+    inputs:
+      - "package.json"
+      - "tsconfig.json"
+      - "src/**/*.ts"
+      - "test/**/*.ts"
+      - "templates/agent-v2/**/*.ts"
+      - "/scripts/ci/test-tiers.ts"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
+    deps:
+      - "~:install"
+      - "~:typecheck"
+      - "~:lint"
   test:
     command: "noop"
-    deps: ["~:suite", "~:dev-host"]
+    deps:
+      - "~:typecheck"
+      - "~:lint"
+      - "~:suite"
     options:
       cache: false
       runDepsInParallel: true
@@ -61,35 +68,12 @@ tasks:
       - "group://rust-shared"
       - "group://crates-authoring"
       - "group://wasm-package-options"
-      # The host runs the native CLI with the treasury fixture and the TS client.
       - "!/tools/norn-ts/src/cli.ts"
-      - "!/tools/norn-ts/corpus/**/*"
-      - "!/tools/norn-ts/fixtures/**/*"
       - "!/tools/norn-ts/test/**/*"
       - "/scripts/ci/authoring-tests.ts"
       - "/scripts/ci/wasm-build.ts"
       - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "/crates/norn-cell-do/tests/v2_dev_host.ts"
     deps: ["~:install", "rust:native", "wasm:cell"]
-    options:
-      runFromWorkspaceRoot: true
-  suite:
-    command: "bun scripts/ci/authoring-tests.ts --suite"
-    inputs:
-      - "group://rust-shared"
-      - "group://crates-authoring"
-      - "group://wasm-package-options"
-      - "/scripts/ci/authoring.ts"
-      - "/scripts/ci/authoring-tests.ts"
-      - "/scripts/ci/test-tiers.ts"
-      - "$NORN_TEST_TIER"
-      - "$NORN_TEST_PROFILE"
-      - "/scripts/ci/wasm-build.ts"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
-      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
-      - "/docs/authoring/agent-handbook.md"
-      - "/docs/authoring/runnable/README.md"
-    deps:
-      - "~:prepare"
     options:
       runFromWorkspaceRoot: true

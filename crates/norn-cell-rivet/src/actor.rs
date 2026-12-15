@@ -1,91 +1,66 @@
-//! The cell actor: one tenant cell per Rivet actor. This is the native
-//! port of the Durable Object class in `apps/norn-cell-do/worker.mjs` (`Cell`)
-//! and its wake (`wake.mjs`); the decisions are the cell's, in
-//! [`crate::core`], run on the actor's cell thread.
-//!
-//! - Nothing is written in `create` or `on_start`: `RivetKit` holds a new
-//!   actor's startup writes in memory until startup completes.
-//!   section 1), so the cell opens on the first request and provisioning is
-//!   acknowledged only from a request.
-//! - The cell's identity is the rows in its own database (`Tenant::open`
-//!   checks the binding); the actor key only routes. The router names the
-//!   scope in `x-norn-cell`, and the actor refuses a scope its key does not
-//!   name.
-//! - TIMER-ALARM-1: the wake rules of `wake.mjs`, over [`crate::alarm`].
-//!   Writer admission, a write's deadline update and the wake's final
-//!   deadline decision run under one actor lock (`deadline`): a wake that
-//!   found no writer can never erase the recovery wake of a writer admitted
-//!   after it looked.
-//! - ENGINE-UPGRADE-1: every start reads the cell's storage version first,
-//!   without writing, and a cell this engine refuses (a newer or unreadable
-//!   stamp, or one it cannot read) fails the start. A started actor's
-//!   `RivetKit` claims each due schedule row (it deletes the one-shot rows
-//!   from `_rivet_schedule_events`) before any handler runs, at the end of
-//!   its start and whenever a trigger comes due, so only an actor that never
-//!   starts leaves a refused cell's database, host tables included, as it
-//!   was. The engine retries the start; a release that reads the cell serves
-//!   it. The wake checks the version again before it writes.
+//! `CellActor`: ultra-thin Rivet actor delegating HTTP requests directly to
+//! [`norn_api::CellRuntime<RivetEngine>`].
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow};
-use async_trait::async_trait;
+use anyhow::Result;
+use norn_api::http_server::PrincipalResolver;
+use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
-use norn_cell::CellError;
-use norn_cell::engine_release;
+use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
 use rivetkit::action::Raw;
-use rivetkit::{
-    Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket,
-};
+use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::{Mutex, MutexGuard};
+use serde_json::json;
 
 use crate::alarm::{Alarm, WAKE_ACTION};
-use crate::config::{FIXTURE_STAGES, HostConfig, HostProfile};
-use crate::core::{Call, CellCore, OpenArgs, Reply};
-use crate::egress::perform;
-use crate::olap::{EmbeddedOlap, EngineAnswer};
-use crate::thread::{CellGone, CellThread};
+use crate::thread::CellThread;
 
-mod federation;
-pub use federation::{FederationHost, FederationPeerClient};
-mod labels;
-mod live;
-#[cfg(feature = "datafusion")]
-mod mirror;
-mod scenarios;
-pub mod sessions;
-
-/// The cell actor's name in the registry.
+/// The cell actor's name in the `RivetKit` registry.
 pub const CELL_ACTOR: &str = "cell";
-/// The header the router names the cell's scope in, `[orgId, environmentId]`.
+/// Header carrying the cell's `[orgId, environmentId]` JSON array from the router.
 pub const CELL_HEADER: &str = "x-norn-cell";
-/// The largest default submission a cell accepts, in bytes.
-pub const MAX_BODY: usize = norn_api::route_table::DEFAULT_MAX_BODY_BYTES;
-/// The largest provisioning or definitions submission, in bytes.
-pub const MAX_PROVISION_BODY: usize = norn_api::route_table::PROVISION_MAX_BODY_BYTES;
 
-pub(crate) fn request_body_limit(path: &str, method: &http::Method) -> usize {
-    norn_api::route_table::max_body_bytes(method.as_str(), path)
+static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
+static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
+
+/// Install the process-wide [`PrincipalResolver`] used by [`CellActor`].
+pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
+    let _installed = RESOLVER.set(resolver);
 }
-/// How long a guard or recovery wake waits (`wake.mjs` `RECOVERY_MS`).
-pub const RECOVERY_MS: u64 = 60_000;
-/// A failed cold open is not retried sooner (`OPEN_RETRY_MS`).
-pub(crate) const OPEN_RETRY_MS: u64 = 60_000;
-/// Engine steps one request may take.
-const ENGINE_STEPS: usize = 64;
-/// Continuation steps (`reply.connection_work.then`) one request may take.
-const MAX_THEN_STEPS: usize = 16;
-const FIRST_STEP_ROWS: usize = 8;
-const MAX_STEP_ROWS: usize = 500;
 
-/// The host clock, Unix milliseconds.
+/// Install the process-wide optional [`norn_cell::CheckpointKey`] used by [`CellActor`].
+pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>) {
+    let _installed = CHECKPOINT_KEY.set(key);
+}
+
+fn resolver() -> Arc<PrincipalResolver> {
+    Arc::clone(RESOLVER.get_or_init(|| {
+        Arc::new(PrincipalResolver {
+            dev_token: None,
+            static_token: None,
+            jwks: None,
+        })
+    }))
+}
+
+fn checkpoint_key() -> Option<norn_cell::CheckpointKey> {
+    CHECKPOINT_KEY.get().copied().flatten()
+}
+
+/// Canonical Rivet actor key for `scope`.
+#[must_use]
+pub fn cell_key(scope: &CellScope) -> String {
+    format!("{}/{}", scope.org_id, scope.environment_id)
+}
+
+/// Host wall clock in Unix epoch milliseconds.
 #[must_use]
 #[allow(
     clippy::disallowed_methods,
-    reason = "the host is the trusted boundary that supplies the cell's clock, as the Worker passes Date.now()"
+    reason = "Rivet host actor supplies wall time at the host boundary"
 )]
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -95,222 +70,23 @@ pub fn now_ms() -> u64 {
         })
 }
 
-pub(crate) fn signed(ms: u64) -> i64 {
-    i64::try_from(ms).unwrap_or(i64::MAX)
-}
-
-fn unavailable_body() -> String {
-    json!({
-        "format": "norn/refusal@2",
-        "retryable": true,
-        "reason": null,
-        "code": "host.unavailable",
-        "category": "host",
-        "message": "the cell is unavailable",
-        "explanation": "retry the request"
-    })
-    .to_string()
-}
-
-async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
-    let too_large = || {
-        refusal(
-            413,
-            "request.too_large",
-            "limit",
-            "the request body is too large",
-            &format!("submissions are at most {limit} bytes"),
-            false,
-        )
-    };
-    if req.body().len() > limit {
-        return Some(too_large());
-    }
-    if let Some(mut stream) = req.take_body_stream() {
-        loop {
-            match stream.recv().await {
-                Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
-                    req.body_mut().extend_from_slice(&chunk);
-                }
-                Ok(Some(_)) => return Some(too_large()),
-                Ok(None) => break,
-                Err(_) => {
-                    return Some(refusal(
-                        400,
-                        "request.invalid",
-                        "invalid",
-                        "the request body was interrupted",
-                        "resend the complete body",
-                        false,
-                    ));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn unavailable_response(code: &str) -> Response {
-    refusal(
-        503,
-        code,
-        "host",
-        "the cell is unavailable",
-        "retry the request",
-        true,
-    )
-}
-
-struct WriteGuard<'a> {
-    actor: &'a CellActor,
-    armed: bool,
-}
-
-impl WriteGuard<'_> {
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for WriteGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.actor.release_writer();
-        }
-    }
-}
-
-/// `CellScope::key`: `%` and `/` escaped in each part.
-#[must_use]
-pub fn cell_key(scope: &CellScope) -> String {
-    let escape = |part: &str| part.replace('%', "%25").replace('/', "%2F");
-    format!(
-        "{}/{}",
-        escape(&scope.org_id),
-        escape(&scope.environment_id)
-    )
-}
-
-/// The scope a router header names.
-///
-/// # Errors
-/// The header is not `[orgId, environmentId]`.
-pub fn scope_of(header: Option<&str>) -> Result<CellScope> {
-    let parts: Vec<String> =
-        serde_json::from_str(header.context("no cell scope")?).context("a malformed cell scope")?;
-    match parts.as_slice() {
-        [org_id, environment_id] => Ok(CellScope {
-            org_id: org_id.clone(),
-            environment_id: environment_id.clone(),
-        }),
-        _ => Err(anyhow!("a cell scope is [orgId, environmentId]")),
-    }
-}
-
-/// The key this actor's scope must have: the cell key, or (conformance
-/// only) a conformance object of the synthetic scope.
-fn key_admits(key: &str, scope: &CellScope, conformance: bool) -> bool {
-    key == cell_key(scope)
-        || (conformance && key.starts_with("conformance/") && crate::conformance_scope(scope))
-}
-
-/// Whether `ctx`'s actor must refuse `scope` (its key names another).
-#[must_use]
-pub fn scope_refused(ctx: &Ctx<CellActor>, scope: &CellScope, conformance: bool) -> bool {
-    !key_admits(&crate::fork::admitting_key(ctx), scope, conformance)
-}
-
-/// A JSON reply.
-#[must_use]
-pub fn json_response(status: u16, body: impl Into<Vec<u8>>) -> Response {
-    let headers =
-        std::iter::once(("content-type".to_owned(), "application/json".to_owned())).collect();
-    Response::from_parts(status, headers, body.into())
-        .unwrap_or_else(|_error| Response::new(Vec::new()))
-}
-
-/// A `norn/refusal@2` reply.
-#[must_use]
-pub fn refusal(
-    status: u16,
-    code: &str,
-    category: &str,
-    message: &str,
-    explanation: &str,
-    retryable: bool,
-) -> Response {
-    json_response(
-        status,
-        json!({"format": "norn/refusal@2", "retryable": retryable, "reason": null, "code": code, "category": category, "message": message, "explanation": explanation}).to_string(),
-    )
-}
-
-#[derive(Default, PartialEq, Eq)]
-enum AlarmScope {
-    #[default]
-    Pending,
-    Stored,
-}
-
-/// What the actor keeps about its cell between requests.
-#[derive(Default)]
-struct OpenState {
-    /// The last failed open, its error and when (Unix ms).
-    failure: Option<(String, u64)>,
-    /// Cold-open post-steps (`keep_scope` + `opened`) finished for a serving cell.
-    bootstrapped: bool,
-    /// The scope was stored for alarms.
-    scope: AlarmScope,
-    /// The last operator error logged.
-    policy_error: Option<String>,
-}
-
-/// The scheduled action that fires the actor's alarm ([`crate::alarm`]).
-#[derive(Debug, Serialize, Deserialize)]
+/// Scheduled wake action fired by [`Alarm`].
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct WakeNow;
 
 impl Action for WakeNow {
-    type Output = ();
-
     const NAME: &'static str = WAKE_ACTION;
+    type Output = ();
 }
 
-/// One tenant cell's actor.
+/// One tenant cell hosted as a Rivet actor.
 pub struct CellActor {
-    config: Arc<HostConfig>,
     cell: CellThread,
     alarm: Alarm,
-    open: Mutex<OpenState>,
-    /// Requests whose writes may not be reflected in the next deadline yet.
-    writing: AtomicU32,
-    /// Held across writer admission (`writing` and the guard wake), a
-    /// write's deadline update, and the wake's final deadline decision and
-    /// its update: the three never interleave.
-    deadline: Mutex<()>,
-    scenario_lane: Mutex<()>,
-    live: crate::live::Sockets,
-    http: crate::egress::Outbound,
-    olap: Option<Arc<EmbeddedOlap>>,
-    #[cfg(feature = "datafusion")]
-    mirror: mirror::Work,
-    /// The wake's conformance seams.
-    #[cfg(feature = "conformance")]
-    pub(crate) seam: crate::conformance::WakeSeam,
-    /// This instance (conformance identity).
-    pub instance: String,
-    /// When this instance was constructed (Unix ms).
-    pub constructed_at: u64,
+    resolver: Arc<PrincipalResolver>,
 }
 
-impl std::fmt::Debug for CellActor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CellActor")
-            .field("instance", &self.instance)
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
+#[async_trait::async_trait]
 impl Actor for CellActor {
     type Input = ();
     type Actions = (WakeNow,);
@@ -318,894 +94,182 @@ impl Actor for CellActor {
     type ConnParams = ();
     type Action = Raw;
 
-    /// Requests interleave at their awaits, as on a Durable Object; the cell
-    /// thread serializes every cell call.
     const CONCURRENT_HTTP_CALLBACKS: bool = true;
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
-        let config = crate::config::get();
-        let checkpoint_key = config
-            .storage_secrets
-            .checkpoint_key
-            .as_deref()
-            .map(norn_cell::CheckpointKey::from_hex)
-            .transpose()
-            .map_err(|error| anyhow!("NORN_CHECKPOINT_KEY: {error}"))?;
-        let http = crate::egress::Outbound::new(&config.connect_vars)?;
-        let olap = crate::olap::shared(&config)?;
-        let live = crate::live::Sockets::default();
         let cell = CellThread::spawn(
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
-            checkpoint_key,
-            config.conformance,
-            live.generation(),
+            checkpoint_key(),
         )?;
         Ok(Self {
-            config,
             cell,
             alarm: Alarm::default(),
-            open: Mutex::new(OpenState::default()),
-            writing: AtomicU32::new(0),
-            deadline: Mutex::new(()),
-            scenario_lane: Mutex::new(()),
-            live,
-            http,
-            olap,
-            #[cfg(feature = "datafusion")]
-            mirror: mirror::Work::default(),
-            #[cfg(feature = "conformance")]
-            seam: crate::conformance::WakeSeam::default(),
-            instance: uuid::Uuid::new_v4().to_string(),
-            constructed_at: now_ms(),
+            resolver: resolver(),
         })
     }
 
-    /// Every start re-arms the alarm's trigger from its row: a trigger lost
-    /// with a crash comes back with the restart.
-    ///
-    /// A cell this engine refuses fails the start, before anything is
-    /// written: `RivetKit` drains the overdue schedule rows right after a
-    /// start that succeeds, deleting each before its handler could refuse
-    /// it (ENGINE-UPGRADE-1, the module docs).
-    async fn on_fork(
-        self: Arc<Self>,
-        _ctx: Ctx<Self>,
-        fork: rivetkit_core::ActorForkStart,
-    ) -> Result<()> {
-        crate::fork::adopt(&self.cell, fork.input).await
-    }
-
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        let admitted = self.storage_admitted().await;
-        #[cfg(feature = "conformance")]
-        if !matches!(admitted, Ok(true)) {
-            crate::conformance::start_refused(&ctx).await;
-        }
-        match admitted {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(anyhow!(
-                    "this engine does not serve the stored cell; the actor does not start"
-                ));
-            }
-            Err(error) => {
-                return Err(error.context("the actor does not start"));
-            }
-        }
-        if let Err(error) = self.alarm.resync(&ctx).await {
-            tracing::error!(error = %format!("{error:#}"), "alarm resync failed");
-            return Err(error.context("alarm resync failed; the actor does not start"));
-        }
-        Ok(())
+        self.alarm.resync(&ctx).await
     }
 
     async fn on_fetch_response(
         self: Arc<Self>,
-        ctx: Ctx<Self>,
+        _ctx: Ctx<Self>,
         req: Request,
     ) -> Result<ActorHttpResponse> {
-        Ok(self.serve_http(&ctx, req).await)
-    }
-
-    async fn on_websocket(
-        self: Arc<Self>,
-        ctx: Ctx<Self>,
-        ws: WebSocket,
-        _req: Request,
-    ) -> Result<()> {
-        crate::live::accept(self, ctx, &ws);
-        Ok(())
+        Ok(self.serve_http(req).await)
     }
 }
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        self.wake(&ctx, signed(now_ms())).await
+        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+        self.alarm
+            .fire(&ctx, now, |_delivery| async { Ok(()) })
+            .await
     }
 }
 
 impl CellActor {
-    /// The configuration this actor serves with.
-    #[must_use]
-    pub fn config(&self) -> &HostConfig {
-        &self.config
-    }
-
-    /// The actor's cell thread.
-    #[must_use]
-    pub const fn cell(&self) -> &CellThread {
-        &self.cell
-    }
-
-    /// The actor's alarm (conformance seams).
-    #[cfg(feature = "conformance")]
-    pub(crate) const fn alarm(&self) -> &Alarm {
-        &self.alarm
-    }
-
-    /// Forget the last failed open and the kept-scope flag (conformance
-    /// seams: the next request or wake opens the cell from storage again).
-    #[cfg(feature = "conformance")]
-    pub(crate) async fn forget_open(&self) {
-        let mut state = self.open.lock().await;
-        state.failure = None;
-        state.bootstrapped = false;
-        state.scope = AlarmScope::Pending;
-    }
-
-    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
-        let header = req
-            .headers()
-            .get(CELL_HEADER)
-            .and_then(|value| value.to_str().ok());
-        let scope = match scope_of(header) {
-            Ok(scope) => scope,
-            Err(error) => {
-                return refusal(
-                    400,
-                    "host.scope",
-                    "invalid",
-                    "no cell scope",
-                    &format!("{error:#}"),
-                    false,
-                )
-                .into();
-            }
-        };
-        if scope_refused(ctx, &scope, self.config.conformance) {
-            return refusal(
-                403,
-                "host.scope",
-                "permission",
-                "this cell serves another scope",
-                "the scope and the actor key differ",
-                false,
-            )
+    async fn serve_http(&self, mut req: Request) -> ActorHttpResponse {
+        let method = req.method().as_str().to_owned();
+        let raw_path = req.uri().path().to_owned();
+        let query = req.uri().query().unwrap_or_default().to_owned();
+        let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
+        if let Some(refused) = collect_body(&mut req, limit).await {
+            return refused.into();
+        }
+        let Ok(body) = String::from_utf8(req.body().clone()) else {
+            return into_rivet_response(HttpResponse::refusal(&Refusal::invalid(
+                "request body must be valid UTF-8",
+            )))
             .into();
-        }
-        let path = req.uri().path().to_owned();
-        let limit = request_body_limit(&path, req.method());
-        if let Some(response) = collect_body(&mut req, limit).await {
-            return response.into();
-        }
-        let body = if matches!(
-            *req.method(),
-            http::Method::POST | http::Method::PUT | http::Method::PATCH
-        ) {
-            match std::str::from_utf8(req.body()) {
-                Ok(text) => Some(text.to_owned()),
-                Err(_invalid) => {
-                    return refusal(
-                        400,
-                        "request.invalid",
-                        "invalid",
-                        "the request body is not valid UTF-8",
-                        "send UTF-8 JSON",
-                        false,
-                    )
-                    .into();
-                }
-            }
-        } else {
-            None
         };
-        let if_none_match = labels::joined_if_none_match(req.headers());
-        let call = Call {
-            method: req.method().as_str().to_owned(),
-            path: path.clone(),
-            query: req.uri().query().unwrap_or_default().to_owned(),
-            authorization: req
-                .headers()
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-            now_ms: now_ms(),
+        let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, value) in req.headers() {
+            if let Ok(text) = value.to_str() {
+                headers
+                    .entry(name.as_str().to_ascii_lowercase())
+                    .or_default()
+                    .push(text.to_owned());
+            }
+        }
+        let scope = match parse_cell_header(&headers) {
+            Ok(scope) => scope,
+            Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
+        };
+        let http_req = HttpRequest {
+            method,
+            path: raw_path,
+            query,
+            headers,
             body,
         };
-        #[cfg(feature = "conformance")]
-        if self.config.conformance {
-            return crate::conformance::serve_cell(self, ctx, &req, scope, call).await;
-        }
-        let response = self.fetch(ctx, scope, call).await;
-        labels::apply_etag(&path, if_none_match.as_deref(), response)
-    }
-
-    /// Serve one request of `scope` (`Cell.fetch`).
-    pub async fn fetch(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        scope: CellScope,
-        call: Call,
-    ) -> ActorHttpResponse {
-        if call.path == "/v1/subscribe" {
-            return refusal(
-                426,
-                "live.upgrade_required",
-                "invalid",
-                "live reads are a WebSocket",
-                &format!(
-                    "open a WebSocket with the {} protocol",
-                    crate::live::PROTOCOL
-                ),
-                false,
-            )
-            .into();
-        }
-        if let Err(error) = self.ready(ctx, &scope).await {
-            tracing::error!(error = %error, "cell open refused");
-            return unavailable_response("host.unavailable").into();
-        }
-        if let Some(session_reply) = self.handle_session_route(ctx, &scope, &call).await {
-            return session_reply;
-        }
-        if call.method == "GET" {
-            return self.respond(ctx, call).await;
-        }
-        let guard = match self.before_write(ctx, now_ms()).await {
-            Ok(guard) => guard,
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "write guard failed");
-                return unavailable_response("host.unavailable").into();
-            }
-        };
-        let response = self.respond(ctx, call).await;
-        #[cfg(feature = "conformance")]
-        self.seam.after_respond().await;
-        if let Err(error) = self.keep_scope(ctx, &scope).await {
-            tracing::error!(error = %format!("{error:#}"), "keeping the scope failed");
-        }
-        if let Err(error) = self.after_write(ctx, now_ms(), guard).await {
-            tracing::error!(error = %format!("{error:#}"), "alarm rearm failed; the recovery wake stands");
-        }
-        response
-    }
-
-    /// Open the cell, then refresh aged keys (`Cell.ready`).
-    ///
-    /// # Errors
-    /// The cell does not open.
-    pub async fn ready(self: &Arc<Self>, ctx: &Ctx<Self>, scope: &CellScope) -> Result<()> {
-        self.open_cell(ctx, scope).await?;
-        if self
-            .cell
-            .call(|slot| {
-                slot.core
-                    .as_ref()
-                    .is_some_and(|core| core.jwks_due(now_ms()))
-            })
-            .await?
-            && self.refresh_jwks().await
-        {
-            self.publish_live(ctx);
-        }
-        Ok(())
-    }
-
-    /// One opening at a time; a failed open is refused at once for
-    /// `OPEN_RETRY_MS` with the same error (`Cell.open`).
-    async fn open_cell(self: &Arc<Self>, ctx: &Ctx<Self>, scope: &CellScope) -> Result<()> {
-        let mut state = self.open.lock().await;
-        if self.cell.call(|slot| slot.core.is_some()).await? {
-            if state.bootstrapped || !self.serving().await? {
-                return Ok(());
-            }
-            drop(state);
-            self.keep_scope(ctx, scope).await?;
-            self.opened(ctx, now_ms()).await?;
-            self.open.lock().await.bootstrapped = true;
-            return Ok(());
-        }
-        if let Some((error, at)) = &state.failure {
-            if now_ms()
-                .checked_sub(*at)
-                .is_some_and(|elapsed| elapsed < OPEN_RETRY_MS)
-            {
-                return Err(anyhow!("{error}"));
-            }
-            state.failure = None;
-        }
-        state.bootstrapped = false;
-        let worlds = crate::fork::worlds(ctx, scope);
-        match self.cold_open(scope, worlds).await {
-            Ok(serving) => {
-                if serving {
-                    drop(state);
-                    self.keep_scope(ctx, scope).await?;
-                    self.opened(ctx, now_ms()).await?;
-                    self.open.lock().await.bootstrapped = true;
-                }
-                Ok(())
-            }
-            Err(error) => {
-                let text = format!("{error:#}");
-                state.failure = Some((text.clone(), now_ms()));
-                Err(anyhow!(text))
-            }
-        }
-    }
-
-    /// Construct the cell on its thread; whether it serves a provisioned cell.
-    async fn cold_open(
-        &self,
-        scope: &CellScope,
-        worlds: Option<Arc<crate::fork::RivetWorlds>>,
-    ) -> Result<bool> {
-        if self.config.profile_admission == crate::config::ProfileAdmission::Invalid {
-            return Err(anyhow!(
-                "NORN_HOST_PROFILE is not recognized; refusing to open cell"
-            ));
-        }
-        let fixtures =
-            self.config.profile == HostProfile::Standard && norn_cell_do::fixtures_enabled();
-        if fixtures
-            && !self
-                .config
-                .stage
-                .as_deref()
-                .is_some_and(|stage| FIXTURE_STAGES.contains(&stage))
-        {
-            return Err(anyhow!(
-                "this cell build accepts fixture principals and serves only a smoke or test stage (NORN_STAGE)"
-            ));
-        }
-        let jwks = match self.config.authentication.issuer {
-            Some(_) => Some(self.jwks(true).await?),
-            None => None,
-        };
-        let args = OpenArgs {
-            profile: self.config.profile,
-            scope: scope.clone(),
-            issuer: self.config.authentication.issuer.clone(),
-            jwks_at_ms: jwks.as_ref().map_or_else(now_ms, |jwks| jwks.at),
-            jwks: jwks.map(|jwks| jwks.text),
-            lineage_key: self.config.storage_secrets.lineage_key.clone(),
-        };
-        let web_fetch = self.config.web_fetch.clone();
-        let federation_host = self.config.federation_host.clone();
-        let federation_scope = scope.clone();
-        let sources = self.config.sources.clone();
-        let vars = self.config.connect_vars.clone();
-        let olap = self
-            .config
-            .external_olap
-            .url
-            .as_ref()
-            .map(|_| self.config.olap());
-        let embedded = olap.is_none() && self.olap.is_some();
-        self.cell
-            .call(move |slot| -> Result<bool, String> {
-                let mut core = CellCore::open(slot.engine(), args)?;
-                if let Some(host) = federation_host {
-                    host.mount(&federation_scope, &mut core)?;
-                }
-                core.web_fetch = web_fetch;
-                if let Some(worlds) = worlds {
-                    core.enable_forks(worlds)
-                        .map_err(|error| error.to_string())?;
-                }
-                if let Err(error) = core.configure_connect(&sources, &vars) {
-                    tracing::error!(error = %error, "source connections not configured");
-                }
-                core.configure_connections(slot.connections_engine());
-                if embedded {
-                    core.enable_embedded_analytics();
-                } else if let Some(olap) = olap
-                    && let Err(error) = core.enable_analytics(&olap)
-                {
-                    tracing::error!(error = %error, "analytics not enabled");
-                }
-                let serving = core.serving();
-                slot.core = Some(core);
-                Ok(serving)
-            })
-            .await?
-            .map_err(|error| anyhow!(error))
-    }
-
-    /// Store the scope for alarms, for a serving cell only.
-    async fn keep_scope(&self, ctx: &Ctx<Self>, scope: &CellScope) -> Result<()> {
-        let mut state = self.open.lock().await;
-        if state.scope == AlarmScope::Stored || !self.serving().await? {
-            return Ok(());
-        }
-        let wanted = serde_json::to_string(&[&scope.org_id, &scope.environment_id])?;
-        if self.alarm.scope(ctx).await?.as_deref() != Some(wanted.as_str()) {
-            self.alarm.keep_scope(ctx, &wanted).await?;
-        }
-        state.scope = AlarmScope::Stored;
-        Ok(())
-    }
-
-    /// ENGINE-UPGRADE-1, read only: whether this host opens the cell stored
-    /// in the actor's database (none yet, current, or upgradable within
-    /// [`RIVET_ENGINE`](crate::config::RIVET_ENGINE)). A refusal is logged and
-    /// answers `false`.
-    ///
-    /// # Errors
-    /// The cell thread stopped, or the storage could not be read.
-    async fn storage_admitted(&self) -> Result<bool> {
-        let admitted = self
-            .cell
-            .call(|slot| {
-                engine_release::stored_version(&slot.engine()()).and_then(|stored| admit(&stored))
-            })
-            .await?;
-        match admitted {
-            Ok(_) => Ok(true),
-            Err(
-                refusal @ (CellError::EngineDowngrade { .. }
-                | CellError::EngineUnknownVersion { .. }
-                | CellError::EngineUpgradeUnsupported { .. }),
-            ) => {
-                tracing::error!(error = %refusal, "this engine does not serve the stored cell; nothing is written");
-                Ok(false)
-            }
-            Err(error) => Err(anyhow!("read the cell's storage version: {error}")),
-        }
-    }
-
-    /// Take the deadline lock (the `deadline` field).
-    async fn deadline_lock(&self) -> MutexGuard<'_, ()> {
-        #[cfg(feature = "conformance")]
-        match self.deadline.try_lock() {
-            Ok(held) => return held,
-            Err(_busy) => self.seam.waiting(),
-        }
-        self.deadline.lock().await
-    }
-
-    async fn serving(&self) -> Result<bool, CellGone> {
-        self.cell
-            .call(|slot| slot.core.as_ref().is_some_and(CellCore::serving))
-            .await
-    }
-
-    async fn next_due(&self, now: u64) -> Result<Option<u64>> {
-        self.cell
-            .call(move |slot| {
-                slot.core
-                    .as_mut()
-                    .map_or(Ok(None), |core| core.next_due(now))
-            })
-            .await?
-            .map_err(|error| anyhow!(error))
-    }
-
-    /// Move the alarm to `at` when none is set or the set one is later.
-    async fn earliest(&self, ctx: &Ctx<Self>, at: Option<u64>, now: u64) -> Result<()> {
-        let Some(at) = at else { return Ok(()) };
-        self.alarm.set_earliest(ctx, signed(at.max(now))).await
-    }
-
-    async fn opened(self: &Arc<Self>, ctx: &Ctx<Self>, now: u64) -> Result<()> {
-        if !self.serving().await? {
-            return Ok(());
-        }
-        let _decision = self.deadline_lock().await;
-        let next = self.next_due(now).await?;
-        self.earliest(ctx, next, now).await?;
-        #[cfg(feature = "datafusion")]
-        self.schedule_mirror(ctx);
-        Ok(())
-    }
-
-    /// Before a request that may write: the guard wake is durable first.
-    async fn before_write(&self, ctx: &Ctx<Self>, now: u64) -> Result<WriteGuard<'_>> {
-        let _admission = self.deadline_lock().await;
-        self.writing.fetch_add(1, Ordering::AcqRel);
-        let guard = WriteGuard {
-            actor: self,
-            armed: true,
-        };
-        if self.serving().await? {
-            self.earliest(ctx, Some(now.saturating_add(RECOVERY_MS)), now)
-                .await?;
-        }
-        Ok(guard)
-    }
-
-    fn release_writer(&self) {
-        let _previous = self
-            .writing
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                Some(count.saturating_sub(1))
-            });
-    }
-
-    /// After that request, whatever its reply: the alarm follows the cell's
-    /// next deadline.
-    async fn after_write(&self, ctx: &Ctx<Self>, now: u64, guard: WriteGuard<'_>) -> Result<()> {
-        let _decision = self.deadline_lock().await;
-        guard.disarm();
-        self.release_writer();
-        if !self.serving().await? {
-            return Ok(());
-        }
-        let next = self.next_due(now).await?;
-        self.earliest(ctx, next, now).await
-    }
-
-    /// The alarm fired (`Cell.alarm`, `Wake.alarm`).
-    async fn alarm_run(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        federation_client: Option<&dyn FederationPeerClient>,
-    ) -> Result<()> {
-        let Some(kept) = self.alarm.scope(ctx).await? else {
-            return Ok(());
-        };
-        let scope = scope_of(Some(&kept))?;
-        self.ready(ctx, &scope).await?;
-        if !self.serving().await? {
-            self.alarm.forget_scope(ctx).await?;
-            return Ok(());
-        }
         let now = now_ms();
-        self.alarm
-            .set(ctx, signed(now.saturating_add(RECOVERY_MS)))
-            .await?;
-        let due = self
-            .cell
-            .call(move |slot| slot.core.as_mut().map(|core| core.run_due(now)))
-            .await?
-            .context("the cell closed")?
-            .map_err(|error| anyhow!(error))?;
-        let federation_retry = if let Some(client) = federation_client {
-            let (sweep, has_more) = self.dispatch_federation_page(ctx, now, client).await?;
-            (sweep.attempted > sweep.acknowledged || has_more)
-                .then(|| now.saturating_add(RECOVERY_MS))
-        } else {
+        let now_secs = Duration::from_millis(now).as_secs();
+        let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
             None
-        };
-        let sync = self
-            .cell
-            .call(move |slot| slot.core.as_mut().and_then(|core| core.sync_due(now)))
-            .await?;
-        {
-            let _decision = self.deadline_lock().await;
-            let writing = self.writing.load(Ordering::Acquire) > 0;
-            let next = crate::core::earliest(self.next_due(now).await?, federation_retry);
-            let recovery = now.saturating_add(RECOVERY_MS);
-            #[cfg(feature = "conformance")]
-            self.seam.decided().await;
-            if writing {
-                if let Some(next) = next
-                    && next.max(now) < recovery
-                {
-                    self.alarm.set(ctx, signed(next.max(now))).await?;
-                }
-            } else if let Some(next) = next {
-                self.alarm.set(ctx, signed(next.max(now))).await?;
-            } else {
-                self.alarm.delete(ctx).await?;
-            }
-        }
-        if let Some(failed) = due.failed {
-            tracing::error!(failed = %failed, "due work not handled");
-        }
-        if due.committed {
-            self.publish(ctx);
         } else {
-            self.publish_live(ctx);
-        }
-        let actor = Arc::clone(self);
-        ctx.wait_until(async move {
-            if let Err(error) = actor.recover_scenarios().await {
-                tracing::warn!(%error, "scenario recovery will retry");
+            match self.resolver.resolve(&http_req, &scope, now_secs) {
+                Ok(actor) => actor,
+                Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
-        });
-        if let Some(sync) = sync {
-            self.run_sync(ctx, sync).await;
-        }
-        Ok(())
-    }
-
-    async fn cell_fetch(&self, mut call: Call) -> Result<Reply, CellGone> {
-        let refresh_clock = !self.config.conformance;
-        self.cell
+        };
+        let response = match self
+            .cell
             .call(move |slot| {
-                if refresh_clock {
-                    call.now_ms = now_ms();
+                if slot.runtime.is_none() {
+                    let engine = slot.open_engine();
+                    match CellRuntime::open_engine(
+                        engine,
+                        scope,
+                        now,
+                        &LocalCellPacks::default(),
+                        None,
+                    ) {
+                        Ok(runtime) => slot.runtime = Some(runtime),
+                        Err(refusal) => return HttpResponse::refusal(&refusal),
+                    }
                 }
-                match slot.core.as_mut() {
-                    Some(core) => core.fetch(&call),
-                    None => Reply {
-                        status: 503,
-                        body: unavailable_body(),
-                        ..Reply::default()
-                    },
+                match slot.runtime.as_ref() {
+                    Some(runtime) => {
+                        let _advanced = runtime.advance_clock_to(now);
+                        runtime.dispatch(&http_req, actor.as_ref())
+                    }
+                    None => HttpResponse::json(
+                        503,
+                        json!({ "code": "host.unavailable", "message": "cell unavailable" })
+                            .to_string(),
+                    ),
                 }
             })
             .await
-    }
-
-    /// Serve one request on the opened cell (`Cell.respond`).
-    pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> ActorHttpResponse {
-        let response = self.respond_inner(ctx, &call).await;
-        if call.method != "GET" {
-            self.publish_live(ctx);
-        }
-        match response {
-            Ok(response) => response,
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "request failed");
-                unavailable_response("host.unavailable").into()
-            }
-        }
-    }
-
-    async fn respond_inner(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        call: &Call,
-    ) -> Result<ActorHttpResponse> {
-        let dispatch = || async {
-            if scenarios::may_forward(call) {
-                self.scenario_call(ctx, call.clone()).await
-            } else {
-                self.cell_fetch(call.clone()).await.map_err(Into::into)
-            }
-        };
-        let mut reply = dispatch().await?;
-        if reply.refresh_jwks && self.refresh_jwks().await {
-            self.publish_live(ctx);
-            reply = dispatch().await?;
-        }
-        if call.method != "GET" {
-            self.publish_live(ctx);
-        }
-        let mut then_steps = 0_usize;
-        while let Some((token, planned)) = reply.connection_work.then.take() {
-            if then_steps >= MAX_THEN_STEPS {
-                return Ok(unavailable_response("host.unavailable").into());
-            }
-            then_steps = then_steps.saturating_add(1);
-            let (status, _link, bytes) = perform(&self.http.any, &planned).await;
-            let now = now_ms();
-            reply = self
-                .cell
-                .call(move |slot| match slot.core.as_mut() {
-                    Some(core) => core.resume(&token, status, &bytes, now),
-                    None => Reply {
-                        status: 503,
-                        body: "{}".to_owned(),
-                        ..Reply::default()
-                    },
-                })
-                .await?;
-        }
-        if let Some(sync) = reply.connection_work.start_sync.take() {
-            self.keep_sync(ctx, sync);
-        }
-        let now = now_ms();
-        if let Some(sync) = self
-            .cell
-            .call(move |slot| slot.core.as_mut().and_then(|core| core.sync_due(now)))
-            .await?
         {
-            self.keep_sync(ctx, sync);
-        }
-        {
-            let mut state = self.open.lock().await;
-            if reply.policy_error != state.policy_error {
-                if let Some(error) = &reply.policy_error {
-                    tracing::error!(error = %error, "cell needs an operator");
-                }
-                state.policy_error.clone_from(&reply.policy_error);
-            }
-        }
-        let settled = self.settle(call, reply).await?;
-        let reply = match settled {
-            Settled::Reply(reply) => *reply,
-            Settled::Stream(response) => return Ok(response.into()),
+            Ok(resp) => resp,
+            Err(_) => HttpResponse::json(
+                503,
+                json!({ "code": "host.unavailable", "message": "cell worker unavailable" })
+                    .to_string(),
+            ),
         };
-        if call.method != "GET" && reply.status < 400 {
-            self.publish(ctx);
-        }
-        #[cfg(feature = "datafusion")]
-        if reply.status == 503 && reply.body.contains("analytics.frontier_behind") {
-            self.schedule_mirror(ctx);
-        }
-        if let Some(fetch) = reply.web_fetch {
-            let now = if self.config.conformance {
-                call.now_ms
-            } else {
-                now_ms()
-            };
-            let fetcher = crate::web_fetch::WebFetcher::new(fetch.policy)?;
-            let body =
-                crate::web_fetch::answer(&fetch.id, fetch.url.as_deref(), Some(&fetcher), now)
-                    .await;
-            return Ok(json_response(200, body.to_string()).into());
-        }
-        Ok(json_response(reply.status, reply.body).into())
+        into_rivet_response(response).into()
     }
+}
 
-    /// Run the cell's engine calls until it answers (`Cell.settle`).
-    async fn settle(&self, call: &Call, mut reply: Reply) -> Result<Settled> {
-        let mut steps = 0;
-        while let Some((tenant, engine)) = reply.engine.take() {
-            if steps >= ENGINE_STEPS {
-                return Ok(Settled::Reply(Box::new(Reply {
-                    status: 503,
-                    body: json!({"format": "norn/refusal@2", "retryable": true, "reason": null, "code": "analytics.unsettled", "category": "host", "message": "the analytics engine did not settle", "explanation": "retry the request"}).to_string(),
-                    ..Reply::default()
-                })));
-            }
-            steps = steps.saturating_add(1);
-            let (status, body) = match crate::olap::execute(
-                &self.config,
-                self.olap.as_deref(),
-                &self.http.any,
-                tenant,
-                &engine,
-            )
-            .await
-            {
-                EngineAnswer::Answer(status, body) => (status, body),
-                EngineAnswer::Stream(response) => return Ok(Settled::Stream(response)),
-            };
-            let mut resumed = call.clone();
-            let refresh_clock = !self.config.conformance;
-            reply = self
-                .cell
-                .call(move |slot| {
-                    if refresh_clock {
-                        resumed.now_ms = now_ms();
-                    }
-                    match slot.core.as_mut() {
-                        Some(core) => core.resume_engine(&resumed, engine, status, body),
-                        None => Reply {
-                            status: 503,
-                            body: "{}".to_owned(),
-                            ..Reply::default()
-                        },
-                    }
-                })
-                .await?;
-        }
-        Ok(Settled::Reply(Box::new(reply)))
+fn parse_cell_header(headers: &BTreeMap<String, Vec<String>>) -> Result<CellScope, Refusal> {
+    let raw = headers
+        .get(CELL_HEADER)
+        .and_then(|vals| vals.first())
+        .ok_or_else(|| Refusal::invalid("missing x-norn-cell scope header"))?;
+    let pair: [String; 2] = serde_json::from_str(raw)
+        .map_err(|err| Refusal::invalid(format!("invalid {CELL_HEADER}: {err}")))?;
+    let [org_id, environment_id] = pair;
+    let scope = CellScope {
+        org_id,
+        environment_id,
+    };
+    scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+    Ok(scope)
+}
+
+async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
+    if req.body().len() > limit {
+        return Some(into_rivet_response(HttpResponse::refusal(&Refusal::new(
+            http::StatusCode::PAYLOAD_TOO_LARGE,
+            "request.too_large",
+            "the request body is too large",
+            format!("submissions are at most {limit} bytes"),
+        ))));
     }
-
-    /// The actor's live sockets.
-    #[must_use]
-    pub const fn sockets(&self) -> &crate::live::Sockets {
-        &self.live
-    }
-
-    fn keep_sync(self: &Arc<Self>, ctx: &Ctx<Self>, id: String) {
-        let actor = Arc::clone(self);
-        let ctx_inner = ctx.clone();
-        ctx.wait_until(async move { actor.run_sync(&ctx_inner, id).await });
-    }
-
-    /// Run one claimed sync to its end (`Cell.runSync`).
-    async fn run_sync(self: &Arc<Self>, ctx: &Ctx<Self>, id: String) {
-        let guard = match self.before_write(ctx, now_ms()).await {
-            Ok(guard) => guard,
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "source sync not started");
-                return;
-            }
-        };
-        if let Err(error) = self.sync_run(ctx, &id).await {
-            tracing::error!(error = %format!("{error:#}"), "source sync failed");
-        }
-        if let Err(error) = self.after_write(ctx, now_ms(), guard).await {
-            tracing::error!(error = %format!("{error:#}"), "alarm rearm after a sync failed");
-        }
-    }
-
-    async fn sync_step(
-        &self,
-        id: &str,
-        response: Option<(u16, Option<String>, Vec<u8>)>,
-        rows: usize,
-    ) -> Result<Value> {
-        let id = id.to_owned();
-        let now = now_ms();
-        let text = self
-            .cell
-            .call(move |slot| match slot.core.as_mut() {
-                Some(core) => core.sync_step(
-                    &id,
-                    response
-                        .as_ref()
-                        .map(|(status, link, body)| (*status, link.as_deref(), body.as_slice())),
-                    now,
-                    Some(rows),
-                ),
-                None => String::from(r#"{"done":{"outcome":"failed"}}"#),
-            })
-            .await?;
-        serde_json::from_str(&text).context("a malformed sync step")
-    }
-
-    async fn sync_run(self: &Arc<Self>, ctx: &Ctx<Self>, id: &str) -> Result<()> {
-        let started = std::time::Instant::now();
-        let budget = u128::from(self.config.sync_step_ms);
-        let mut rows = FIRST_STEP_ROWS;
-        let (mut steps, mut fetches) = (0_u32, 0_u32);
-        let mut response = None;
+    if let Some(mut stream) = req.take_body_stream() {
         loop {
-            let before = std::time::Instant::now();
-            let step = self.sync_step(id, response.take(), rows).await?;
-            self.publish_live(ctx);
-            tokio::task::yield_now().await;
-            steps = steps.saturating_add(1);
-            let spent = before.elapsed().as_millis().max(1);
-            let mapped = step.get("mapped").and_then(Value::as_u64).unwrap_or(0);
-            if mapped > 0 {
-                let paced = budget
-                    .saturating_mul(u128::from(mapped))
-                    .checked_div(spent)
-                    .unwrap_or(0);
-                rows = usize::try_from(paced)
-                    .unwrap_or(MAX_STEP_ROWS)
-                    .clamp(1, MAX_STEP_ROWS);
+            match stream.recv().await {
+                Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
+                    req.body_mut().extend_from_slice(&chunk);
+                }
+                Ok(Some(_)) => {
+                    return Some(into_rivet_response(HttpResponse::refusal(&Refusal::new(
+                        http::StatusCode::PAYLOAD_TOO_LARGE,
+                        "request.too_large",
+                        "the request body is too large",
+                        format!("submissions are at most {limit} bytes"),
+                    ))));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    return Some(into_rivet_response(HttpResponse::refusal(
+                        &Refusal::invalid("the request body was interrupted"),
+                    )));
+                }
             }
-            if let Some(planned) = step.get("request") {
-                fetches = fetches.saturating_add(1);
-                response = Some(perform(&self.http.sources, &planned.to_string()).await);
-                continue;
-            }
-            if step.get("continue").is_some() {
-                continue;
-            }
-            let done = step.get("done").cloned().unwrap_or(Value::Null);
-            let outcome = done.get("outcome").map_or_default(Value::to_string);
-            let landed = done.get("rowsLanded").map_or_default(Value::to_string);
-            tracing::info!(
-                sync = %id,
-                outcome = %outcome,
-                rows_landed = %landed,
-                steps,
-                fetches,
-                wall_ms = %started.elapsed().as_millis(),
-                "sync finished"
-            );
-            if done.get("rowsLanded").and_then(Value::as_u64).unwrap_or(0) > 0 {
-                self.publish(ctx);
-            }
-            return Ok(());
         }
     }
+    None
 }
 
-enum Settled {
-    Reply(Box<Reply>),
-    Stream(StreamingResponse),
-}
-
-/// ENGINE-UPGRADE-1 on this host: what it does with a cell whose metadata
-/// says `stored`, within [`RIVET_ENGINE`](crate::config::RIVET_ENGINE). A
-/// stamp below the retained `RivetKit` channel's floor is refused like one
-/// below the engine's own (`core.engine.upgrade_unsupported`); a newer or
-/// unreadable stamp as everywhere else.
-///
-/// # Errors
-/// As [`engine_release::admit`].
-fn admit(stored: &engine_release::StoredVersion) -> Result<engine_release::Admission, CellError> {
-    engine_release::admit(stored, crate::config::RIVET_ENGINE)
+fn into_rivet_response(resp: HttpResponse) -> Response {
+    let headers: std::collections::HashMap<String, String> = resp.headers.into_iter().collect();
+    Response::from_parts(resp.status, headers, resp.body.into_bytes())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }

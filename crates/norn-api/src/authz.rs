@@ -182,22 +182,6 @@ pub trait Authorizer: Send + Sync {
     /// PRINCIPAL-INPUT-1: the declared principal inputs of a pinned
     /// decision, resolved from this request's verified principal and the
     /// PDP. Never read from anything the request carries.
-    ///
-    /// # Errors
-    /// The default resolves nothing: the call refuses
-    /// `decision.principal_input_unavailable`.
-    fn principal_inputs(
-        &self,
-        request: &norn_kernel::PrincipalInputsRequest<'_>,
-    ) -> Result<norn_kernel::ActionPrincipalInputs, norn_kernel::UnresolvedPrincipalInput> {
-        Err(norn_kernel::UnresolvedPrincipalInput {
-            input: request
-                .inputs
-                .first()
-                .map_or_default(|input| input.name.clone()),
-        })
-    }
-
     /// The cell's model changed: an install committed new object types (a
     /// flow's Run type, for one). Called under the definitions write epoch,
     /// before any request sees the new model, so a policy compiled over the
@@ -365,12 +349,6 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
         self.0.declassify(actor, marking_id)
     }
-    fn resolve_principal_inputs(
-        &self,
-        request: &norn_kernel::PrincipalInputsRequest<'_>,
-    ) -> Result<norn_kernel::ActionPrincipalInputs, norn_kernel::UnresolvedPrincipalInput> {
-        self.0.principal_inputs(request)
-    }
 }
 
 fn enforce_result_scope_and_identity(
@@ -484,12 +462,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
             capability: request.capability,
             access: &bound,
         };
-        let governed = self
-            .source_acl
-            .as_ref()
-            .is_some_and(|mirror| mirror.governs(&access.resource().object_type));
         matches
-            && !governed
             && self.authorizer.read(&bound_request).is_ok()
             && self.authorizer.read_unconditional(&bound_request)
     }

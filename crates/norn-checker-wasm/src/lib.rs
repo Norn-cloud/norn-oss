@@ -5,7 +5,7 @@
 //! Every function takes JSON text and returns JSON text, so Rust types stay behind the boundary. The functions here are
 //! plain Rust; on `wasm32` the `wasm` module exports each one to
 //! JavaScript under its camel-case name (`checkArtifactSet`,
-//! `lifecycleDiagrams`, `checkCoreProgram`, `evaluateCoreProgram`, `checkAgent`, `version`, and so
+//! `lifecycleDiagrams`, `checkCoreProgram`, `evaluateCoreProgram`, `version`, and so
 //! on). A native C ABI over the
 //! same functions is follow-up work (see the crate README).
 //!
@@ -29,11 +29,8 @@ fn abi_json(mut value: serde_json::Value) -> String {
 mod analysis;
 #[cfg(feature = "checker")]
 pub use analysis::{
-    analyze_anchoring_json, analyze_cardinality_json, analyze_ontology_lint_json,
-    analyze_red_team_json, analyze_red_team_with_context_json, analyze_structural_json,
-    analyze_structural_with_context_json, compare_client_json, compare_clients_json,
-    compare_completeness_json, data_path_delta_json, data_path_lock_json, explain_code_json,
-    law_honesty_json, law_honesty_with_context_json, ripple_effects_json,
+    analyze_cardinality_json, analyze_red_team_json, analyze_red_team_with_context_json,
+    explain_code_json, law_honesty_json, law_honesty_with_context_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 mod checker;
@@ -49,17 +46,7 @@ pub use grades::{
 #[cfg(feature = "checker")]
 mod obligations;
 #[cfg(feature = "checker")]
-pub use norn_projections::optimization;
-#[cfg(feature = "checker")]
 pub use obligations::{OBLIGATIONS_SUMMARY_FORMAT, analyze_obligations_json};
-#[cfg(feature = "checker")]
-mod profile;
-#[cfg(feature = "checker")]
-pub use profile::profile_pin_json;
-#[cfg(feature = "checker")]
-mod ui;
-#[cfg(feature = "checker")]
-pub use ui::renderer_capabilities_json;
 
 #[cfg(feature = "checker")]
 mod core_program;
@@ -71,6 +58,3 @@ pub use core_program::{
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
-
-#[cfg(feature = "checker")]
-pub mod optimize;

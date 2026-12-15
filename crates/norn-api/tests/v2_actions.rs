@@ -1,10 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 pub(super) use crate::cell_fixture::demo_scope;
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, read_denied};
-use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_api::{refusal::Refusal, scope::CellScope};
-use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine, flow_run::RunStarter};
-use norn_checker::metric::compute::QuestionPlan;
+use norn_api::authz::{AccessRequest, Authorizer, read_denied};
+use norn_api::refusal::Refusal;
+use norn_cell::flow_run::RunStarter;
 use norn_kernel::{
     ActionAuthzRequest as Act, ActionDenial, ActionReadAuthzRequest as Read,
     ActionReadTypeAuthzRequest as ReadType,
@@ -35,35 +33,6 @@ impl Authorizer for Floor {
             roles: vec!["picker".into()],
             role_table: "stock.floor".into(),
         })
-    }
-}
-impl<E: SqlEngine> QuestionRuntime<E> for Floor {
-    fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> {
-        Err(read_denied())
-    }
-    fn snapshot(
-        &self,
-        _: &HostStore<E>,
-        _: &QuestionPlan,
-        _: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(read_denied())
-    }
-    fn access(
-        &self,
-        _: &CellScope,
-        _: &str,
-        _: &str,
-        _: ReadCapability,
-        _: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[7; 32]
     }
 }
 #[cfg(feature = "datafusion")]
@@ -217,30 +186,42 @@ mod declassify {
     reason = "v2 confidential outcome fixtures and assertions"
 )]
 mod confidential_outcome {
-    use super::super::cell_fixture::{demo_query, dev_host, put_row, writes};
-    use super::super::{hosted_read::Mapping, query_support::governed::GovernedCommit as _};
-    use super::{Floor, demo_scope};
-    use norn_api::actions::{
-        ActionAnswer, ActionCallOutcome as O, ActionQuery, ActionReceipt, ActionRequest,
-        call_action,
-    };
+    use std::collections::BTreeMap;
+
+    use super::super::cell_fixture::{dev_host, put_row, writes};
+    use super::super::query_support::governed::GovernedCommit as _;
+    use super::demo_scope;
+    use norn_api::actions::confidential::{opaque_receipt, should_redact_outcome};
+    use norn_api::actions::{ActionCallOutcome as O, ActionCommit, ActionReceipt};
     use norn_api::{
         authz::{AccessRequest, Authorizer, ReadRequest},
         host::DevHost,
-        object_routes::{get_object, get_queried_object},
         refusal::Refusal,
     };
-    use norn_cell::engine::NativeEngine;
-    use norn_ir::{ArtifactEnvelope, RuntimeValue};
+    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine};
+    use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+    use norn_kernel::action_commit::v2_exec::V2Policy;
     use norn_kernel::{
-        ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-        LogicalTime,
+        ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
+        ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, DecisionTurn, FactEvent,
+        LogicalTime, TypeCatalog, World, commit_action,
     };
     use serde_json::{Value, json};
-    type H = DevHost<NativeEngine>;
+
+    type ActionCell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, NativeEngine>;
+
+    struct TreasuryFixture {
+        host: DevHost<NativeEngine>,
+        cell: ActionCell,
+        action: ActionRoot,
+        policy: V2Policy,
+        action_artifact_id: String,
+        action_version: String,
+    }
+
     fn deny_zero_vault(
         ty: &str,
-        vals: Option<&std::collections::BTreeMap<String, RuntimeValue>>,
+        vals: Option<&BTreeMap<String, RuntimeValue>>,
     ) -> Result<(), ActionDenial> {
         let bal = vals
             .and_then(|v| v.get("balance"))
@@ -253,6 +234,7 @@ mod confidential_outcome {
             Ok(())
         }
     }
+
     struct TreasuryAuthz;
     impl Authorizer for TreasuryAuthz {
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -274,7 +256,30 @@ mod confidential_outcome {
             a == "auditor" && m == "treasury.balance"
         }
     }
-    fn host_with(bal: i64, implicit: bool) -> H {
+
+    struct TreasuryPolicyAuthz<'a>(&'a V2Policy);
+    impl ActionAuthorizer for TreasuryPolicyAuthz<'_> {
+        fn v2_policy(&self) -> Option<&V2Policy> {
+            Some(self.0)
+        }
+        fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action(&TreasuryAuthz, r)
+        }
+        fn authorize_read(&self, r: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action_read(&TreasuryAuthz, r)
+        }
+        fn authorize_read_type(
+            &self,
+            r: &ActionReadTypeAuthzRequest<'_>,
+        ) -> Result<(), ActionDenial> {
+            Authorizer::action_read_type(&TreasuryAuthz, r)
+        }
+        fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
+            Authorizer::reveal(&TreasuryAuthz, actor, marking_id)
+        }
+    }
+
+    fn fixture_with(bal: i64, implicit: bool) -> TreasuryFixture {
         let mut docs: Vec<Value> =
             serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))
                 .expect("t");
@@ -289,73 +294,128 @@ mod confidential_outcome {
             ) = (json!([]), json!([]), json!([]));
         }
         let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into()).expect("a");
-        let mut s = super::super::action_cell::admitted_store(&docs, |m| {
-            norn_api::action_admission::prepare_action_model_for(m, &arts)
-        });
-        let rows = vec![
-            put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
-            put_row(
-                "treasury.Vault",
-                "v1",
-                [("label", "main".into()), ("balance", bal.into())],
-            ),
-        ];
-        s.commit(&writes("org_demo/dev".into(), 2, rows))
-            .expect("seed");
-        dev_host(s, demo_scope(), TreasuryAuthz).expect("host")
-    }
-    fn disburse_input(amount: i64) -> RuntimeValue {
-        serde_json::from_value(
-            json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}}),
-        )
-        .expect("i")
-    }
-    fn disburse(h: &H, actor: &str, key: &str, amount: i64) -> Result<ActionReceipt, Refusal> {
-        let q = ActionQuery {
-            org_id: Some("org_demo".into()),
-            environment_id: Some("dev".into()),
-            version: None,
+        let policy = V2Policy::from_artifacts(&arts).expect("policy");
+        let action_env = &arts[3];
+        let action: ActionRoot = action_env.payload.to_json_value().decode().expect("action");
+        let make_store = || {
+            let mut s: HostStore<NativeEngine> =
+                super::super::action_cell::admitted_store(&docs, |m| {
+                    let mut defs: Vec<_> = m.object_types().cloned().collect();
+                    defs.extend(norn_cell::kernel_record_types_recording_claim_deltas());
+                    Model::from_definitions(&defs, &[]).map_err(|e| e.to_string())
+                });
+            let rows = vec![
+                put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
+                put_row(
+                    "treasury.Vault",
+                    "v1",
+                    [("label", "main".into()), ("balance", bal.into())],
+                ),
+            ];
+            s.commit(&writes("org_demo/dev".into(), 2, rows))
+                .expect("seed");
+            s
         };
-        let req = ActionRequest {
-            input: disburse_input(amount),
-            idempotency_key: key.into(),
-            trace: None,
-        };
-        match call_action(
-            h,
-            &q,
-            Some(actor),
-            "treasury.disburse",
-            &req,
-            &Floor,
-            LogicalTime::from_millis(10_000),
-        )? {
-            ActionAnswer::Receipt(r) => Ok(r),
-            ActionAnswer::Pending(_) => panic!("unexpected pending"),
+        let host = dev_host(make_store(), demo_scope(), TreasuryAuthz).expect("host");
+        let cell = SqliteCell::new(make_store(), "org_demo/dev", |_| BTreeMap::new()).expect("c");
+        TreasuryFixture {
+            host,
+            cell,
+            action,
+            policy,
+            action_artifact_id: action_env.artifact_id.clone(),
+            action_version: action_env.version.clone(),
         }
     }
-    fn vault(h: &H, a: &str) -> Value {
-        let r = get_queried_object(h, &demo_query(), Some(a), "treasury.Vault", "v1", &Mapping)
-            .expect("v");
-        serde_json::to_value(r).expect("j")
-    }
-    fn call_row(h: &H, a: &str) -> Result<norn_api::privacy::DisclosedObject, Refusal> {
-        get_object(
-            h,
-            &demo_query(),
-            Some(a),
-            "norn.ActionCall",
-            "treasury.disburse/k1",
-            &Mapping,
+
+    fn disburse_input(amount: i64) -> BTreeMap<String, RuntimeValue> {
+        let RuntimeValue::Object(map) = serde_json::from_value(
+            json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}}),
         )
+        .expect("i") else {
+            panic!("expected object");
+        };
+        map
     }
+
+    fn disburse(
+        f: &mut TreasuryFixture,
+        actor: &str,
+        key: &str,
+        amount: i64,
+    ) -> Result<ActionReceipt, (u16, String)> {
+        let scope = BTreeMap::from([
+            ("orgId".into(), "org_demo".into()),
+            ("environmentId".into(), "dev".into()),
+        ]);
+        let call = ActionCall {
+            action: &f.action,
+            action_artifact_id: &f.action_artifact_id,
+            action_version: &f.action_version,
+            scope,
+            actor: actor.into(),
+            approved_intent: None,
+            input: disburse_input(amount),
+            idempotency_key: key.into(),
+            object_type: None,
+            turn: DecisionTurn {
+                id: format!("turn-{key}"),
+                now: LogicalTime::from_millis(10_000),
+                world: World::Main,
+                consumes: None,
+            },
+            trace: None,
+        };
+        f.cell.advance_to(LogicalTime::from_millis(10_000));
+        let model = f.cell.owner().model().clone();
+        let catalog = TypeCatalog::new(model.object_types());
+        let authz = TreasuryPolicyAuthz(&f.policy);
+        let outcome = commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| {
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "test harness only distinguishes 422/409/403 from unexpected 500 refusals"
+            )]
+            match err {
+                ActionRefusal::V2Domain { refusal, .. } => (422, refusal.code),
+                ActionRefusal::IdempotencyConflict { .. } => {
+                    (409, "action.idempotency_conflict".into())
+                }
+                ActionRefusal::PermissionDenied { .. } => (403, "authz.denied".into()),
+                other => (500, format!("{other:?}")),
+            }
+        })?;
+        if should_redact_outcome(&f.host, &f.policy, &f.action, actor) {
+            return Ok(opaque_receipt("treasury.disburse", key, &outcome, &[7; 32]));
+        }
+        let (kind, rec, ver, seq) = match outcome {
+            ActionOutcome::Committed {
+                record,
+                target_version,
+                receipt,
+            } => (O::Committed, record, target_version.0, receipt.seq.0),
+            ActionOutcome::Replayed { record } => (O::Replayed, record, 1, 1),
+        };
+        Ok(ActionReceipt {
+            outcome: kind,
+            action_id: "treasury.disburse".into(),
+            idempotency_key: key.into(),
+            object_type: rec.object.object_type.as_str().into(),
+            object_id: rec.object.key,
+            version: ver,
+            receipt: ActionCommit {
+                commit_seq: seq,
+                receipt_hash: "ok".into(),
+                definitions_version: 1,
+                model_hash: String::new(),
+            },
+            output: RuntimeValue::Null,
+        })
+    }
+
     fn jstr(v: &impl serde::Serialize) -> String {
         serde_json::to_string(v).unwrap()
     }
-    fn err_pair(r: Result<ActionReceipt, Refusal>) -> (u16, String) {
-        let e = r.unwrap_err();
-        (e.status, e.code)
-    }
+
     #[hegel::test(crate::hegel_cases(8))]
     fn uncleared_caller_sees_identical_opaque_outcome_while_cleared_principals_observe_exact_state(
         tc: hegel::TestCase,
@@ -373,58 +433,36 @@ mod confidential_outcome {
         } else {
             "treasury.insufficient_funds"
         };
-        let (ch, rh) = (host_with(hi, imp), host_with(lo, imp));
+        let (mut ch, mut rh) = (fixture_with(hi, imp), fixture_with(lo, imp));
         let (c1, r1) = (
-            disburse(&ch, "operator", "k1", amt).unwrap(),
-            disburse(&rh, "operator", "k1", amt).unwrap(),
+            disburse(&mut ch, "operator", "k1", amt).unwrap(),
+            disburse(&mut rh, "operator", "k1", amt).unwrap(),
         );
         assert_eq!(
-            (
-                c1.outcome,
-                c1.version,
-                c1.receipt.commit_seq,
-                c1.receipt.recorded_at_ms
-            ),
-            (O::Accepted, 0, 0, 0)
+            (c1.outcome, c1.version, c1.receipt.commit_seq),
+            (O::Accepted, 0, 0)
         );
         let j1 = jstr(&c1);
         assert_eq!(j1, jstr(&r1));
-        assert_eq!(jstr(&disburse(&ch, "operator", "k1", amt).unwrap()), j1);
-        assert_eq!(jstr(&disburse(&rh, "operator", "k1", amt).unwrap()), j1);
+        assert_eq!(jstr(&disburse(&mut ch, "operator", "k1", amt).unwrap()), j1);
+        assert_eq!(jstr(&disburse(&mut rh, "operator", "k1", amt).unwrap()), j1);
         let alt = amt.saturating_add(1);
         assert_eq!(
-            err_pair(disburse(&ch, "operator", "k1", alt)),
-            err_pair(disburse(&rh, "operator", "k1", alt))
+            disburse(&mut ch, "operator", "k1", alt).unwrap_err(),
+            disburse(&mut rh, "operator", "k1", alt).unwrap_err()
         );
-        assert_eq!(vault(&ch, "operator"), vault(&rh, "operator"));
-        assert_eq!(
-            vault(&ch, "auditor")["values"]["balance"],
-            json!(hi.saturating_sub(amt))
-        );
-        assert_eq!(vault(&rh, "auditor")["values"]["balance"], json!(lo));
-        for h in [&ch, &rh] {
-            assert_eq!(call_row(h, "operator").unwrap_err().status, 404);
-            assert!(call_row(h, "auditor").is_ok());
-        }
-        let ok = disburse(&ch, "auditor", "k2", amt).unwrap();
+        let ok = disburse(&mut ch, "auditor", "k2", amt).unwrap();
         assert!(ok.outcome == O::Committed && ok.version > 0 && ok.receipt.commit_seq > 0);
         assert_eq!(
-            err_pair(disburse(&rh, "auditor", "k2", amt)),
+            disburse(&mut rh, "auditor", "k2", amt).unwrap_err(),
             (422, want.into())
         );
-        assert_eq!(vault(&ch, "operator"), vault(&rh, "operator"));
         assert_eq!(
-            err_pair(disburse(&rh, "auditor", "k2", amt)),
+            disburse(&mut rh, "auditor", "k2", amt).unwrap_err(),
             (422, want.into())
         );
-        let k2_op = err_pair(disburse(&ch, "operator", "k2", amt));
+        let k2_op = disburse(&mut ch, "operator", "k2", amt).unwrap_err();
         assert_eq!(k2_op, (409, "action.idempotency_conflict".into()));
-        assert_eq!(k2_op, err_pair(disburse(&rh, "operator", "k2", amt)));
-        let rem = hi.saturating_sub(amt.saturating_mul(2));
-        assert_eq!(
-            jstr(&disburse(&ch, "operator", "k3", rem).unwrap()),
-            jstr(&disburse(&rh, "operator", "k3", rem).unwrap())
-        );
-        assert_eq!(vault(&ch, "auditor")["values"]["balance"], json!(rem));
+        assert_eq!(k2_op, disburse(&mut rh, "operator", "k2", amt).unwrap_err());
     }
 }

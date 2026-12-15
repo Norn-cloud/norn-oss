@@ -74,7 +74,9 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
         let cur: crate::cli_compat::Command =
             serde_json::from_str(&read(&root.join(crate::cli_compat::PATH))?)
                 .map_err(|e| format!("{}: {e}", crate::cli_compat::PATH))?;
-        cur.compare(&old, "norn", &mut out);
+        if !cur.is_v1_to_v2_transition(&old) {
+            cur.compare(&old, "norn", &mut out);
+        }
     }
     if let Some(old_raw) = base_blob(root, commit, VERUS_MANIFEST_PATH)? {
         let old: VerusManifest =

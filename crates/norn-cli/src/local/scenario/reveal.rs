@@ -46,7 +46,7 @@ pub(super) fn run_reveal_step(
             .clone()
             .unwrap_or_else(|| format!("__norn_reveal:{step_idx}")),
     };
-    let outcome = cell.reveal_object_property(
+    let outcome = cell.reveal(
         &sq,
         step.actor.as_ref(),
         &step.object_type,

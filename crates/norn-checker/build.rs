@@ -1,6 +1,5 @@
 //! Compile typed Rust diagnostic declarations and mandatory guidance into one
-//! diagnostic registry, and take the inheritance cycle rule ID from the fixed
-//! `norn-datalog` program.
+//! diagnostic registry.
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
@@ -116,22 +115,6 @@ fn read_guidance(path: &Path) -> Result<BTreeMap<String, (String, String)>, Stri
 }
 
 #[cfg(not(test))]
-fn emit_cycle_rule_id(output: &Path) -> Result<(), String> {
-    let program = norn_datalog::overlap::registered_inheritance_step_v1();
-    let mut rules = program.rules.iter().filter(|rule| {
-        rule.head.predicate == "inheritance_cycle" && rule.mode == norn_datalog::Mode::Validation
-    });
-    let (Some(rule), None) = (rules.next(), rules.next()) else {
-        return Err("fixed inheritance program needs exactly one cycle validation rule".to_owned());
-    };
-    fs::write(
-        output.join("inheritance_rule.rs"),
-        format!("pub(crate) const CYCLE_RULE_ID: &str = {:?};\n", rule.id),
-    )
-    .map_err(|e| e.to_string())
-}
-
-#[cfg(not(test))]
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/codes/tier.rs");
@@ -142,7 +125,6 @@ fn main() -> Result<(), String> {
         Path::new("conformance/diagnostic-guidance.json"),
     )?;
     let output = std::env::var("OUT_DIR").map_err(|e| e.to_string())?;
-    emit_cycle_rule_id(Path::new(&output))?;
     fs::write(Path::new(&output).join("diagnostic_registry.rs"), generated)
         .map_err(|e| e.to_string())
 }

@@ -53,19 +53,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityRoot, ExtensionNamespace,
-    InterfaceDef, ObjectTypeDef, ObjectTypeExtension, PropertyTypeDef, PropertyTypeName, ScopeRef,
+    ArtifactEnvelope, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity, EntityRoot,
+    ExtensionNamespace, InterfaceDef, ObjectTypeDef, ObjectTypeExtension, PropertyTypeDef,
+    PropertyTypeName, ScopeRef,
 };
 
 use crate::entity_model::{
     EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel, check_entity_model,
-    check_with_effective_objects_and_env,
+    check_with_effective_objects,
 };
 use crate::entity_scopes::{
     ScopeKey, ScopedViews, check_cross_scope_duplicates, check_decoded_entity_reference_scopes,
     is_redundant_unknown_after_scope, scope_key, scope_visible, scoped_path_equation_findings,
 };
-use crate::{Diagnostic, Span};
+use crate::{Diagnostic, DiagnosticCode, Span};
 
 /// Diagnostic codes emitted by [`check_artifact_set_entity_model`].
 pub mod codes {
@@ -115,59 +116,18 @@ pub fn check_artifact_set_entity_model(
 }
 
 type EffectiveResult = Result<EffectiveObjects, EffectiveViewRefused>;
-type CheckingEnvResult = Option<Result<norn_expr::ZenTypeEnv, Vec<norn_expr::EnvError>>>;
-type CachedCatalogModel = (Vec<Diagnostic>, EffectiveResult);
-
-thread_local! {
-    static CACHED_CATALOG_MODEL: std::cell::RefCell<Option<CachedCatalogModel>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-struct CachedCatalogGuard(Option<CachedCatalogModel>);
-
-impl Drop for CachedCatalogGuard {
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        CACHED_CATALOG_MODEL.with(|cell| {
-            *cell.borrow_mut() = previous;
-        });
-    }
-}
-
-pub(crate) fn with_cached_catalog_model<R>(
-    findings: Vec<Diagnostic>,
-    effective: EffectiveResult,
-    run: impl FnOnce() -> R,
-) -> R {
-    let previous =
-        CACHED_CATALOG_MODEL.with(|cell| cell.borrow_mut().replace((findings, effective)));
-    let _guard = CachedCatalogGuard(previous);
-    run()
-}
 
 pub(crate) fn check_catalog_model(
     artifacts: &[&ArtifactEnvelope],
     layer: &Layer,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> (Vec<Diagnostic>, EffectiveResult) {
-    if let Some(cached) = CACHED_CATALOG_MODEL.with(|cell| cell.borrow_mut().take()) {
-        return cached;
-    }
-    let (findings, effective, _env) = check_catalog_model_with_env(artifacts, layer, registry);
-    (findings, effective)
-}
-
-pub(crate) fn check_catalog_model_with_env(
-    artifacts: &[&ArtifactEnvelope],
-    layer: &Layer,
-    registry: &BTreeSet<PropertyTypeName>,
-) -> (Vec<Diagnostic>, EffectiveResult, CheckingEnvResult) {
     let context = EntityArtifactSetContext {
         registry,
         base: &[],
         tenant: None,
     };
-    let (findings, effective, env) = check_decoded_model(artifacts, &context, Some(layer));
+    let (findings, effective) = check_decoded_model(artifacts, &context, Some(layer));
     let effective = effective.unwrap_or_else(|| {
         let catalog: Vec<_> = layer.catalog.iter().map(|(_, def)| def.clone()).collect();
         crate::entity_model::effective_object_types(
@@ -180,14 +140,14 @@ pub(crate) fn check_catalog_model_with_env(
             },
         )
     });
-    (findings, effective, env)
+    (findings, effective)
 }
 
 fn check_decoded_model(
     artifacts: &[&ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
     catalog_layer: Option<&Layer>,
-) -> (Vec<Diagnostic>, Option<EffectiveResult>, CheckingEnvResult) {
+) -> (Vec<Diagnostic>, Option<EffectiveResult>) {
     let mut out = check_layer_scopes(artifacts, context.tenant.map(|tenant| tenant.tenant_id));
     let (decoded_local, scope_groups, mut findings) = decode_candidates(artifacts);
     let mut scopes = artifacts
@@ -200,7 +160,7 @@ fn check_decoded_model(
         .is_some_and(|first| scopes.any(|a| a.scope != first.scope));
     if decoded_local.is_empty() && !mixed {
         out.extend(findings);
-        return (out, None, None);
+        return (out, None);
     }
     let decoded_base: Vec<(usize, EntityRoot)> = context
         .base
@@ -225,7 +185,6 @@ fn check_decoded_model(
     };
 
     let mut effective = None;
-    let mut expr_env = None;
     let mut full_findings = None;
     for (consumer_scope, owned_ids) in scope_groups.into_values() {
         let full = catalog_layer.filter(|_| {
@@ -258,10 +217,9 @@ fn check_decoded_model(
         };
         let group_findings = if full.is_some() {
             full_findings.get_or_insert_with(|| {
-                let (model, objects, env) =
-                    check_with_effective_objects_and_env(&local.as_model(), &entity_context);
+                let (model, objects) =
+                    check_with_effective_objects(&local.as_model(), &entity_context);
                 effective = Some(objects);
-                expr_env = env;
                 group_findings(&catalog, context, &base, local, artifacts, model)
             })
         } else {
@@ -289,7 +247,7 @@ fn check_decoded_model(
     }
 
     out.extend(findings);
-    (out, effective, expr_env)
+    (out, effective)
 }
 
 type ScopeGroups<'a> = BTreeMap<ScopeKey, (&'a ScopeRef, BTreeSet<&'a str>)>;
@@ -423,27 +381,9 @@ pub(crate) fn check_entity_layer_with_markings(
 ) -> Vec<Diagnostic> {
     let path_findings =
         scoped_path_equation_findings(artifacts, context.base, context.registry, views);
-    let slice_access_findings =
-        crate::slice_access::check_slice_read_admission(artifacts, context, views);
-    let model_findings = if context.base.is_empty() && context.tenant.is_none() {
-        if let Some(first) = artifacts.first()
-            && artifacts
-                .iter()
-                .all(|artifact| artifact.scope == first.scope)
-        {
-            views.known(first).entity_model_findings().to_vec()
-        } else if artifacts.is_empty() {
-            Vec::new()
-        } else {
-            check_artifact_set_entity_model(artifacts, context)
-        }
-    } else {
-        check_artifact_set_entity_model(artifacts, context)
-    };
-    model_findings
+    check_artifact_set_entity_model(artifacts, context)
         .into_iter()
         .chain(markings)
-        .chain(slice_access_findings)
         .chain(path_findings)
         .collect()
 }
@@ -702,7 +642,7 @@ impl Layer {
                         .map(|(position, def)| ((artifact, position), def)),
                 );
             }
-            EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
+            EntityRoot::V2Markings(_) => {}
         }
     }
 
@@ -724,26 +664,36 @@ pub(crate) enum Decoded {
 }
 
 fn is_v2(artifact: &ArtifactEnvelope) -> bool {
-    matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.is_entity_ir_v2())
+    matches!(
+        &artifact.payload,
+        ArtifactPayload::Entity(payload)
+            if payload.0.get("entityVersion").and_then(norn_ir::JsonValue::as_str)
+                == Some(norn_ir::ENTITY_IR_V2_VERSION)
+    )
 }
 
 pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     let ArtifactPayload::Entity(payload) = &artifact.payload else {
         return Decoded::NotV2;
     };
-    if !payload.is_entity_ir_v2() {
+    if payload
+        .0
+        .get("entityVersion")
+        .and_then(norn_ir::JsonValue::as_str)
+        != Some(norn_ir::ENTITY_IR_V2_VERSION)
+    {
         return Decoded::NotV2;
     }
     let Ok(value) = serde_json::to_value(payload.to_json_value()) else {
         return Decoded::Invalid;
     };
-    let root = if !payload.object_type.is_absent() {
+    let root = if payload.0.contains_key("objectType") {
         serde_json::from_value(value).map(EntityRoot::V2)
-    } else if !payload.interface.is_absent() {
+    } else if payload.0.contains_key("interface") {
         serde_json::from_value(value).map(EntityRoot::V2Interface)
-    } else if !payload.object_type_extension.is_absent() {
+    } else if payload.0.contains_key("objectTypeExtension") {
         serde_json::from_value(value).map(EntityRoot::V2Extension)
-    } else if !payload.property_types.is_absent() {
+    } else if payload.0.contains_key("propertyTypes") {
         serde_json::from_value(value).map(EntityRoot::V2PropertyTypes)
     } else {
         serde_json::from_value(value).map(EntityRoot::V2Markings)
@@ -765,5 +715,13 @@ fn relocate(diagnostic: &mut Diagnostic, artifact: &ArtifactEnvelope, pointer: &
 }
 
 fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
-    Diagnostic::artifact_error(code, message, artifact, pointer)
+    Diagnostic {
+        witness: None,
+        code: DiagnosticCode::new(code),
+        severity: DiagnosticSeverity::Error,
+        message,
+        span: Some(Span::pointer(pointer)),
+        artifact_id: Some(artifact.artifact_id.clone()),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+    }
 }

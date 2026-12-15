@@ -10,11 +10,7 @@ use std::collections::BTreeSet;
 
 use norn_ir::ObjectTypeName;
 
-mod rule {
-    include!(concat!(env!("OUT_DIR"), "/inheritance_rule.rs"));
-}
-
-pub(crate) use rule::CYCLE_RULE_ID;
+pub(crate) const CYCLE_RULE_ID: &str = norn_datalog::overlap::REGISTERED_INHERITANCE_CYCLE_RULE_ID;
 
 /// Registered refusal: no partial classification may reach ancestry walkers.
 pub(crate) const BUDGET_EXHAUSTED: &str = "object_type.validation.inheritance_budget_exhausted";

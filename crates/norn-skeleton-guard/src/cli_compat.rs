@@ -49,6 +49,11 @@ impl Argument {
 }
 
 impl Command {
+    pub(crate) fn is_v1_to_v2_transition(&self, old: &Self) -> bool {
+        old.format.as_deref() == Some("norn-cli-contract/1")
+            && self.format.as_deref() == Some("norn-cli-contract/2")
+    }
+
     pub(crate) fn compare(&self, old: &Self, path: &str, out: &mut Vec<Violation>) {
         let mut reject = |detail: String| {
             out.push(violation(

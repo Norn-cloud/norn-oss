@@ -25,30 +25,20 @@ duckdb = []
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
-iban = "0.2"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
-lopdf = { version = "0.48", default-features = false }
 norn-authoring = { path = "../norn-authoring" }
 norn-authz = { path = "../norn-authz" }
 norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
 norn-checker = { path = "../norn-checker" }
-norn-intake-gateway = { path = "../norn-intake-gateway" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
-norn-kpi-bench = { path = "../norn-kpi-bench" }
 norn-olap-datafusion = { path = "../norn-olap-datafusion", features = ["fault-injection"] }
 norn-testkit = { path = "../norn-testkit" }
-norn-workers = { path = "../norn-workers" }
 parquet = { version = "59.3.3", default-features = false, features = ["snap", "json"] }
-redb = "=3.1.3"
-rust_xlsxwriter = "0.105"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
 tsrs_vfs = "=7.1.0-beta.tsrs5"
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

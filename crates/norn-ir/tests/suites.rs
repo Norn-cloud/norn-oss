@@ -1,39 +1,17 @@
 #![allow(
     dead_code,
     unreachable_pub,
-    reason = "each suite keeps the visibility it had as its own test binary"
+    clippy::similar_names,
+    clippy::wildcard_enum_match_arm,
+    reason = "each suite keeps the visibility and lint posture it had as its own test binary"
 )]
 
 #[path = "artifact_governance.rs"]
 mod artifact_governance;
-#[path = "data_quality_finding.rs"]
-mod data_quality_finding;
-#[path = "dectest_corpus.rs"]
-mod dectest_corpus;
-#[path = "feed_patch_laws.rs"]
-mod feed_patch_laws;
-#[path = "function_manifest.rs"]
-mod function_manifest;
-#[path = "law_ir.rs"]
-mod law_ir;
 #[path = "limit_profile.rs"]
 mod limit_profile;
-#[path = "mapping_ir.rs"]
-mod mapping_ir;
 #[path = "runtime_values.rs"]
 mod runtime_values;
-#[path = "source_tree.rs"]
-mod source_tree;
-#[path = "typed_action_rule_roots.rs"]
-mod typed_action_rule_roots;
-#[path = "typed_payload_roots_fixtures.rs"]
-mod typed_payload_roots_fixtures;
-#[path = "typed_payload_roots_schema.rs"]
-mod typed_payload_roots_schema;
-#[path = "typed_remaining_roots.rs"]
-mod typed_remaining_roots;
-#[path = "typed_setting_business_pack_roots.rs"]
-mod typed_setting_business_pack_roots;
 #[path = "v2_contracts.rs"]
 mod v2_contracts;
 

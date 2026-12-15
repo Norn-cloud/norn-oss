@@ -232,3 +232,38 @@ impl CommitmentEnvelope {
         Ok(envelope)
     }
 }
+
+/// Exact committed versions observed by a read. Combining entries does not
+/// imply a globally atomic snapshot across the cells.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CellFrontier(std::collections::BTreeMap<CellId, u64>);
+
+impl CellFrontier {
+    /// A local read at one committed sequence (zero denotes genesis).
+    #[must_use]
+    pub fn local(cell: CellId, commit_seq: u64) -> Self {
+        Self(std::collections::BTreeMap::from([(cell, commit_seq)]))
+    }
+
+    /// The exact sequence observed for each contributing cell.
+    #[must_use]
+    pub const fn sequences(&self) -> &std::collections::BTreeMap<CellId, u64> {
+        &self.0
+    }
+
+    /// Join compatible observations. Report the first cell read at two
+    /// different versions and leave both original frontiers intact.
+    pub fn merge(&self, other: &Self) -> Result<Self, CellId> {
+        let mut joined = self.0.clone();
+        for (cell, seq) in &other.0 {
+            if joined
+                .insert(cell.clone(), *seq)
+                .is_some_and(|earlier| earlier != *seq)
+            {
+                return Err(cell.clone());
+            }
+        }
+        Ok(Self(joined))
+    }
+}

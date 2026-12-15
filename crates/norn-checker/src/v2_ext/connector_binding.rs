@@ -432,11 +432,17 @@ fn primary_binding_type(action: &Value) -> Option<&str> {
     None
 }
 
-fn connector_has_idempotency(conn: &norn_ir::ConnectorPayload) -> bool {
-    conn.commands
-        .as_value()
-        .and_then(|value| value.decode::<Vec<norn_ir::ConnectorCommand>>().ok())
-        .is_some_and(|commands| commands.iter().any(|cmd| cmd.idempotency.is_some()))
+fn connector_has_idempotency(conn: &norn_ir::OpaquePayload) -> bool {
+    conn.0
+        .get("commands")
+        .and_then(norn_ir::JsonValue::as_array)
+        .is_some_and(|commands| {
+            commands.iter().any(|cmd| {
+                cmd.as_object()
+                    .and_then(|obj| obj.get("idempotency"))
+                    .is_some_and(|val| !matches!(val, norn_ir::JsonValue::Null))
+            })
+        })
 }
 
 fn index_connectors(pool: &[&ArtifactEnvelope]) -> BTreeMap<String, ConnectorInfo> {

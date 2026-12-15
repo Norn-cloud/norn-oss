@@ -56,21 +56,18 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     if output.stdout.is_empty() {
         return output;
     }
+    let _ = prove;
     let context = context_json.as_deref().unwrap_or("null");
-    let honesty_output = if format == CheckFormat::Json {
-        crate::check_prove::HonestyOutput::Skip
-    } else {
-        crate::check_prove::HonestyOutput::Include
-    };
-    let (grades, law_honesty) = artifacts_json.as_deref().map_or((None, None), |artifacts| {
-        crate::check_prove::load_grades_and_honesty(
-            artifacts,
-            context,
-            &output.stdout,
-            prove,
-            honesty_output,
-        )
+    let grades = artifacts_json.as_deref().and_then(|artifacts| {
+        crate::check_grades::load_with_context(artifacts, context, &output.stdout)
     });
+    let law_honesty = (format != CheckFormat::Json)
+        .then(|| {
+            artifacts_json.as_deref().and_then(|artifacts| {
+                crate::explain_support::load_candidate_law_honesty_with_context(artifacts, context)
+            })
+        })
+        .flatten();
     if grades.as_ref().is_some_and(crate::check_grades::refused) {
         output.exit_code = output.exit_code.max(1);
     }

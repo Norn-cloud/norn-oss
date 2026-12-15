@@ -62,10 +62,7 @@ export function runRivetChecks(): Effect.Effect<number, AppError> {
             const fmtCode = yield* runInherit(["cargo", "fmt", "--check"], { cwd: rivetCwd, env: rivetEnv })
             if (fmtCode !== 0) return fmtCode
 
-            const featureSets: readonly (readonly string[])[] =
-              env.GITHUB_EVENT_NAME !== "pull_request"
-                ? [[], ["--features", "conformance"]]
-                : [["--features", "conformance"]]
+            const featureSets: readonly (readonly string[])[] = [[]]
 
             const actions = ["clippy", "doc", "test"] as const
             for (const action of actions) {

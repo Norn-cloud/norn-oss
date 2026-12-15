@@ -955,6 +955,14 @@ mod tests {
 
     #[test]
     fn three_state_progress_table() {
+        fn subset<T>(values: &[T], mask: usize) -> Vec<&T> {
+            values
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, value)| value)
+                .collect()
+        }
         let live = ["a", "b", "c"];
         let mut candidates = Vec::new();
         for from in live {
@@ -963,14 +971,6 @@ mod tests {
                     candidates.push(json!({"id":format!("{from}_{to}"),"from":[from],"to":to}));
                 }
             }
-        }
-        fn subset<T>(values: &[T], mask: usize) -> Vec<&T> {
-            values
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| mask & (1 << i) != 0)
-                .map(|(_, value)| value)
-                .collect()
         }
         norn_testkit::finite::check_property(0..512, |mask| {
             let transitions = subset(&candidates, mask);

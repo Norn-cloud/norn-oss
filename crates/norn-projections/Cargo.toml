@@ -4,39 +4,18 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "JSON Schema, SQLite DDL, Cedar schema/loss, OWL, types (ring 0)"
+description = "SQLite DDL, Cedar schema/loss, lifecycle diagrams, and MCP tool projections (ring 0)"
 autotests = false
 
 [lib]
 path = "src/lib.rs"
-doctest = false
 
-[features]
-default = []
-data-science = [
-  "dep:anofox-forecast",
-  "dep:jiff",
-  "dep:nalgebra",
-  "dep:ndarray",
-  "dep:petgraph",
-  "dep:serde",
-  "dep:statrs",
-  "dep:survival",
-]
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
 
 [dependencies]
-anofox-forecast = { version = "0.23.0", default-features = false, features = ["js"], optional = true }
-jiff = { version = "0.2.37", default-features = false, features = ["alloc"], optional = true }
-microlp = "0.9.0"
-nalgebra = { version = "0.33.3", default-features = false, features = ["std"], optional = true }
-ndarray = { version = "0.17.2", optional = true }
 norn-ir = { path = "../norn-ir" }
-petgraph = { version = "0.8.3", default-features = false, features = ["std"], optional = true }
-rapidfuzz = "0.5.0"
-serde = { version = "1.0.228", default-features = false, features = ["derive", "std"], optional = true }
-statrs = { version = "0.18.0", default-features = false, optional = true }
-survival = { version = "2.1.0", default-features = false, optional = true }
-vpsearch = "2.1.0"
 
 [lints]
 workspace = true
@@ -45,9 +24,3 @@ workspace = true
 norn-testkit = { path = "../norn-testkit" }
 serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }
 serde_json = "1.0.150"
-
-[[example]]
-name = "intelligence_domains"
-path = "examples/intelligence_domains/main.rs"
-test = true
-required-features = ["data-science"]

@@ -1,529 +1,79 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "widget.binding.exact_value_unhandled",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.duplicate_entry",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a widget's catalog declares one entry id twice: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.duplicate_renderer",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "two catalog entries render the same field type: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.event_payload_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page event's payload differs from the catalog event it raises: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.invalid_prop",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a catalog component's prop does not compile or does not fit its declared type: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.island_machine",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an opaque island declares an interaction machine: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.unbound_prop",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a catalog component's required prop is not bound: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.unknown_entry",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page places a catalog component that is not declared: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.unknown_event",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page event from a catalog component does not name one of its declared events: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.catalog.unknown_prop",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a catalog component is given a prop its entry does not declare: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.control_missing_for_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a declared navigation item or action binding has no control that offers it: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.control_without_legal_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a navigation control leads to a page the app does not declare: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.dialog_depth_exceeds_verified_bound",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "dialog nesting exceeds the stacked dialogs the renderer interaction statechart is verified for: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.dialog_no_keyboard_close",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a dialog can only be dismissed by pointer; it needs a visible close or Escape: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.dialog_no_restore_target",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a dialog has no focus restore target (action control inside it, named enclosing region or page): {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.evaluation_refused",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "Interaction relations exceeded the evaluation profile: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.keyboard_unreachable_control",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an interactive control is not keyboard reachable: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.nullable_without_clear",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a field bound to a nullable input cannot be cleared to null (no clear affordance, or always required): {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.unnamed_control",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an interactive control has no accessible name: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.interaction.unreachable_page",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "an app page has no control that reaches it from the entry page: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.layer.dismissal_refused_without_cause",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a UI SDK layer refuses dismissal where nothing justifies it: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.layer.notification_intrusive",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a notification surface holds the page: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.assumption_violated",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page state is shown while the object is in a lifecycle state it does not assume: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.completion_unknown",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "a page state and an object state reach an ending of both only through guarded transitions: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.stuck",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page state and an object state together reach no ending of both: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.sync_not_accepted",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page transition synced with a lifecycle transition is not the accepted outcome of an action call: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.sync_unfired",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "the action behind a synced page transition cannot fire its lifecycle transition: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.uncovered_transition",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "a lifecycle transition the page fires is taken by no run: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.unknown_lifecycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine names a lifecycle the object type does not declare: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.lifecycle.unknown_reference",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine's lifecycle sync or assumption names an undeclared state or transition: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.absorbing_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a non-terminal page machine state has no exit: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.await_outside_pending",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine state that is not pending declares awaits or a deadline: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.cancel_outside_pending",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine cancel effect is not a self-transition of a pending state on an input event: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.completion_unknown",
-        tier: Tier::T2,
-        severity: Severity::Info,
-        message: "an idle or terminal state is reachable from a page machine state only through guarded transitions: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.component_guard_outside_catalog",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine transition leaves its guard to component code: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.control_without_event",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page control raises no event of the page machine: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.duplicate_id",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine declares one field, event, state or transition id twice: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.error_without_recovery",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine error state offers no Retry or Close a person drives: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.failure_without_retry_or_close",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine state a failed call enters offers no Retry or Close a person drives: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.initial_not_idle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine's initial state is not an idle state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.input_free_cycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine state is on a cycle that runs on timers alone: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.invalid_event",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine event is malformed: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.invalid_expression",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine guard or assignment does not compile or type-check: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.invalid_field",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine field or payload member has a missing or ill-typed initial value: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.nondeterministic",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine state has more than one unguarded transition on one event or outcome: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.outcome_code_undeclared",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine handles a refusal code the awaited call cannot produce: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.outcome_impossible",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine handles an outcome the awaited call cannot have: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.outcome_outside_pending",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine outcome event fires from a state that is not pending: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.pending_abandoned",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine leaves a pending state on an event that is not the call's outcome: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.pending_entered_without_start",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a transition enters a pending page machine state without starting exactly the call it awaits: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.pending_outcome_uncovered",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a pending page machine state has no unguarded transition for an outcome its call can have: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.pending_without_await",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a pending page machine state does not name the call or read it awaits: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.pending_without_deadline",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a pending page machine state has no positive deadline: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.start_without_pending",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine starts a call that no pending state awaits, or one already in flight: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.terminal_has_transition",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a terminal page machine state has an outgoing transition: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.trap_region",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "no idle or terminal state is reachable from a page machine state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.unknown_reference",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine names a state, event, field, node, binding, operation or navigation item it does not declare: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.machine.unreachable_state",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page machine state cannot be reached from the initial state: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.approval_sod_bypass",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget approval slot {slot} on {object_type} omits separation of duties or approve and refuse resolution paths",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.lifecycle_incomplete",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget lifecycle badge slot {slot} on {object_type} omits reachable states {states}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.linear_orphan",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget displaying linear object type {object_type} omits a discharge action trigger for reachable non-terminal state {state}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.provenance_missing",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget provenance slot {slot} on {object_type} omits an inspectable lineage affordance",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.raw_value_escape",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget performs unsealed raw payload access or client-side collection aggregation at {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.substructural_double_fire",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget action slot {slot} targeting {consumption} object type {object_type} omits double-fire safeguards",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.unanchored_interval",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget slot {slot} binds interval object type {object_type} without required start, end, timezone, or order validation",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.unanchored_measure",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget slot {slot} renders measure property {property} on {object_type} without binding unit or currency",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.ontology.unbound_trait",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget references ontology type {object_type} carrying trait {trait_name} without a corresponding UiSemanticAnchor",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.tier2.unwaived",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "WidgetIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "widget.validation.missing_dependency",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "widget references '{artifactId}' without declaring it as a dependency",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "widget.validation.ring1_required",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.validation.unsafe_action_binding",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "action binding must target a Norn action or process command, not a raw mutation",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "widget.view.behavior_unfit",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a node carries an accessibility behaviour its component cannot have, or lists one twice: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.view.subject_mismatch",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page view's kind cannot present its subject: {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "widget.view.subject_unbound",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "a page view's object type or action is neither read nor called by the contract: {detail}",
-        since: "0.2.0",
-    },
-];
+decls! {
+    "widget.binding.exact_value_unhandled", T2, Error, "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {detail}", "0.2.0";
+    "widget.catalog.duplicate_entry", T2, Error, "a widget's catalog declares one entry id twice: {detail}", "0.2.0";
+    "widget.catalog.duplicate_renderer", T2, Error, "two catalog entries render the same field type: {detail}", "0.2.0";
+    "widget.catalog.event_payload_mismatch", T2, Error, "a page event's payload differs from the catalog event it raises: {detail}", "0.2.0";
+    "widget.catalog.invalid_prop", T2, Error, "a catalog component's prop does not compile or does not fit its declared type: {detail}", "0.2.0";
+    "widget.catalog.island_machine", T2, Error, "an opaque island declares an interaction machine: {detail}", "0.2.0";
+    "widget.catalog.unbound_prop", T2, Error, "a catalog component's required prop is not bound: {detail}", "0.2.0";
+    "widget.catalog.unknown_entry", T2, Error, "a page places a catalog component that is not declared: {detail}", "0.2.0";
+    "widget.catalog.unknown_event", T2, Error, "a page event from a catalog component does not name one of its declared events: {detail}", "0.2.0";
+    "widget.catalog.unknown_prop", T2, Error, "a catalog component is given a prop its entry does not declare: {detail}", "0.2.0";
+    "widget.interaction.control_missing_for_transition", T2, Error, "a declared navigation item or action binding has no control that offers it: {detail}", "0.2.0";
+    "widget.interaction.control_without_legal_transition", T2, Error, "a navigation control leads to a page the app does not declare: {detail}", "0.2.0";
+    "widget.interaction.dialog_depth_exceeds_verified_bound", T2, Error, "dialog nesting exceeds the stacked dialogs the renderer interaction statechart is verified for: {detail}", "0.2.0";
+    "widget.interaction.dialog_no_keyboard_close", T2, Error, "a dialog can only be dismissed by pointer; it needs a visible close or Escape: {detail}", "0.2.0";
+    "widget.interaction.dialog_no_restore_target", T2, Error, "a dialog has no focus restore target (action control inside it, named enclosing region or page): {detail}", "0.2.0";
+    "widget.interaction.evaluation_refused", T2, Error, "Interaction relations exceeded the evaluation profile: {detail}", "0.2.0";
+    "widget.interaction.keyboard_unreachable_control", T2, Error, "an interactive control is not keyboard reachable: {detail}", "0.2.0";
+    "widget.interaction.nullable_without_clear", T2, Error, "a field bound to a nullable input cannot be cleared to null (no clear affordance, or always required): {detail}", "0.2.0";
+    "widget.interaction.unnamed_control", T2, Error, "an interactive control has no accessible name: {detail}", "0.2.0";
+    "widget.interaction.unreachable_page", T2, Error, "an app page has no control that reaches it from the entry page: {detail}", "0.2.0";
+    "widget.layer.dismissal_refused_without_cause", T2, Error, "a UI SDK layer refuses dismissal where nothing justifies it: {detail}", "0.2.0";
+    "widget.layer.notification_intrusive", T2, Error, "a notification surface holds the page: {detail}", "0.2.0";
+    "widget.lifecycle.assumption_violated", T2, Error, "a page state is shown while the object is in a lifecycle state it does not assume: {detail}", "0.2.0";
+    "widget.lifecycle.completion_unknown", T2, Info, "a page state and an object state reach an ending of both only through guarded transitions: {detail}", "0.2.0";
+    "widget.lifecycle.stuck", T2, Error, "a page state and an object state together reach no ending of both: {detail}", "0.2.0";
+    "widget.lifecycle.sync_not_accepted", T2, Error, "a page transition synced with a lifecycle transition is not the accepted outcome of an action call: {detail}", "0.2.0";
+    "widget.lifecycle.sync_unfired", T2, Error, "the action behind a synced page transition cannot fire its lifecycle transition: {detail}", "0.2.0";
+    "widget.lifecycle.uncovered_transition", T2, Info, "a lifecycle transition the page fires is taken by no run: {detail}", "0.2.0";
+    "widget.lifecycle.unknown_lifecycle", T2, Error, "a page machine names a lifecycle the object type does not declare: {detail}", "0.2.0";
+    "widget.lifecycle.unknown_reference", T2, Error, "a page machine's lifecycle sync or assumption names an undeclared state or transition: {detail}", "0.2.0";
+    "widget.machine.absorbing_state", T2, Error, "a non-terminal page machine state has no exit: {detail}", "0.2.0";
+    "widget.machine.await_outside_pending", T2, Error, "a page machine state that is not pending declares awaits or a deadline: {detail}", "0.2.0";
+    "widget.machine.cancel_outside_pending", T2, Error, "a page machine cancel effect is not a self-transition of a pending state on an input event: {detail}", "0.2.0";
+    "widget.machine.completion_unknown", T2, Info, "an idle or terminal state is reachable from a page machine state only through guarded transitions: {detail}", "0.2.0";
+    "widget.machine.component_guard_outside_catalog", T2, Error, "a page machine transition leaves its guard to component code: {detail}", "0.2.0";
+    "widget.machine.control_without_event", T2, Error, "a page control raises no event of the page machine: {detail}", "0.2.0";
+    "widget.machine.duplicate_id", T2, Error, "a page machine declares one field, event, state or transition id twice: {detail}", "0.2.0";
+    "widget.machine.error_without_recovery", T2, Error, "a page machine error state offers no Retry or Close a person drives: {detail}", "0.2.0";
+    "widget.machine.failure_without_retry_or_close", T2, Error, "a page machine state a failed call enters offers no Retry or Close a person drives: {detail}", "0.2.0";
+    "widget.machine.initial_not_idle", T2, Error, "a page machine's initial state is not an idle state: {detail}", "0.2.0";
+    "widget.machine.input_free_cycle", T2, Error, "a page machine state is on a cycle that runs on timers alone: {detail}", "0.2.0";
+    "widget.machine.invalid_event", T2, Error, "a page machine event is malformed: {detail}", "0.2.0";
+    "widget.machine.invalid_expression", T2, Error, "a page machine guard or assignment does not compile or type-check: {detail}", "0.2.0";
+    "widget.machine.invalid_field", T2, Error, "a page machine field or payload member has a missing or ill-typed initial value: {detail}", "0.2.0";
+    "widget.machine.nondeterministic", T2, Error, "a page machine state has more than one unguarded transition on one event or outcome: {detail}", "0.2.0";
+    "widget.machine.outcome_code_undeclared", T2, Error, "a page machine handles a refusal code the awaited call cannot produce: {detail}", "0.2.0";
+    "widget.machine.outcome_impossible", T2, Error, "a page machine handles an outcome the awaited call cannot have: {detail}", "0.2.0";
+    "widget.machine.outcome_outside_pending", T2, Error, "a page machine outcome event fires from a state that is not pending: {detail}", "0.2.0";
+    "widget.machine.pending_abandoned", T2, Error, "a page machine leaves a pending state on an event that is not the call's outcome: {detail}", "0.2.0";
+    "widget.machine.pending_entered_without_start", T2, Error, "a transition enters a pending page machine state without starting exactly the call it awaits: {detail}", "0.2.0";
+    "widget.machine.pending_outcome_uncovered", T2, Error, "a pending page machine state has no unguarded transition for an outcome its call can have: {detail}", "0.2.0";
+    "widget.machine.pending_without_await", T2, Error, "a pending page machine state does not name the call or read it awaits: {detail}", "0.2.0";
+    "widget.machine.pending_without_deadline", T2, Error, "a pending page machine state has no positive deadline: {detail}", "0.2.0";
+    "widget.machine.start_without_pending", T2, Error, "a page machine starts a call that no pending state awaits, or one already in flight: {detail}", "0.2.0";
+    "widget.machine.terminal_has_transition", T2, Error, "a terminal page machine state has an outgoing transition: {detail}", "0.2.0";
+    "widget.machine.trap_region", T2, Error, "no idle or terminal state is reachable from a page machine state: {detail}", "0.2.0";
+    "widget.machine.unknown_reference", T2, Error, "a page machine names a state, event, field, node, binding, operation or navigation item it does not declare: {detail}", "0.2.0";
+    "widget.machine.unreachable_state", T2, Error, "a page machine state cannot be reached from the initial state: {detail}", "0.2.0";
+    "widget.ontology.approval_sod_bypass", T3, Error, "widget approval slot {slot} on {object_type} omits separation of duties or approve and refuse resolution paths", "0.2.0";
+    "widget.ontology.lifecycle_incomplete", T3, Error, "widget lifecycle badge slot {slot} on {object_type} omits reachable states {states}", "0.2.0";
+    "widget.ontology.linear_orphan", T3, Error, "widget displaying linear object type {object_type} omits a discharge action trigger for reachable non-terminal state {state}", "0.2.0";
+    "widget.ontology.provenance_missing", T3, Error, "widget provenance slot {slot} on {object_type} omits an inspectable lineage affordance", "0.2.0";
+    "widget.ontology.raw_value_escape", T3, Error, "widget performs unsealed raw payload access or client-side collection aggregation at {detail}", "0.2.0";
+    "widget.ontology.substructural_double_fire", T3, Error, "widget action slot {slot} targeting {consumption} object type {object_type} omits double-fire safeguards", "0.2.0";
+    "widget.ontology.unanchored_interval", T3, Error, "widget slot {slot} binds interval object type {object_type} without required start, end, timezone, or order validation", "0.2.0";
+    "widget.ontology.unanchored_measure", T3, Error, "widget slot {slot} renders measure property {property} on {object_type} without binding unit or currency", "0.2.0";
+    "widget.ontology.unbound_trait", T3, Error, "widget references ontology type {object_type} carrying trait {trait_name} without a corresponding UiSemanticAnchor", "0.2.0";
+    "widget.tier2.unwaived", T3, Error, "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {detail}", "0.2.0";
+    "widget.validation.invalid_payload", T2, Error, "WidgetIR payload is invalid at {path}: {detail}", "0.1.0";
+    "widget.validation.missing_dependency", T2, Error, "widget references '{artifactId}' without declaring it as a dependency", "0.1.0";
+    "widget.validation.ring1_required", T2, Error, "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone", "0.2.0";
+    "widget.validation.unsafe_action_binding", T2, Error, "action binding must target a Norn action or process command, not a raw mutation", "0.1.0";
+    "widget.view.behavior_unfit", T2, Error, "a node carries an accessibility behaviour its component cannot have, or lists one twice: {detail}", "0.2.0";
+    "widget.view.subject_mismatch", T2, Error, "a page view's kind cannot present its subject: {detail}", "0.2.0";
+    "widget.view.subject_unbound", T2, Error, "a page view's object type or action is neither read nor called by the contract: {detail}", "0.2.0";
+}

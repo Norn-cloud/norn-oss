@@ -1,0 +1,370 @@
+//! Grouped commit admission options, link reads, dispatch lineage, committed reads, and action definitions fence.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use norn_kernel::{
+    Command, CommandId, Consumed, DueTimer, FactKey, FactVersion, Generation, LedgerSeq, LinkKey,
+    ObservationId, OwnedRowsCommitProof, TimerId,
+};
+use serde::de::DeserializeOwned;
+
+use super::{
+    CommitRecord, SqliteCell, due_timer, from_runtime, written_link_versions, written_versions,
+};
+use crate::engine::SqlEngine;
+use crate::error::CellError;
+use crate::reactive::{DecodeBudget, ReactiveLimits};
+use crate::read::HostReader;
+use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD};
+
+#[derive(Default)]
+pub(crate) struct CommitProofs {
+    pub(crate) owned_rows: Option<OwnedRowsCommitProof>,
+    pub(crate) stamp: Option<norn_kernel::CreatorStampProof>,
+}
+
+#[derive(Default)]
+pub(crate) struct CommitAttachments<'a> {
+    pub(crate) quantity: Option<(&'a [norn_ir::quantity_ledger::QuantityRequest], &'a str)>,
+    pub(crate) quantity_auto_fence: bool,
+    pub(crate) bookkeeping: Option<(norn_ir::RuntimeValue, Option<u64>)>,
+    pub(crate) settling: Option<crate::store::ParkedSettlement>,
+}
+
+#[derive(Default)]
+pub(crate) struct CommitOptions<'a> {
+    pub(crate) proofs: CommitProofs,
+    pub(crate) attachments: CommitAttachments<'a>,
+    pub(crate) derived: &'a [(FactKey, Vec<String>)],
+    pub(crate) references: &'a [norn_kernel::FactExpectation],
+    pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
+    pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
+    pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
+    pub(crate) action_call_markings: BTreeSet<String>,
+    pub(crate) claim_fences: &'a [norn_kernel::action_commit::v2_claims::ClaimFence],
+}
+
+impl<'a> CommitOptions<'a> {
+    pub(crate) fn with_quantity(
+        mut self,
+        requests: &'a [norn_ir::quantity_ledger::QuantityRequest],
+        key: &'a str,
+    ) -> Self {
+        self.attachments.quantity = Some((requests, key));
+        self
+    }
+
+    pub(crate) fn for_action_proofs(
+        stamp: Option<norn_kernel::CreatorStampProof>,
+        quantity: Option<(
+            &'a norn_ir::quantity_ledger::QuantityRequest,
+            &'a str,
+            norn_kernel::QuantityFenceMode,
+        )>,
+    ) -> Self {
+        Self {
+            proofs: CommitProofs {
+                stamp,
+                ..Default::default()
+            },
+            attachments: CommitAttachments {
+                quantity: quantity.map(|(r, k, _)| (std::slice::from_ref(r), k)),
+                quantity_auto_fence: matches!(
+                    quantity,
+                    Some((_, _, norn_kernel::QuantityFenceMode::AutoResolve))
+                ),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn apply_reference_proof(
+        &mut self,
+        proof: Option<&'a norn_kernel::action_commit::ActionReferenceReads>,
+        model: &crate::Model,
+    ) {
+        let Some(p) = proof else {
+            return;
+        };
+        if p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts()) {
+            (self.references, self.property_reads, self.write_lineage) =
+                (p.reference_reads(), p.property_reads(), p.write_lineage());
+        }
+        if !p.cleared_link_markings().is_empty() {
+            self.cleared_link_markings = Some(p.cleared_link_markings());
+        }
+        if !p.action_call_markings().is_empty() {
+            p.action_call_markings()
+                .clone_into(&mut self.action_call_markings);
+        }
+    }
+
+    pub(crate) fn for_owned_rows(
+        proof: OwnedRowsCommitProof,
+        quantity: Option<&'a (norn_ir::quantity_ledger::QuantityRequest, String)>,
+    ) -> Self {
+        let quantity_auto_fence =
+            proof.quantity_fence_mode() == norn_kernel::QuantityFenceMode::AutoResolve;
+        Self {
+            proofs: CommitProofs {
+                owned_rows: Some(proof),
+                ..Default::default()
+            },
+            attachments: CommitAttachments {
+                quantity: quantity.map(|(r, k)| (std::slice::from_ref(r), k.as_str())),
+                quantity_auto_fence,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub(super) fn bounded_links_of<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    key: &FactKey,
+    max_records: usize,
+    max_bytes: usize,
+) -> Result<Option<Vec<LinkKey>>, CellError> {
+    if max_records == 0 {
+        return Ok(None);
+    }
+    let mut limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
+    limits.max_scan = max_records;
+    limits.max_candidate_bytes_per_commit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let mut budget = DecodeBudget::new(&limits);
+    let Some(page) = reader.links_touching_page_with_budget(
+        MAIN_WORLD,
+        key.object_type.as_str(),
+        &key.key,
+        crate::read::LinkDirection::Both,
+        None,
+        None,
+        max_records,
+        &mut budget,
+        u64::try_from(max_bytes).unwrap_or(u64::MAX),
+    )?
+    else {
+        return Ok(None);
+    };
+    if page.has_more_candidates || (page.candidate_count > 0 && page.candidate_bytes == 0) {
+        return Ok(None);
+    }
+    Ok(Some(
+        page.items
+            .into_iter()
+            .map(|r| {
+                let l = r.edge;
+                LinkKey::new(
+                    FactKey::new(l.source_type, l.source),
+                    l.link,
+                    FactKey::new(l.target_type, l.target),
+                )
+            })
+            .collect(),
+    ))
+}
+
+pub(super) fn links_of<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    key: &FactKey,
+) -> Result<Vec<LinkKey>, CellError> {
+    let mut links: Vec<LinkKey> = reader
+        .links_touching(MAIN_WORLD, key.object_type.as_str(), &key.key)?
+        .into_iter()
+        .map(|l| {
+            LinkKey::new(
+                FactKey::new(l.source_type, l.source),
+                l.link,
+                FactKey::new(l.target_type, l.target),
+            )
+        })
+        .collect();
+    links.sort();
+    Ok(links)
+}
+
+fn consumed(c: &Consumption) -> Consumed {
+    match c {
+        Consumption::Timer {
+            timer_id,
+            incarnation,
+        } => Consumed::Timer {
+            id: TimerId(timer_id.clone()),
+            incarnation: LedgerSeq(*incarnation),
+        },
+        Consumption::Result {
+            command_id,
+            generation,
+        } => Consumed::Result {
+            command: CommandId(command_id.clone()),
+            generation: Generation(*generation),
+        },
+        Consumption::Observation { observation_id } => Consumed::Observation {
+            id: ObservationId(observation_id.clone()),
+        },
+    }
+}
+
+struct ActionDefinitionsGuard {
+    slot: Arc<Mutex<Option<u64>>>,
+    previous: Option<u64>,
+}
+impl Drop for ActionDefinitionsGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = self.previous;
+        }
+    }
+}
+
+impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
+    /// Run an action under the definitions version that supplied its authority.
+    pub fn with_definitions_version<T>(
+        &mut self,
+        expected: u64,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, CellError> {
+        let slot = Arc::clone(&self.store.action_definitions_version);
+        let previous = {
+            let mut active = slot.lock().map_err(|e| {
+                CellError::Engine(format!("action definitions fence poisoned: {e}"))
+            })?;
+            if active.is_some_and(|v| v != expected) {
+                return Err(CellError::DefinitionVersionConflict {
+                    expected: Some(expected),
+                    actual: *active,
+                });
+            }
+            active.replace(expected)
+        };
+        let _guard = ActionDefinitionsGuard { slot, previous };
+        Ok(run(self))
+    }
+
+    pub(super) fn dispatch_lineage(
+        &self,
+        pending: &crate::read::PendingCommand,
+        reads: &mut Vec<norn_kernel::FactExpectation>,
+        events: &mut Vec<u64>,
+    ) -> Result<(), CellError> {
+        let Some(record) = self.store.local_export_record(pending.commit_seq)? else {
+            events.push(0);
+            return Ok(());
+        };
+        let batch = record.batch;
+        if batch.world != MAIN_WORLD
+            || batch.scope != self.scope
+            || !batch
+                .effects
+                .iter()
+                .any(|e| matches!(e, EffectRow::Enqueue { command } if command == &pending.command))
+        {
+            return Err(CellError::HistoricalValueUnproven(
+                "Function dispatch does not match its trusted enqueue record".to_owned(),
+            ));
+        }
+        let state_key = FactKey::new(
+            crate::function_receipt::FUNCTION_COMMAND_TYPE,
+            pending.command.command_id.as_str(),
+        );
+        let state = batch.writes.iter().find_map(|w| match w {
+            FactWriteRow::Put {
+                object_type,
+                key,
+                values,
+            } if object_type == state_key.object_type.as_str() && key == &state_key.key => {
+                values.get("state").and_then(|v| {
+                    norn_ir::runtime::decode::<norn_kernel::result_reconciliation::CommandState>(v)
+                        .ok()
+                })
+            }
+            FactWriteRow::Put { .. } | FactWriteRow::Delete { .. } => None,
+        });
+        if state.is_none_or(|s| {
+            s.generation.0 != pending.command.generation || s.cancelled || s.accepted.is_some()
+        }) {
+            return Err(CellError::HistoricalValueUnproven(
+                "Function enqueue lacks its exact dispatch-state snapshot".to_owned(),
+            ));
+        }
+        let version = record
+            .receipt
+            .body
+            .written
+            .iter()
+            .find(|r| r.object_type == state_key.object_type.as_str() && r.key == state_key.key)
+            .map(|r| r.version)
+            .ok_or_else(|| {
+                CellError::HistoricalValueUnproven(
+                    "Function dispatch state lacks its committed version".to_owned(),
+                )
+            })?;
+        reads.push(norn_kernel::FactExpectation {
+            key: state_key,
+            expected: FactVersion(version),
+        });
+        events.extend(batch.marking_events);
+        Ok(())
+    }
+}
+
+impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine>
+    SqliteCell<E, C, I, S>
+{
+    /// The pending commands, oldest first.
+    pub fn pending_commands(&self) -> Result<Vec<Command<C>>, CellError> {
+        self.store
+            .read()
+            .pending_commands()?
+            .into_iter()
+            .map(|p| from_runtime(&p.command.command))
+            .collect()
+    }
+
+    /// The pending timers, ordered by id.
+    pub fn pending_timers(&self) -> Result<Vec<DueTimer<I>>, CellError> {
+        let mut timers = self
+            .store
+            .read()
+            .pending_timers()?
+            .into_iter()
+            .filter(|p| {
+                !p.timer
+                    .timer_id
+                    .starts_with(crate::quantity::EXPIRY_TIMER_PREFIX)
+            })
+            .map(|p| due_timer(&p))
+            .collect::<Result<Vec<DueTimer<I>>, CellError>>()?;
+        timers.sort_by(|a, b| a.timer.id.cmp(&b.timer.id));
+        Ok(timers)
+    }
+
+    /// Every committed ledger entry, in order.
+    pub fn commits(&self) -> Result<Vec<CommitRecord<E>>, CellError> {
+        let reader = self.store.read();
+        let mut events: BTreeMap<u64, Vec<E>> = BTreeMap::new();
+        for entry in reader.ledger(0)? {
+            events
+                .entry(entry.commit_seq)
+                .or_default()
+                .push(from_runtime(&entry.event)?);
+        }
+        reader
+            .receipts()?
+            .into_iter()
+            .map(|r| {
+                let body = r.body;
+                Ok(CommitRecord {
+                    seq: LedgerSeq(body.commit_seq),
+                    consumed: body.consumed.as_ref().map(consumed),
+                    written: written_versions(&body),
+                    linked: written_link_versions(&body),
+                    events: events.remove(&body.commit_seq).unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+}

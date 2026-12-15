@@ -192,6 +192,10 @@ fn parse_base_object(
     })
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "existing v2 base extension parser preserved intact"
+)]
 fn parse_v2_extension_object(
     v2: &Value,
     invariants: Vec<RulePayloadV3>,

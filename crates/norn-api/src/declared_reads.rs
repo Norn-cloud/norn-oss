@@ -591,7 +591,7 @@ impl DeclaredReads {
     pub fn compile_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         let model =
             crate::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
-        let served = crate::action_admission::prepare_action_model_for(&model, artifacts)
+        let served = crate::kernel_set::prepare_action_model_for(&model, artifacts)
             .map_err(|refusal| refusal.explanation)?;
         Self::compile_model(&served, artifacts)
     }

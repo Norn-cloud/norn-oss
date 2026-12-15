@@ -1,11 +1,11 @@
-//! Machine-checkable boundary between conservation checking and authority commit.
+//! Compact conservation seal and template evaluation boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Diagnostic;
 #[allow(
     clippy::wildcard_imports,
-    reason = "moved verbatim from norn-ir, where every quantity-ledger IR type was in scope"
+    reason = "quantity-ledger IR vocabulary is scoped to this boundary"
 )]
 use norn_ir::quantity_ledger::*;
 use sha2::{Digest, Sha256};
@@ -13,10 +13,14 @@ use sha2::{Digest, Sha256};
 use super::diagnostic_codes as c;
 use super::{
     CompiledLedgerLeg, CompiledLedgerPack, CompiledLedgerTemplate, LedgerDiagnostics,
-    check_ledger_pack_raw, diag, fail, has_str, is_canonical_sha256,
+    check_ledger_pack_raw, diag, fail, has_str,
 };
 
 /// Evaluates one compiled template with checked `i128` arithmetic.
+#[allow(
+    clippy::too_many_lines,
+    reason = "input validation and exact leg evaluation run in one bounded pass"
+)]
 pub fn evaluate_ledger_template(
     pack: &CompiledLedgerPack,
     template_id: &str,
@@ -31,38 +35,15 @@ pub fn evaluate_ledger_template(
         )]);
     };
     let mut d = LedgerDiagnostics::new(Some(pack.pack_id.clone()));
-    let values = collect_runtime_inputs(tpl, inputs, &mut d);
-    if !d.entries.is_empty() {
-        return Err(d.entries);
-    }
-    let legs = evaluate_compiled_legs(tpl, &values, &mut d);
-    if !d.entries.is_empty() {
-        return Err(d.entries);
-    }
-    Ok(LedgerTemplateEvaluation {
-        pack_id: pack.pack_id.clone(),
-        template_id: tpl.template_id.clone(),
-        legs,
-    })
-}
-
-fn collect_runtime_inputs(
-    tpl: &CompiledLedgerTemplate,
-    inputs: &[LedgerParameterValue],
-    d: &mut LedgerDiagnostics,
-) -> BTreeMap<String, i128> {
     let (mut seen, mut values) = (BTreeSet::new(), BTreeMap::new());
     for (idx, inp) in inputs.iter().enumerate() {
-        if d.truncated {
-            break;
-        }
         let path = format!("parameters[{idx}]");
         if !seen.insert(inp.parameter_id.as_str()) {
             fail!(
                 d,
                 DUPLICATE_INPUT,
                 format!("{path}.parameterId"),
-                "duplicate runtime parameter `{}`",
+                "duplicate parameter `{}`",
                 inp.parameter_id
             );
             continue;
@@ -72,7 +53,7 @@ fn collect_runtime_inputs(
                 d,
                 UNKNOWN_INPUT,
                 format!("{path}.parameterId"),
-                "unknown runtime parameter `{}`",
+                "unknown parameter `{}`",
                 inp.parameter_id
             );
             continue;
@@ -82,10 +63,8 @@ fn collect_runtime_inputs(
                 d,
                 INPUT_SCALE_MISMATCH,
                 format!("{path}.scale"),
-                "runtime parameter `{}` has scale {}; expected {}",
-                inp.parameter_id,
-                inp.scale,
-                p.scale
+                "parameter `{}` scale mismatch",
+                inp.parameter_id
             );
             continue;
         }
@@ -97,19 +76,14 @@ fn collect_runtime_inputs(
                 d,
                 INPUT_OUT_OF_BOUNDS,
                 format!("{path}.unscaled"),
-                "runtime parameter `{}` value {val} is outside sealed bounds [{}, {}]",
-                inp.parameter_id,
-                p.min_unscaled,
-                p.max_unscaled
+                "parameter `{}` out of bounds",
+                inp.parameter_id
             );
             continue;
         }
         values.insert(inp.parameter_id.clone(), val);
     }
     for pid in tpl.parameters.keys() {
-        if d.truncated {
-            break;
-        }
         if !has_str(&seen, pid) {
             fail!(
                 d,
@@ -119,45 +93,21 @@ fn collect_runtime_inputs(
             );
         }
     }
-    values
-}
+    if !d.entries.is_empty() {
+        return Err(d.entries);
+    }
 
-fn evaluate_compiled_legs(
-    tpl: &CompiledLedgerTemplate,
-    values: &BTreeMap<String, i128>,
-    d: &mut LedgerDiagnostics,
-) -> Vec<EvaluatedLedgerLeg> {
-    let mut out = Vec::with_capacity(tpl.legs.len());
-    let mut residuals: BTreeMap<(String, String), i128> = BTreeMap::new();
+    let mut legs = Vec::with_capacity(tpl.legs.len());
+    let mut residuals: BTreeMap<(&str, &str), i128> = BTreeMap::new();
     for (idx, leg) in tpl.legs.iter().enumerate() {
-        if d.truncated {
-            break;
-        }
         let lp = format!("legs[{idx}].amount");
         let mut amount = leg.amount.constant;
         for (pid, coeff) in &leg.amount.coefficients {
-            if d.truncated {
-                break;
-            }
             let Some(&inp) = values.get(pid) else {
-                fail!(
-                    d,
-                    MISSING_INPUT,
-                    &lp,
-                    "compiled leg requires missing parameter `{pid}`"
-                );
+                fail!(d, MISSING_INPUT, &lp, "missing parameter `{pid}`");
                 continue;
             };
-            let Some(term) = coeff.checked_mul(inp) else {
-                fail!(
-                    d,
-                    EVALUATION_OVERFLOW,
-                    &lp,
-                    "coefficient multiplication overflowed for parameter `{pid}`"
-                );
-                continue;
-            };
-            let Some(next) = amount.checked_add(term) else {
+            let Some(next) = coeff.checked_mul(inp).and_then(|t| amount.checked_add(t)) else {
                 fail!(
                     d,
                     EVALUATION_OVERFLOW,
@@ -169,7 +119,7 @@ fn evaluate_compiled_legs(
             };
             amount = next;
         }
-        let key = (leg.unit_id.clone(), leg.layer.clone());
+        let key = (leg.unit_id.as_str(), leg.layer.as_str());
         let prev = residuals.get(&key).copied().unwrap_or(0);
         if let Some(sum) = prev.checked_add(amount) {
             residuals.insert(key, sum);
@@ -180,7 +130,7 @@ fn evaluate_compiled_legs(
                 &lp,
             );
         }
-        out.push(EvaluatedLedgerLeg {
+        legs.push(EvaluatedLedgerLeg {
             leg_id: leg.leg_id.clone(),
             account_id: leg.account_id.clone(),
             unit_id: leg.unit_id.clone(),
@@ -190,22 +140,26 @@ fn evaluate_compiled_legs(
         });
     }
     for ((uid, layer), res) in residuals {
-        if d.truncated {
-            break;
-        }
         if res != 0 {
             fail!(
                 d,
                 RUNTIME_UNBALANCED,
                 "legs",
-                "runtime residual {res} for unit `{uid}` layer `{layer}`"
+                "runtime residual {res} for `{uid}`/`{layer}`"
             );
         }
     }
-    out
+    if !d.entries.is_empty() {
+        return Err(d.entries);
+    }
+    Ok(LedgerTemplateEvaluation {
+        pack_id: pack.pack_id.clone(),
+        template_id: tpl.template_id.clone(),
+        legs,
+    })
 }
 
-/// Validates identifiers, exact numeric premises, bounded evaluation, and conservation.
+/// Validates identifiers, exact numeric premises, and conservation.
 #[must_use]
 pub fn validate_ledger_pack(pack: &LedgerPackIr) -> LedgerPackValidation {
     check_ledger_pack_raw(pack).0
@@ -256,21 +210,9 @@ impl CompiledLedgerLeg {
     }
 }
 
-pub(crate) fn normalize_ledger_pack_for_conservation(
-    pack: &LedgerPackIr,
-) -> Result<CompiledLedgerPack, LedgerPackValidation> {
-    let (v, compiled, _, trunc) = check_ledger_pack_raw(pack);
-    let only_bal = !trunc
-        && v.diagnostics
-            .iter()
-            .all(|d| d.code == c::UNBALANCED_CONSTANT || d.code == c::UNBALANCED_COEFFICIENT);
-    if only_bal { Ok(compiled) } else { Err(v) }
-}
-
 /// Checked pack plus the exact conservation certificates the runtime may rely on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerPackSeal {
-    change_bounds: BTreeMap<super::BalanceSlice, super::ChangeBounds>,
     pack_sha256: String,
     ontology_artifact: LedgerOntologyArtifactPin,
     unit_bindings_sha256: String,
@@ -279,10 +221,6 @@ pub struct LedgerPackSeal {
 }
 
 impl LedgerPackSeal {
-    #[must_use]
-    pub const fn change_bounds(&self) -> &BTreeMap<super::BalanceSlice, super::ChangeBounds> {
-        &self.change_bounds
-    }
     #[must_use]
     pub fn pack_sha256(&self) -> &str {
         self.pack_sha256.as_str()
@@ -315,7 +253,7 @@ pub fn ledger_pack_sha256(pack: &LedgerPackIr) -> String {
     let mut hash = StableHash::new(b"norn.quantity.ledger-pack.v3");
     match norn_canonical::canonical_json_exact_of(pack) {
         Ok(bytes) => hash.part(b"pack", &bytes),
-        Err(_unencodable) => hash.part(b"unencodable", b"pack"),
+        Err(_) => hash.part(b"unencodable", b"pack"),
     }
     hash.finish()
 }
@@ -326,7 +264,6 @@ pub fn ledger_unit_bindings_sha256(pack: &LedgerPackIr) -> String {
     let mut hash = StableHash::new(b"norn.quantity.unit-bindings.v1");
     hash.ontology_pin(&pack.ontology_artifact);
     for u in &pack.units {
-        hash.marker(b"unit-binding");
         hash.texts(&[
             (b"unit-id", &u.unit_id),
             (b"unit-term-id", &u.unit_term_id),
@@ -355,14 +292,11 @@ pub fn conservation_certificate_sha256(cert: &ConservationCertificate) -> String
         (b"quantity-kind-term-id", &cert.quantity_kind_term_id),
         (b"layer-id", &cert.layer),
     ]);
-    hash.byte(b"unit-precision", cert.unit_precision);
-    hash.text(b"constant-residual", &cert.constant_residual_unscaled);
-    hash.marker(b"parameter-residuals-start");
+    hash.part(b"unit-precision", &[cert.unit_precision]);
+    hash.texts(&[(b"constant-residual", &cert.constant_residual_unscaled)]);
     for (pid, res) in &cert.parameter_residuals_unscaled {
-        hash.marker(b"parameter-residual");
         hash.texts(&[(b"parameter-id", pid), (b"residual", res)]);
     }
-    hash.marker(b"parameter-residuals-end");
     hash.finish()
 }
 
@@ -373,424 +307,12 @@ pub fn seal_ledger_pack(pack: &LedgerPackIr) -> Result<LedgerPackSeal, LedgerPac
         return Err(v);
     }
     Ok(LedgerPackSeal {
-        change_bounds: super::change_bounds::analyze(&compiled),
         pack_sha256,
         ontology_artifact: pack.ontology_artifact.clone(),
         unit_bindings_sha256: ledger_unit_bindings_sha256(pack),
         certificates: v.certificates,
         compiled,
     })
-}
-
-/// Replays the checker and verifies that one certificate belongs to `pack`.
-pub fn verify_conservation_certificate(
-    pack: &LedgerPackIr,
-    cert: &ConservationCertificate,
-) -> Result<(), Vec<Diagnostic>> {
-    let aid = Some(pack.pack_id.clone());
-    let (v, _, sha, _) = check_ledger_pack_raw(pack);
-    let mut diags = Vec::new();
-    for (bad, code, msg, path) in [
-        (
-            cert.certificate_version != CONSERVATION_CERTIFICATE_VERSION
-                || cert.ir_version != pack.ir_version
-                || cert.checker_version != LEDGER_PACK_CHECKER_VERSION,
-            c::CERTIFICATE_VERSION_MISMATCH,
-            "certificate, IR, or checker version does not match the active checker",
-            "certificate",
-        ),
-        (
-            cert.pack_id != pack.pack_id || cert.pack_sha256 != sha,
-            c::CERTIFICATE_PACK_MISMATCH,
-            "certificate is not bound to the exact supplied ledger pack",
-            "certificate.packSha256",
-        ),
-        (
-            cert.certificate_sha256 != conservation_certificate_sha256(cert),
-            c::CERTIFICATE_HASH_MISMATCH,
-            "certificate identity does not match its claims",
-            "certificate.certificateSha256",
-        ),
-    ] {
-        if bad {
-            diags.push(diag(code, msg, path, aid.clone()));
-        }
-    }
-    if !v.ok {
-        diags.extend(v.diagnostics);
-    } else if !v.certificates.iter().any(|x| x == cert) {
-        diags.push(diag(
-            c::CERTIFICATE_CLAIM_MISMATCH,
-            "certificate claims are not in the deterministic checker result",
-            "certificate",
-            aid,
-        ));
-    }
-    if diags.is_empty() { Ok(()) } else { Err(diags) }
-}
-
-/// Checks proof references and exact runtime inputs, emitting a posting commitment.
-pub fn prepare_quantity_posting(
-    seal: &LedgerPackSeal,
-    intent: &QuantityPostingIntent,
-) -> Result<QuantityPostingCommitment, Vec<Diagnostic>> {
-    let aid = Some(seal.pack_id().to_string());
-    validate_posting_intent_header(seal, intent, aid.as_deref())?;
-    let eval = evaluate_ledger_template(&seal.compiled, &intent.template_id, &intent.parameters)?;
-    let mut certs: Vec<_> = seal
-        .certificates
-        .iter()
-        .filter(|x| x.template_id == intent.template_id)
-        .collect();
-    certs.sort_by(|l, r| {
-        (l.unit_id.as_str(), l.layer.as_str()).cmp(&(r.unit_id.as_str(), r.layer.as_str()))
-    });
-    let cp: BTreeSet<_> = certs
-        .iter()
-        .map(|x| (x.unit_id.as_str(), x.layer.as_str(), x.unit_precision))
-        .collect();
-    let ep: BTreeSet<_> = eval
-        .legs
-        .iter()
-        .map(|l| (l.unit_id.as_str(), l.layer.as_str(), l.unit_precision))
-        .collect();
-    if cp != ep
-        || certs
-            .iter()
-            .any(|x| x.certificate_sha256 != conservation_certificate_sha256(x))
-    {
-        return Err(vec![diag(
-            c::CERTIFICATE_COVERAGE_MISMATCH,
-            "certificate set does not exactly cover the evaluated unit/layer partitions",
-            "certificateSha256s",
-            aid,
-        )]);
-    }
-    let cert_shas: Vec<String> = certs
-        .into_iter()
-        .map(|x| x.certificate_sha256.clone())
-        .collect();
-    let param_sha = parameter_sha256(&intent.parameters);
-    let eval_sha = evaluation_sha256(&eval);
-    let input_sha = posting_input_sha256(intent, seal, &cert_shas, &param_sha, &eval_sha);
-    let mut outbox = StableHash::new(b"norn.quantity.outbox-message.v1");
-    outbox.texts(&[
-        (b"scope-key", &intent.scope_key),
-        (b"transition-id", &intent.transition_id),
-        (b"posting-input-sha256", &input_sha),
-    ]);
-    Ok(QuantityPostingCommitment {
-        contract_version: QUANTITY_POSTING_CONTRACT_VERSION.to_string(),
-        scope_key: intent.scope_key.clone(),
-        transition_id: intent.transition_id.clone(),
-        idempotency_key: intent.idempotency_key.clone(),
-        expected_owner_version: intent.expected_owner_version,
-        pack_id: intent.pack_id.clone(),
-        pack_sha256: intent.pack_sha256.clone(),
-        checker_version: intent.checker_version.clone(),
-        template_id: intent.template_id.clone(),
-        certificate_sha256s: cert_shas,
-        parameter_sha256: param_sha,
-        evaluation_sha256: eval_sha,
-        posting_input_sha256: input_sha,
-        outbox_message_id: outbox.finish(),
-        legs: eval.legs,
-    })
-}
-
-fn validate_posting_intent_header(
-    seal: &LedgerPackSeal,
-    intent: &QuantityPostingIntent,
-    aid: Option<&str>,
-) -> Result<(), Vec<Diagnostic>> {
-    let mut diags = Vec::new();
-    let mut err = |code: &str, msg: String, path: &str| {
-        diags.push(diag(code, msg, path, aid.map(str::to_owned)));
-    };
-    if intent.contract_version != QUANTITY_POSTING_CONTRACT_VERSION {
-        err(
-            c::POSTING_CONTRACT_VERSION_MISMATCH,
-            format!(
-                "unsupported posting contract version `{}`; expected `{QUANTITY_POSTING_CONTRACT_VERSION}`",
-                intent.contract_version
-            ),
-            "contractVersion",
-        );
-    }
-    for (path, val) in [
-        ("scopeKey", intent.scope_key.as_str()),
-        ("transitionId", intent.transition_id.as_str()),
-        ("idempotencyKey", intent.idempotency_key.as_str()),
-        ("templateId", intent.template_id.as_str()),
-    ] {
-        if val.is_empty() || val.trim() != val {
-            err(
-                c::POSTING_IDENTITY_EMPTY,
-                format!("{path} must be non-empty and contain no surrounding whitespace"),
-                path,
-            );
-        }
-    }
-    if intent.pack_id != seal.pack_id()
-        || intent.pack_sha256 != seal.pack_sha256()
-        || intent.checker_version != LEDGER_PACK_CHECKER_VERSION
-    {
-        err(
-            c::POSTING_REFERENCE_MISMATCH,
-            "posting references do not match the installed pack seal and checker".to_string(),
-            "packSha256",
-        );
-    }
-    if diags.is_empty() { Ok(()) } else { Err(diags) }
-}
-
-/// Classifies a retry without performing any mutation.
-pub fn classify_quantity_replay(
-    commitment: &QuantityPostingCommitment,
-    existing: Option<&QuantityIdempotencyRecord>,
-) -> Result<QuantityReplayDecision, Vec<Diagnostic>> {
-    let Some(ex) = existing else {
-        return Ok(QuantityReplayDecision::New);
-    };
-    if ex.scope_key != commitment.scope_key || ex.idempotency_key != commitment.idempotency_key {
-        return Err(vec![diag(
-            c::IDEMPOTENCY_RECORD_MISMATCH,
-            "idempotency lookup returned a record from another scope or key",
-            "idempotencyResult",
-            Some(commitment.pack_id.clone()),
-        )]);
-    }
-    if ex.posting_input_sha256 != commitment.posting_input_sha256 {
-        return Ok(QuantityReplayDecision::Conflict);
-    }
-    if !is_canonical_sha256(&ex.stable_result_sha256) {
-        return Err(vec![diag(
-            c::IDEMPOTENCY_RECORD_MISMATCH,
-            "matching idempotency record has no canonical stable-result SHA-256 identity",
-            "idempotencyResult.stableResultSha256",
-            Some(commitment.pack_id.clone()),
-        )]);
-    }
-    Ok(QuantityReplayDecision::Replay {
-        stable_result_sha256: ex.stable_result_sha256.clone(),
-    })
-}
-
-/// Accepts only a clean pre-state or a complete matching post-state.
-pub fn verify_quantity_commit_observation(
-    commitment: &QuantityPostingCommitment,
-    obs: &QuantityAuthorityCommitObservation,
-) -> Result<QuantityCommitStatus, Vec<Diagnostic>> {
-    let hashes = [
-        (
-            "quantityTransactionInputSha256",
-            obs.quantity_transaction_input_sha256.as_deref(),
-        ),
-        ("entriesInputSha256", obs.entries_input_sha256.as_deref()),
-        (
-            "balanceHeadsInputSha256",
-            obs.balance_heads_input_sha256.as_deref(),
-        ),
-        (
-            "balanceHistoryInputSha256",
-            obs.balance_history_input_sha256.as_deref(),
-        ),
-        (
-            "entityEventsInputSha256",
-            obs.entity_events_input_sha256.as_deref(),
-        ),
-        (
-            "businessEffectInputSha256",
-            obs.business_effect_input_sha256.as_deref(),
-        ),
-        (
-            "canonicalEventInputSha256",
-            obs.canonical_event_input_sha256.as_deref(),
-        ),
-        (
-            "checkpointInputSha256",
-            obs.checkpoint_input_sha256.as_deref(),
-        ),
-    ];
-    if hashes.iter().all(|(_, v)| v.is_none())
-        && obs.owner_version.is_none()
-        && obs.idempotency_result.is_none()
-        && obs.outbox.is_none()
-    {
-        return Ok(QuantityCommitStatus::NotCommitted);
-    }
-    let mut diags = Vec::new();
-    for (path, observed) in hashes {
-        match observed {
-            Some(v) if v == commitment.posting_input_sha256 => {}
-            Some(_) => diags.push(diag(
-                c::COMMIT_EVIDENCE_MISMATCH,
-                format!("{path} does not match the posting input identity"),
-                path,
-                Some(commitment.pack_id.clone()),
-            )),
-            None => diags.push(diag(
-                c::PARTIAL_COMMIT_EVIDENCE,
-                format!("committed observation is missing {path}"),
-                path,
-                Some(commitment.pack_id.clone()),
-            )),
-        }
-    }
-    let stable = verify_commit_records(commitment, obs, &mut diags);
-    if !diags.is_empty() {
-        return Err(diags);
-    }
-    stable
-        .map(|stable_result_sha256| QuantityCommitStatus::Committed {
-            stable_result_sha256,
-        })
-        .ok_or_else(|| {
-            vec![diag(
-                c::PARTIAL_COMMIT_EVIDENCE,
-                "committed observation has no stable result",
-                "idempotencyResult",
-                Some(commitment.pack_id.clone()),
-            )]
-        })
-}
-
-fn verify_commit_records(
-    commitment: &QuantityPostingCommitment,
-    obs: &QuantityAuthorityCommitObservation,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<String> {
-    let mut err = |code: &str, msg: String, path: &str| {
-        diags.push(diag(code, msg, path, Some(commitment.pack_id.clone())));
-    };
-    match commitment.expected_owner_version.checked_add(1) {
-        Some(exp) if obs.owner_version == Some(exp) => {}
-        Some(exp) => err(
-            if obs.owner_version.is_some() {
-                c::COMMIT_EVIDENCE_MISMATCH
-            } else {
-                c::PARTIAL_COMMIT_EVIDENCE
-            },
-            format!("owner version must be present and equal {exp}"),
-            "ownerVersion",
-        ),
-        None => err(
-            c::OWNER_VERSION_OVERFLOW,
-            "expected owner version cannot advance without overflow".to_string(),
-            "expectedOwnerVersion",
-        ),
-    }
-    let mut stable = None;
-    match &obs.idempotency_result {
-        Some(r)
-            if r.scope_key == commitment.scope_key
-                && r.idempotency_key == commitment.idempotency_key
-                && r.posting_input_sha256 == commitment.posting_input_sha256
-                && is_canonical_sha256(&r.stable_result_sha256) =>
-        {
-            stable = Some(r.stable_result_sha256.clone());
-        }
-        Some(_) => err(
-            c::IDEMPOTENCY_RECORD_MISMATCH,
-            "idempotency result does not match scope, key, input, and stable result obligations"
-                .to_string(),
-            "idempotencyResult",
-        ),
-        None => err(
-            c::PARTIAL_COMMIT_EVIDENCE,
-            "committed observation is missing its idempotency result".to_string(),
-            "idempotencyResult",
-        ),
-    }
-    match &obs.outbox {
-        Some(r)
-            if r.message_id == commitment.outbox_message_id
-                && r.transition_id == commitment.transition_id
-                && r.posting_input_sha256 == commitment.posting_input_sha256 => {}
-        Some(_) => err(
-            c::COMMIT_EVIDENCE_MISMATCH,
-            "outbox identity, transition, or input hash does not match the posting commitment"
-                .to_string(),
-            "outbox",
-        ),
-        None => err(
-            c::PARTIAL_COMMIT_EVIDENCE,
-            "committed observation is missing its outbox record".to_string(),
-            "outbox",
-        ),
-    }
-    stable
-}
-
-fn parameter_sha256(params: &[LedgerParameterValue]) -> String {
-    let mut sorted: Vec<_> = params.iter().collect();
-    sorted.sort_by(|l, r| l.parameter_id.cmp(&r.parameter_id));
-    let mut h = StableHash::new(b"norn.quantity.parameters.v1");
-    for p in sorted {
-        h.marker(b"parameter");
-        h.text(b"parameter-id", &p.parameter_id);
-        h.byte(b"scale", p.scale);
-        h.text(b"unscaled", &p.unscaled);
-    }
-    h.finish()
-}
-
-fn evaluation_sha256(eval: &LedgerTemplateEvaluation) -> String {
-    let mut h = StableHash::new(b"norn.quantity.evaluation.v1");
-    h.texts(&[
-        (b"pack-id", &eval.pack_id),
-        (b"template-id", &eval.template_id),
-    ]);
-    for l in &eval.legs {
-        h.marker(b"leg");
-        h.texts(&[
-            (b"leg-id", &l.leg_id),
-            (b"account-id", &l.account_id),
-            (b"unit-id", &l.unit_id),
-            (b"layer-id", &l.layer),
-        ]);
-        h.byte(b"unit-precision", l.unit_precision);
-        h.text(b"amount-unscaled", &l.amount_unscaled);
-    }
-    h.finish()
-}
-
-fn posting_input_sha256(
-    intent: &QuantityPostingIntent,
-    seal: &LedgerPackSeal,
-    cert_shas: &[String],
-    param_sha: &str,
-    eval_sha: &str,
-) -> String {
-    let mut h = StableHash::new(b"norn.quantity.posting-input.v2");
-    h.texts(&[
-        (b"contract-version", &intent.contract_version),
-        (b"scope-key", &intent.scope_key),
-        (b"transition-id", &intent.transition_id),
-        (b"idempotency-key", &intent.idempotency_key),
-    ]);
-    h.part(
-        b"expected-owner-version",
-        &intent.expected_owner_version.to_be_bytes(),
-    );
-    h.texts(&[
-        (b"pack-id", &intent.pack_id),
-        (b"pack-sha256", &intent.pack_sha256),
-    ]);
-    h.ontology_pin(seal.ontology_artifact());
-    h.texts(&[
-        (b"unit-bindings-sha256", seal.unit_bindings_sha256()),
-        (b"checker-version", &intent.checker_version),
-        (b"template-id", &intent.template_id),
-    ]);
-    for sha in cert_shas {
-        h.text(b"certificate-sha256", sha);
-    }
-    h.texts(&[
-        (b"parameter-sha256", param_sha),
-        (b"evaluation-sha256", eval_sha),
-    ]);
-    h.finish()
 }
 
 struct StableHash(Sha256);
@@ -800,12 +322,6 @@ impl StableHash {
         let mut h = Self(Sha256::new());
         h.part(b"domain", domain);
         h
-    }
-    fn marker(&mut self, m: &[u8]) {
-        self.part(b"marker", m);
-    }
-    fn text(&mut self, label: &[u8], val: &str) {
-        self.part(label, val.as_bytes());
     }
     fn texts(&mut self, pairs: &[(&[u8], &str)]) {
         for &(l, v) in pairs {
@@ -818,9 +334,6 @@ impl StableHash {
             (b"ontology-artifact-version", &pin.artifact_version),
             (b"ontology-artifact-sha256", &pin.artifact_sha256),
         ]);
-    }
-    fn byte(&mut self, label: &[u8], val: u8) {
-        self.part(label, &[val]);
     }
     fn part(&mut self, label: &[u8], val: &[u8]) {
         self.0.update(Sha256::digest(label));

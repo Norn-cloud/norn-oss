@@ -1,0 +1,1109 @@
+//! Unified portable transport-free [`CellRuntime`] shared by every Norn host
+//! (`norn dev`, `norn serve`, `norn test`, and `norn-cell-rivet`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
+
+use http::StatusCode;
+use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
+use norn_ir::{ArtifactEnvelope, RuntimeObject};
+use norn_kernel::Command;
+use serde_json::{Value, json, value::RawValue};
+
+use crate::actions::{ActionAnswer, ActionQuery};
+use crate::cell_definitions::{
+    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions_internal,
+    plan_definitions,
+};
+use crate::clock::{Clock as _, ManualClock};
+use crate::host::{DevHost, PackSeal, reopen_model};
+use crate::kernel_set::{self, AdmittedSet, KernelRefusal, Serving};
+use crate::label_routes::{LABELS_PATH, LabelsQuery, NornLabelsCatalog, etag_matches, get_labels};
+use crate::object_query::ObjectQueryParams;
+use crate::object_routes::{get_object_query, get_queried_object};
+use crate::policy::{LocalActor, PolicyEngine, PolicyObjectAccess, with_actor};
+use crate::privacy::{
+    DisclosedDocument, DisclosedObjectQueryPage, DisclosedQueriedObject, NornRevealRequest,
+    NornRevealed, reveal, serialize_disclosed,
+};
+use crate::provision::{PROVISION_PATH, TrustedBase, admit_submission, authorize, replay};
+use crate::refusal::{Refusal, RefusalDiagnostic};
+use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
+use crate::scope::{CellScope, ScopeQuery};
+use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
+
+/// Deterministic default starting timestamp (`2026-01-01T00:00:00Z`).
+pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
+
+const LOCAL_OWNER_ACTOR: &str = "local:owner";
+const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
+
+/// Separate startup pack layers for [`CellRuntime`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LocalCellPacks<'a> {
+    /// Trusted base artifacts (`--base`) provisioned into the initial revision.
+    pub base_artifacts: &'a [Box<RawValue>],
+    /// Tenant app artifacts installed via `apply_definitions`.
+    pub app_artifacts: &'a [Box<RawValue>],
+}
+
+/// Transport-free HTTP request passed into [`CellRuntime::dispatch`].
+#[derive(Debug, Clone, Default)]
+pub struct HttpRequest {
+    /// Uppercase HTTP method (`GET`, `POST`, ...).
+    pub method: String,
+    /// Request path without query string.
+    pub path: String,
+    /// Raw query string (without leading `?`).
+    pub query: String,
+    /// Lowercase header names mapped to all values.
+    pub headers: BTreeMap<String, Vec<String>>,
+    /// UTF-8 request body.
+    pub body: String,
+}
+
+impl HttpRequest {
+    /// First value of lowercase header `name`.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .and_then(|values| values.first())
+            .map(String::as_str)
+    }
+}
+
+/// Transport-free HTTP response returned by [`CellRuntime::dispatch`].
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers.
+    pub headers: Vec<(String, String)>,
+    /// Response body text.
+    pub body: String,
+}
+
+impl HttpResponse {
+    /// Construct a JSON response with `status` and serialized `body`.
+    #[must_use]
+    pub fn json(status: u16, body: String) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body,
+        }
+    }
+
+    /// Construct a JSON response from a [`Refusal`].
+    #[must_use]
+    pub fn refusal(refusal: &Refusal) -> Self {
+        let body = serde_json::to_string(refusal).unwrap_or_else(|_| {
+            r#"{"code":"host.error","message":"failed to serialize refusal"}"#.to_owned()
+        });
+        Self::json(refusal.status, body)
+    }
+
+    /// Construct a JSON response from a sealed [`DisclosedDocument`].
+    #[must_use]
+    pub fn disclosed(document: &impl DisclosedDocument) -> Self {
+        match serialize_disclosed(document) {
+            Ok(body) => Self::json(200, body),
+            Err(refusal) => Self::refusal(&refusal),
+        }
+    }
+
+    /// Construct a 405 Method Not Allowed response.
+    #[must_use]
+    pub fn method_not_allowed(allowed: &str) -> Self {
+        let refusal = Refusal::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "route.method_not_allowed",
+            "method not allowed",
+            format!("allowed methods: {allowed}"),
+        );
+        let mut resp = Self::refusal(&refusal);
+        resp.headers.push(("allow".to_owned(), allowed.to_owned()));
+        resp
+    }
+}
+
+/// Portable, transport-free Norn cell runtime over any [`SqlEngine`].
+pub struct CellRuntime<E: SqlEngine> {
+    host: DevHost<E>,
+    clock: ManualClock,
+    policy: PolicyEngine,
+    trusted_base: Option<TrustedBase>,
+    definitions_epoch: RwLock<()>,
+}
+
+fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
+    cmd.payload.clone()
+}
+
+fn decode_base_artifacts(
+    raw_artifacts: &[Box<RawValue>],
+) -> Result<Vec<ArtifactEnvelope>, Refusal> {
+    let mut base = Vec::with_capacity(raw_artifacts.len());
+    let mut seen_ids = BTreeSet::new();
+    for raw in raw_artifacts {
+        kernel_set::reject_lossy_ir_numbers(raw.get()).map_err(Refusal::invalid)?;
+        let rv = norn_ir::RuntimeValue::from_json_text(raw.get())
+            .map_err(|error| Refusal::invalid(format!("base artifact JSON invalid: {error}")))?;
+        let envelope: ArtifactEnvelope = norn_ir::runtime::decode(&rv)
+            .map_err(|error| Refusal::invalid(format!("base artifact decode failed: {error}")))?;
+        if !seen_ids.insert(envelope.artifact_id.clone()) {
+            return Err(Refusal::invalid(format!(
+                "duplicate base artifactId `{}`",
+                envelope.artifact_id
+            )));
+        }
+        base.push(envelope);
+    }
+    Ok(base)
+}
+
+fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
+    match refusal {
+        KernelRefusal::Refused(findings) => {
+            let mut out = Refusal::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::cell_definitions::codes::REFUSED,
+                "the initial definitions are not admissible",
+                "each diagnostic names the rule and where in the submission it applies",
+            );
+            out.diagnostics = RefusalDiagnostic::from_checker(&findings, "");
+            out
+        }
+        KernelRefusal::Invalid(detail) => {
+            let mut out = Refusal::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::cell_definitions::codes::REFUSED,
+                "the initial definitions could not be projected",
+                detail.clone(),
+            );
+            out.diagnostics = vec![RefusalDiagnostic {
+                code: crate::cell_definitions::codes::REFUSED.to_owned(),
+                severity: "error".to_owned(),
+                message: detail,
+                law: None,
+                span: None,
+                witness: None,
+            }];
+            out
+        }
+    }
+}
+
+fn provision_fresh_store<E: SqlEngine>(
+    engine: E,
+    seal: Option<&PackSeal>,
+    scope: &CellScope,
+    base: &[ArtifactEnvelope],
+    clock_ms: u64,
+) -> Result<HostStore<E>, Refusal> {
+    for artifact in base {
+        if norn_checker::scope_conflict(&scope.as_scope_ref(), &artifact.scope).is_some() {
+            return Err(Refusal::invalid(format!(
+                "base artifact {} is outside the cell scope",
+                artifact.artifact_id
+            )));
+        }
+    }
+    let admitted: AdmittedSet =
+        kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+    if let Some(policy) = seal {
+        policy.check_initial(&admitted.canonical_set)?;
+    }
+    let model = reopen_model(&admitted.canonical_set, Serving::ACTIONS)?;
+    let input = InstalledDefinitionInput {
+        canonical_set: admitted.canonical_set,
+        registry: Vec::new(),
+        receipt_sha256: admitted.receipt_sha256,
+        admission_receipt: Some(admitted.receipt),
+        readmission: None,
+        diff: match seal {
+            Some(policy) => json!({ "packSealPolicy": policy.fingerprint()? }),
+            None => json!({}),
+        },
+        installed_at: clock_ms,
+        layout: None,
+    };
+    HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
+}
+
+fn open_or_provision_store<E: SqlEngine>(
+    engine: E,
+    seal: Option<&PackSeal>,
+    scope: &CellScope,
+    base: &[ArtifactEnvelope],
+    clock_ms: u64,
+) -> Result<HostStore<E>, Refusal> {
+    if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
+        PackSeal::check_reopen(seal, pin.as_deref())?;
+        let retained =
+            kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+        let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
+            .map_err(Refusal::host)?;
+        return HostStore::from_engine(engine, model).map_err(Refusal::host);
+    }
+    provision_fresh_store(engine, seal, scope, base, clock_ms)
+}
+
+fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
+    let items: Vec<&str> = artifacts.iter().map(|raw| raw.get()).collect();
+    format!(
+        r#"{{"artifacts":[{}],"expectedVersion":{expected_version}}}"#,
+        items.join(",")
+    )
+}
+
+impl<E: SqlEngine> CellRuntime<E> {
+    /// Open or provision a [`CellRuntime`] over `engine` for `scope`.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when scope admission, store opening, pack seal,
+    /// or initial definition installation fails.
+    pub fn open_engine(
+        engine: E,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
+        scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+        let base = decode_base_artifacts(packs.base_artifacts)?;
+        let store = open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
+        let policy = PolicyEngine::new();
+        policy.refresh(&store)?;
+        let mut host = DevHost::from_store(store, scope.clone(), echo_payload)?
+            .with_authorizer(policy.clone());
+        if let Some(seal) = seal {
+            host = host.with_pack_seal(seal);
+        }
+        let runtime = Self {
+            host,
+            clock: ManualClock::at(clock_ms),
+            policy,
+            trusted_base: None,
+            definitions_epoch: RwLock::new(()),
+        };
+        if !packs.app_artifacts.is_empty() {
+            let expected = runtime.active_definitions_version()?.unwrap_or(1);
+            let body = encode_apply_body(packs.app_artifacts, expected);
+            let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
+            let sq = ScopeQuery {
+                org_id: Some(scope.org_id),
+                environment_id: Some(scope.environment_id),
+            };
+            let _applied = runtime.apply_definitions(&sq, Some(&owner), &body)?;
+        }
+        Ok(runtime)
+    }
+
+    /// Attach a compiled-in [`TrustedBase`] used by `POST /v1/cell:provision`.
+    #[must_use]
+    pub fn with_trusted_base(mut self, base: TrustedBase) -> Self {
+        self.trusted_base = Some(base);
+        self
+    }
+
+    /// Physical scope of this cell.
+    #[must_use]
+    pub const fn scope(&self) -> &CellScope {
+        self.host.scope()
+    }
+
+    /// Underlying [`DevHost`].
+    #[must_use]
+    pub const fn host(&self) -> &DevHost<E> {
+        &self.host
+    }
+
+    /// Current logical clock timestamp in epoch milliseconds.
+    #[must_use]
+    pub fn clock_ms(&self) -> u64 {
+        self.clock.now().as_millis()
+    }
+
+    /// Advance the logical clock by `delta_ms` milliseconds.
+    #[must_use]
+    pub fn advance_clock(&self, delta_ms: u64) -> u64 {
+        let next = self.clock.now().as_millis().saturating_add(delta_ms);
+        self.clock.advance_to(next);
+        self.clock.now().as_millis()
+    }
+
+    /// Advance the logical clock monotonically to at least `target_ms`.
+    #[must_use]
+    pub fn advance_clock_to(&self, target_ms: u64) -> u64 {
+        self.clock.advance_to(target_ms);
+        self.clock.now().as_millis()
+    }
+
+    /// Active installed definitions version, if any.
+    ///
+    /// # Errors
+    /// Store or lock failure.
+    pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
+        self.host.active_definitions_version()
+    }
+
+    /// Active definitions version once anything beyond boot provisioning is installed.
+    ///
+    /// # Errors
+    /// Store or lock failure.
+    pub fn installed_app_definitions_version(&self) -> Result<Option<u64>, Refusal> {
+        Ok(self
+            .active_definitions_version()?
+            .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
+    }
+
+    /// Refresh compiled policy rules from the active definitions in the store.
+    ///
+    /// # Errors
+    /// Store or lock failure.
+    pub fn refresh_policies(&self) -> Result<(), Refusal> {
+        let cell = self.host.cell()?;
+        self.policy.refresh(cell.owner())
+    }
+
+    /// `GET /v1/defs` / `GET /v1/definitions`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or store refusal.
+    pub fn get_defs(
+        &self,
+        query: &DefinitionsQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<DefsResponse, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || get_defs(&self.host, query, actor_id))
+    }
+
+    /// `POST /v1/cell/definitions:plan`.
+    ///
+    /// # Errors
+    /// Scope, authorization, checker, or live-law refusal.
+    pub fn plan_definitions(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsPlan, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            plan_definitions(&self.host, scope, actor_id, body)
+        })
+    }
+
+    /// `POST /v1/cell/definitions:apply`.
+    ///
+    /// # Errors
+    /// Scope, authorization, checker, version conflict, or live-law refusal.
+    pub fn apply_definitions(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsApplied, Refusal> {
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let now_ms = self.clock_ms();
+        let applied = with_actor(actor, || {
+            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, true)
+        })?;
+        self.refresh_policies()?;
+        Ok(applied)
+    }
+
+    /// `GET /v1/objects/{type}/{id}`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or not-found refusal.
+    pub fn get_object(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        id: &str,
+    ) -> Result<DisclosedQueriedObject, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let access = PolicyObjectAccess;
+        with_actor(actor, || {
+            get_queried_object(&self.host, scope, actor_id, object_type, id, &access)
+        })
+    }
+
+    /// `GET /v1/objects/{type}`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or invalid-query refusal.
+    pub fn query_objects(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        query: &ObjectQueryParams,
+    ) -> Result<DisclosedObjectQueryPage, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let access = PolicyObjectAccess;
+        with_actor(actor, || {
+            get_object_query(&self.host, scope, actor_id, object_type, query, &access)
+        })
+    }
+
+    /// `GET /v1/views/{viewId}`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or view execution refusal.
+    pub fn query_view(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        view_id: &str,
+        limit: Option<&str>,
+    ) -> Result<NornViewRows, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let access = PolicyObjectAccess;
+        with_actor(actor, || {
+            query_view(&self.host, (scope, actor_id), view_id, limit, &access)
+        })
+    }
+
+    /// `GET /v1/labels`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or store refusal.
+    pub fn get_labels(
+        &self,
+        query: &LabelsQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<NornLabelsCatalog, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || get_labels(&self.host, query, actor_id))
+    }
+
+    /// `POST /v1/objects/{type}/{id}:reveal`.
+    ///
+    /// # Errors
+    /// Scope, authorization, or reveal refusal.
+    pub fn reveal(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        id: &str,
+        request: &NornRevealRequest,
+    ) -> Result<NornRevealed, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let access = PolicyObjectAccess;
+        with_actor(actor, || {
+            reveal(
+                &self.host,
+                scope,
+                actor_id,
+                (object_type, id),
+                request,
+                &access,
+            )
+        })
+    }
+
+    /// Dispatch a v2 action request (`/v2/actions/{id}[/capability|preflight|definitions|snapshot]`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn serve_v2_action(
+        &self,
+        actor: Option<&LocalActor>,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> Option<(StatusCode, Value)> {
+        let _epoch = self.definitions_epoch.read().ok()?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let access = PolicyObjectAccess;
+        let now_ms = self.clock_ms();
+        with_actor(actor, || {
+            crate::actions::v2::serve(&self.host, actor_id, &access, (method, path, body), now_ms)
+        })
+    }
+
+    /// Compatibility shim for CLI `perform` / `scenario` calls targeting an action id.
+    ///
+    /// Routes directly through the v2 action dispatcher when mounted.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when v2 action dispatch refuses or is not mounted.
+    pub fn call_action(
+        &self,
+        query: &ActionQuery,
+        actor: Option<&LocalActor>,
+        action_id: &str,
+        body: &str,
+    ) -> Result<ActionAnswer, Refusal> {
+        self.host
+            .scope()
+            .admit(query.org_id.as_deref(), query.environment_id.as_deref())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = format!("/v2/actions/{action_id}");
+            if let Some((status, value)) = self.serve_v2_action(actor, "POST", &path, body) {
+                if status.is_success() {
+                    let receipt_hash = value
+                        .get("receiptHash")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let output = value
+                        .get("output")
+                        .and_then(|v| norn_ir::RuntimeValue::from_json_text(v.to_string()).ok())
+                        .unwrap_or(norn_ir::RuntimeValue::Null);
+                    return Ok(ActionAnswer::Receipt(crate::actions::ActionReceipt {
+                        outcome: crate::actions::ActionCallOutcome::Committed,
+                        action_id: action_id.to_owned(),
+                        idempotency_key: String::new(),
+                        object_type: String::new(),
+                        object_id: String::new(),
+                        version: 0,
+                        receipt: crate::actions::ActionCommit {
+                            commit_seq: 0,
+                            receipt_hash,
+                            definitions_version: self.active_definitions_version()?.unwrap_or(1),
+                            model_hash: String::new(),
+                        },
+                        output,
+                    }));
+                }
+                let message = value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("action refused");
+                let code = value
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("action.refused");
+                return Err(Refusal::new(status, code, message, message));
+            }
+        }
+        Err(Refusal::new(
+            StatusCode::NOT_FOUND,
+            "action.v1_removed",
+            "v1 action dispatch was removed; use POST /v2/actions/{id}",
+            format!("call POST /v2/actions/{action_id} with a v2 action payload"),
+        ))
+    }
+
+    /// Dispatch a transport-free HTTP request through the unified v2 host router.
+    #[must_use]
+    pub fn dispatch(&self, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
+        let method = req.method.as_str();
+        let path = req.path.as_str();
+        if path == "/healthz" {
+            return if method == "GET" {
+                HttpResponse::json(200, json!({ "status": "ok" }).to_string())
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if path == "/readyz" {
+            return if method == "GET" {
+                match self.installed_app_definitions_version() {
+                    Ok(Some(version)) => HttpResponse::json(
+                        200,
+                        json!({ "ready": true, "definitionsVersion": version }).to_string(),
+                    ),
+                    Ok(None) => HttpResponse::json(
+                        503,
+                        json!({ "ready": false, "reason": "no_app_definitions" }).to_string(),
+                    ),
+                    Err(refusal) => HttpResponse::refusal(&refusal),
+                }
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if path == "/v1/openapi.json" {
+            return if method == "GET" {
+                match crate::openapi::openapi_json() {
+                    Ok(doc) => HttpResponse::json(200, doc),
+                    Err(err) => HttpResponse::refusal(&Refusal::host(err)),
+                }
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        let params = parse_query(&req.query);
+        let scope = ScopeQuery {
+            org_id: params.get("orgId").cloned(),
+            environment_id: params.get("environmentId").cloned(),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.starts_with(crate::actions::v2::ROUTE_PREFIX) {
+            if let Err(refusal) = self
+                .host
+                .scope()
+                .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+            {
+                return HttpResponse::refusal(&refusal);
+            }
+            if let Some((status, value)) = self.serve_v2_action(actor, method, path, &req.body) {
+                return HttpResponse::json(status.as_u16(), value.to_string());
+            }
+        }
+        if path == PROVISION_PATH {
+            return self.dispatch_provision(method, &scope, actor, &req.body);
+        }
+        self.dispatch_v1(req, &scope, &params, actor)
+    }
+
+    fn dispatch_v1(
+        &self,
+        req: &HttpRequest,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        let method = req.method.as_str();
+        let path = req.path.as_str();
+        if path == PLAN_PATH {
+            return if method == "POST" {
+                encode_json_result(self.plan_definitions(scope, actor, &req.body))
+            } else {
+                HttpResponse::method_not_allowed("POST")
+            };
+        }
+        if path == APPLY_PATH {
+            return if method == "POST" {
+                encode_json_result(self.apply_definitions(scope, actor, &req.body))
+            } else {
+                HttpResponse::method_not_allowed("POST")
+            };
+        }
+        if path == "/v1/defs" || path == "/v1/definitions" {
+            return if method == "GET" {
+                let version = match params.get("version").map(|v| v.parse::<u64>()).transpose() {
+                    Ok(v) => v,
+                    Err(err) => return HttpResponse::refusal(&Refusal::invalid(err.to_string())),
+                };
+                let query = DefinitionsQuery {
+                    org_id: scope.org_id.clone(),
+                    environment_id: scope.environment_id.clone(),
+                    version,
+                };
+                encode_json_result(self.get_defs(&query, actor))
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if path == LABELS_PATH {
+            return if method == "GET" {
+                let query = LabelsQuery {
+                    org_id: scope.org_id.clone(),
+                    environment_id: scope.environment_id.clone(),
+                    locale: params.get("locale").cloned().unwrap_or_default(),
+                    version: params.get("version").and_then(|v| v.parse().ok()),
+                };
+                match self.get_labels(&query, actor) {
+                    Ok(catalog) => {
+                        if etag_matches(req.header("if-none-match"), &catalog.etag) {
+                            HttpResponse {
+                                status: 304,
+                                headers: vec![("etag".to_owned(), catalog.etag)],
+                                body: String::new(),
+                            }
+                        } else {
+                            let etag = catalog.etag.clone();
+                            let mut resp = encode_json_result(Ok(catalog));
+                            resp.headers.push(("etag".to_owned(), etag));
+                            resp
+                        }
+                    }
+                    Err(refusal) => HttpResponse::refusal(&refusal),
+                }
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if let Some(raw_view) = path.strip_prefix(VIEW_PREFIX) {
+            return if method == "GET" {
+                let view_id = match percent_decode_path(raw_view) {
+                    Ok(id) => id,
+                    Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+                let limit = params.get("limit").map(String::as_str);
+                encode_json_result(self.query_view(scope, actor, &view_id, limit))
+            } else {
+                HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if let Some(rest) = path.strip_prefix("/v1/objects/") {
+            return self.dispatch_objects(method, rest, scope, params, actor, &req.body);
+        }
+        if path == "/v1/mcp" {
+            return if method == "POST" {
+                self.dispatch_mcp(scope, actor, &req.body)
+            } else {
+                HttpResponse::method_not_allowed("POST")
+            };
+        }
+        HttpResponse::refusal(&Refusal::new(
+            StatusCode::NOT_FOUND,
+            "route.not_found",
+            "unknown route",
+            format!("no route matches {method} {path}"),
+        ))
+    }
+
+    fn dispatch_provision(
+        &self,
+        method: &str,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> HttpResponse {
+        if method != "POST" {
+            return HttpResponse::method_not_allowed("POST");
+        }
+        let Some(base) = &self.trusted_base else {
+            return HttpResponse::refusal(&Refusal::new(
+                StatusCode::CONFLICT,
+                crate::provision::codes::PROVISION_CONFLICT,
+                "cell is already provisioned",
+                "this runtime was booted with an already-provisioned cell",
+            ));
+        };
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let result = with_actor(actor, || {
+            authorize(&self.policy, self.host.scope(), scope, actor_id)?;
+            let admitted = admit_submission(base, self.host.scope(), body)?;
+            replay(&self.host, base, &admitted)
+        });
+        encode_json_result(result)
+    }
+
+    fn dispatch_objects(
+        &self,
+        method: &str,
+        rest: &str,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> HttpResponse {
+        let segments: Vec<&str> = rest.split('/').collect();
+        match segments.as_slice() {
+            [raw_type] if !raw_type.is_empty() => {
+                if method != "GET" {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                let object_type = match percent_decode_path(raw_type) {
+                    Ok(t) => t,
+                    Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+                let query = ObjectQueryParams {
+                    filter: params.get("filter").cloned(),
+                    sort: params.get("sort").cloned(),
+                    limit: params.get("limit").cloned(),
+                    after: params
+                        .get("after")
+                        .or_else(|| params.get("cursor"))
+                        .cloned(),
+                };
+                match self.query_objects(scope, actor, &object_type, &query) {
+                    Ok(page) => HttpResponse::disclosed(&page),
+                    Err(refusal) => HttpResponse::refusal(&refusal),
+                }
+            }
+            [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
+                if let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
+                    return self.dispatch_reveal(
+                        method,
+                        scope,
+                        actor,
+                        raw_type,
+                        raw_reveal_id,
+                        body,
+                    );
+                }
+                if method != "GET" {
+                    return HttpResponse::method_not_allowed("GET");
+                }
+                let object_type = match percent_decode_path(raw_type) {
+                    Ok(t) => t,
+                    Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+                let id = match percent_decode_path(raw_id) {
+                    Ok(i) => i,
+                    Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+                match self.get_object(scope, actor, &object_type, &id) {
+                    Ok(doc) => HttpResponse::disclosed(&doc),
+                    Err(refusal) => HttpResponse::refusal(&refusal),
+                }
+            }
+            [raw_type, raw_id, "reveal"] if !raw_type.is_empty() && !raw_id.is_empty() => {
+                self.dispatch_reveal(method, scope, actor, raw_type, raw_id, body)
+            }
+            _ => HttpResponse::refusal(&Refusal::new(
+                StatusCode::NOT_FOUND,
+                "route.not_found",
+                "unknown object route",
+                "expected /v1/objects/{type}[/{id}[:reveal]]",
+            )),
+        }
+    }
+
+    fn dispatch_reveal(
+        &self,
+        method: &str,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        raw_type: &str,
+        raw_id: &str,
+        body: &str,
+    ) -> HttpResponse {
+        if method != "POST" {
+            return HttpResponse::method_not_allowed("POST");
+        }
+        let object_type = match percent_decode_path(raw_type) {
+            Ok(t) => t,
+            Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+        };
+        let id = match percent_decode_path(raw_id) {
+            Ok(i) => i,
+            Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
+        };
+        let req: NornRevealRequest = match serde_json::from_str(body) {
+            Ok(r) => r,
+            Err(err) => return HttpResponse::refusal(&Refusal::invalid(err.to_string())),
+        };
+        encode_json_result(self.reveal(scope, actor, &object_type, &id, &req))
+    }
+
+    fn dispatch_mcp(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> HttpResponse {
+        if let Err(refusal) = self
+            .host
+            .scope()
+            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        {
+            return HttpResponse::refusal(&refusal);
+        }
+        if actor.is_none() {
+            return HttpResponse::refusal(&crate::authz::read_denied());
+        }
+        let mut session = match crate::mcp::Session::new(Vec::new(), &self.host.scope().key()) {
+            Ok(s) => s.stateless(),
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
+        let mut backend = EmptyMcpBackend;
+        match session.handle(body, &mut backend) {
+            Ok(Some(reply)) => HttpResponse::json(200, reply),
+            Ok(None) => HttpResponse {
+                status: 204,
+                headers: Vec::new(),
+                body: String::new(),
+            },
+            Err(refusal) => HttpResponse::refusal(&refusal),
+        }
+    }
+}
+
+struct EmptyMcpBackend;
+
+impl crate::mcp::Backend for EmptyMcpBackend {
+    fn call(
+        &mut self,
+        name: &str,
+        _arguments: norn_ir::RuntimeObject,
+        _metadata: norn_ir::RuntimeObject,
+    ) -> Result<crate::mcp::CallOutput, Refusal> {
+        Err(Refusal::new(
+            StatusCode::NOT_FOUND,
+            "mcp.unknown_tool",
+            format!("unknown tool `{name}`"),
+            "no tool with that name is offered on this cell",
+        ))
+    }
+}
+
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+impl CellRuntime<norn_cell::engine::NativeEngine> {
+    /// Boot an in-memory native cell runtime.
+    ///
+    /// # Errors
+    /// Scope, store, or definition admission failure.
+    pub fn open_in_memory(
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+    ) -> Result<Self, Refusal> {
+        let engine = norn_cell::engine::NativeEngine::open_in_memory().map_err(Refusal::host)?;
+        Self::open_engine(engine, scope, clock_ms, packs, None)
+    }
+
+    /// Boot or reopen a file-backed native cell runtime.
+    ///
+    /// # Errors
+    /// Scope, store, or definition admission failure.
+    pub fn open_file(
+        db_path: &std::path::Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+    ) -> Result<Self, Refusal> {
+        let engine =
+            norn_cell::engine::NativeEngine::open(db_path, norn_cell::StoreOptions::default())
+                .map_err(Refusal::host)?;
+        Self::open_engine(engine, scope, clock_ms, packs, None)
+    }
+
+    /// Boot or reopen a WAL-mode durable native cell runtime.
+    ///
+    /// # Errors
+    /// Scope, store, or definition admission failure.
+    pub fn open_wal_file(
+        db_path: &std::path::Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+    ) -> Result<Self, Refusal> {
+        let options = norn_cell::StoreOptions {
+            journal_mode: norn_cell::JournalMode::Wal,
+            ..norn_cell::StoreOptions::default()
+        };
+        let engine =
+            norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
+        Self::open_engine(engine, scope, clock_ms, packs, None)
+    }
+
+    /// Boot or reopen a sealed WAL-mode durable native cell runtime.
+    ///
+    /// # Errors
+    /// Scope, seal, store, or definition admission failure.
+    pub fn open_sealed_wal_file(
+        db_path: &std::path::Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        policy: PackSeal,
+    ) -> Result<Self, Refusal> {
+        let options = norn_cell::StoreOptions {
+            journal_mode: norn_cell::JournalMode::Wal,
+            ..norn_cell::StoreOptions::default()
+        };
+        let engine =
+            norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
+        Self::open_engine(engine, scope, clock_ms, packs, Some(policy))
+    }
+
+    /// Perform an online SQLite backup from `source` to `target`.
+    ///
+    /// # Errors
+    /// Returns a host refusal if the SQLite backup fails.
+    pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {
+        let engine =
+            norn_cell::engine::NativeEngine::open_read_only(source).map_err(Refusal::host)?;
+        engine.backup_to_file(target).map_err(Refusal::host)
+    }
+
+    /// Fold the WAL into the main database file and truncate it.
+    ///
+    /// # Errors
+    /// Returns a host refusal on checkpoint failure.
+    pub fn checkpoint_wal(&self) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        let cell = self.host.cell()?;
+        cell.owner().checkpoint_wal().map_err(Refusal::host)
+    }
+}
+
+fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpResponse {
+    match result {
+        Ok(value) => match serde_json::to_string(&value) {
+            Ok(body) => HttpResponse::json(200, body),
+            Err(err) => HttpResponse::refusal(&Refusal::host(err)),
+        },
+        Err(refusal) => HttpResponse::refusal(&refusal),
+    }
+}
+
+/// Percent-decode a URL path segment without converting `+` into space.
+///
+/// # Errors
+/// Invalid percent escape or non-UTF-8 byte sequence.
+pub fn percent_decode_path(raw: &str) -> Result<String, String> {
+    percent_decode(raw, false)
+}
+
+/// Percent-decode a URL query component (converting `+` to space).
+///
+/// # Errors
+/// Invalid percent escape or non-UTF-8 byte sequence.
+pub fn percent_decode_query(raw: &str) -> Result<String, String> {
+    percent_decode(raw, true)
+}
+
+fn percent_decode(raw: &str, plus_as_space: bool) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hi = bytes
+                .get(i.saturating_add(1))
+                .and_then(|&c| hex_nibble(c))
+                .ok_or_else(|| "invalid percent-encoding".to_owned())?;
+            let lo = bytes
+                .get(i.saturating_add(2))
+                .and_then(|&c| hex_nibble(c))
+                .ok_or_else(|| "invalid percent-encoding".to_owned())?;
+            out.push((hi << 4) | lo);
+            i = i.saturating_add(3);
+        } else if plus_as_space && b == b'+' {
+            out.push(b' ');
+            i = i.saturating_add(1);
+        } else {
+            out.push(b);
+            i = i.saturating_add(1);
+        }
+    }
+    String::from_utf8(out).map_err(|err| format!("invalid UTF-8: {err}"))
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+/// Parse an HTTP query string into a key-value map.
+#[must_use]
+pub fn parse_query(query: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if let (Ok(key), Ok(val)) = (percent_decode_query(k), percent_decode_query(v)) {
+            out.insert(key, val);
+        }
+    }
+    out
+}

@@ -1,21 +1,18 @@
-//! `norn-cell-rivet`: a runner process. It serves the cell actors (and, in
-//! conformance builds, the probe actor) to the Rivet engine named by
-//! `RIVET_ENDPOINT` (`https://<namespace>:<token>@host:6420`; plaintext only to
-//! loopback or with `NORN_RIVET_PLAINTEXT_ENGINE=single-host`), and the public
-//! router on `NORN_LISTEN` or the platform's `PORT`. Any runner routes to
-//! any cell: requests reach the actor through the engine's gateway.
+//! `norn-cell-rivet`: ultra-thin Rivet runner process over [`norn_api::CellRuntime`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use norn_cell_rivet::config::{self, HostConfig};
-use norn_cell_rivet::router::{Router, app, listener as nodelay};
+use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken};
+use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum time to wait for actors to drain after a shutdown signal.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_LOG: &str =
+    "info,rivetkit_core=warn,rivetkit_sqlite_profile=warn,rivet_envoy_client=warn,rivetkit=warn";
 
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -39,11 +36,6 @@ async fn shutdown_signal() {
     }
 }
 
-/// `RivetKit` logs every `SQLite` statement's profile at `info`; the host keeps
-/// its own `info` and `RivetKit`'s warnings unless `RUST_LOG` says otherwise.
-const DEFAULT_LOG: &str =
-    "info,rivetkit_core=warn,rivetkit_sqlite_profile=warn,rivet_envoy_client=warn,rivetkit=warn";
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -53,38 +45,60 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
-    let config = config::install(HostConfig::from_env());
-    let _olap = norn_cell_rivet::olap::shared(&config)?;
     let endpoint = std::env::var("RIVET_ENDPOINT").context("RIVET_ENDPOINT names the engine")?;
-    config::check_engine_transport(
-        &endpoint,
-        std::env::var("NORN_RIVET_PLAINTEXT_ENGINE").ok().as_deref(),
-    )
-    .map_err(anyhow::Error::msg)?;
     let listen = std::env::var("NORN_LISTEN").unwrap_or_else(|_unset| {
         std::env::var("PORT").map_or_else(
             |_unset| "127.0.0.1:8787".to_owned(),
             |port| format!("0.0.0.0:{port}"),
         )
     });
+    let allowed_origins = std::env::var("NORN_ALLOWED_ORIGINS")
+        .ok()
+        .map_or_default(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+    let jwks = match (
+        std::env::var("NORN_JWKS_URL").ok(),
+        std::env::var("NORN_JWT_ISSUER").ok(),
+    ) {
+        (Some(url), Some(issuer)) => {
+            let audience =
+                std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
+            JwksVerifier::new(url, issuer, audience).ok()
+        }
+        _ => None,
+    };
+    let static_token = std::env::var("NORN_TOKEN_FILE")
+        .ok()
+        .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
+    let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
+    install_resolver(Arc::new(PrincipalResolver {
+        dev_token,
+        static_token,
+        jwks,
+    }));
+    let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
+        .ok()
+        .as_deref()
+        .map(norn_cell::CheckpointKey::from_hex)
+        .transpose()
+        .context("NORN_CHECKPOINT_KEY")?;
+    install_checkpoint_key(checkpoint_key);
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
     let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone()));
     let client = Client::new(ClientConfig::new(endpoint));
-    let router = Arc::new(Router::new(client, Arc::clone(&config))?);
+    let router = Arc::new(Router::new(client, allowed_origins));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(
-        listen = %listen,
-        profile = ?config.profile,
-        conformance = config.conformance,
-        embedded_olap = config.embedded_olap(),
-        "norn-cell-rivet serving"
-    );
-    let routing = axum::serve(nodelay(listener), app(router)).with_graceful_shutdown({
+    tracing::info!(listen = %listen, "norn-cell-rivet serving");
+    let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
     });
@@ -115,10 +129,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Serve the actors until shutdown. A runner that cannot join the engine (the
-/// engine restarting, its storage still settling after a restart, the load
-/// balancer between instances) retries with backoff instead of exiting: the
-/// cells it hosts come back as soon as the control plane does.
 async fn serve_actors(config: rivetkit::ServeConfig, shutdown: CancellationToken) -> Result<()> {
     const FIRST: Duration = Duration::from_secs(1);
     const LONGEST: Duration = Duration::from_secs(30);
@@ -131,13 +141,8 @@ async fn serve_actors(config: rivetkit::ServeConfig, shutdown: CancellationToken
         if shutdown.is_cancelled() {
             return served;
         }
-        match served {
-            Ok(()) => {
-                tracing::warn!("the engine connection ended; rejoining");
-            }
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), retry_in = ?backoff, "joining the engine failed; retrying");
-            }
+        if let Err(error) = served {
+            tracing::warn!(error = %format!("{error:#}"), retry_in = ?backoff, "joining engine failed; retrying");
         }
         if started.elapsed() > LONGEST.saturating_mul(2) {
             backoff = FIRST;

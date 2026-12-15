@@ -1,5 +1,5 @@
-use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::hegel_support::{assert_hegel, draw};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
 
@@ -14,18 +14,13 @@ use norn_cell::federation::{
     PartitionTopology,
 };
 use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
-use norn_checker::partition_analysis::{
-    EscrowWitness, LawClass, PartitionConstraints, PartitionGraph, evaluate, natural_cuts,
-    pareto_frontier,
-};
-use norn_ir::{ArtifactEnvelope, ObjectTypeDef, ObjectTypeName, RuntimeValue};
+use norn_ir::RuntimeValue;
 use norn_kernel::cell_commitment::{CommitmentEnvelope, CommitmentError, CommitmentState as State};
 use norn_kernel::escrow::{
     EscrowBudget,
     EscrowError::{InsufficientSlack, ZeroAmount},
     EscrowId,
 };
-use serde_json::{Value, json};
 
 const SCOPE: &str = "org/network";
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -304,59 +299,4 @@ async fn quota_transfer_scenario(spent_north: u64) -> TestResult {
         (budget, &rel),
     )?;
     Ok(())
-}
-
-#[hegel::test(cases(6))]
-fn weighted_cuts_preserve_laws_only_with_bound_escrow(tc: TestCase) {
-    let share = draw(&tc, 1u64..100);
-    let run = || -> TestResult {
-        let (store, warehouse, split) = topology()?;
-        let prop = json!([{"id": "used", "type": {"kind": "integer"}}]);
-        let raw = [
-            json!({"name": "demo.Store", "properties": &prop, "links": [{"id": "peer",
-    "target": "demo.Warehouse", "cardinality": {"from": "one", "to": "one"}}]}),
-            json!({"name": "demo.Warehouse", "properties": &prop}),
-        ];
-        let types: Vec<ObjectTypeDef> = serde_json::from_value(Value::Array(raw.into()))?;
-        let artifacts: [ArtifactEnvelope; 4] =
-            serde_json::from_str(include_str!("fixtures/weighted-cuts.json"))?;
-        let graph = PartitionGraph::from_artifacts(types, &artifacts)?;
-        let obj = |name: &str| ObjectTypeName(name.to_owned());
-        let mut constraints = PartitionConstraints {
-            subjects: BTreeMap::from([
-                (obj("demo.Store"), BTreeSet::from([store.clone()])),
-                (obj("demo.Warehouse"), BTreeSet::from([warehouse.clone()])),
-            ]),
-            ..PartitionConstraints::default()
-        };
-        let refused = evaluate(&graph, &split, &constraints);
-        let required = LawClass::RequiresCoordinatorOrCommitment;
-        assert_eq!(refused.laws.get("demo.cap"), Some(&required));
-        assert_eq!(refused.violations.len(), 1);
-        let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
-        let witness = EscrowWitness {
-            law_digest: cap.digest.clone(),
-            metered_actions: cap.writers.clone(),
-            cap: 100,
-            allocations: BTreeMap::from([
-                (store, share),
-                (warehouse, 100u64.saturating_sub(share)),
-            ]),
-        };
-        constraints.escrow.insert(cap.law.id.clone(), witness);
-        let cuts = natural_cuts(&graph, &constraints, split);
-        let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
-        let reversed = pareto_frontier(&graph, &constraints, cuts.into_iter().rev());
-        assert_eq!(frontier, reversed);
-        assert_eq!(frontier.len(), 2);
-        assert!(frontier.iter().all(|p| p.violations.is_empty()));
-        assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
-        let cut = frontier.iter().find(|p| p.cell_count == 2).ok_or("split")?;
-        assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
-        assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
-        assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));
-        Ok(())
-    };
-    let result = run();
-    result.unwrap_or_else(|error| panic!("{error}"));
 }

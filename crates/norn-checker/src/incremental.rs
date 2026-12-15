@@ -203,9 +203,15 @@ fn global_evidence(digest: &str, reused: bool) -> JobEvidence {
 
 fn admission_artifact_digest(artifact: &ArtifactEnvelope) -> Result<String, ChallengeError> {
     let envelope = exact_artifact_digest(artifact)?;
+    let invalid_extensions = artifact
+        .payload
+        .to_json_value()
+        .as_object()
+        .and_then(|o| o.get("extensions"))
+        .is_some_and(|v| !matches!(v, norn_ir::JsonValue::Object(_)));
     let shape = json!({
-        "unknownFields": artifact.payload.unknown_fields(),
-        "invalidExtensions": artifact.payload.has_invalid_extensions(),
+        "unknownFields": [],
+        "invalidExtensions": invalid_extensions,
     });
     let bytes = norn_canonical::canonical_json_exact_of(&shape)
         .map_err(|_error| ChallengeError::Closure)?;

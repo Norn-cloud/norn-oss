@@ -1,424 +1,64 @@
 use super::{CodeDecl, Severity, Tier};
 
-pub(super) const CODES: &[CodeDecl] = &[
-    CodeDecl {
-        code: "ontology.lint.deep_hierarchy",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "object type {name} has {depth} supertypes ({chain}), more than {max}; prefer interfaces or composition",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.duplicate_definition",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "{kind} {name} has exactly the structure of {kind} {other} (artifact {artifactId}); reuse or extend it instead of redefining it",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.incomplete_provenance",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "the provenance of this {source} artifact is missing {members}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.law_magic_constant",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "law {lawId} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.mega_object",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "object type {name} declares {count} properties and links, more than {max}; split it into the concepts it combines",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.missing_upper_lifecycle",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "object type {name} links to stateful upper-ontology type {target} via {link}, but declares or inherits no lifecycle of its own",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.plural_type_name",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "{kind} {name} has a plural local name; name the concept for one instance",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.redundant_member_prefix",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "member {id} of {name} repeats the type name as a prefix; the type already qualifies it",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.source_mirroring",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "object type {name} mirrors source entity {entity} of {schemaId}: {shared} of its {members} members match the {fields} fields of {entity} by name; model the business concept and map the source onto it",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.unattached_state_enum",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "enum property {id} of {name} looks like a state field but has no lifecycle state machine attached",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.unknown_mapping_target",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "the mapping targets {target}, which the artifact set and the installed base do not declare",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.unmapped_required_member",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "required {memberKind} {id} of {target} is neither mapped nor declared as a gap",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.unmapped_source_field",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "source fields of {entity} in {schemaId} are neither mapped nor explicitly ignored: {fields}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.untraceable_provenance",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "this {source} artifact names no provenance {member}, so its origin cannot be traced",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.unwired_lifecycle_transition",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "lifecycle transition {transition} on {name}.{property} is not fired by any action or rule in this artifact set",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.versioned_name",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "{kind} {name} carries the version or copy marker {marker}; version the artifact, not the name",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology.lint.weak_relationship",
-        tier: Tier::T3,
-        severity: Severity::Warning,
-        message: "property {id} of {name} refers to {target} by a scalar value, and no link to {target} exists; model the relationship as a link",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology_instance.validation.invalid_payload",
-        tier: Tier::T6,
-        severity: Severity::Error,
-        message: "ontology instance does not conform to its term at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology_link.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ontology link is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology_pack.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ontology pack is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "ontology_registry.validation.invalid_payload",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "ontology registry is inconsistent at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "policy.validation.invalid_payload",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "PolicyIR payload is invalid at {path}: {detail}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.bound_exceeds_scale",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{member} {bound} has more fraction digits than the declared scale {scale}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.bound_not_integer",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{member} {bound} must be a signed 64-bit integer without a fraction",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.bound_out_of_range",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{member} {bound} is outside the Core decimal range: {error}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.constraint_not_applicable",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "constraint {member} does not apply to a {kind} property",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.duplicate_enum_value",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "enum value {value} is declared twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.duplicate_member",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "record member {member} is declared twice",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.duplicate_name",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "property type {name} is already defined at index {index}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.empty_enum",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "enum declares no values",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.empty_record",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "record must declare members",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_bound",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{member} {bound} must be an exact decimal literal such as \"-12.50\"",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_enum_value",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "enum value must be non-blank",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_member",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "record member must match [a-z][a-z0-9_]*",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_name",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "property type name {name} must be dot-separated segments of [a-z][a-z0-9_]*",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_pattern",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "pattern {pattern} does not compile: {error}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_unit",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "unit code {unit} must be non-blank without whitespace",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.invalid_unit_source",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "unit source {detail}",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.inverted_range",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "{lower} is greater than {upper}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.ref_additivity_conflict",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ref {name} declares {declared} additivity, but the type it references declares {referenced}; a use site may only add additivity to a type that declares none",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.ref_additivity_not_numeric",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ref {name} resolves to a {kind} type; only an integer or decimal declares additivity",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.ref_cycle",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ref chain from {name} returns to itself",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.scale_out_of_range",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "decimal scale {scale} exceeds the maximum of {max}",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "property_type.validation.unknown_ref",
-        tier: Tier::T2,
-        severity: Severity::Error,
-        message: "ref {name} names no property type in the catalog or registry",
-        since: "0.1.0",
-    },
-    CodeDecl {
-        code: "question.validation.comparison_cycle",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Question comparisons must be acyclic.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.duplicate_question",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Question names must be unique.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.duplicate_selection",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Metric and dimension selections must be unique.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.empty_metrics",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Questions require at least one metric.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.fan_out_rollup",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Overlapping fan-out buckets cannot be rolled up as scalars.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.invalid_freshness",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Freshness requires a positive age or a valid UTC instant.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.invalid_name",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Question names must be lower-case identifiers, optionally namespaced.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.invalid_rollup",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Roll-ups must name selected axes and use an admitted reduction.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.invalid_window",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "The time window must be an ordered half-open UTC interval.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.linked_path",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a question can group across a link only by its linked time, and cannot filter across a link; grouping by another type's field is not supported yet",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.marked_field",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "a question cannot group or filter by a field that carries a declared marking (for example pii.contact)",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.mixed_axis_rollup",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Simultaneous time and non-time reductions require an ordered reduction contract.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.non_additive_rollup",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Non-additive metrics cannot be re-aggregated.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.semi_additive_time",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Semi-additive metrics require their declared time reduction.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.snapshot_aggregation",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Snapshot aggregation requires a series grain and ordered reductions; this contract refuses it.",
-        since: "0.2.0",
-    },
-    CodeDecl {
-        code: "question.validation.unknown_comparison",
-        tier: Tier::T3,
-        severity: Severity::Error,
-        message: "Comparison questions must exist and have compatible selections.",
-        since: "0.2.0",
-    },
-];
+decls! {
+    "ontology.lint.deep_hierarchy", T3, Warning, "object type {name} has {depth} supertypes ({chain}), more than {max}; prefer interfaces or composition", "0.1.0";
+    "ontology.lint.duplicate_definition", T3, Error, "{kind} {name} has exactly the structure of {kind} {other} (artifact {artifactId}); reuse or extend it instead of redefining it", "0.1.0";
+    "ontology.lint.incomplete_provenance", T3, Warning, "the provenance of this {source} artifact is missing {members}", "0.1.0";
+    "ontology.lint.law_magic_constant", T3, Warning, "law {lawId} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting", "0.2.0";
+    "ontology.lint.mega_object", T3, Warning, "object type {name} declares {count} properties and links, more than {max}; split it into the concepts it combines", "0.1.0";
+    "ontology.lint.missing_upper_lifecycle", T3, Warning, "object type {name} links to stateful upper-ontology type {target} via {link}, but declares or inherits no lifecycle of its own", "0.2.0";
+    "ontology.lint.plural_type_name", T3, Warning, "{kind} {name} has a plural local name; name the concept for one instance", "0.1.0";
+    "ontology.lint.redundant_member_prefix", T3, Warning, "member {id} of {name} repeats the type name as a prefix; the type already qualifies it", "0.1.0";
+    "ontology.lint.source_mirroring", T3, Warning, "object type {name} mirrors source entity {entity} of {schemaId}: {shared} of its {members} members match the {fields} fields of {entity} by name; model the business concept and map the source onto it", "0.1.0";
+    "ontology.lint.unattached_state_enum", T3, Warning, "enum property {id} of {name} looks like a state field but has no lifecycle state machine attached", "0.2.0";
+    "ontology.lint.unknown_mapping_target", T3, Error, "the mapping targets {target}, which the artifact set and the installed base do not declare", "0.1.0";
+    "ontology.lint.unmapped_required_member", T3, Error, "required {memberKind} {id} of {target} is neither mapped nor declared as a gap", "0.1.0";
+    "ontology.lint.unmapped_source_field", T3, Warning, "source fields of {entity} in {schemaId} are neither mapped nor explicitly ignored: {fields}", "0.1.0";
+    "ontology.lint.untraceable_provenance", T3, Error, "this {source} artifact names no provenance {member}, so its origin cannot be traced", "0.1.0";
+    "ontology.lint.unwired_lifecycle_transition", T3, Warning, "lifecycle transition {transition} on {name}.{property} is not fired by any action or rule in this artifact set", "0.2.0";
+    "ontology.lint.versioned_name", T3, Warning, "{kind} {name} carries the version or copy marker {marker}; version the artifact, not the name", "0.1.0";
+    "ontology.lint.weak_relationship", T3, Warning, "property {id} of {name} refers to {target} by a scalar value, and no link to {target} exists; model the relationship as a link", "0.1.0";
+    "ontology_instance.validation.invalid_payload", T6, Error, "ontology instance does not conform to its term at {path}: {detail}", "0.1.0";
+    "ontology_link.validation.invalid_payload", T2, Error, "ontology link is invalid at {path}: {detail}", "0.1.0";
+    "ontology_pack.validation.invalid_payload", T2, Error, "ontology pack is invalid at {path}: {detail}", "0.1.0";
+    "ontology_registry.validation.invalid_payload", T3, Error, "ontology registry is inconsistent at {path}: {detail}", "0.1.0";
+    "policy.validation.invalid_payload", T2, Error, "PolicyIR payload is invalid at {path}: {detail}", "0.1.0";
+    "property_type.validation.bound_exceeds_scale", T2, Error, "{member} {bound} has more fraction digits than the declared scale {scale}", "0.1.0";
+    "property_type.validation.bound_not_integer", T2, Error, "{member} {bound} must be a signed 64-bit integer without a fraction", "0.1.0";
+    "property_type.validation.bound_out_of_range", T2, Error, "{member} {bound} is outside the Core decimal range: {error}", "0.1.0";
+    "property_type.validation.constraint_not_applicable", T2, Error, "constraint {member} does not apply to a {kind} property", "0.1.0";
+    "property_type.validation.duplicate_enum_value", T2, Error, "enum value {value} is declared twice", "0.1.0";
+    "property_type.validation.duplicate_member", T2, Error, "record member {member} is declared twice", "0.1.0";
+    "property_type.validation.duplicate_name", T2, Error, "property type {name} is already defined at index {index}", "0.1.0";
+    "property_type.validation.empty_enum", T2, Error, "enum declares no values", "0.1.0";
+    "property_type.validation.empty_record", T2, Error, "record must declare members", "0.1.0";
+    "property_type.validation.invalid_bound", T2, Error, "{member} {bound} must be an exact decimal literal such as \"-12.50\"", "0.1.0";
+    "property_type.validation.invalid_enum_value", T2, Error, "enum value must be non-blank", "0.1.0";
+    "property_type.validation.invalid_member", T2, Error, "record member must match [a-z][a-z0-9_]*", "0.1.0";
+    "property_type.validation.invalid_name", T2, Error, "property type name {name} must be dot-separated segments of [a-z][a-z0-9_]*", "0.1.0";
+    "property_type.validation.invalid_pattern", T2, Error, "pattern {pattern} does not compile: {error}", "0.1.0";
+    "property_type.validation.invalid_unit", T2, Error, "unit code {unit} must be non-blank without whitespace", "0.1.0";
+    "property_type.validation.invalid_unit_source", T2, Error, "unit source {detail}", "0.2.0";
+    "property_type.validation.inverted_range", T2, Error, "{lower} is greater than {upper}", "0.1.0";
+    "property_type.validation.ref_additivity_conflict", T2, Error, "ref {name} declares {declared} additivity, but the type it references declares {referenced}; a use site may only add additivity to a type that declares none", "0.2.0";
+    "property_type.validation.ref_additivity_not_numeric", T2, Error, "ref {name} resolves to a {kind} type; only an integer or decimal declares additivity", "0.2.0";
+    "property_type.validation.ref_cycle", T2, Error, "ref chain from {name} returns to itself", "0.1.0";
+    "property_type.validation.scale_out_of_range", T2, Error, "decimal scale {scale} exceeds the maximum of {max}", "0.1.0";
+    "property_type.validation.unknown_ref", T2, Error, "ref {name} names no property type in the catalog or registry", "0.1.0";
+    "question.validation.comparison_cycle", T3, Error, "Question comparisons must be acyclic.", "0.2.0";
+    "question.validation.duplicate_question", T3, Error, "Question names must be unique.", "0.2.0";
+    "question.validation.duplicate_selection", T3, Error, "Metric and dimension selections must be unique.", "0.2.0";
+    "question.validation.empty_metrics", T3, Error, "Questions require at least one metric.", "0.2.0";
+    "question.validation.fan_out_rollup", T3, Error, "Overlapping fan-out buckets cannot be rolled up as scalars.", "0.2.0";
+    "question.validation.invalid_freshness", T3, Error, "Freshness requires a positive age or a valid UTC instant.", "0.2.0";
+    "question.validation.invalid_name", T3, Error, "Question names must be lower-case identifiers, optionally namespaced.", "0.2.0";
+    "question.validation.invalid_rollup", T3, Error, "Roll-ups must name selected axes and use an admitted reduction.", "0.2.0";
+    "question.validation.invalid_window", T3, Error, "The time window must be an ordered half-open UTC interval.", "0.2.0";
+    "question.validation.linked_path", T3, Error, "a question can group across a link only by its linked time, and cannot filter across a link; grouping by another type's field is not supported yet", "0.2.0";
+    "question.validation.marked_field", T3, Error, "a question cannot group or filter by a field that carries a declared marking (for example pii.contact)", "0.2.0";
+    "question.validation.mixed_axis_rollup", T3, Error, "Simultaneous time and non-time reductions require an ordered reduction contract.", "0.2.0";
+    "question.validation.non_additive_rollup", T3, Error, "Non-additive metrics cannot be re-aggregated.", "0.2.0";
+    "question.validation.semi_additive_time", T3, Error, "Semi-additive metrics require their declared time reduction.", "0.2.0";
+    "question.validation.snapshot_aggregation", T3, Error, "Snapshot aggregation requires a series grain and ordered reductions; this contract refuses it.", "0.2.0";
+    "question.validation.unknown_comparison", T3, Error, "Comparison questions must exist and have compatible selections.", "0.2.0";
+}

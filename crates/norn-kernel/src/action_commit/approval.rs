@@ -1,11 +1,5 @@
 //! AUTH-INDEPENDENT-PERSON: accountable-person identity and the exact
 //! prepared intent an approval binds to.
-//!
-//! An approval is recorded by the host's decision ledger under authenticated
-//! principals; the kernel's part is the commit boundary. A call made under an
-//! approval carries the digest the approval was granted for, and the kernel
-//! commits it only when the commit it is about to hand to the host has that
-//! same digest.
 
 use std::collections::BTreeMap;
 
@@ -14,21 +8,14 @@ use norn_ir::quantity_ledger::{QuantityOperation, QuantityRequest};
 use serde::Serialize;
 
 use crate::cell_host::{
-    BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, Consumed, DueTimer,
-    FactExpectation, FactKey, FactState, FactWrite, JsonObject, LinkKey, LinkReadExpectation,
-    LinkReadTarget, LinkState, LinkWrite, Observed, OwnedRowsCommitProof, Performed,
-    PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
-    SerializationLane,
+    Consumed, FactExpectation, FactKey, FactWrite, JsonObject, LinkReadExpectation, LinkWrite,
+    PredicateReadExpectation,
 };
-use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
+use crate::decision_commit::DecisionRefusal;
 use crate::effect::Effect;
-use crate::limits::EnvelopeLimits;
 use crate::observations::World;
 
-use super::types::{
-    ActionAuthorizer, ActionCall, ActionOutcome, ActionParameterPin, ActionReferenceReads,
-    ActionRefusal,
-};
+use super::types::{ActionCall, ActionOutcome, ActionParameterPin, ActionRefusal};
 
 /// Maximum UTF-8 byte length of an accountable-person identifier.
 const MAX_ACCOUNTABLE_PERSON_BYTES: usize = 256;
@@ -44,9 +31,6 @@ fn is_forbidden_identity_char(c: char) -> bool {
 }
 
 /// Validate an authenticated accountable-person identifier fail-closed.
-///
-/// Returns `None` when absent, empty/whitespace, padded, over-length, containing
-/// control/bidi characters, or not Unicode NFC normalized.
 #[must_use]
 pub fn validate_accountable_person(person: Option<&str>) -> Option<&str> {
     person.filter(|value| {
@@ -60,8 +44,6 @@ pub fn validate_accountable_person(person: Option<&str>) -> Option<&str> {
 
 /// Return `true` iff both inputs are valid, canonical, authenticated accountable-person
 /// identifiers and refer to two distinct people (`AUTH-INDEPENDENT-PERSON`).
-///
-/// Missing or malformed identities always fail closed (`false`).
 #[must_use]
 pub fn independent_accountable_people(first: Option<&str>, second: Option<&str>) -> bool {
     validate_accountable_person(first)
@@ -70,24 +52,16 @@ pub fn independent_accountable_people(first: Option<&str>, second: Option<&str>)
 }
 
 /// Whether a call by `current` matches a record retained for `recorded`.
-///
-/// A record retained before accountable people were bound names none: its
-/// authenticated subject alone identifies the caller, and its bytes stay as
-/// they were. A record that names a person matches only that same person, so
-/// a retry can never swap who is accountable for a call.
 #[must_use]
 pub fn retained_person_matches(recorded: Option<&str>, current: Option<&str>) -> bool {
     recorded.is_none_or(|person| current == Some(person))
 }
 
 /// The commit an action call is about to hand to its host, as its approval
-/// digest binds it: everything that commit changes in the world, and the
-/// evidence it was decided on (the versions and memberships it read, which
-/// also decide the markings its writes inherit, and the parameters it pinned).
+/// digest binds it.
 pub(super) struct PreparedCommit<'a> {
     pub(super) target: &'a FactKey,
     pub(super) effective_input: &'a JsonObject,
-    /// The call's own idempotency record, which is bookkeeping, not intent.
     pub(super) record: &'a FactKey,
     pub(super) parameter_pins: &'a [ActionParameterPin],
     pub(super) consumes: Option<&'a Consumed>,
@@ -123,8 +97,6 @@ struct PreparedIntentCanonical<'a> {
     quantity: Option<QuantityRequest>,
 }
 
-/// A reservation's lifetime, not the clock reading it starts from, is what an
-/// approval covers: its expiry is bound relative to the committing turn.
 fn clock_relative(request: &QuantityRequest, call: &ActionCall<'_>) -> QuantityRequest {
     let mut request = request.clone();
     if let QuantityOperation::Reserve { expires_at, .. } = &mut request.operation {
@@ -170,8 +142,7 @@ fn prepared_intent_digest<X>(
     Ok(format!("sha256:{hex}"))
 }
 
-/// What preparing a call without committing it found
-/// ([`prepare_action_intent`]).
+/// What preparing a call without committing it found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prepared {
     /// The call reaches its commit point: the commit it would make.
@@ -189,8 +160,7 @@ pub struct PreparedIntent {
     pub writes: Vec<FactWrite>,
 }
 
-/// Bind `commit` to the call's approval, or capture its digest for
-/// [`prepare_action_intent`]. A call without either commits as prepared.
+/// Bind `commit` to the call's approval, or capture its digest.
 ///
 /// # Errors
 /// [`ActionRefusal::ApprovedIntentChanged`] when the commit is not the one
@@ -202,11 +172,6 @@ pub(super) fn bind_approved_intent<X>(
 ) -> Result<(), ActionRefusal<X>> {
     if capture.is_none() && call.approved_intent.is_none() {
         return Ok(());
-    }
-    if call.approved_intent.is_some() && super::post_slice::action_reads_clock(call.action) {
-        return Err(ActionRefusal::UnsupportedEffect {
-            action_id: call.action.action_id.clone(),
-        });
     }
     let digest = prepared_intent_digest(call, commit)?;
     if let Some(slot) = capture {
@@ -220,210 +185,5 @@ pub(super) fn bind_approved_intent<X>(
         Ok(())
     } else {
         Err(ActionRefusal::ApprovedIntentChanged)
-    }
-}
-
-/// Read-only host adapter that guarantees [`prepare_action_intent`] never
-/// mutates storage.
-struct ReadOnlyIntentHost<'a, H: ?Sized> {
-    host: &'a H,
-}
-
-impl<H> CellHost for ReadOnlyIntentHost<'_, H>
-where
-    H: CellHost + ?Sized,
-{
-    type Event = H::Event;
-    type Command = H::Command;
-    type Input = H::Input;
-    type Error = H::Error;
-
-    fn load(&self, key: &FactKey) -> Result<FactState, Self::Error> {
-        self.host.load(key)
-    }
-    fn supports_reference_reads(&self) -> bool {
-        self.host.supports_reference_reads()
-    }
-    fn supports_projected_read(
-        &self,
-        object_type: &norn_ir::ObjectTypeName,
-        properties: &[&str],
-    ) -> bool {
-        self.host.supports_projected_read(object_type, properties)
-    }
-    fn load_reference(
-        &self,
-        key: &FactKey,
-        max_bytes: u64,
-    ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.host.load_reference(key, max_bytes)
-    }
-    fn load_projected(
-        &self,
-        key: &FactKey,
-        properties: &[&str],
-        max_bytes: u64,
-    ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.host.load_projected(key, properties, max_bytes)
-    }
-    fn load_bounded(
-        &self,
-        key: &FactKey,
-        max_bytes: u64,
-    ) -> Result<Option<BoundedFact>, Self::Error> {
-        self.host.load_bounded(key, max_bytes)
-    }
-    fn resolve_accepted_receipt(
-        &self,
-        reference: &crate::receipt_binding::ReceiptReference,
-        manifest: &norn_ir::function::Digest,
-    ) -> Result<
-        Option<crate::receipt_binding::ReceiptBinding<JsonObject>>,
-        crate::receipt_binding::ReceiptBindingError<Self::Error>,
-    > {
-        self.host.resolve_accepted_receipt(reference, manifest)
-    }
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error> {
-        self.host.load_link(key)
-    }
-    fn read_link_targets(
-        &self,
-        source: &FactKey,
-        link: &str,
-        max_targets: usize,
-        max_key_bytes: u64,
-    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
-        self.host
-            .read_link_targets(source, link, max_targets, max_key_bytes)
-    }
-    fn read_predicate(
-        &self,
-        predicate: &PredicateQuery,
-        max_members: usize,
-        max_bytes: u64,
-    ) -> Result<Option<Vec<PredicateObject>>, Self::Error> {
-        self.host.read_predicate(predicate, max_members, max_bytes)
-    }
-    fn read_predicate_for_action(
-        &self,
-        predicate: &PredicateQuery,
-        max_members: usize,
-        max_bytes: u64,
-        authorize: &mut dyn FnMut(&PredicateObject) -> bool,
-    ) -> Result<PredicateActionRead, Self::Error> {
-        self.host
-            .read_predicate_for_action(predicate, max_members, max_bytes, authorize)
-    }
-    fn fact_property_markings(
-        &self,
-        key: &FactKey,
-        version: crate::FactVersion,
-        properties: Option<&[&str]>,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
-        self.host.fact_property_markings(key, version, properties)
-    }
-    fn link_markings(
-        &self,
-        key: &crate::LinkKey,
-    ) -> Result<crate::cell_host::LinkMarkingsLookup, Self::Error> {
-        self.host.link_markings(key)
-    }
-    fn supports_v2_commit(&self) -> bool {
-        self.host.supports_v2_commit()
-    }
-    fn commit(
-        &mut self,
-        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        Err(CommitError::ObservationAuthorization)
-    }
-    fn commit_v2(
-        &mut self,
-        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        _admitted: &super::v2_commit::V2Admitted,
-        _stamp: Option<crate::CreatorStampProof>,
-        _references: Option<ActionReferenceReads>,
-        _quantity: Option<(&QuantityRequest, &str, crate::cell_host::QuantityFenceMode)>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        Err(CommitError::ObservationAuthorization)
-    }
-    fn commit_action_quantity(
-        &mut self,
-        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        _requests: &[norn_ir::quantity_ledger::QuantityRequest],
-        _idempotency_key: &str,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        Err(CommitError::ObservationAuthorization)
-    }
-    fn commit_action_references(
-        &mut self,
-        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        _proof: ActionReferenceReads,
-        _quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        Err(CommitError::ObservationAuthorization)
-    }
-    fn commit_owned_rows(
-        &mut self,
-        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        _proof: OwnedRowsCommitProof,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        Err(CommitError::ObservationAuthorization)
-    }
-    fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error> {
-        Ok(None)
-    }
-    fn observe(&mut self) -> Result<Option<Observed<Self::Input>>, Self::Error> {
-        Ok(None)
-    }
-    fn clock(&mut self) -> Result<Option<DueTimer<Self::Input>>, Self::Error> {
-        Ok(None)
-    }
-    fn serialize_by(&self, key: &FactKey) -> SerializationLane {
-        self.host.serialize_by(key)
-    }
-    fn publish(&mut self, _receipt: &CommitReceipt) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-/// What `call` would do now, without mutating `host`: the commit it would
-/// make, which an approval of the call is granted for and bound to at commit,
-/// or the replay of the same call already committed.
-///
-/// # Errors
-///
-/// Returns any [`ActionRefusal`] raised by scope, input, authorization, slice,
-/// precondition, or effect preparation checks.
-pub fn prepare_action_intent<H>(
-    host: &H,
-    catalog: &TypeCatalog<'_>,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-) -> Result<Prepared, ActionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    let mut readonly = ReadOnlyIntentHost { host };
-    let mut captured = None;
-    let outcome = super::commit_action_inner(
-        &mut readonly,
-        catalog,
-        call,
-        authorizer,
-        None,
-        super::types::EnvelopePolicy {
-            limits: &EnvelopeLimits::V1,
-            meter: None,
-            capture: Some(&mut captured),
-        },
-    );
-    match (captured, outcome) {
-        (Some(intent), _) => Ok(Prepared::Commit(intent)),
-        (None, Ok(replayed)) => Ok(Prepared::Replayed(Box::new(replayed))),
-        (None, Err(refusal)) => Err(refusal),
     }
 }

@@ -12,13 +12,59 @@ use super::explicit::{
     linear,
 };
 pub use super::finite::{Batch, Bounds};
-pub use norn_ir::verification::finite::{AssignmentOrigin, FiniteInput, ScalarState};
+use norn_ir::{ObjectTypeName, PropertyId, PropertyType};
 use std::sync::Arc;
 
+/// Where the final stored value came from; never an implicit universal claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentOrigin {
+    Input,
+    Derivation(usize),
+    DefaultAbsentInput,
+}
+
 /// One numeric derivation in the finite checker profile.
-pub type Derivation = norn_ir::verification::finite::Derivation<Number>;
-/// A finite relation with independently checked numeric and Boolean positions.
-pub type CreateRelation = norn_ir::verification::finite::CreateRelation<Number, Predicate>;
+#[derive(Debug, Clone, PartialEq)]
+pub struct Derivation {
+    pub property: PropertyId,
+    pub expression: Number,
+    pub input_required: bool,
+}
+
+/// One stored numeric coefficient, interpreted by its effective declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScalarState {
+    pub symbol: String,
+    pub property: PropertyId,
+    pub property_type: PropertyType,
+}
+
+/// Inclusive finite coefficient domain for one writer input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiniteInput {
+    pub symbol: String,
+    pub property: PropertyId,
+    pub lower: i64,
+    pub upper: i64,
+}
+
+/// Finite empty-to-singleton creation and its pointwise law interpretation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateRelation {
+    pub law_artifact: String,
+    pub writer_artifact: String,
+    pub object_type: ObjectTypeName,
+    pub identity: String,
+    pub state: Vec<ScalarState>,
+    pub inputs: Vec<FiniteInput>,
+    pub absent_inputs: Vec<PropertyId>,
+    pub derivations: Vec<Derivation>,
+    pub origins: BTreeMap<String, AssignmentOrigin>,
+    pub updates: Vec<(String, Number)>,
+    pub guards: Vec<Predicate>,
+    pub condition: Predicate,
+    pub response: Predicate,
+}
 
 /// One immutable slot layout for all expressions over a single domain.
 #[derive(Debug, PartialEq, Eq)]

@@ -27,7 +27,6 @@ norn-builtins = { path = "../norn-builtins" }
 norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }
 norn-datalog = { path = "../norn-datalog" }
-norn-formats = { path = "../norn-formats" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
 norn-match = { path = "../norn-match" }

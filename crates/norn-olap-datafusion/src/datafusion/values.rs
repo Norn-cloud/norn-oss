@@ -1,139 +1,111 @@
 use std::cmp::Ordering;
 
-use norn_cell::analytics::{ColumnKind, Value};
+use super::{Outcome, refusal};
+use norn_cell::analytics::{Column, ColumnKind, Grain, PointLaw, Value};
 
-/// The storage domain's digit bound: `|m| < 10^38`.
 pub(super) const STORAGE_DIGITS: u32 = 38;
-/// The largest storage scale.
-pub(super) const MAX_STORAGE_SCALE: u32 = 37;
-/// The bulk domain's largest mantissa (`2^96 - 1`): the per-row evaluator's.
-pub(super) const EXACT_MANTISSA: i128 = 79_228_162_514_264_337_593_543_950_335;
-/// The question domain's largest coefficient, in millionths.
-pub(super) const MAX_COEFFICIENT: i128 = 9_000_000_000_000_000_000;
-/// 0000-01-01T00:00:00Z and 9999-12-31T23:59:59Z, in UTC seconds.
-pub(super) const FIRST_SECOND: i64 = -62_167_219_200;
-pub(super) const LAST_SECOND: i64 = 253_402_300_799;
+const MAX_STORAGE_SCALE: u32 = 37;
+const EXACT_MANTISSA: u128 = 79_228_162_514_264_337_593_543_950_335;
+const MAX_COEFFICIENT: u128 = 9_000_000_000_000_000_000;
 const DAY: i64 = 86_400;
 
-/// `10^n`, when it fits.
-pub(super) fn pow10(n: u32) -> Option<i128> {
+fn pow10(n: u32) -> Option<i128> {
     10_i128.checked_pow(n)
 }
 
-/// An exact decimal `m * 10^-s` in the storage domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Dec {
-    /// The mantissa, `|m| < 10^38`.
     pub m: i128,
-    /// The scale.
     pub s: u32,
 }
 
-/// Why a text is not a decimal of a column's scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DecError {
-    /// Not a plain signed decimal.
     Shape,
-    /// More fractional digits than the scale.
     Scale,
-    /// More than the storage domain's digits.
     Range,
 }
 
 impl Dec {
-    /// `text` exactly at `scale`: an optional sign, digits, and an optional
-    /// fraction of at most `scale` digits, with digits on both sides of a point.
-    ///
-    /// # Errors
-    /// The [`DecError`] that refuses it.
     pub(super) fn parse_at(text: &str, scale: u32) -> Result<Self, DecError> {
-        let (negative, body) = match text.as_bytes().first() {
+        let (neg, body) = match text.as_bytes().first() {
             Some(b'-') => (true, text.get(1..).unwrap_or_default()),
             Some(b'+') => (false, text.get(1..).unwrap_or_default()),
             Some(_) | None => (false, text),
         };
-        let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
-        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
         if whole.is_empty()
             || !digits(whole)
-            || !digits(fraction)
-            || (body.contains('.') && fraction.is_empty())
+            || !digits(frac)
+            || (body.contains('.') && frac.is_empty())
         {
             return Err(DecError::Shape);
         }
-        if u32::try_from(fraction.len()).map_or(true, |len| len > scale) {
+        if u32::try_from(frac.len()).map_or(true, |len| len > scale) {
             return Err(DecError::Scale);
         }
-        let mut m: i128 = 0;
-        let padded = fraction.len()..usize::try_from(scale).map_err(|_e| DecError::Range)?;
-        for b in whole
-            .bytes()
-            .chain(fraction.bytes())
-            .chain(padded.map(|_| b'0'))
-        {
-            m = m
+        let mut mag = 0_i128;
+        let pad = frac.len()..usize::try_from(scale).map_err(|_e| DecError::Range)?;
+        for b in whole.bytes().chain(frac.bytes()).chain(pad.map(|_| b'0')) {
+            mag = mag
                 .checked_mul(10)
-                .and_then(|m| m.checked_add(i128::from(b.wrapping_sub(b'0'))))
+                .and_then(|v| v.checked_add(i128::from(b.wrapping_sub(b'0'))))
                 .ok_or(DecError::Range)?;
         }
-        let bound = pow10(STORAGE_DIGITS).ok_or(DecError::Range)?;
-        if m >= bound {
+        if mag >= pow10(STORAGE_DIGITS).ok_or(DecError::Range)? {
             return Err(DecError::Range);
         }
         Ok(Self {
-            m: if negative { m.saturating_neg() } else { m },
+            m: if neg { mag.saturating_neg() } else { mag },
             s: scale,
         })
     }
 
-    /// `CAST(text AS DECIMAL(38,scale))`: a canonical number rounded half
-    /// away from zero to the scale, as the storage cast rounds.
     pub(super) fn cast(text: &str, scale: u32) -> Option<Self> {
-        let decimal = norn_ir::Decimal::parse(text).ok()?;
-        let canonical = decimal.canonical();
-        let (negative, body) = canonical
+        let canon = norn_ir::Decimal::parse(text).ok()?.canonical();
+        let (neg, body) = canon
             .strip_prefix('-')
-            .map_or((false, canonical.as_str()), |rest| (true, rest));
-        let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
-        let keep = usize::try_from(scale).ok()?;
-        let (kept, dropped) = fraction.split_at(fraction.len().min(keep));
-        let up = dropped.as_bytes().first().is_some_and(|d| *d >= b'5');
-        let mut digits = format!("{whole}.{kept}");
-        if kept.is_empty() {
-            digits.pop();
+            .map_or((false, canon.as_str()), |r| (true, r));
+        let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+        let (kept, dropped) = frac.split_at(frac.len().min(usize::try_from(scale).ok()?));
+        let digits = if kept.is_empty() {
+            whole.to_owned()
+        } else {
+            format!("{whole}.{kept}")
+        };
+        let mut val = Self::parse_at(&digits, scale).ok()?;
+        if dropped.as_bytes().first().is_some_and(|d| *d >= b'5') {
+            val.m = val.m.checked_add(1)?;
         }
-        let mut value = Self::parse_at(&digits, scale).ok()?;
-        if up {
-            value.m = value.m.checked_add(1)?;
+        if neg {
+            val.m = val.m.saturating_neg();
         }
-        if negative {
-            value.m = value.m.saturating_neg();
-        }
-        (value.m.unsigned_abs() < pow10(STORAGE_DIGITS)?.unsigned_abs()).then_some(value)
+        (val.m.unsigned_abs() < pow10(STORAGE_DIGITS)?.unsigned_abs()).then_some(val)
     }
 
-    /// The text `CAST(x AS VARCHAR)` gives: every digit of the scale.
     pub(super) fn text(self) -> String {
-        let digits = self.m.unsigned_abs().to_string();
-        let sign = if self.m < 0 { "-" } else { "" };
+        let (digits, sign) = (
+            self.m.unsigned_abs().to_string(),
+            if self.m < 0 { "-" } else { "" },
+        );
         let scale = usize::try_from(self.s).unwrap_or(0);
         if scale == 0 {
             return format!("{sign}{digits}");
         }
         let padded = format!("{digits:0>width$}", width = scale.saturating_add(1));
-        let (whole, fraction) = padded
+        let (w, f) = padded
             .split_at_checked(padded.len().saturating_sub(scale))
             .unwrap_or((&padded, ""));
-        format!("{sign}{whole}.{fraction}")
+        format!("{sign}{w}.{f}")
     }
 
-    /// The canonical decimal: no trailing fractional zeros, no `-0`.
     pub(super) fn canonical(self) -> String {
-        let text = self.text();
-        let trimmed = if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        let t = self.text();
+        let trimmed = if t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_owned()
         } else {
-            text
+            t
         };
         if trimmed == "-0" {
             "0".to_owned()
@@ -142,7 +114,6 @@ impl Dec {
         }
     }
 
-    /// The same value at `scale`, when exact and in the domain.
     pub(super) fn rescale(self, scale: u32) -> Option<Self> {
         match scale.cmp(&self.s) {
             Ordering::Equal => Some(self),
@@ -151,137 +122,96 @@ impl Dec {
                 s: scale,
             }),
             Ordering::Less => {
-                let factor = pow10(self.s.checked_sub(scale)?)?;
-                (self.m.checked_rem(factor)? == 0).then(|| Self {
-                    m: self.m.checked_div(factor).unwrap_or(0),
+                let f = pow10(self.s.checked_sub(scale)?)?;
+                (self.m.checked_rem(f)? == 0).then(|| Self {
+                    m: self.m.checked_div(f).unwrap_or(0),
                     s: scale,
                 })
             }
         }
     }
 
-    /// Exact order across scales.
     pub(super) fn compare(self, other: Self) -> Ordering {
         let split = |d: Self| {
-            let factor = pow10(d.s).unwrap_or(1);
-            (d.m.div_euclid(factor), d.m.rem_euclid(factor), d.s)
+            let f = pow10(d.s).unwrap_or(1);
+            (d.m.div_euclid(f), d.m.rem_euclid(f), d.s)
         };
-        let ((a_whole, a_frac, a_s), (b_whole, b_frac, b_s)) = (split(self), split(other));
-        a_whole.cmp(&b_whole).then_with(|| {
-            let scale = a_s.max(b_s);
-            let lift = |frac: i128, s: u32| {
-                frac.checked_mul(pow10(scale.saturating_sub(s)).unwrap_or(1))
+        let ((aw, af, as_), (bw, bf, bs)) = (split(self), split(other));
+        aw.cmp(&bw).then_with(|| {
+            let sc = as_.max(bs);
+            let lift = |f: i128, s: u32| {
+                f.checked_mul(pow10(sc.saturating_sub(s)).unwrap_or(1))
                     .unwrap_or(i128::MAX)
             };
-            lift(a_frac, a_s).cmp(&lift(b_frac, b_s))
+            lift(af, as_).cmp(&lift(bf, bs))
         })
     }
 
-    /// `|self| <= 2^96 - 1` at its own scale: the bulk domain's bound.
     pub(super) const fn in_bulk_range(self) -> bool {
-        self.m.unsigned_abs() <= EXACT_MANTISSA.unsigned_abs()
+        self.m.unsigned_abs() <= EXACT_MANTISSA
     }
 
-    /// Exact `self + other`, at the larger scale.
     pub(super) fn checked_add(self, other: Self) -> Option<Self> {
-        let scale = self.s.max(other.s);
-        let (a, b) = (self.rescale(scale)?, other.rescale(scale)?);
+        let s = self.s.max(other.s);
+        let (a, b) = (self.rescale(s)?, other.rescale(s)?);
         Some(Self {
             m: a.m.checked_add(b.m)?,
-            s: scale,
+            s,
         })
-        .filter(Self::in_storage)
+        .filter(|d| pow10(STORAGE_DIGITS).is_some_and(|l| d.m.unsigned_abs() < l.unsigned_abs()))
     }
 
-    /// Exact `self * other`, at the summed scale.
     pub(super) fn checked_mul(self, other: Self) -> Option<Self> {
         Some(Self {
             m: self.m.checked_mul(other.m)?,
             s: self.s.checked_add(other.s)?,
         })
-        .filter(|d| d.s <= MAX_STORAGE_SCALE && d.in_storage())
+        .filter(|d| {
+            d.s <= MAX_STORAGE_SCALE
+                && pow10(STORAGE_DIGITS).is_some_and(|l| d.m.unsigned_abs() < l.unsigned_abs())
+        })
     }
 
-    fn in_storage(&self) -> bool {
-        pow10(STORAGE_DIGITS).is_some_and(|bound| self.m.unsigned_abs() < bound.unsigned_abs())
-    }
-
-    /// The question domain's coefficient: exact millionths, `|c| <= 9e18`.
     pub(super) fn millionths(self) -> Option<i64> {
         let six = self.rescale(6)?;
-        (six.m.unsigned_abs() <= MAX_COEFFICIENT.unsigned_abs())
+        (six.m.unsigned_abs() <= MAX_COEFFICIENT)
             .then(|| i64::try_from(six.m).ok())
             .flatten()
     }
 }
 
-/// The bulk domain: a canonical decimal with at most 28 fractional
-/// digits and a mantissa of at most `2^96 - 1`.
-pub(super) fn in_bulk_domain(value: Dec) -> bool {
-    let mut mag = value.m.unsigned_abs();
-    if mag == 0 {
-        return true;
-    }
-    let mut scale = value.s;
-    while scale > 0 && mag.rem_euclid(10) == 0 {
-        mag = mag.div_euclid(10);
-        scale = scale.saturating_sub(1);
-    }
-    scale <= 28 && mag <= EXACT_MANTISSA.unsigned_abs()
-}
-
-/// One stored value of a column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Cell {
-    /// Absent.
     Null,
-    /// Text, an enum value, or canonical JSON.
     Text(String),
-    /// A boolean.
     Bool(bool),
-    /// A number in the storage domain.
     Dec(Dec),
-    /// A timestamp or date: its text and its UTC ordering key.
-    Instant {
-        /// The original text.
-        text: String,
-        /// UTC seconds.
-        t: i64,
-        /// Nanoseconds within the second.
-        n: i32,
-    },
+    Instant { text: String, t: i64, n: i32 },
 }
 
 impl Cell {
-    /// Whether the value is present.
     pub(super) const fn is_present(&self) -> bool {
         !matches!(self, Self::Null)
     }
 
-    /// The cell a mirrored value is stored as in a column of `kind`.
-    ///
-    /// # Errors
-    /// A number column's value that is not a decimal of the storage domain:
-    /// the storage cast fails, so the sync refuses (B5), as `DuckDB`'s does.
     pub(super) fn of_value(kind: ColumnKind, value: &Value) -> Result<Self, String> {
         let text = match value {
             Value::Null => return Ok(Self::Null),
             Value::Bool(flag) => flag.to_string(),
-            Value::Number(text)
-            | Value::Text(text)
-            | Value::Json(text)
-            | Value::Instant { text, .. } => text.clone(),
+            Value::Number(t) | Value::Text(t) | Value::Json(t) | Value::Instant { text: t, .. } => {
+                t.clone()
+            }
         };
-        let number = |scale: u32| {
-            Dec::cast(&text, scale)
+        let num = |s: u32| {
+            Dec::cast(&text, s)
                 .map(Self::Dec)
-                .ok_or_else(|| format!("{text:?} is not a decimal of scale {scale}"))
+                .ok_or_else(|| format!("{text:?} is not a decimal of scale {s}"))
         };
         Ok(match (kind, value) {
-            (ColumnKind::Integer, _) => number(0)?,
-            (ColumnKind::Decimal { scale }, _) => number(scale)?,
-            (ColumnKind::Boolean, Value::Bool(flag)) => Self::Bool(*flag),
-            (ColumnKind::Boolean, _) => Self::Bool(text.to_lowercase() == "true"),
+            (ColumnKind::Integer, _) => num(0)?,
+            (ColumnKind::Decimal { scale }, _) => num(scale)?,
+            (ColumnKind::Boolean, Value::Bool(b)) => Self::Bool(*b),
+            (ColumnKind::Boolean, _) => Self::Bool(text.eq_ignore_ascii_case("true")),
             (_, Value::Instant { secs, nanos, .. }) => Self::Instant {
                 text,
                 t: *secs,
@@ -294,25 +224,22 @@ impl Cell {
         })
     }
 
-    /// `CAST(x AS VARCHAR)`.
     pub(super) fn text(&self) -> Option<String> {
         match self {
             Self::Null => None,
-            Self::Text(text) | Self::Instant { text, .. } => Some(text.clone()),
-            Self::Bool(flag) => Some(flag.to_string()),
-            Self::Dec(value) => Some(value.text()),
+            Self::Text(t) | Self::Instant { text: t, .. } => Some(t.clone()),
+            Self::Bool(b) => Some(b.to_string()),
+            Self::Dec(d) => Some(d.text()),
         }
     }
 
-    /// The text, by reference, of a text or instant cell.
     pub(super) fn as_str(&self) -> Option<&str> {
         match self {
-            Self::Text(text) | Self::Instant { text, .. } => Some(text),
+            Self::Text(t) | Self::Instant { text: t, .. } => Some(t),
             Self::Null | Self::Bool(_) | Self::Dec(_) => None,
         }
     }
 
-    /// The ordering key of an instant.
     pub(super) const fn instant(&self) -> Option<(i64, i32)> {
         match self {
             Self::Instant { t, n, .. } => Some((*t, *n)),
@@ -320,7 +247,6 @@ impl Cell {
         }
     }
 
-    /// The value a reader is answered, as a column of `kind` presents it.
     pub(super) fn present(&self, kind: ColumnKind) -> Option<Value> {
         let text = self.text()?;
         Some(match kind {
@@ -341,8 +267,6 @@ impl Cell {
         })
     }
 
-    /// The order of two present cells of one column: text by bytes,
-    /// numbers exactly, Booleans false first, instants by their key.
     pub(super) fn order(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Dec(a), Self::Dec(b)) => a.compare(*b),
@@ -357,19 +281,11 @@ impl Cell {
     }
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (saturating adapter
-/// over [`norn_ir::calendar::days_from_civil`]: every year here is 0000–9999).
-pub(super) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    norn_ir::calendar::days_from_civil(year, month, day).unwrap_or(if year < 0 {
-        i64::MIN
-    } else {
-        i64::MAX
-    })
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    norn_ir::calendar::days_from_civil(y, m, d).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The proleptic Gregorian date of a day since 1970-01-01 (saturating adapter
-/// over [`norn_ir::calendar::civil_from_days`]).
-pub(super) fn civil_from_days(days: i64) -> (i64, u32, u32) {
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
     norn_ir::calendar::civil_from_days(days).unwrap_or((
         if days < 0 { i64::MIN } else { i64::MAX },
         1,
@@ -377,16 +293,11 @@ pub(super) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     ))
 }
 
-/// Whether `year-month-day` is a real date.
-fn valid_date(year: i64, month: u32, day: u32) -> bool {
-    (1..=12).contains(&month)
-        && day >= 1
-        && civil_from_days(days_from_civil(year, month, day)) == (year, month, day)
+fn valid_date(y: i64, m: u32, d: u32) -> bool {
+    (1..=12).contains(&m) && d >= 1 && civil_from_days(days_from_civil(y, m, d)) == (y, m, d)
 }
 
-/// The first day of the UTC period of `grain` holding the instant second `t`.
-pub(super) fn period_start(t: i64, grain: norn_cell::analytics::Grain) -> i64 {
-    use norn_cell::analytics::Grain;
+pub(super) fn period_start(t: i64, grain: Grain) -> i64 {
     let day = t.div_euclid(DAY);
     let (year, month, _) = civil_from_days(day);
     match grain {
@@ -413,111 +324,225 @@ fn two(text: &str, at: usize) -> Option<u32> {
         .then(|| part.parse().ok())?
 }
 
-/// A `YYYY-MM-DD` date's UTC midnight, as a load types it.
-pub(super) fn parse_date(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10
-        || bytes.get(4) != Some(&b'-')
-        || bytes.get(7) != Some(&b'-')
-        || !bytes
+fn parse_date(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() != 10
+        || b.get(4) != Some(&b'-')
+        || b.get(7) != Some(&b'-')
+        || !b
             .iter()
             .enumerate()
-            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
     {
         return None;
     }
-    let year: i64 = text.get(..4)?.parse().ok()?;
-    let (month, day) = (two(text, 5)?, two(text, 8)?);
-    valid_date(year, month, day).then(|| days_from_civil(year, month, day).saturating_mul(DAY))
+    let (y, m, d) = (
+        text.get(..4)?.parse::<i64>().ok()?,
+        two(text, 5)?,
+        two(text, 8)?,
+    );
+    valid_date(y, m, d).then(|| days_from_civil(y, m, d).saturating_mul(DAY))
 }
 
-/// An RFC 3339 timestamp as the cell reads it: `YYYY-MM-DDTHH:MM:SS`, an
-/// optional `.` and 1–9 digits, then `Z` or `±HH:MM` other than `-00:00`,
-/// whose UTC second lies in the years 0000–9999.
-pub(super) fn parse_timestamp(text: &str) -> Option<(i64, i32)> {
-    let length = text.len();
-    if !(20..=35).contains(&length) || !text.is_ascii() {
+fn parse_timestamp(text: &str) -> Option<(i64, i32)> {
+    let len = text.len();
+    if !(20..=35).contains(&len) || !text.is_ascii() {
         return None;
     }
-    let zone = if text.ends_with('Z') {
-        "Z"
+    let (zone, offset) = if text.ends_with('Z') {
+        ("Z", 0_i64)
     } else {
-        let zone = text.get(length.checked_sub(6)?..)?;
-        let z = zone.as_bytes();
-        let shaped = matches!(z.first(), Some(b'+' | b'-'))
-            && z.get(3) == Some(&b':')
-            && two(zone, 1).is_some_and(|h| h <= 23)
-            && two(zone, 4).is_some_and(|m| m <= 59)
-            && zone != "-00:00";
-        if !shaped {
+        let z = text.get(len.checked_sub(6)?..)?;
+        let zb = z.as_bytes();
+        let (zh, zm) = (two(z, 1)?, two(z, 4)?);
+        if !(matches!(zb.first(), Some(b'+' | b'-'))
+            && zb.get(3) == Some(&b':')
+            && zh <= 23
+            && zm <= 59
+            && z != "-00:00")
+        {
             return None;
         }
-        zone
+        let span = i64::from(zh)
+            .saturating_mul(3600)
+            .saturating_add(i64::from(zm).saturating_mul(60));
+        (
+            z,
+            if z.starts_with('-') {
+                span.saturating_neg()
+            } else {
+                span
+            },
+        )
     };
     let head = text.get(..19)?;
-    let h = head.as_bytes();
-    let shaped = h.iter().enumerate().all(|(i, b)| match i {
-        4 | 7 => *b == b'-',
-        10 => *b == b'T',
-        13 | 16 => *b == b':',
-        _other => b.is_ascii_digit(),
+    let shaped = head.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        10 => b == b'T',
+        13 | 16 => b == b':',
+        _ => b.is_ascii_digit(),
     });
-    let (hour, minute, second) = (two(head, 11)?, two(head, 14)?, two(head, 17)?);
-    if !shaped || hour > 23 || minute > 59 || second > 59 {
+    let (hour, min, sec) = (two(head, 11)?, two(head, 14)?, two(head, 17)?);
+    let (year, month, day) = (
+        head.get(..4)?.parse::<i64>().ok()?,
+        two(head, 5)?,
+        two(head, 8)?,
+    );
+    if !shaped || hour > 23 || min > 59 || sec > 59 || !valid_date(year, month, day) {
         return None;
     }
-    let fraction = text.get(19..length.checked_sub(zone.len())?)?;
-    let nanos = if fraction.is_empty() {
+    let frac = text.get(19..len.checked_sub(zone.len())?)?;
+    let nanos = if frac.is_empty() {
         0
     } else {
-        let digits = fraction.strip_prefix('.')?;
-        if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        let d = frac.strip_prefix('.')?;
+        if d.is_empty() || d.len() > 9 || !d.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        format!("{digits:0<9}").parse::<i32>().ok()?
+        format!("{d:0<9}").parse::<i32>().ok()?
     };
-    let year: i64 = head.get(..4)?.parse().ok()?;
-    let (month, day) = (two(head, 5)?, two(head, 8)?);
-    if !valid_date(year, month, day) {
-        return None;
-    }
-    let offset = if zone == "Z" {
-        0
-    } else {
-        let span = i64::from(two(zone, 1)?)
-            .saturating_mul(3600)
-            .saturating_add(i64::from(two(zone, 4)?).saturating_mul(60));
-        if zone.starts_with('-') {
-            span.saturating_neg()
-        } else {
-            span
-        }
-    };
-    let local = days_from_civil(year, month, day)
+    let utc = days_from_civil(year, month, day)
         .saturating_mul(DAY)
         .saturating_add(i64::from(hour).saturating_mul(3600))
-        .saturating_add(i64::from(minute).saturating_mul(60))
-        .saturating_add(i64::from(second));
-    let utc = local.saturating_sub(offset);
-    (FIRST_SECOND..=LAST_SECOND)
+        .saturating_add(i64::from(min).saturating_mul(60))
+        .saturating_add(i64::from(sec))
+        .saturating_sub(offset);
+    (-62_167_219_200..=253_402_300_799)
         .contains(&utc)
         .then_some((utc, nanos))
 }
 
-/// `YYYY-MM-DDTHH:MM:SS` of a UTC second.
 pub(super) fn format_second(secs: i64) -> String {
-    let (year, month, day) = civil_from_days(secs.div_euclid(DAY));
-    let within = secs.rem_euclid(DAY);
+    let (y, m, d) = civil_from_days(secs.div_euclid(DAY));
+    let w = secs.rem_euclid(DAY);
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
-        within.div_euclid(3600),
-        within.rem_euclid(3600).div_euclid(60),
-        within.rem_euclid(60)
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        w.div_euclid(3600),
+        w.rem_euclid(3600).div_euclid(60),
+        w.rem_euclid(60)
     )
 }
 
-/// `YYYY-MM-DD` of a day since the epoch.
 pub(super) fn format_day(days: i64) -> String {
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub(super) fn check_laws(column: &Column) -> Outcome<()> {
+    for law in &column.laws {
+        match law {
+            PointLaw::Min(bound) | PointLaw::Max(bound) => {
+                if norn_ir::Decimal::parse(bound)
+                    .ok()
+                    .as_ref()
+                    .is_none_or(|d| d.canonical() != *bound)
+                {
+                    return Err(refusal(
+                        "bulk.unsupported_law",
+                        "a bound that is not a canonical decimal",
+                    ));
+                }
+            }
+            PointLaw::Unchecked => {
+                return Err(refusal(
+                    "bulk.unsupported_law",
+                    format!("{} declares an unchecked constraint", column.id),
+                ));
+            }
+            PointLaw::OneOf(_) | PointLaw::MinLength(_) | PointLaw::MaxLength(_) => {}
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn type_text(column: &Column, text: Option<&str>) -> Result<Cell, String> {
+    let Some(text) = text else {
+        return if column.nullable {
+            Ok(Cell::Null)
+        } else {
+            Err("bulk.required".to_owned())
+        };
+    };
+    let cell = match column.kind {
+        ColumnKind::Text | ColumnKind::Opaque => Cell::Text(text.to_owned()),
+        ColumnKind::Integer => {
+            let v = Dec::parse_at(text, 0).map_err(|_e| "bulk.not_integer".to_owned())?;
+            i64::try_from(v.m).map_or_else(
+                |_e| Err("bulk.out_of_range".to_owned()),
+                |_| Ok(Cell::Dec(v)),
+            )?
+        }
+        ColumnKind::Decimal { scale } => {
+            let v = match Dec::parse_at(text, scale) {
+                Ok(v) => v,
+                Err(DecError::Scale) => return Err("bulk.scale_exceeded".to_owned()),
+                Err(DecError::Shape | DecError::Range) => return Err("bulk.not_decimal".to_owned()),
+            };
+            let (mut mag, mut sc) = (v.m.unsigned_abs(), v.s);
+            while mag > 0 && sc > 0 && mag.rem_euclid(10) == 0 {
+                mag = mag.div_euclid(10);
+                sc = sc.saturating_sub(1);
+            }
+            if sc > 28 || mag > EXACT_MANTISSA {
+                return Err("bulk.out_of_range".to_owned());
+            }
+            Cell::Dec(v)
+        }
+        ColumnKind::Boolean if text.eq_ignore_ascii_case("true") => Cell::Bool(true),
+        ColumnKind::Boolean if text.eq_ignore_ascii_case("false") => Cell::Bool(false),
+        ColumnKind::Boolean => return Err("bulk.not_boolean".to_owned()),
+        ColumnKind::Date => parse_date(text)
+            .map(|t| Cell::Instant {
+                text: text.to_owned(),
+                t,
+                n: 0,
+            })
+            .ok_or_else(|| "bulk.not_date".to_owned())?,
+        ColumnKind::Timestamp => parse_timestamp(text)
+            .map(|(t, n)| Cell::Instant {
+                text: text.to_owned(),
+                t,
+                n,
+            })
+            .ok_or_else(|| "bulk.not_timestamp".to_owned())?,
+    };
+    first_law(column, &cell).map_or(Ok(cell), |reason| Err(reason.to_owned()))
+}
+
+fn first_law(column: &Column, cell: &Cell) -> Option<&'static str> {
+    let text = cell.text()?;
+    column.laws.iter().find_map(|law| match law {
+        PointLaw::OneOf(vals) => {
+            let ok = match cell {
+                Cell::Dec(v) => vals.iter().any(|s| {
+                    norn_ir::Decimal::parse(s).is_ok_and(|d| d.canonical() == v.canonical())
+                }),
+                Cell::Null | Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. } => {
+                    vals.contains(&text)
+                }
+            };
+            (!ok).then_some("bulk.not_in_enum")
+        }
+        PointLaw::Min(b) | PointLaw::Max(b) => {
+            let sc =
+                |s: &str| u32::try_from(s.split_once('.').map_or(0, |(_, f)| f.len())).unwrap_or(0);
+            let target = Dec::parse_at(b, sc(b)).ok()?;
+            let val = match cell {
+                Cell::Dec(d) => *d,
+                Cell::Null | Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. } => {
+                    Dec::parse_at(&text, sc(&text)).ok()?
+                }
+            };
+            if matches!(law, PointLaw::Min(_)) {
+                val.compare(target).is_lt().then_some("bulk.below_min")
+            } else {
+                val.compare(target).is_gt().then_some("bulk.above_max")
+            }
+        }
+        PointLaw::MinLength(n) => (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) < *n)
+            .then_some("bulk.too_short"),
+        PointLaw::MaxLength(n) => (u64::try_from(text.chars().count()).unwrap_or(u64::MAX) > *n)
+            .then_some("bulk.too_long"),
+        PointLaw::Unchecked => None,
+    })
 }

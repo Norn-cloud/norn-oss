@@ -26,7 +26,7 @@ import {
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
-export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target", "norn-ref:check"])
+export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target"])
 export const CHECKS_CELL = new Set(["wasm:demo", "wasm:compare-cell"])
 
 export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {

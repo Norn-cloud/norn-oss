@@ -87,7 +87,16 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
 /// # Errors
 /// The formula is unsupported or exceeds the deterministic analysis budget.
 pub fn check_guard_satisfiable(guard: &str) -> Result<bool, String> {
-    super::super::law_lock::rational_satisfiable(guard)
+    let scaled =
+        normalize(guard).ok_or("rational literal or formula exceeds the exact octagon profile")?;
+    match super::check_guard_satisfiable(&scaled).map_err(|e| format!("{e:?}"))? {
+        super::GuardSatResult::Satisfiable => Ok(true),
+        super::GuardSatResult::Unsatisfiable => Ok(false),
+        super::GuardSatResult::Unknown { unsupported_atoms } => Err(format!(
+            "unsupported atoms: {}",
+            unsupported_atoms.join(", ")
+        )),
+    }
 }
 
 /// Decide whether the guards share a rational valuation.

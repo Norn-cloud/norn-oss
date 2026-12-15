@@ -199,7 +199,7 @@ pub fn compile_and_lineage(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<(DeclaredReads, BTreeMap<String, Vec<String>>), String> {
     let model = crate::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
-    let served = crate::action_admission::prepare_action_model_for(&model, artifacts)
+    let served = crate::kernel_set::prepare_action_model_for(&model, artifacts)
         .map_err(|refusal| refusal.explanation)?;
     let reads = DeclaredReads::compile_model(&served, artifacts)?;
     let type_names: Vec<String> = served

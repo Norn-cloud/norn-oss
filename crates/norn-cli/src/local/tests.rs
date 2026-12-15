@@ -293,8 +293,8 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
     use std::os::unix::fs::PermissionsExt as _;
     crate::test_support::assert_hegel(4, |tc| {
         let item = tc.draw(gs::from_regex("i[a-z0-9]{1,8}").fullmatch(true));
-        let secret_val = tc.draw(gs::from_regex("val-[a-z0-9]{3,12}").fullmatch(true));
-        let idem = tc.draw(gs::from_regex("k[a-z0-9]{2,8}").fullmatch(true));
+        let secret_text = tc.draw(gs::from_regex("val-[a-z0-9]{3,12}").fullmatch(true));
+        let req_key = tc.draw(gs::from_regex("k[a-z0-9]{2,8}").fullmatch(true));
         let object = format!("/v1/objects/rev.Item/{item}");
         let scratch = TempWorkspace::new("sqlite-persist")?;
         let db_path = prepare_data_dir(&scratch.path().join("data"))?;
@@ -340,19 +340,19 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
         let refused = refused.map(|(m, h)| s.parity(&cell, m, "/v1/definitions:stage", h, "{}"));
         assert_eq!(refused, [403, 403, 400, 400, 405]);
         assert_eq!(s.install(&cell, &admin)?, json!(true));
-        let seed = json!({"input":{"item_id":item,"secret":secret_val},"idempotencyKey":idem});
-        let (call, seed) = ("/v1/actions/rev.seed:call", seed.to_string());
-        s.json(&cell, "POST", call, &cleared, &seed)?;
+        let seed = json!({"input":{"item_id":item,"secret":secret_text},"idempotencyKey":req_key});
+        let (endpoint, seed) = ("/v1/actions/rev.seed:call", seed.to_string());
+        s.json(&cell, "POST", endpoint, &cleared, &seed)?;
         let version = s.json(&cell, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
         assert!(version.is_u64(), "{version}");
-        let reads: [(&str, &[(&str, &str)]); 5] = [
+        let probes: [(&str, &[(&str, &str)]); 5] = [
             ("/v1/defs", &admin),
             ("/v1/actions", &cleared),
             (object.as_str(), &cleared),
             (object.as_str(), &viewer),
             ("/v1/defs", &bare),
         ];
-        let statuses = reads.map(|(p, h)| s.parity(&cell, "GET", p, h, ""));
+        let statuses = probes.map(|(p, h)| s.parity(&cell, "GET", p, h, ""));
         assert_eq!(statuses, [200, 200, 200, 403, 403]);
         let backup = scratch.path().join("data/backups/cell-0.db");
         LocalCell::backup_file(&db_path, &backup).map_err(|r| format_refusal(&r))?;
@@ -360,9 +360,10 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
         drop(cell);
         for path in [&backup, &db_path] {
             let reopened = reopen(path)?;
-            let ready = s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
-            let read = s.call(&reopened, "GET", &object, &cleared, "").status;
-            assert_eq!((ready, read), (version.clone(), 200), "{path:?}");
+            let ready_ver =
+                s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
+            let obj_status = s.call(&reopened, "GET", &object, &cleared, "").status;
+            assert_eq!((ready_ver, obj_status), (version.clone(), 200), "{path:?}");
         }
         s.state.begin_shutdown();
         let reopened = reopen(&db_path)?;
@@ -373,39 +374,3 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
 }
 
 const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");
-
-#[test]
-fn mount_projects_only_readable_views_and_prunes_what_a_narrower_caller_loses() {
-    crate::test_support::assert_hegel(4, |tc| {
-        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
-        let (narrow, ffile) = (rx(&tc, "viewer,[a-z]{4,10}"), rx(&tc, "[a-z]{3,8}[.]js"));
-        let dir = tempfile::tempdir()?;
-        let out = dir.path().join("nornfs");
-        let src = repo_root().join("fixtures/authoring_v2/sales/sales.ts");
-        let mount = |roles: &str, out: &std::path::Path| {
-            let (s, at) = (src.display(), out.display());
-            let argv = format!(
-                "norn mount --json --org {org} --env {env} --out {at} --actor-roles {roles} --source {s}"
-            );
-            <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '))
-                .map(|cli| crate::run(cli.command))
-        };
-        let view = out.join("views/sales/open_orders_summary.ts");
-        for (roles, readable) in [("clerk", true), (narrow.as_str(), false), ("clerk", true)] {
-            let o = mount(roles, &out)?;
-            assert!(
-                o.exit_code == 0 && view.is_file() == readable,
-                "{roles}: {}",
-                o.stderr
-            );
-        }
-        assert!(out.join("manifest.json").is_file() && mount("clerk", dir.path())?.exit_code != 0);
-        let foreign = dir.path().join("foreign");
-        std::fs::create_dir(&foreign)?;
-        let list = json!({"files": {&ffile: "abc"}}).to_string();
-        std::fs::write(foreign.join("manifest.json"), list)?;
-        std::fs::write(foreign.join(&ffile), "keep")?;
-        assert!(mount("clerk", &foreign)?.exit_code != 0 && foreign.join(&ffile).is_file());
-        Ok(())
-    });
-}

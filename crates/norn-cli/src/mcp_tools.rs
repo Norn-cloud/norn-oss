@@ -24,22 +24,11 @@ pub(crate) use summary::Detail;
 use summary::{summarize_check, summarize_compile, summarize_explain};
 
 /// Read-only human CLI subcommands exposed through `norn mcp`.
-pub(crate) const PLATFORM_TOOLS: &[&str] = &[
-    "capabilities",
-    "check",
-    "compile",
-    "explain",
-    "fmt",
-    "optimize",
-    "test",
-    "verify",
-];
+pub(crate) const PLATFORM_TOOLS: &[&str] =
+    &["capabilities", "check", "compile", "explain", "fmt", "test"];
 
 /// Plain-language guidance returned by `initialize`.
 pub(crate) const MCP_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes, norn.test for scenarios. detail defaults to "summary"; pass "full" for full output."#;
-
-/// Plain-language guidance returned by `initialize` when `--explore` is enabled.
-pub(crate) const MCP_EXPLORE_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes, norn.test for scenarios. detail defaults to "summary"; pass "full" for full output. Start sandbox with norn.explore_open."#;
 
 /// JSON type of one advertised argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,11 +88,6 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             param("artifacts", ParamKind::Text, "IR JSON file/dir."),
             param("context", ParamKind::Text, "Context JSON."),
             BASE,
-            param(
-                "lockfile",
-                ParamKind::Text,
-                "Data-path lockfile; refuses widening.",
-            ),
         ],
         required: &[],
         detail: true,
@@ -121,29 +105,18 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "explain",
         subcommand: None,
-        description: "Explain a subject, read policy, or diagnostic code.",
+        description: "Explain a subject or diagnostic code.",
         params: &[
             param(
                 "kind",
                 ParamKind::Text,
-                "action|law|concept|outline|object|role|diagnostic or code.",
+                "action|law|concept|diagnostic or code.",
             ),
             param("id", ParamKind::Text, "Subject or diagnostic id."),
             param("defs", ParamKind::Text, "Artifact JSON/dir."),
             BASE,
             param("context", ParamKind::Text, "Context JSON."),
             param("format", ParamKind::Choice(&["text", "json"]), ""),
-            param(
-                "who_can_read",
-                ParamKind::Flag,
-                "Read policy/markings (kind=object).",
-            ),
-            param("principal", ParamKind::Text, "Read-eval principal."),
-            param("role", ParamKind::TextList, "Read-eval roles."),
-            param("resource", ParamKind::Text, "Resource id or Type/id."),
-            param("resource_values", ParamKind::Text, "Resource row JSON."),
-            param("revision", ParamKind::Text, "Read-eval revision."),
-            param("scope", ParamKind::Text, "Read-eval scope JSON."),
         ],
         required: &["kind"],
         detail: true,
@@ -157,18 +130,6 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
         required: &["path"],
         detail: false,
         example: r#"{"path":"src"}"#,
-    },
-    ToolSpec {
-        op: "optimize",
-        subcommand: None,
-        description: "Solve LP, MILP, lexicographic, CVaR, or economics JSON.",
-        params: &[
-            param("problem", ParamKind::Text, ""),
-            param("economics", ParamKind::Text, ""),
-        ],
-        required: &[],
-        detail: false,
-        example: r#"{"problem":"opt/problem.json"}"#,
     },
     ToolSpec {
         op: "test",
@@ -186,24 +147,6 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
         required: &[],
         detail: false,
         example: r#"{"scenarios":["tests/scenarios"]}"#,
-    },
-    ToolSpec {
-        op: "verify",
-        subcommand: Some("smt"),
-        description: "Verify SMT preservation and non-vacuity obligations.",
-        params: &[
-            param(
-                "definitions",
-                ParamKind::Text,
-                "IR JSON/bundle/dir or .ts (pair org/env for TS).",
-            ),
-            ORG,
-            ENV,
-            param("base", ParamKind::TextList, "Base IR JSON/dirs or .ts."),
-        ],
-        required: &["definitions"],
-        detail: false,
-        example: r#"{"definitions":"artifacts.json"}"#,
     },
 ];
 
@@ -637,12 +580,6 @@ fn run_mcp_check(
     confine_opt_path(&mut check_args.source_input.source, workspace_root)?;
     confine_opt_path(&mut check_args.source_input.tool_root, workspace_root)?;
     confine_all(&mut check_args.artifact_input.base, workspace_root)?;
-    if check_args.proof.write_lockfile.is_some() {
-        return Err(Refusal::invalid(
-            "MCP norn.check is read-only and refuses --write-lockfile",
-        ));
-    }
-    confine_opt_path(&mut check_args.proof.lockfile, workspace_root)?;
     let output = crate::run_check_args_confined(&check_args, workspace_root);
     from_command_output(&output, None).map(|call| summarize_check(call, detail))
 }
@@ -695,41 +632,6 @@ fn run_mcp_test(
     from_command_output(&output, None)
 }
 
-fn run_mcp_optimize(
-    mut optimize_args: crate::optimize::OptimizeArgs,
-    workspace_root: &Path,
-) -> Result<CallOutput, Refusal> {
-    confine_opt_path(&mut optimize_args.problem, workspace_root)?;
-    confine_opt_path(&mut optimize_args.economics, workspace_root)?;
-    optimize_args.json = true;
-    let output = crate::optimize::execute_with_boundary(&optimize_args, workspace_root);
-    from_command_output(&output, None)
-}
-
-fn run_mcp_verify(
-    mut verify_args: crate::verify::VerifyArgs,
-    workspace_root: &Path,
-) -> Result<CallOutput, Refusal> {
-    match &mut verify_args.backend {
-        crate::verify::Backend::Smt {
-            definitions, base, ..
-        } => {
-            *definitions = confine_path(definitions, workspace_root)?;
-            for entry in base {
-                *entry = confine_path(entry, workspace_root)?;
-            }
-        }
-        crate::verify::Backend::Quint { .. } => {
-            return Err(Refusal::invalid(
-                "MCP norn.verify supports read-only SMT verification only",
-            ));
-        }
-    }
-    let (text, verified) = crate::verify::execute(&verify_args)
-        .map_err(|error| Refusal::invalid(format!("norn verify failed: {error}")))?;
-    Ok(json_object_output(&text, !verified, None))
-}
-
 /// Executes an MCP tool call confined strictly to `workspace_root`.
 pub(crate) fn call_tool(
     name: &str,
@@ -754,34 +656,20 @@ pub(crate) fn call_tool(
         Command::Compile(compile_args) => run_mcp_compile(compile_args, workspace_root, detail),
         Command::Explain(explain_args) => run_mcp_explain(explain_args, workspace_root, detail),
         Command::Fmt(fmt_args) => run_mcp_fmt(fmt_args, workspace_root),
-        Command::Optimize(optimize_args) => run_mcp_optimize(optimize_args, workspace_root),
         Command::Test(test_args) => run_mcp_test(test_args, workspace_root),
-        Command::Verify(verify_args) => run_mcp_verify(verify_args, workspace_root),
-        Command::Mcp(_)
-        | Command::Remote(_)
+        Command::Mcp
         | Command::Cell(_)
-        | Command::Apply(_)
-        | Command::Source(_)
         | Command::Profile(_)
         | Command::Question(_)
         | Command::Dashboard(_)
-        | Command::Eval { .. }
         | Command::Openapi
         | Command::SourceDigest { .. }
         | Command::Version { .. }
         | Command::Dev(_)
         | Command::Serve(_)
-        | Command::Completeness { .. }
         | Command::Perform(_)
-        | Command::Mount(_)
         | Command::Add(_)
-        | Command::Pack(_)
-        | Command::Analyze(_)
-        | Command::Science(_)
-        | Command::Resolve(_)
-        | Command::Intake(_)
-        | Command::I18n(_)
-        | Command::Worker(_) => Err(Refusal::invalid("backend unavailable")),
+        | Command::Pack(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }
 

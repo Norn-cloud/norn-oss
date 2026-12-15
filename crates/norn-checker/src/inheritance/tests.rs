@@ -114,3 +114,18 @@ fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
         .filter(|index| cyclic.contains(&vec![scope.clone(), name(*index)]))
         .collect()
 }
+
+#[test]
+fn cycle_rule_id_matches_registered_datalog_program() {
+    let program = norn_datalog::overlap::registered_inheritance_step_v1();
+    let ids: Vec<&str> = program
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.head.predicate == "inheritance_cycle"
+                && rule.mode == norn_datalog::Mode::Validation
+        })
+        .map(|rule| rule.id.as_str())
+        .collect();
+    assert_eq!(ids, vec![CYCLE_RULE_ID]);
+}

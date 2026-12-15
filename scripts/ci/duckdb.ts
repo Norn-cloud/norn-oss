@@ -42,7 +42,7 @@ export function runDuckdbChecks(): Effect.Effect<number, AppError> {
     }
 
     yield* runInheritChecked(
-      ["cargo", "check", "--locked", "-p", "norn-cell-do", "--features", "datafusion", "--bin", "norn-olapd"],
+      ["cargo", "check", "--locked", "-p", "norn-api", "--features", "datafusion", "-p", "norn-olap-datafusion"],
       { cwd, env },
     )
     yield* runInheritChecked(

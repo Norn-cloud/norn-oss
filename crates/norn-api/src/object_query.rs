@@ -258,15 +258,6 @@ fn invalid(findings: Vec<RefusalDiagnostic>) -> Refusal {
     refusal
 }
 
-/// A 400 listing `violations`, each `(code, message, pointer)`.
-pub(crate) fn refused(violations: Vec<(&str, String, String)>) -> Refusal {
-    let mut findings = Findings(Vec::new());
-    for (code, message, pointer) in violations {
-        findings.push(code, message, pointer);
-    }
-    invalid(findings.0)
-}
-
 /// A 400 for a cursor this query cannot continue from.
 pub(crate) fn cursor_invalid() -> Refusal {
     invalid(vec![RefusalDiagnostic::error(

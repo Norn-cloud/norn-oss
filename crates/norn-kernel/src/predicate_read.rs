@@ -14,12 +14,12 @@
 //! Matching is defined once, here ([`PredicateQuery::matches`]); hosts
 //! enumerate candidates and apply it, so every host agrees on membership.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::CommitError;
 use crate::cell_host::{FactKey, FactVersion, JsonObject, JsonValue, ObjectTypeName};
-use crate::{CommitError, CommitModel, CommitView};
 
 /// Most members one predicate read may record, matching the slice profile.
 pub const MAX_PREDICATE_MEMBERS: usize = 1_000;
@@ -200,6 +200,8 @@ impl PredicateQuery {
             })
     }
 
+    /// Check predicate shape bounds before querying.
+    #[allow(dead_code, reason = "retained for host predicate-read validation")]
     fn check_shape<X>(&self) -> Result<(), CommitError<X>> {
         let invalid = |reason: &'static str| CommitError::InvalidPredicateRead {
             object_type: self.object_type.clone(),
@@ -275,93 +277,6 @@ impl PredicateWindow {
         };
         after_start && before_end
     }
-}
-
-/// Check predicate-read shapes before host access: bounded operands, valid
-/// edges, a known type, canonical strictly ordered members of that type, and
-/// no predicate read twice.
-pub(crate) fn check_predicate_read_shapes<X>(
-    reads: &[PredicateReadExpectation],
-    model: CommitModel<'_, '_>,
-) -> Result<(), CommitError<X>> {
-    let mut seen: Vec<&PredicateQuery> = Vec::with_capacity(reads.len());
-    for read in reads {
-        let predicate = &read.predicate;
-        let invalid = |reason: &'static str| CommitError::InvalidPredicateRead {
-            object_type: predicate.object_type.clone(),
-            reason,
-        };
-        predicate.check_shape()?;
-        if !model.is_object_type(&predicate.object_type) {
-            return Err(invalid("the predicate type is not a stored object type"));
-        }
-        if seen.contains(&predicate) {
-            return Err(invalid("the same predicate is read twice"));
-        }
-        seen.push(predicate);
-        if read.members.len() > MAX_PREDICATE_MEMBERS {
-            return Err(invalid("too many members"));
-        }
-        let bytes = read.members.iter().fold(0_usize, |total, member| {
-            total.saturating_add(member.key.key.len())
-        });
-        if bytes > MAX_PREDICATE_MEMBER_BYTES {
-            return Err(invalid("member keys exceed the byte bound"));
-        }
-        let mut previous: Option<FactKey> = None;
-        let mut keys = BTreeSet::new();
-        for member in &read.members {
-            crate::commit_check::check_fact_key_identity(&member.key)?;
-            if !model.is_a(&member.key.object_type, &predicate.object_type) {
-                return Err(invalid("a member is not of the predicate's type"));
-            }
-            let canonical = model.canonical(&member.key);
-            if previous.as_ref().is_some_and(|prior| prior >= &canonical)
-                || !keys.insert(canonical.clone())
-            {
-                return Err(invalid("members are not in strict canonical key order"));
-            }
-            previous = Some(canonical);
-        }
-    }
-    Ok(())
-}
-
-/// Recheck every predicate read against the commit's view: the canonical
-/// member set and each member's version must be unchanged.
-pub(crate) fn recheck_predicate_reads<V: CommitView + ?Sized>(
-    reads: &[PredicateReadExpectation],
-    model: CommitModel<'_, '_>,
-    view: &V,
-) -> Result<(), CommitError<V::Error>> {
-    for read in reads {
-        let canonical = |members: &[PredicateReadMember]| -> Vec<PredicateReadMember> {
-            let mut members: Vec<_> = members
-                .iter()
-                .map(|member| PredicateReadMember {
-                    key: model.canonical(&member.key),
-                    version: member.version,
-                })
-                .collect();
-            members.sort();
-            members
-        };
-        let limit = read.members.len().saturating_add(1);
-        let Some(current) = view
-            .predicate_members(&read.predicate, limit)
-            .map_err(CommitError::Host)?
-        else {
-            return Err(CommitError::UnsupportedPredicateRead {
-                object_type: read.predicate.object_type.clone(),
-            });
-        };
-        if canonical(&current) != canonical(&read.members) {
-            return Err(CommitError::PredicateReadConflict {
-                object_type: read.predicate.object_type.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Select the members of `predicate` among `candidates` (objects of the

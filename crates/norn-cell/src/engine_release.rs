@@ -1,28 +1,4 @@
-//! ENGINE-UPGRADE-1: the engine version a cell's data was written
-//! with, the ordered migrations that bring an older cell up to this engine,
-//! and the refusals for a cell this engine cannot serve.
-//!
-//! A cell records its **storage version** in the `_norn_meta` row
-//! [`STAMP_KEY`]. The storage version is the compatibility contract between
-//! a cell and an engine: every change to what an engine writes that an
-//! older engine could misread bumps it, and every bump comes with one
-//! migration step. Releases that share a storage version are
-//! interchangeable for a cell, so a host may roll back between them; across
-//! a bump it may not.
-//!
-//! [`STORE_FORMAT`](crate::system::STORE_FORMAT) stays the format family:
-//! ledger events name it, so it never changes for an upgradable cell.
-//! Storage version 1 is every `norn.cell.store/8` cell written before the
-//! stamp existed; it carries no stamp.
-//!
-//! The check runs before any schema statement, definition decoding, host
-//! model selection or history verification touches the file, so a refused
-//! open leaves the cell unchanged. The migrations run inside the open
-//! transaction, before this engine's schema statements, so an open that
-//! fails later (a schema mismatch, a ledger that does not verify) rolls the
-//! upgrade back with it. It lives below the host seam: the native host, the
-//! Durable Object host and the Rivet host all open through
-//! [`HostStore`](crate::HostStore), which calls it.
+//! Engine storage version stamp and admission checks (`STORAGE_VERSION = 14`).
 
 use serde::{Deserialize, Serialize};
 
@@ -30,128 +6,33 @@ use crate::engine::{SqlEngine, SqlValue, params};
 use crate::error::CellError;
 use crate::system::META;
 
-/// `_norn_meta` key holding the engine stamp.
 pub const STAMP_KEY: &str = "engine";
-
-/// Encoding of the stamp this engine reads and writes. A stamp whose
-/// `format` differs is from a release this engine cannot order against
-/// itself, and refuses [`CellError::EngineUnknownVersion`]. Fields may be
-/// added to `/1` (older engines ignore them); the tag changes only when an
-/// older engine must not read the stamp at all.
 pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
-
-/// One storage version of the release channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StorageVersion {
-    /// The version.
-    pub version: u32,
-    /// What changed in what an engine writes.
-    pub change: &'static str,
-}
-
-/// Every storage version this engine knows, oldest first. The last is the
-/// one it writes ([`STORAGE_VERSION`]); a new version appends an entry here
-/// and a step in `migrate_to`.
-pub const CHANNEL: &[StorageVersion] = &[
-    StorageVersion {
-        version: 1,
-        change: "norn.cell.store/8 before the engine stamp: no `engine` row in _norn_meta",
-    },
-    StorageVersion {
-        version: 2,
-        change: "the engine stamp: _norn_meta `engine` records the storage version and the release that wrote it",
-    },
-    StorageVersion {
-        version: 3,
-        change: "APPROVAL-RECOVERY-1: the ledger events norn.approval.refused, norn.approval.consumed and norn.step.call_owned, and their ledger-derived tables _norn_approved_call and _norn_step_call",
-    },
-    StorageVersion {
-        version: 4,
-        change: "MAP-DERIVATION-1: a mapping bundle records the runtime derivation it was captured under (`derivation`) and the quarantined bundle it reprocesses (`reprocesses`)",
-    },
-    StorageVersion {
-        version: 5,
-        change: "the partial index _norn_marking_version_nonempty, the bounded probe of whether a cell's history holds a marking label; an engine of the storage version before it refuses a marking table with an index it does not know",
-    },
-    StorageVersion {
-        version: 6,
-        change: "OPEN-CHECKPOINT-1: _norn_open_checkpoint holds the last verified ledger head and its receipt root; an open verifies only the history after it",
-    },
-    StorageVersion {
-        version: 7,
-        change: "transactional automation trigger outbox (_norn_automation_outbox), lossless outbox continuation (_norn_automation_outbox_continuation), indexed trigger projection (_norn_retained_automation_trigger), and server-bound retained definition authority (_norn_retained_authority). The definitions.installed diff carries an optional retained.authority audit object for automation installs only.",
-    },
-    StorageVersion {
-        version: 8,
-        change: "sparse markings omit empty '[]' rows from _norn_marking_current and _norn_marking_version (and omit _norn_marking_subject rows when no non-empty markings exist), pin each snapshot's non-empty slot count in _norn_marking_snapshot.nonempty_slots for fail-closed tamper detection, and drop the strictly redundant _norn_link_version/source and _norn_link_version/target prefix indexes",
-    },
-    StorageVersion {
-        version: 9,
-        change: "EXPORT-RESIDUE-1: a steady-state main-world _norn_export_journal row stores a norn.cell.export-residue/1 residue (commit, previous hash, batch, storage version) naming its store format, model hashes, DDL and bindings by content address in the new _norn_export_context table; readers rebuild the record from it, its receipt and its ledger span, and check the unchanged record hash. Earlier journal rows are not rewritten",
-    },
-    StorageVersion {
-        version: 10,
-        change: "_norn_outbox stores the queue each command waits in (`queue`, 'fifo' or 'parked'), set once at enqueue, and the partial index _norn_outbox/queue serves queue selection; upgrading backfills `queue` from each stored command's classification",
-    },
-    StorageVersion {
-        version: 11,
-        change: "D1: immutable per-generation outbox ledger (_norn_outbox_record), durable outbox reconciliation (EffectRow::ReconcileOutbox and EffectRow::RecordCompensation), fail-closed same-generation PayloadDiverged, and ambiguous-dispatch reissue gating; upgrading backfills _norn_outbox_record from _norn_outbox, _norn_perform_claim, _norn_run, and restore:perform_fence:*",
-    },
-    StorageVersion {
-        version: 12,
-        change: "Core 08 Fork Unit 2b (FORK-EVIDENCE-1): newly minted fork commits bind their durable ForkPin into ReceiptBody.fork_pin, WrittenRow.fork_world, and LedgerEntry.fork_pin/hash, enabling auditable fork-local simulated Decision Card evidence while refusing fork-bound receipts as main evidence at every nesting depth",
-    },
-    StorageVersion {
-        version: 13,
-        change: "durable indexed link-claim frontier (_norn_link_claim_frontier) removing the 1,000-bundle planning ceiling, source delete mapping bundles (derivation 3), and governed dispute resolution index (_norn_dispute_resolution) for mapping.dispute.resolve; upgrading backfills both tables from immutable _norn_fact_values, _norn_ledger, and _norn_receipt",
-    },
-];
-
-/// The storage version this engine writes.
-pub const STORAGE_VERSION: u32 = 13;
-
-/// The oldest storage version this engine upgrades in place. Raising it
-/// retires the steps below it; an older cell must first open on a bridge
-/// release (one whose floor admits it).
-pub const UPGRADES_FROM: u32 = 13;
-
-/// The release label this engine writes into a stamp: a release build sets
-/// `NORN_RELEASE` (for example `drop-30`); any other build is `dev`. It is
-/// informational, named in a downgrade refusal; admission orders storage
-/// versions only.
+pub const STORAGE_VERSION: u32 = 14;
+pub const UPGRADES_FROM: u32 = 14;
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
-    Some(release) => release,
+    Some(r) => r,
     None => "dev",
 };
-
-/// An engine's storage window: what it writes and the oldest it upgrades.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EngineVersion {
-    /// The storage version it writes.
-    pub storage: u32,
-    /// The oldest storage version it upgrades in place.
-    pub upgrades_from: u32,
-}
-
-/// This engine.
 pub const THIS_ENGINE: EngineVersion = EngineVersion {
     storage: STORAGE_VERSION,
     upgrades_from: UPGRADES_FROM,
 };
 
-/// The stamp a cell carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EngineStamp {
-    /// [`STAMP_FORMAT`].
-    pub format: String,
-    /// The storage version of the cell's data.
-    pub storage: u32,
-    /// The release label that wrote this storage version ([`WRITER`]).
-    pub writer: String,
+macro_rules! release_types { ($($item:item)*) => {$($item)*}; }
+
+release_types! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct EngineVersion { pub storage: u32, pub upgrades_from: u32 }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EngineStamp { pub format: String, pub storage: u32, pub writer: String }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum StoredVersion { Fresh, Unstamped, Stamped(String) }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Admission { Fresh, Current, Upgrade { from: u32 } }
 }
 
 impl EngineStamp {
-    /// The stamp this engine writes.
     #[must_use]
     pub fn current() -> Self {
         Self {
@@ -162,80 +43,9 @@ impl EngineStamp {
     }
 }
 
-/// What a file's metadata says about the engine that wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoredVersion {
-    /// No store yet: the open creates one at this engine's version.
-    Fresh,
-    /// A `norn.cell.store/8` store from before the stamp: storage version 1.
-    Unstamped,
-    /// The stored stamp, verbatim.
-    Stamped(String),
-}
-
-/// What an open does about the cell's version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Admission {
-    /// No store yet; the open stamps it.
-    Fresh,
-    /// The cell is at the engine's storage version; nothing to do.
-    Current,
-    /// Run the steps `from + 1 ..= engine.storage` in order, then restamp.
-    Upgrade {
-        /// The cell's storage version.
-        from: u32,
-    },
-}
-
-const SHOWN_STAMP_CHARS: usize = 128;
-
 fn unknown(found: &str) -> CellError {
     CellError::EngineUnknownVersion {
-        found: found.chars().take(SHOWN_STAMP_CHARS).collect(),
-    }
-}
-
-/// Decide what `engine` does with a cell whose metadata says `stored`.
-/// Pure, so an older or newer engine's window can be checked against a cell
-/// without opening it.
-///
-/// # Errors
-/// [`CellError::EngineUnknownVersion`] for a stamp it cannot read,
-/// [`CellError::EngineDowngrade`] for a cell newer than `engine`, and
-/// [`CellError::EngineUpgradeUnsupported`] for one older than its floor.
-pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission, CellError> {
-    let (cell, writer) = match stored {
-        StoredVersion::Fresh => return Ok(Admission::Fresh),
-        StoredVersion::Unstamped => (1, "a release before the engine stamp".to_owned()),
-        StoredVersion::Stamped(text) => {
-            let stamp: EngineStamp =
-                serde_json::from_str(text).map_err(|_unreadable| unknown(text))?;
-            if stamp.format != STAMP_FORMAT || stamp.storage == 0 {
-                return Err(unknown(text));
-            }
-            (stamp.storage, stamp.writer)
-        }
-    };
-    order(cell, writer, engine)
-}
-
-/// Decide what `engine` does with an export whose newest record says it was
-/// written at storage version `storage`. A record without one predates the
-/// field and counts as storage version 1. [`Admission::Upgrade`] means the
-/// restore rebuilds an older export under this engine; the rebuilt file is
-/// written at this engine's version.
-///
-/// # Errors
-/// As [`admit`]: version 0 is unknown, a newer one a downgrade.
-pub fn admit_export(storage: Option<u32>, engine: EngineVersion) -> Result<Admission, CellError> {
-    match storage {
-        None => order(
-            1,
-            "a release before export storage versions".to_owned(),
-            engine,
-        ),
-        Some(0) => Err(unknown("export storageVersion 0")),
-        Some(version) => order(version, "the exporting engine".to_owned(), engine),
+        found: found.chars().take(128).collect(),
     }
 }
 
@@ -252,7 +62,7 @@ fn order(cell: u32, writer: String, engine: EngineVersion) -> Result<Admission, 
             cell,
             engine: engine.storage,
             reason: format!(
-                "this engine upgrades storage versions {} to {}; open the cell first on a release whose floor admits version {cell}",
+                "requires storage version {}..={}",
                 engine.upgrades_from, engine.storage
             ),
         });
@@ -264,32 +74,56 @@ fn order(cell: u32, writer: String, engine: EngineVersion) -> Result<Admission, 
     })
 }
 
-/// Read what `engine`'s metadata says about the engine that wrote it,
-/// without writing.
-///
-/// # Errors
-/// Engine failures, or [`CellError::EngineUnknownVersion`] for a stamp on a
-/// store that records no format, or a stamp that is not text.
+/// Decide what `engine` does with a cell carrying `stored`.
+pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission, CellError> {
+    let (cell, writer) = match stored {
+        StoredVersion::Fresh => return Ok(Admission::Fresh),
+        StoredVersion::Unstamped => (1, "a release before the engine stamp".to_owned()),
+        StoredVersion::Stamped(text) => {
+            let s: EngineStamp = serde_json::from_str(text).map_err(|_err| unknown(text))?;
+            if s.format != STAMP_FORMAT || s.storage == 0 {
+                return Err(unknown(text));
+            }
+            (s.storage, s.writer)
+        }
+    };
+    order(cell, writer, engine)
+}
+
+/// Decide what `engine` does with an export written at `storage`.
+pub fn admit_export(storage: Option<u32>, engine: EngineVersion) -> Result<Admission, CellError> {
+    match storage {
+        None => order(
+            1,
+            "a release before export storage versions".to_owned(),
+            engine,
+        ),
+        Some(0) => Err(unknown("export storageVersion 0")),
+        Some(v) => order(v, "the exporting engine".to_owned(), engine),
+    }
+}
+
+/// Read stored engine version without writing.
 pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellError> {
-    let has_meta = engine
+    if engine
         .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
             params![META],
-            |row| row.get::<i64>(0),
+            |r| r.get::<i64>(0),
         )?
-        .is_some();
-    if !has_meta {
+        .is_none()
+    {
         return Ok(StoredVersion::Fresh);
     }
-    let meta = |key: &str| {
+    let meta = |k: &str| {
         engine.query_optional(
-            &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
-            params![key],
-            |row| row.get_ref(0).cloned(),
+            &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\"=?1"),
+            params![k],
+            |r| r.get_ref(0).cloned(),
         )
     };
-    let text = |stamp: SqlValue| match stamp {
-        SqlValue::Text(stamp) => Ok(stamp),
+    let text = |v: SqlValue| match v {
+        SqlValue::Text(s) => Ok(s),
         SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) | SqlValue::Blob(_) => {
             Err(unknown("a stamp that is not text"))
         }
@@ -297,212 +131,42 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
     match (meta("format")?, meta(STAMP_KEY)?) {
         (None, None) => Ok(StoredVersion::Fresh),
         (Some(_), None) => Ok(StoredVersion::Unstamped),
-        (Some(_), Some(stamp)) => Ok(StoredVersion::Stamped(text(stamp)?)),
-        (None, Some(stamp)) => Err(unknown(&text(stamp)?)),
+        (Some(_), Some(s)) => Ok(StoredVersion::Stamped(text(s)?)),
+        (None, Some(s)) => Err(unknown(&text(s)?)),
     }
 }
 
-/// DURABILITY-1: what a store's connection runs with, as SQLite reports it,
-/// so a host or benchmark can show a commit was durable rather than assume it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Durability {
-    /// `PRAGMA journal_mode` as SQLite reports it (`wal`, `delete`, `memory`).
-    pub journal_mode: String,
-    /// `PRAGMA synchronous`: 0 off, 1 normal, 2 full, 3 extra.
-    pub synchronous: i64,
-    /// The main database file; `None` for an in-memory store.
-    pub file: Option<String>,
-}
-
-/// The [`Durability`] of `engine`'s connection.
-///
-/// # Errors
-/// Engine failures.
-pub fn durability<E: SqlEngine>(engine: &E) -> Result<Durability, CellError> {
-    let pragma = |name: &str| format!("PRAGMA {name}");
-    let journal_mode = engine
-        .query_optional(&pragma("journal_mode"), params![], |row| {
-            row.get::<String>(0)
-        })?
-        .unwrap_or_default();
-    let synchronous = engine
-        .query_optional(&pragma("synchronous"), params![], |row| row.get::<i64>(0))?
-        .unwrap_or_default();
-    let file = engine
-        .query_optional(
-            "SELECT file FROM pragma_database_list WHERE name = 'main'",
-            params![],
-            |row| row.get::<String>(0),
-        )?
-        .filter(|file| !file.is_empty());
-    Ok(Durability {
-        journal_mode,
-        synchronous,
-        file,
-    })
-}
-
-impl<E: SqlEngine> crate::HostStore<E> {
-    /// The [`Durability`] of this store's connection.
-    ///
-    /// # Errors
-    /// Engine failures.
-    pub fn durability(&self) -> Result<Durability, CellError> {
-        durability(&self.conn)
-    }
-}
-
-/// This engine's admission of `engine`'s cell, read-only.
-///
-/// # Errors
-/// As [`stored_version`] and [`admit`].
+/// Read-only admission check against [`THIS_ENGINE`].
 pub fn admission<E: SqlEngine>(engine: &E) -> Result<Admission, CellError> {
     admit(&stored_version(engine)?, THIS_ENGINE)
 }
 
-/// Refuse unless `engine`'s cell is at this engine's storage version, without
-/// writing: a copy of a cell (a fork) is never migrated, so it must already
-/// be one this engine serves as it is.
-///
-/// # Errors
-/// As [`admission`]; [`CellError::EngineUpgradeUnsupported`] for an older
-/// cell, [`CellError::Engine`] for a file with no store.
 pub(crate) fn require_current<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     match admission(engine)? {
         Admission::Current => Ok(()),
         Admission::Upgrade { from } => Err(CellError::EngineUpgradeUnsupported {
             cell: from,
             engine: STORAGE_VERSION,
-            reason: "a copy is never migrated; open the cell to upgrade it first".to_owned(),
+            reason: "a copy is never migrated; open the cell first".to_owned(),
         }),
         Admission::Fresh => Err(CellError::Engine("the copy holds no cell store".to_owned())),
     }
 }
 
-/// Run `step(to)` for every storage version after `from` up to `to`, in
-/// order, stopping at the first refusal.
-fn run_chain(
-    from: u32,
-    to: u32,
-    mut step: impl FnMut(u32) -> Result<(), CellError>,
-) -> Result<(), CellError> {
-    let mut version = from;
-    while version < to {
-        version = version
-            .checked_add(1)
-            .ok_or(CellError::OutOfRange("storage version"))?;
-        step(version)?;
-    }
-    Ok(())
-}
-
-/// The one migration step that brings a cell from `to - 1` to `to`.
-fn migrate_to<E: SqlEngine>(_engine: &E, to: u32) -> Result<(), CellError> {
-    Err(CellError::EngineUpgradeUnsupported {
-        cell: to.saturating_sub(1),
-        engine: STORAGE_VERSION,
-        reason: format!("no migration to storage version {to}"),
-    })
-}
-
-/// Bring `engine`'s cell to this engine's storage version: the ordered
-/// migrations, then the stamp. Call inside the open transaction, before the
-/// schema statements, so a later failure of the open rolls it back.
-///
-/// # Errors
-/// As [`admission`], a migration's refusal, or engine failures.
 pub(crate) fn upgrade<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     match admission(engine)? {
         Admission::Fresh | Admission::Current => Ok(()),
-        Admission::Upgrade { from } => {
-            run_chain(from, STORAGE_VERSION, |to| migrate_to(engine, to))?;
-            engine.execute(
-                &format!(
-                    "INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2) \
-                     ON CONFLICT (\"key\") DO UPDATE SET \"value\" = excluded.\"value\""
-                ),
-                params![STAMP_KEY, stamp_text()?],
-            )
-        }
+        Admission::Upgrade { from } => Err(CellError::EngineUpgradeUnsupported {
+            cell: from,
+            engine: STORAGE_VERSION,
+            reason: format!("pre-launch storage version {from} is not upgraded in place"),
+        }),
     }
 }
 
-/// Stamp a store this open just created.
-///
-/// # Errors
-/// Engine failures.
 pub(crate) fn stamp_fresh<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     engine.execute(
-        &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
-        params![STAMP_KEY, stamp_text()?],
+        &format!("INSERT OR REPLACE INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
+        params![STAMP_KEY, serde_json::to_string(&EngineStamp::current())?],
     )
-}
-
-fn stamp_text() -> Result<String, CellError> {
-    serde_json::to_string(&EngineStamp::current())
-        .map_err(|error| CellError::Encoding(format!("engine stamp: {error}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hegel_support::{TestCase, cases, draw};
-
-    #[cfg(feature = "native")]
-    #[hegel::test(cases(5))]
-    fn every_version_after_the_floor_has_a_migration(tc: TestCase) {
-        let future = draw(&tc, 1u32..100_000);
-        let engine = crate::engine::NativeEngine::open_in_memory().expect("in-memory engine");
-        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
-        assert!(
-            CHANNEL
-                .iter()
-                .map(|entry| entry.version)
-                .eq(1..=STORAGE_VERSION)
-        );
-        let mut ran = Vec::new();
-        let chain = run_chain(UPGRADES_FROM, STORAGE_VERSION, |to| {
-            ran.push(to);
-            migrate_to(&engine, to)
-        });
-        assert!(chain.is_ok(), "{chain:?}");
-        let expected: Vec<u32> = (UPGRADES_FROM.saturating_add(1)..=STORAGE_VERSION).collect();
-        assert_eq!(ran, expected);
-        assert!(matches!(
-            migrate_to(&engine, STORAGE_VERSION.saturating_add(future)),
-            Err(CellError::EngineUpgradeUnsupported { .. })
-        ));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[hegel::test(cases(256))]
-    fn first_refusal_stops_the_upgrade_prefix(tc: TestCase) {
-        let from = draw(&tc, 1u32..100);
-        let steps = draw(&tc, 1u32..100);
-        let failure = draw(&tc, 1u32..120);
-        let end = from.saturating_add(steps);
-        let stop = from.saturating_add(failure);
-        let mut ran = Vec::new();
-        let result = run_chain(from, end, |to| {
-            ran.push(to);
-            if to == stop {
-                Err(CellError::EngineUpgradeUnsupported {
-                    cell: to.saturating_sub(1),
-                    engine: end,
-                    reason: "refused".to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        });
-        assert!(ran.into_iter().eq(from.saturating_add(1)..=end.min(stop)));
-        if stop <= end {
-            assert!(
-                matches!(result,Err(CellError::EngineUpgradeUnsupported{cell,..}) if cell==stop.saturating_sub(1))
-            );
-        } else {
-            assert!(result.is_ok());
-        }
-    }
 }

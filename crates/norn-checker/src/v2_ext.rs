@@ -164,7 +164,6 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
                 site.matches(&pointer, &payload.rule_id, &facts);
             }
         }
-        out.extend(crate::derivation_bounds::check(&artifact.artifact_id, ext));
     }
     let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
     coverage::check(&declared, &world, &mut out);

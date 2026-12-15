@@ -1,5 +1,17 @@
 //! Typed Rust declarations for every registered diagnostic code.
 
+macro_rules! decls {
+    ($($code:literal, $tier:ident, $sev:ident, $msg:literal, $since:literal;)*) => {
+        pub(super) const CODES: &[CodeDecl] = &[$(CodeDecl {
+            code: $code,
+            tier: Tier::$tier,
+            severity: Severity::$sev,
+            message: $msg,
+            since: $since,
+        }),*];
+    };
+}
+
 mod action_to_artifact_set;
 mod business_to_consumption;
 mod core_to_expr;
