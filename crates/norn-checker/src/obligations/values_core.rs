@@ -1,8 +1,67 @@
 //! Lower the bounded arithmetic fragment of typed lifecycle predicates.
-use super::{Node, Normal, Table, bound, read_fits};
+use super::{Node, Normal, Table, read_fits};
+use crate::EffectiveProperty;
 use std::collections::BTreeSet;
 
 use crate::lifecycle_guard::Predicate as P;
+
+pub(super) fn bound(text: &str, scale: u32, up: bool) -> Option<i128> {
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let width = usize::try_from(scale).ok()?;
+    let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty()
+        || whole.len() > 24
+        || fraction.len() > 40
+        || !numeric(whole)
+        || !numeric(fraction)
+    {
+        return None;
+    }
+    let cut = width.min(fraction.len());
+    let (kept, rest) = (fraction.get(..cut)?, fraction.get(cut..)?);
+    let magnitude: i128 = format!("{whole}{kept:0<width$}").parse().ok()?;
+    let truncated = if negative {
+        magnitude.checked_neg()?
+    } else {
+        magnitude
+    };
+    if rest.bytes().all(|byte| byte == b'0') {
+        return Some(truncated);
+    }
+    match (up, negative) {
+        (true, false) => truncated.checked_add(1),
+        (false, true) => truncated.checked_sub(1),
+        (true, true) | (false, false) => Some(truncated),
+    }
+}
+
+pub(crate) fn storage_bounds(
+    property: &EffectiveProperty,
+    scale: u32,
+) -> (Option<i128>, Option<i128>) {
+    let mut min: Option<i128> = None;
+    let mut max: Option<i128> = None;
+    for constraints in &property.constraints {
+        if let Some(value) = constraints
+            .min
+            .as_ref()
+            .and_then(|text| bound(&text.0, scale, true))
+        {
+            min = Some(min.map_or(value, |seen| seen.max(value)));
+        }
+        if let Some(value) = constraints
+            .max
+            .as_ref()
+            .and_then(|text| bound(&text.0, scale, false))
+        {
+            max = Some(max.map_or(value, |seen| seen.min(value)));
+        }
+    }
+    (min, max)
+}
 
 fn reads(
     predicate: &P,

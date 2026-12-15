@@ -10,7 +10,12 @@ description = "Core checker and schema command line"
 name = "norn"
 path = "src/main.rs"
 
+[features]
+default = []
+smt-oxiz = ["dep:oxiz"]
+
 [dependencies]
+oxiz = { version = "0.3.4", default-features = false, features = ["std"], optional = true }
 norn-ir = { path = "../norn-ir" }
 norn-expr = { path = "../norn-expr" }
 norn-formats = { path = "../norn-formats" }

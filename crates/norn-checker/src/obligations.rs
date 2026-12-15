@@ -35,6 +35,8 @@ pub mod prove;
 pub mod quint;
 #[cfg(test)]
 mod quint_tests;
+/// Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine.
+pub mod solver;
 /// Conjunctive and projected-safety specialisation evidence provenance.
 pub mod specialisation;
 /// Exact symbolic projections of the shared declaration relation.

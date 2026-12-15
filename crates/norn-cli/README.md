@@ -5,7 +5,7 @@ Native `norn` CLI for compiling (`@norn/authoring` and `@norn/authoring/v2` type
 ## Key workflows
 
 - **Author & check:** `norn check --source <path> [--org <org> --env <env>] [--foundation|--base <pack>] [--prove] [--lockfile FILE]`, `norn compile <path> [--out FILE] [--client-out FILE]`, `norn fmt`, `norn i18n`.
-- **Verify & explain:** `norn test --source <path> <scenarios>` (or `--explore <target>`), `norn explain <kind> [id]`, `norn verify smt|quint`.
+- **Verify & explain:** `norn test --source <path> <scenarios>` (or `--explore <target>`), `norn explain <kind> [id]`, `norn verify smt|quint` (in-process Ring-0 Octagon + Simplex/Farkas solver by default; build with `--features smt-oxiz` to enable pure-Rust `oxiz`).
 - **Packs & cells:** `norn add <pack> --from <repo>`, `norn pack diff|update <pack>`, `norn dev`, `norn serve`, `norn perform`, `norn apply`, `norn cell plan|apply|backup|restore|verify-proof`.
 - **Agent surfaces:** `norn mcp [--explore]` (bounded read-only stdio MCP), `norn mount` (typed `nornfs` stubs), `norn capabilities`, `norn remote`.
 

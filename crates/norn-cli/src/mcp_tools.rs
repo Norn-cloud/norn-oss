@@ -258,7 +258,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "verify",
         subcommand: Some("smt"),
-        description: "Verify generated SMT translation preservation and non-vacuity obligations with Z3.",
+        description: "Verify generated SMT translation preservation and non-vacuity obligations in-process (Ring-0 solver or pure-Rust oxiz).",
         params: &[
             param(
                 "definitions",

@@ -1,10 +1,11 @@
 //! Ring-1 proof discharge orchestration for `norn check` and `norn check --prove`.
 //!
-//! Runs Ring-0 pure-Rust proof discharge by default (via the context-aware
-//! checker ABI), and when `--prove` is passed and `z3` is available on `PATH`,
-//! also runs SMT translation-preservation proofs and Z3-driven agreement to
-//! upgrade laws to `CheckedProof` / `Grade::Proved` without ever mutating
-//! `CheckReceipt` or `receiptSha256`.
+//! Runs Ring-0 pure-Rust Octagon + Simplex/Farkas proof discharge by default
+//! (via the context-aware checker ABI), and when `--prove` is passed, also runs
+//! in-process SMT translation-preservation proofs and agreement checking (using
+//! pure-Rust `oxiz` when compiled with `--features smt-oxiz`, or Ring-0
+//! `LinearSolver` otherwise) to upgrade laws to `CheckedProof` / `Grade::Proved`
+//! without ever mutating `CheckReceipt` or `receiptSha256`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,44 +17,35 @@ use serde_json::Value;
 
 use crate::explain_support::LawHonestyEntry;
 
-struct Z3AgreementSolver;
+struct InProcessSmtSolver;
 
-impl proof::Solver for Z3AgreementSolver {
+impl proof::Solver for InProcessSmtSolver {
     fn run(&mut self, script: &str) -> Result<String, String> {
-        crate::verify::z3_script(script)
+        crate::verify::smt_script(script)
     }
 }
 
-const Z3_UNAVAILABLE_NOTE: &str = "z3 not found on PATH; ran Ring-0 pure-Rust proof discharge only";
-
-fn attach_z3_status(grades: &mut Option<Value>, available: bool) {
+fn attach_smt_backend(grades: &mut Option<Value>) {
     if let Some(Value::Object(map)) = grades {
-        map.insert("z3Available".to_owned(), Value::Bool(available));
-        if !available {
-            map.insert(
-                "z3Note".to_owned(),
-                Value::String(Z3_UNAVAILABLE_NOTE.to_owned()),
-            );
-        }
+        map.insert(
+            "smtBackend".to_owned(),
+            Value::String(crate::verify::smt_backend_name().to_owned()),
+        );
     }
 }
 
 /// Load the `GRADE-1` sidecar and `LAW-HONESTY-1` entries for a `norn check`
 /// report, applying full context (`base`, `registry`, `tenant`), Ring-0 proof
-/// discharge, and optional external Z3 `--prove` upgrades.
+/// discharge, and in-process SMT `--prove` upgrades.
 pub(crate) fn load_grades_and_honesty(
     artifacts_json: &str,
     context_json: &str,
     report_json: &str,
     prove: bool,
 ) -> (Option<Value>, Option<Vec<LawHonestyEntry>>) {
-    let has_z3 = prove && crate::verify::z3_available();
-    if !has_z3 {
-        let mut grades =
+    if !prove {
+        let grades =
             crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
-        if prove {
-            attach_z3_status(&mut grades, false);
-        }
         let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
             artifacts_json,
             context_json,
@@ -61,8 +53,8 @@ pub(crate) fn load_grades_and_honesty(
         return (grades, honesty);
     }
 
-    if let Some((mut grades, honesty)) = load_with_z3(artifacts_json, context_json, report_json) {
-        attach_z3_status(&mut grades, true);
+    if let Some((mut grades, honesty)) = load_with_smt(artifacts_json, context_json, report_json) {
+        attach_smt_backend(&mut grades);
         return (grades, honesty);
     }
     let grades = crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
@@ -73,7 +65,7 @@ pub(crate) fn load_grades_and_honesty(
     (grades, honesty)
 }
 
-fn load_with_z3(
+fn load_with_smt(
     artifacts_json: &str,
     context_json: &str,
     report_json: &str,
@@ -87,7 +79,7 @@ fn load_with_z3(
         namespace: &layer.namespace,
     });
 
-    let mut solver = Z3AgreementSolver;
+    let mut solver = InProcessSmtSolver;
     let mut proof_report = if admitted {
         proof::prove_artifact_set_with_tenant(
             &envelopes,
@@ -102,7 +94,7 @@ fn load_with_z3(
 
     let mut conditional_notes: BTreeMap<(String, String), String> = BTreeMap::new();
     if admitted {
-        upgrade_translation_proofs_with_z3(
+        upgrade_translation_proofs_with_smt(
             artifacts_json,
             &parsed.base_json,
             &parsed.registry,
@@ -189,7 +181,7 @@ fn parse_context_parts(context_json: &str) -> Option<ParsedContext> {
     })
 }
 
-fn upgrade_translation_proofs_with_z3(
+fn upgrade_translation_proofs_with_smt(
     artifacts_json: &str,
     base_json: &str,
     registry: &BTreeSet<PropertyTypeName>,

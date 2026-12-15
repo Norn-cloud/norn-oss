@@ -305,7 +305,6 @@
   "crates/norn-checker/src/obligations/conservation.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/obligations/conservation.rs:loop-linear-scan": 9,
   "crates/norn-checker/src/obligations/conservation/discovery.rs:loop-linear-scan": 2,
-  "crates/norn-checker/src/obligations/explicit/linear.rs:loop-linear-scan": 1,
   "crates/norn-checker/src/obligations/finite.rs:loop-heavy-work": 2,
   "crates/norn-checker/src/obligations/induction.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/obligations/lifecycle.rs:loop-linear-scan": 1,
