@@ -13,7 +13,6 @@ use norn_cell_do::federation::{
     CellOwnership, Directory, DispatchRequest, DispatchResponse, PlacementReview, SigningKey,
     StoreSource,
 };
-use norn_cell_do::policy::{Caller, CallerSlot};
 use norn_cell_do::principal::{PrincipalResolver, RequestScope, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
 use norn_cell_do::{connect, connections, seed, server};
@@ -41,31 +40,6 @@ impl Principals {
             #[cfg(feature = "fixtures")]
             Self::Fixtures(fixtures) => fixtures,
         }
-    }
-}
-
-struct PreVerifiedResolver<'a> {
-    inner: &'a dyn PrincipalResolver,
-    slot: &'a CallerSlot,
-    expected_auth: Option<&'a str>,
-    caller: &'a Caller,
-}
-
-impl PrincipalResolver for PreVerifiedResolver<'_> {
-    fn resolve(&self, authorization: Option<&str>, now: u64) -> Option<String> {
-        if authorization.is_some() && authorization == self.expected_auth {
-            self.slot.record(Some(self.caller.clone()));
-            return Some(self.caller.subject_id.clone());
-        }
-        self.inner.resolve(authorization, now)
-    }
-
-    fn end_request(&self) {
-        self.slot.record(None);
-    }
-
-    fn caller(&self) -> Option<&CallerSlot> {
-        Some(self.slot)
     }
 }
 
@@ -337,18 +311,6 @@ impl CellCore {
     }
 
     #[cfg(feature = "datafusion")]
-    pub(crate) fn enable_embedded_analytics_direct(
-        &mut self,
-        olap: &Arc<crate::olap::EmbeddedOlap>,
-    ) {
-        let tenant = TenantId::of_scope(&self.tenant.scope().key());
-        self.tenant.enable_direct_analytics(
-            olap.direct_for(tenant),
-            norn_cell::analytics::AnalyticalEngineId::DataFusion,
-        );
-    }
-
-    #[cfg(feature = "datafusion")]
     pub(crate) fn mirror_head(
         &self,
     ) -> Result<Option<(norn_cell::analytics::FrontierRequest, u64)>, String> {
@@ -531,44 +493,18 @@ impl CellCore {
 
     /// Serve one request.
     pub fn fetch(&mut self, call: &Call) -> Reply {
-        self.fetch_verified(call, None)
-    }
-
-    /// Serve one request, optionally reusing a router-verified principal when
-    /// the cell's own token keys are usable and the token has not expired.
-    pub(crate) fn fetch_verified(&mut self, call: &Call, verified: Option<&Caller>) -> Reply {
         let request = call.request();
-        let pre_verified = verified.filter(|_| {
-            !expired(call.authorization.as_deref(), call.now_ms)
-                && match &self.principals {
-                    Principals::Tokens(tokens) => tokens.keys_usable(call.now_ms / 1000),
-                    #[cfg(feature = "fixtures")]
-                    Principals::Fixtures(_) => false,
-                }
-        });
-        let base_resolver = self.principals.resolver();
-        let pre_resolver = pre_verified.and_then(|caller| {
-            base_resolver.caller().map(|slot| PreVerifiedResolver {
-                inner: base_resolver,
-                slot,
-                expected_auth: call.authorization.as_deref(),
-                caller,
-            })
-        });
-        let principals: &dyn PrincipalResolver = pre_resolver
-            .as_ref()
-            .map_or(base_resolver, |resolver| resolver);
         if let Some(host) = self.tenant.serving_host()
-            && let Some(response) = self
-                .connections
-                .route(host, principals, &request, call.now_ms)
+            && let Some(response) =
+                self.connections
+                    .route(host, self.principals.resolver(), &request, call.now_ms)
         {
             return Reply::plain(response);
         }
         if let Some(connect) = self.connect.as_mut()
             && let Some(routed) = connect.route(
                 self.tenant.serving_host(),
-                principals,
+                self.principals.resolver(),
                 &request,
                 call.now_ms,
             )
@@ -597,10 +533,10 @@ impl CellCore {
         };
         let response = self
             .tenant
-            .handle_analytics(principals, uploads, &request)
+            .handle_analytics(self.principals.resolver(), uploads, &request)
             .unwrap_or_else(|| {
                 self.tenant.handle_with_web_fetch_at(
-                    principals,
+                    self.principals.resolver(),
                     &request,
                     Some(&mut exchange),
                     call.now_ms,
@@ -639,24 +575,13 @@ impl CellCore {
         status: u16,
         body: String,
     ) -> Reply {
-        self.resume_engine_verified(call, None, engine_call, status, body)
-    }
-
-    pub(crate) fn resume_engine_verified(
-        &mut self,
-        call: &Call,
-        verified: Option<&Caller>,
-        engine_call: EngineCall,
-        status: u16,
-        body: String,
-    ) -> Reply {
         self.tenant.resume_engine(EngineAnswer {
             op: engine_call.op,
             digest: engine_call.digest,
             status,
             body,
         });
-        self.fetch_verified(call, verified)
+        self.fetch(call)
     }
 
     /// Install a refetched JWKS fetched at `now_ms`.

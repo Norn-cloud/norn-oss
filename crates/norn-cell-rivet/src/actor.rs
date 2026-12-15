@@ -35,7 +35,9 @@ use norn_api::scope::CellScope;
 use norn_cell::CellError;
 use norn_cell::engine_release;
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
+use rivetkit::{
+    Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
@@ -44,7 +46,7 @@ use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::{FIXTURE_STAGES, HostConfig, HostProfile};
 use crate::core::{Call, CellCore, OpenArgs, Reply};
 use crate::egress::perform;
-use crate::olap::EmbeddedOlap;
+use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
 mod federation;
@@ -55,8 +57,6 @@ mod live;
 mod mirror;
 mod scenarios;
 pub mod sessions;
-mod settle;
-use settle::Settled;
 
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
@@ -511,22 +511,15 @@ impl CellActor {
             None
         };
         let if_none_match = labels::joined_if_none_match(req.headers());
-        let authorization = req
-            .headers()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let verified = crate::gate::take_verified_from_headers(
-            req.headers(),
-            &scope,
-            authorization.as_deref(),
-            &self.config,
-        );
         let call = Call {
             method: req.method().as_str().to_owned(),
             path: path.clone(),
             query: req.uri().query().unwrap_or_default().to_owned(),
-            authorization,
+            authorization: req
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
             now_ms: now_ms(),
             body,
         };
@@ -534,7 +527,7 @@ impl CellActor {
         if self.config.conformance {
             return crate::conformance::serve_cell(self, ctx, &req, scope, call).await;
         }
-        let response = self.fetch_verified(ctx, scope, call, verified).await;
+        let response = self.fetch(ctx, scope, call).await;
         labels::apply_etag(&path, if_none_match.as_deref(), response)
     }
 
@@ -544,16 +537,6 @@ impl CellActor {
         ctx: &Ctx<Self>,
         scope: CellScope,
         call: Call,
-    ) -> ActorHttpResponse {
-        self.fetch_verified(ctx, scope, call, None).await
-    }
-
-    async fn fetch_verified(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        scope: CellScope,
-        call: Call,
-        verified: Option<norn_cell_do::policy::Caller>,
     ) -> ActorHttpResponse {
         if call.path == "/v1/subscribe" {
             return refusal(
@@ -577,7 +560,7 @@ impl CellActor {
             return session_reply;
         }
         if call.method == "GET" {
-            return self.respond_verified(ctx, call, verified).await;
+            return self.respond(ctx, call).await;
         }
         let guard = match self.before_write(ctx, now_ms()).await {
             Ok(guard) => guard,
@@ -586,7 +569,7 @@ impl CellActor {
                 return unavailable_response("host.unavailable").into();
             }
         };
-        let response = self.respond_verified(ctx, call, verified).await;
+        let response = self.respond(ctx, call).await;
         #[cfg(feature = "conformance")]
         self.seam.after_respond().await;
         if let Err(error) = self.keep_scope(ctx, &scope).await {
@@ -710,10 +693,6 @@ impl CellActor {
             .as_ref()
             .map(|_| self.config.olap());
         let embedded = olap.is_none() && self.olap.is_some();
-        #[cfg(feature = "datafusion")]
-        let embedded_olap = embedded
-            .then(|| self.olap.as_ref().map(Arc::clone))
-            .flatten();
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
@@ -730,13 +709,6 @@ impl CellActor {
                 }
                 core.configure_connections(slot.connections_engine());
                 if embedded {
-                    #[cfg(feature = "datafusion")]
-                    if let Some(embedded_olap) = embedded_olap {
-                        core.enable_embedded_analytics_direct(&embedded_olap);
-                    } else {
-                        core.enable_embedded_analytics();
-                    }
-                    #[cfg(not(feature = "datafusion"))]
                     core.enable_embedded_analytics();
                 } else if let Some(olap) = olap
                     && let Err(error) = core.enable_analytics(&olap)
@@ -949,11 +921,7 @@ impl CellActor {
         Ok(())
     }
 
-    async fn cell_fetch(
-        &self,
-        mut call: Call,
-        verified: Option<norn_cell_do::policy::Caller>,
-    ) -> Result<Reply, CellGone> {
+    async fn cell_fetch(&self, mut call: Call) -> Result<Reply, CellGone> {
         let refresh_clock = !self.config.conformance;
         self.cell
             .call(move |slot| {
@@ -961,7 +929,7 @@ impl CellActor {
                     call.now_ms = now_ms();
                 }
                 match slot.core.as_mut() {
-                    Some(core) => core.fetch_verified(&call, verified.as_ref()),
+                    Some(core) => core.fetch(&call),
                     None => Reply {
                         status: 503,
                         body: unavailable_body(),
@@ -974,44 +942,35 @@ impl CellActor {
 
     /// Serve one request on the opened cell (`Cell.respond`).
     pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> ActorHttpResponse {
-        self.respond_verified(ctx, call, None).await
-    }
-
-    async fn respond_verified(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        call: Call,
-        verified: Option<norn_cell_do::policy::Caller>,
-    ) -> ActorHttpResponse {
-        let response = self.respond_inner(ctx, &call, verified).await;
+        let response = self.respond_inner(ctx, &call).await;
         if call.method != "GET" {
             self.publish_live(ctx);
         }
-        response.unwrap_or_else(|error| {
-            tracing::error!(error = %format!("{error:#}"), "request failed");
-            unavailable_response("host.unavailable").into()
-        })
+        match response {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::error!(error = %format!("{error:#}"), "request failed");
+                unavailable_response("host.unavailable").into()
+            }
+        }
     }
 
     async fn respond_inner(
         self: &Arc<Self>,
         ctx: &Ctx<Self>,
         call: &Call,
-        verified: Option<norn_cell_do::policy::Caller>,
     ) -> Result<ActorHttpResponse> {
-        let dispatch = |verified: Option<norn_cell_do::policy::Caller>| async move {
+        let dispatch = || async {
             if scenarios::may_forward(call) {
                 self.scenario_call(ctx, call.clone()).await
             } else {
-                self.cell_fetch(call.clone(), verified)
-                    .await
-                    .map_err(Into::into)
+                self.cell_fetch(call.clone()).await.map_err(Into::into)
             }
         };
-        let mut reply = dispatch(verified.clone()).await?;
+        let mut reply = dispatch().await?;
         if reply.refresh_jwks && self.refresh_jwks().await {
             self.publish_live(ctx);
-            reply = dispatch(None).await?;
+            reply = dispatch().await?;
         }
         if call.method != "GET" {
             self.publish_live(ctx);
@@ -1056,7 +1015,7 @@ impl CellActor {
                 state.policy_error.clone_from(&reply.policy_error);
             }
         }
-        let settled = self.settle(call, verified.as_ref(), reply).await?;
+        let settled = self.settle(call, reply).await?;
         let reply = match settled {
             Settled::Reply(reply) => *reply,
             Settled::Stream(response) => return Ok(response.into()),
@@ -1081,6 +1040,52 @@ impl CellActor {
             return Ok(json_response(200, body.to_string()).into());
         }
         Ok(json_response(reply.status, reply.body).into())
+    }
+
+    /// Run the cell's engine calls until it answers (`Cell.settle`).
+    async fn settle(&self, call: &Call, mut reply: Reply) -> Result<Settled> {
+        let mut steps = 0;
+        while let Some((tenant, engine)) = reply.engine.take() {
+            if steps >= ENGINE_STEPS {
+                return Ok(Settled::Reply(Box::new(Reply {
+                    status: 503,
+                    body: json!({"format": "norn/refusal@2", "retryable": true, "reason": null, "code": "analytics.unsettled", "category": "host", "message": "the analytics engine did not settle", "explanation": "retry the request"}).to_string(),
+                    ..Reply::default()
+                })));
+            }
+            steps = steps.saturating_add(1);
+            let (status, body) = match crate::olap::execute(
+                &self.config,
+                self.olap.as_deref(),
+                &self.http.any,
+                tenant,
+                &engine,
+            )
+            .await
+            {
+                EngineAnswer::Answer(status, body) => (status, body),
+                EngineAnswer::Stream(response) => return Ok(Settled::Stream(response)),
+            };
+            let mut resumed = call.clone();
+            let refresh_clock = !self.config.conformance;
+            reply = self
+                .cell
+                .call(move |slot| {
+                    if refresh_clock {
+                        resumed.now_ms = now_ms();
+                    }
+                    match slot.core.as_mut() {
+                        Some(core) => core.resume_engine(&resumed, engine, status, body),
+                        None => Reply {
+                            status: 503,
+                            body: "{}".to_owned(),
+                            ..Reply::default()
+                        },
+                    }
+                })
+                .await?;
+        }
+        Ok(Settled::Reply(Box::new(reply)))
     }
 
     /// The actor's live sockets.
@@ -1186,6 +1191,11 @@ impl CellActor {
             return Ok(());
         }
     }
+}
+
+enum Settled {
+    Reply(Box<Reply>),
+    Stream(StreamingResponse),
 }
 
 /// ENGINE-UPGRADE-1 on this host: what it does with a cell whose metadata

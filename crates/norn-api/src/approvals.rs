@@ -13,6 +13,7 @@ pub(crate) use parked::{HeldCall, ParkedBinding, ParkedCall, StepAttempt};
 
 use std::collections::BTreeMap;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::StatusCode;
 use norn_cell::MAIN_WORLD;
 use norn_cell::decision_ledger::{ApprovalRefused, DecisionRow, Resolution};
@@ -119,11 +120,11 @@ pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
 /// the call's approval is granted for travels encoded beside it.
 fn encode_exact(input: &RuntimeObject) -> Result<String, Refusal> {
     let exact = norn_ir::canonical::canonical_json_exact_of(input).map_err(Refusal::host)?;
-    Ok(crate::routes::b64url::encode(exact))
+    Ok(URL_SAFE_NO_PAD.encode(exact))
 }
 
 fn decode_exact(encoded: &str) -> Option<RuntimeObject> {
-    let exact = crate::routes::b64url::decode(encoded)?;
+    let exact = URL_SAFE_NO_PAD.decode(encoded).ok()?;
     let RuntimeValue::Object(input) = RuntimeValue::from_json_text(exact).ok()? else {
         return None;
     };
@@ -1020,7 +1021,7 @@ mod tests {
             RuntimeValue::from_json(value).unwrap()
         };
         let title = tc.draw(gs::from_regex("[a-zA-Z\u{e9}\u{301}\u{202e} ]{0,12}"));
-        let encoded = crate::routes::b64url::encode(json!({ "title": title }).to_string());
+        let encoded = URL_SAFE_NO_PAD.encode(json!({ "title": title }).to_string());
         let call = held_call(&parked(json!(encoded))).unwrap().call;
         let read = call.input.get("title");
         assert_eq!(read, Some(&RuntimeValue::String(title)));

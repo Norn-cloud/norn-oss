@@ -313,16 +313,6 @@ impl IssuerKeys {
         allowed
     }
 
-    /// Whether the installed keys are within the stale bound and the clock has
-    /// not regressed.
-    #[must_use]
-    pub fn keys_usable(&self, now: u64) -> bool {
-        self.keys.lock().is_ok_and(|mut keys| {
-            keys.observe(now);
-            keys.usable(now)
-        })
-    }
-
     /// The principal `token` names for `cell` at `now`, or `None`: keys past
     /// the stale bound or after a clock regression verify nothing, and a
     /// token naming a key id the JWKS lacks is noted for
@@ -408,12 +398,6 @@ impl TokenPrincipals {
     /// ([`IssuerKeys::take_unknown_kid`]).
     pub fn take_unknown_kid(&self, now: u64) -> bool {
         self.keys.take_unknown_kid(now)
-    }
-
-    /// Whether the installed keys are usable at `now` ([`IssuerKeys::keys_usable`]).
-    #[must_use]
-    pub fn keys_usable(&self, now: u64) -> bool {
-        self.keys.keys_usable(now)
     }
 
     fn verify(&self, token: &str, now: u64) -> Option<Caller> {

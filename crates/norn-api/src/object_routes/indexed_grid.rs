@@ -388,18 +388,10 @@ pub(super) fn page<E: SqlEngine>(
     });
     page.truncate(query.limit);
     let (commit, revision) = start.unwrap_or_default();
-    let next = page.last().filter(|_| more).map(|row| {
-        Cursor {
-            v: 2,
-            q: digest.to_owned(),
-            s: Cursor::scope_digest(&host.scope().key()),
-            a: Cursor::actor_digest(actor),
-            c: commit,
-            r: revision,
-            p: format!("{POSITION_PREFIX}{}", row.id()),
-        }
-        .encode()
-    });
+    let next = page
+        .last()
+        .filter(|_| more)
+        .map(|row| encode_next_cursor(host, actor, digest, commit, revision, row.id()));
     Ok(Some(project_object_query_page(
         object_type.to_owned(),
         page.iter().map(DisclosedListed::to_queried).collect(),
@@ -411,4 +403,24 @@ pub(super) fn page<E: SqlEngine>(
         next,
         total,
     )))
+}
+
+fn encode_next_cursor<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    digest: &str,
+    commit: u64,
+    revision: Option<(u64, u64)>,
+    row_id: &str,
+) -> String {
+    Cursor {
+        v: 2,
+        q: digest.to_owned(),
+        s: Cursor::scope_digest(&host.scope().key()),
+        a: Cursor::actor_digest(actor),
+        c: commit,
+        r: revision,
+        p: format!("{POSITION_PREFIX}{row_id}"),
+    }
+    .encode()
 }
