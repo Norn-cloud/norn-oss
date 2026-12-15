@@ -1,10 +1,10 @@
 #![allow(
     missing_docs,
-    reason = "TODO(rust-safety): 183 undocumented public items; document then remove"
+    reason = "TODO(rust-safety): undocumented public items; document then remove"
 )]
 #![allow(
     clippy::pedantic,
-    reason = "TODO(rust-safety): ~44 pedantic findings; fix then remove"
+    reason = "TODO(rust-safety): pedantic findings; fix then remove"
 )]
 #![deny(
     clippy::float_arithmetic,
@@ -21,64 +21,28 @@
 
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
+use std::collections::BTreeMap;
 
 pub mod access;
 pub mod action;
 pub mod aggregate_input;
-pub mod business_pack;
 pub mod calendar;
 pub mod cell_id;
-pub mod completeness;
-pub mod connector;
-pub mod customization;
 pub mod data_quality;
-pub mod decision_output;
-pub mod defined_concept;
-pub mod definition_catalog;
-pub use defined_concept::DefinedConceptRoot;
-pub mod labels;
-pub use labels::{
-    GlossaryLock, GlossaryMode, LabelCatalogRoot, LabelEntry, LabelReview, LabelTarget, PluralForms,
-};
-pub mod model;
-pub use model::{
-    ContractRule, ModelContract, ModelInput, ModelMethod, ModelOutput, ModelPredictions, ModelRoot,
-};
-pub mod trust;
-pub use trust::TrustLevel;
-pub mod decision_question;
-pub mod deontic;
 pub mod entitlement;
-pub mod entity;
 pub mod entity_v2;
 pub mod exact_sum;
-pub use exact_sum::{Amount, ExactSum};
-pub use feed::{FeedMode, FieldPatch, SourceVersion, VersionKind};
-pub mod explain;
 pub mod fact_change;
-pub mod facts;
-pub mod feed;
-pub mod flow_source_map;
 pub mod function;
-pub mod i18n;
 pub mod identifier_limits;
 mod integer_text;
-pub mod interval;
-pub use interval::{ImproperInterval, Interval, IntervalOrdering};
 pub mod jdm;
-pub mod layout;
 pub mod limit_profile;
 pub mod lineage;
-pub mod link_change;
 pub mod mapping;
-pub mod mapping_evidence;
 pub mod marking;
 pub mod members;
 pub mod metric;
-pub mod osi;
-mod payload_root;
 #[allow(
     missing_docs,
     reason = "exact posting wire contract moved unchanged from accounting"
@@ -86,24 +50,13 @@ mod payload_root;
 pub mod posting;
 pub mod provenance;
 pub mod quantity_ledger;
-pub mod requirement_display;
-pub mod reviewed_locale;
-pub use payload_root::PayloadRootDecodeError;
 pub mod rounding;
-pub use rounding::Rounding;
 pub mod rule;
 pub mod runtime;
-pub mod sealing;
-pub mod semantic_anchors;
 pub mod setting;
-pub mod source_schema;
-pub mod source_tree;
 pub mod technical_view;
-pub mod theorem_input;
 pub mod v2;
-pub mod view;
-pub mod widget;
-pub mod widget_ux;
+
 pub use access::{
     AccessIr, ApprovalPolicyRoot, ObligationPolicyRoot, PolicyObligation, PolicyRoot,
 };
@@ -118,43 +71,10 @@ pub use action::{
     is_actor_subject_stamp, is_clock_now_iso_stamp, is_clock_now_millis_stamp, is_clock_stamp,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
-pub use business_pack::{
-    BusinessPackKind, BusinessPackRoot, CompositionPackKind, CompositionPackRoot,
-    CorrespondenceRelation, LinkResidual, LinkedPack, MappingRelation, OntologyLinkKind,
-    OntologyLinkRoot, OntologyMapping, OntologyPackKind, OntologyPackRoot, OntologyShape,
-    OntologyShapeField, OntologySource, OntologySourceFile, OntologyTerm, OntologyTermKind,
-    OntologyTermStatus, PACK_TAXONOMY_SLOT, PackArtifactKind, PackArtifactRef, PackCategory,
-    PackInstance, PackInstanceRef, ResidualReason, SemanticAuthority, ShapeValueType,
-    SourceImportMode, SourceImporter, SourceRedistribution, TermCorrespondence,
-};
-pub use connector::{
-    ApiKeyFormat, ApiKeyHeader, ConnectorAuth, ConnectorChildMergeProfile, ConnectorCommand,
-    ConnectorConflictCategory, ConnectorConflictRule, ConnectorCursor, ConnectorCustomStepHook,
-    ConnectorIdempotencyProfile, ConnectorKeysetProfile, ConnectorLifecycleProfile,
-    ConnectorLookup, ConnectorLookupFilter, ConnectorLookupValue, ConnectorMapping,
-    ConnectorPageMode, ConnectorReceiptContract, ConnectorResource, ConnectorRoot,
-    ConnectorSupportedVersions, ConnectorVersionComponent, DeadLetterPolicy, HttpMethod,
-};
-pub use customization::{
-    CustomizationApproval, CustomizationExecutable, CustomizationIntent, CustomizationOverlay,
-    CustomizationOverlayOp, CustomizationRoot, CustomizationTarget, ResourceLimits,
-};
-pub use data_quality::{
-    DATA_QUALITY_FINDING_VERSION, DataQualityFinding, DataQualityFindingStatus, DataQualityLineage,
-    DataQualityOutcome, DataQualityRuleRef, DataQualitySeverity, DataQualitySubject,
-    InvariantOwner, SourceClaim, data_quality_finding_schema, data_quality_lineage_schema,
-    data_quality_subject_schema,
-};
-pub use decision_output::{DecisionOutput, TIMER_AFTER_MILLIS_MEMBER, TIMER_ID_MEMBER};
+pub use data_quality::{DataQualityOutcome, DataQualityRuleRef, InvariantOwner};
 pub use entitlement::{
     Entitlement, EntitlementCondition, EntitlementGrantee, EntitlementSource, EntitlementStatus,
     ObjectRef,
-};
-pub use entity::{
-    ENTITY_IR_V2_DEFINITION_MEMBERS, ENTITY_IR_V2_VERSION, EntityAuthorityDomain,
-    EntityExtensionRootV2, EntityFieldV1, EntityInterfaceRootV2, EntityIrVersion,
-    EntityMutationAuthority, EntityRoot, EntityRootV1, EntityRootV2, MarkingCatalogRootV2,
-    PropertyTypeCatalogRootV2, RelationCardinalityV1, RelationRoot,
 };
 pub use entity_v2::concept_role::{ConceptRole, RoleConflict};
 pub use entity_v2::extension::{
@@ -190,98 +110,37 @@ pub use entity_v2::{
     interface_def_schema, object_type_def_schema, object_type_extension_schema,
     property_type_def_schema,
 };
+pub use exact_sum::{Amount, ExactSum};
 pub use fact_change::{
     FACT_CHANGE_MEMBERS, FACT_CHANGE_REQUIRED_MEMBERS, FactChange, FactChangeOp, fact_change_schema,
-};
-pub use flow_source_map::{
-    FlowSourceMap, FlowSourceMapArtifactRef, FlowSourceMapEdge, FlowSourceMapEdgeKind,
-    FlowSourceMapFlow, FlowSourceMapFormat, FlowSourceMapSourceLocation, FlowSourceMapStep,
-    FlowSourceMapStepKind, flow_source_map_schema,
-};
-pub use i18n::{
-    LocaleText, WidgetMessage, WidgetMessageText, WidgetText, message_id as widget_message_id,
-};
-pub use jdm::{JdmGraph, JdmNode, JdmNodeType};
-pub use layout::{
-    ArtifactLayout, CanvasPosition, ColumnLayout, EdgeLayout, LAYOUT_SIDECAR_VERSION, LayoutField,
-    LayoutSidecar, LayoutViewport, NodeLayout, RowLayout, layout_sidecar_schema,
 };
 pub use limit_profile::{
     DecideBudget, EnvelopeLimits, HelperLimits, LIMIT_PROFILE_HASH_PROFILE, LimitProfileRef,
     MAX_SQLITE_COLUMNS_PER_TABLE, MemoryLimits, NORN_LIMITS_PROFILE_ID, NORN_LIMITS_V1_SHA256,
-    NORN_LIMITS_V1_VERSION, QuestionLimits, ResourceLimitProfile, SliceLimits, TurnBudget,
-    ValueBoundViolation, ValueLimits,
+    NORN_LIMITS_V1_VERSION, ResourceLimitProfile, SliceLimits, TurnBudget, ValueBoundViolation,
+    ValueLimits,
 };
 pub use lineage::{
     DecisionRef, LineageCommit, LineageInput, LineageLink, LineageObject, LineageObservation,
     LineageTrigger, commit_stable_id, object_stable_id,
 };
-pub use link_change::{
-    LINK_CHANGE_MEMBERS, LINK_CHANGE_REQUIRED_MEMBERS, LinkChange, LinkChangeOp, link_change_schema,
-};
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
-pub use members::{EmptyList, IrVersion01, JsonFalse, ProposalMetadata, WholeNumber};
-pub use metric::{
-    MetricDefinition, QuestionIR, metric_definition_schema, metric_ir_schema, question_ir_schema,
-};
-pub use osi::MetricIR;
+pub use members::WholeNumber;
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
     UTC_TIMESTAMP_PATTERN, UtcTimestamp, instance_provenance_schema,
 };
+pub use rounding::Rounding;
 pub use rule::{
-    DECIDE_INPUT_MEMBERS, DECIDE_OPTIONAL_OUTPUT_MEMBERS, DECIDE_OUTPUT_MEMBERS, JsonObject,
-    MAX_RULE_CAUSAL_DEPTH, RULE_IR_V1_VERSION, RULE_IR_V2_VERSION, RuleContractV2, RuleDecisionV1,
-    RuleRoot, RuleSourceCommand, RuleTrigger, SliceDeclaration, SliceKey,
+    HoldsRoleAt, JsonObject, PrincipalInputDeclaration, PrincipalInputKind, SliceDeclaration,
+    SliceKey,
 };
-pub use runtime::{Decimal, RuntimeObject, RuntimeValue, RuntimeValueError, WIRE_DECIMAL_GRAMMAR};
-pub use sealing::{
-    CustomizationOverlayOperation, ExtensionContributionKind, ExtensionPointDefinition,
-    SEAL_PRECEDENCE_LADDER, SEALING_IR_VERSION, SealAnnotation, SealError, SealInput, SealOutcome,
-    SealValidationResult, SealableNodeKind,
-};
-pub use semantic_anchors::UiSemanticAnchor;
+pub use runtime::{Decimal, RuntimeObject, RuntimeValue, RuntimeValueError, hex};
 pub use setting::{
     SettingReview, SettingReviewState, SettingRoot, SettingSupersedes, SettingValue,
     SettingValueType,
 };
 pub use technical_view::{LineageRelation, TECHNICAL_NAMESPACE, TechnicalType, is_technical_type};
-pub use theorem_input::{
-    SourceRef, SourceSpan, TheoremAuthority, TheoremConclusion, TheoremConclusionModality,
-    TheoremEvidenceKind, TheoremEvidenceLabel, TheoremEvidenceTarget, TheoremInput,
-    TheoremInputSchemaVersion, TheoremPremise, TheoremPremiseKind, TheoremSemanticProfile,
-    TheoremStateModel, TheoremVariable, TheoremVariableDomain, TheoremVariableType,
-};
-pub use view::{
-    AggregateFn, AggregateNode, CalcExpr, DedupeKeep, DedupeNode, FilterNode, GroupKey, JoinKind,
-    JoinNode, JoinOn, KeyJoin, LinkJoin, Measure, OrderKey, PrimitiveBasisClass, ProjectColumn,
-    ProjectNode, RefreshPolicy, RelationalPlan, ScanNode, SortDirection, TemporalScope,
-    TemporalScopeMode, UnionNode, ViewInputKind, ViewInputRef, ViewIrPayload, ViewMaintenance,
-    ViewNode, ViewRefresh, WindowColumn, WindowFn, WindowNode, direct_input_column,
-};
-pub use widget::{
-    WidgetActionBinding, WidgetDataDependency, WidgetPermission, WidgetProjectionHints,
-    WidgetQuery, WidgetRoot, WidgetViewState,
-};
-pub use widget_ux::{
-    ArtifactRef as WidgetArtifactRef, PropertyRef, WIDGET_UX_V1_VERSION, WidgetActionConfirmation,
-    WidgetActionLocation, WidgetActionPlacement, WidgetActionSeverity, WidgetApp, WidgetBehavior,
-    WidgetCallOutcome, WidgetCatalogEntry, WidgetCatalogEvent, WidgetCatalogRef, WidgetComponent,
-    WidgetCondition, WidgetConfirmationStrength, WidgetConflictBehavior, WidgetContextParam,
-    WidgetContextRead, WidgetControlInput, WidgetDataBinding, WidgetDataQuery, WidgetDensity,
-    WidgetDismissalMethod, WidgetEffectHandler, WidgetExpressionInputs, WidgetFieldControl,
-    WidgetFieldFormat, WidgetFieldPresentation, WidgetFieldTarget, WidgetFilter,
-    WidgetFilterOperator, WidgetFilterValue, WidgetForm, WidgetFormMode, WidgetFormSubmit,
-    WidgetKeyValue, WidgetLifecycleAssumption, WidgetLifecycleSync, WidgetMachine,
-    WidgetMachineCall, WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource,
-    WidgetMachineField, WidgetMachineLifecycle, WidgetMachineState, WidgetMachineTransition,
-    WidgetNativeProjection, WidgetNavigationDestination, WidgetNavigationItem, WidgetNode,
-    WidgetOutcomeState, WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds,
-    WidgetPageRef, WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection,
-    WidgetSectionKind, WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection,
-    WidgetStateRole, WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding,
-    WidgetValueType, WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject,
-};
 
 /// Representation-independent JSON numbers and deterministic per-thread work counters.
 pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_value};
@@ -296,65 +155,10 @@ pub mod canonical {
     };
 }
 
-pub mod verification;
-pub use verification::{
-    LawEffectiveAt, LawException, LawIR, LawModality, LawProvenance, LawResponse, LawRoot,
-    LawScope, LawSettingBinding, LawSeverity, LawStateScope, LawTiming,
-};
-
 pub const SUPPORTED_IR_VERSION: &str = "0.1";
 
 mod artifact_governance;
 pub use artifact_governance::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
-
-/// A typed mutation request presented to the entity authority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntityMutationSource {
-    GenericAction,
-    DomainCommand(EntityAuthorityDomain),
-}
-
-/// Generic authorities admit generic actions. Domain authorities admit
-/// commands from the same domain.
-#[must_use]
-pub fn entity_mutation_authority_admits(
-    authority: EntityMutationAuthority,
-    source: EntityMutationSource,
-) -> bool {
-    match (authority, source) {
-        (EntityMutationAuthority::GenericAction {}, EntityMutationSource::GenericAction) => true,
-        (
-            EntityMutationAuthority::DomainEngine { domain },
-            EntityMutationSource::DomainCommand(source_domain),
-        ) => domain == source_domain,
-        (EntityMutationAuthority::GenericAction {}, EntityMutationSource::DomainCommand(_))
-        | (EntityMutationAuthority::DomainEngine { .. }, EntityMutationSource::GenericAction) => {
-            false
-        }
-    }
-}
-
-/// How many rows matched a decision table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecisionTableMatches {
-    None,
-    One,
-    Multiple,
-}
-
-/// FIRST admits any nonempty match set. UNIQUE requires exactly one match.
-#[must_use]
-pub const fn rule_hit_policy_admits_match(
-    policy: rule::RuleHitPolicyV1,
-    matches: DecisionTableMatches,
-) -> bool {
-    match (policy, matches) {
-        (_, DecisionTableMatches::None)
-        | (rule::RuleHitPolicyV1::Unique, DecisionTableMatches::Multiple) => false,
-        (_, DecisionTableMatches::One)
-        | (rule::RuleHitPolicyV1::First, DecisionTableMatches::Multiple) => true,
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -402,9 +206,6 @@ pub struct ArtifactProvenance {
     pub created_at: Option<String>,
 }
 
-mod policy_value;
-pub use policy_value::PolicyValue;
-
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum JsonValue {
@@ -420,6 +221,59 @@ pub enum JsonValue {
     Object(BTreeMap<String, JsonValue>),
 }
 
+impl JsonValue {
+    #[must_use]
+    pub fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
+        match self {
+            Self::Object(map) => Some(map),
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Array(_) => None,
+        }
+    }
+
+    /// Decode definition metadata with this value's existing strict deserializer.
+    ///
+    /// # Errors
+    /// Returns the target type's decoding error, including unknown fields.
+    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        T::deserialize(serde::de::IntoDeserializer::into_deserializer(self.clone()))
+            .map_err(|error: serde::de::value::Error| error.to_string())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text.as_str()),
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::Array(_) | Self::Object(_) => None,
+        }
+    }
+
+    /// Return `Some(&str)` if this is a `JsonValue::String`, else `None`.
+    #[must_use]
+    pub fn as_string(&self) -> Option<&str> {
+        self.as_str()
+    }
+
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self {
+            Self::Array(items) => Some(items.as_slice()),
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => {
+                None
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(flag) => Some(*flag),
+            Self::Null | Self::Number(_) | Self::String(_) | Self::Array(_) | Self::Object(_) => {
+                None
+            }
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for JsonValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -430,13 +284,6 @@ impl<'de> Deserialize<'de> for JsonValue {
 }
 
 /// A `serde` deserializer over an owned [`JsonValue`].
-///
-/// Decoding typed data straight from IR JSON (instead of
-/// `serde_json::to_value` + `serde_json::from_value`) keeps every number's
-/// exact `f64` and never reaches `serde_json`'s number representation, so the
-/// result cannot depend on `serde_json/arbitrary_precision`.
-/// Numbers are visited as `f64`, matching what `serde_json::from_value`
-/// produced for `to_value` of this type in the default profile.
 pub struct JsonValueDeserializer<E> {
     value: JsonValue,
     marker: std::marker::PhantomData<E>,
@@ -564,10 +411,6 @@ impl norn_canonical::JsonTree for JsonValue {
 
 crate::members::ir_types! {
     /// Closed, declarative authority-bearing operations admitted by ActionIR.
-    ///
-    /// This is intentionally an enum rather than an open callback or expression
-    /// language. Every added variant expands the trusted execution surface and
-    /// therefore requires validation, correspondence tests, and proof obligations.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(
         tag = "kind",
@@ -576,24 +419,14 @@ crate::members::ir_types! {
         deny_unknown_fields
     )]
     pub enum ActionEffectProgram {
-        /// Derive exactly one object upsert from the already schema-checked action
-        /// input and a pinned Entity artifact identity.
         UpsertInputObject {
             object_id_field: String,
             object_kind: String,
             entity_artifact_id: String,
             entity_artifact_version: String,
-            /// Additional admission rule for an existing object. Omitted for a
-            /// normal upsert, which may create or update while the lifecycle is
-            /// writable.
             #[serde(default, skip_serializing_if = "UpsertWriteMode::is_upsert")]
             write_mode: UpsertWriteMode,
         },
-        /// Fire one declared transition of the object the action input names
-        /// (`objectIdField`), pinned by Entity artifact identity. `lifecycle` is
-        /// the lifecycle property and `transition` the transition id it declares;
-        /// the lifecycle owns the source states, the target state, and the
-        /// guards, so the effect writes that one property and nothing else.
         FireTransition {
             object_id_field: String,
             object_kind: String,
@@ -601,102 +434,27 @@ crate::members::ir_types! {
             entity_artifact_version: String,
             lifecycle: PropertyId,
             transition: TransitionId,
-            /// Bind a host-authenticated Function result before firing the transition.
             opt accept_receipt: ReceiptAcceptance,
-            /// TRANSITION-PATCH-1: writable target properties patched from derived/validated
-            /// action input fields atomically with the transition (e.g. `generation -> next_generation`).
             #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
             set_fields: BTreeMap<PropertyId, String>,
         },
-        /// Atomically mutate a parent and its declared ordered child rows.
-        /// Membership and order are checked against the host's protected
-        /// `norn.OwnedRows` manifest, never against a caller-provided row list.
         MutateParentWithRows {
             object_id_field: String,
             object_kind: String,
             entity_artifact_id: String,
             entity_artifact_version: String,
-            /// Input object holding parent property changes.
             parent_values_field: String,
-            /// Input array holding closed row operations.
             row_ops_field: String,
-            /// Input canonical decimal-string expected parent version.
             parent_version_field: String,
-            /// Optional input bool requesting a parent delete.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             parent_delete_field: Option<String>,
-            /// Trusted row conditions and derivations per owned collection.
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             collections: Vec<OwnedCollectionAction>,
         },
     }
 }
 
-/// RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReceiptAcceptance {
-    /// Required string input member naming the immutable receipt digest.
-    pub reference_field: String,
-    /// Exact admitted Function manifest the host must authenticate.
-    pub manifest_digest: function::Digest,
-    /// Writable text property receiving the checked receipt digest.
-    pub digest_property: PropertyId,
-    /// Writable target property to accepted result member. Target property
-    /// types govern decoding; action input supplies none of these values.
-    pub result_bindings: BTreeMap<PropertyId, PropertyId>,
-}
-
-/// Trusted row-level conditions and derivations for one owned collection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OwnedCollectionAction {
-    /// The collection link declared by the target entity type.
-    pub id: LinkId,
-    /// Boolean Core programs evaluated against every touched row.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preconditions: Vec<v2::core::CoreProgram>,
-    /// Trusted Core programs used to derive row values.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub derive: BTreeMap<PropertyId, v2::core::CoreProgram>,
-}
-
-/// Write guard for an action's object upsert.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum UpsertWriteMode {
-    /// Create or update the target, subject to lifecycle immutability.
-    #[default]
-    Upsert,
-    /// The target must not exist.
-    CreateOnly,
-    /// The target must exist in the declared initial state of this lifecycle.
-    DraftOnly {
-        /// The lifecycle property that owns the draft state.
-        lifecycle: PropertyId,
-        /// The lifecycle's declared initial state used as the draft state.
-        state: String,
-    },
-    /// The target must exist; it is patched and never created.
-    UpdateOnly,
-}
-
-impl UpsertWriteMode {
-    /// Whether this is the default mode that need not be serialized.
-    #[must_use]
-    pub const fn is_upsert(&self) -> bool {
-        matches!(self, Self::Upsert)
-    }
-}
-
-/// The object an [`ActionEffectProgram`] writes: the input field that names
-/// it, its object kind, and the pinned `entity` artifact that defines the
-/// kind.
+/// The object an [`ActionEffectProgram`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionEffectTarget<'a> {
     pub object_id_field: &'a str,
@@ -723,13 +481,8 @@ impl ActionEffectProgram {
                 entity_artifact_id,
                 entity_artifact_version,
                 ..
-            } => ActionEffectTarget {
-                object_id_field,
-                object_kind,
-                entity_artifact_id,
-                entity_artifact_version,
-            },
-            Self::MutateParentWithRows {
+            }
+            | Self::MutateParentWithRows {
                 object_id_field,
                 object_kind,
                 entity_artifact_id,
@@ -744,8 +497,7 @@ impl ActionEffectProgram {
         }
     }
 
-    /// How the program may change its target: the write-set entries it
-    /// needs. An upsert may create or modify; a transition only modifies.
+    /// How the program may change its target.
     #[must_use]
     pub const fn changes(&self) -> &'static [WriteChange] {
         match self {
@@ -772,819 +524,264 @@ impl ActionEffectProgram {
     }
 }
 
-impl JsonValue {
-    /// Decode definition metadata with this value's existing strict deserializer.
-    /// Runtime numeric data uses [`runtime::decode`] and [`RuntimeValue`].
-    ///
-    /// # Errors
-    /// Returns the target type's decoding error, including unknown fields.
-    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
-        T::deserialize(serde::de::IntoDeserializer::into_deserializer(self.clone()))
-            .map_err(|error: serde::de::value::Error| error.to_string())
-    }
+/// RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReceiptAcceptance {
+    pub reference_field: String,
+    pub manifest_digest: function::Digest,
+    pub digest_property: PropertyId,
+    pub result_bindings: BTreeMap<PropertyId, PropertyId>,
+}
 
-    /// Return `Some(&str)` if this is a `JsonValue::String`, else `None`.
-    pub fn as_string(&self) -> Option<&str> {
-        match self {
-            JsonValue::String(s) => Some(s.as_str()),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_) => None,
-        }
-    }
+/// Trusted row-level conditions and derivations for one owned collection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnedCollectionAction {
+    pub id: LinkId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preconditions: Vec<v2::core::CoreProgram>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derive: BTreeMap<PropertyId, v2::core::CoreProgram>,
+}
 
-    /// Return `Some(&[JsonValue])` if this is a `JsonValue::Array`, else `None`.
-    pub fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            JsonValue::Array(a) => Some(a.as_slice()),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Object(_) => None,
-        }
-    }
+/// Write guard for an action's object upsert.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum UpsertWriteMode {
+    #[default]
+    Upsert,
+    CreateOnly,
+    DraftOnly {
+        lifecycle: PropertyId,
+        state: String,
+    },
+    UpdateOnly,
+}
 
-    /// Return `Some(&BTreeMap)` if this is a `JsonValue::Object`, else `None`.
-    pub fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
-        match self {
-            JsonValue::Object(o) => Some(o),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_) => None,
-        }
+impl UpsertWriteMode {
+    #[must_use]
+    pub const fn is_upsert(&self) -> bool {
+        matches!(self, Self::Upsert)
     }
 }
 
-/// A declared payload field that keeps a missing key distinct from an
-/// explicit JSON `null` while legacy diagnostics remain JSON-path based.
-///
-/// The value is stored as the raw wire JSON so decoding stays lenient (a
-/// malformed member becomes a `norn-checker` diagnostic, not a decode error).
-/// `T` is the member's typed contract: it is used only for the derived JSON
-/// Schema, and `norn-checker` decodes the raw value into `T` to report
-/// path-based diagnostics. Every member declares its contract: there
-/// is no untyped default, so the reserved `extensions` slot is the only
-/// generic JSON member of a payload root.
-///
-/// # Lenient wire roots, strict typed roots
-///
-/// Each kind has two decoders, and both are deliberate:
-///
-/// - The **lenient wire root** (`EntityPayload`, `ActionPayload`, …; built by
-///   `define_payload_root!`) accepts any JSON object. It stores each declared
-///   member as its raw wire value and records unknown members and a malformed
-///   `extensions` slot instead of failing. This is what [`ArtifactEnvelope`]
-///   decodes into, so a malformed payload still yields an envelope and
-///   `norn-checker` reports every problem as a located diagnostic with its
-///   registered code and message. Encoding writes the same sorted object back,
-///   so wire bytes and hashes never depend on the typed model.
-/// - The **strict typed root** (`EntityRoot`, `ActionRoot`, `SettingRoot`,
-///   `PolicyRoot`, …) is the contract: derived `deny_unknown_fields` serde
-///   types whose members carry their real types. `norn-checker` decodes an
-///   accepted payload into it (`check_typed_root`), and the published JSON
-///   Schema is derived from it (directly, or per member through `T`).
-///
-/// Replacing the lenient root with derive-strict decoding would turn the
-/// per-member diagnostics into one opaque decode error per envelope (a
-/// diagnostic contract change), so the lenient root stays the wire decoder
-/// and the strict root stays the typed view of an accepted payload.
-pub struct PayloadField<T, V = JsonValue> {
-    value: Option<Box<V>>,
-    contract: PhantomData<fn() -> T>,
+/// Failure decoding an artifact payload that is not a JSON object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadRootDecodeError;
+
+impl std::fmt::Display for PayloadRootDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("artifact payload must be a JSON object")
+    }
 }
 
-impl<T, V> PayloadField<T, V> {
-    /// A member that was not present on the wire.
-    #[must_use]
-    pub const fn absent() -> Self {
-        Self {
-            value: None,
-            contract: PhantomData,
-        }
-    }
+impl std::error::Error for PayloadRootDecodeError {}
 
-    /// A member that was present on the wire with this raw JSON value.
-    #[must_use]
-    pub fn present(value: V) -> Self {
-        Self::from_option(Some(value))
-    }
+/// Presence marker for a wire field on a payload object.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PayloadPresence {
+    present: bool,
+}
 
-    fn from_option(value: Option<V>) -> Self {
-        Self {
-            value: value.map(Box::new),
-            contract: PhantomData,
-        }
-    }
-
-    /// Whether the member was absent on the wire.
+impl PayloadPresence {
     #[must_use]
     pub const fn is_absent(&self) -> bool {
-        self.value.is_none()
+        !self.present
     }
+}
 
-    /// Borrow the declared JSON value when this field was present on the wire.
+/// Canonical JSON object payload carried by an [`ArtifactEnvelope`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct OpaquePayload(pub BTreeMap<String, JsonValue>);
+
+impl OpaquePayload {
     #[must_use]
-    pub fn as_value(&self) -> Option<&V> {
-        self.value.as_deref()
+    pub fn from_json_object(object: BTreeMap<String, JsonValue>) -> Self {
+        Self(object)
+    }
+
+    #[must_use]
+    pub fn to_json_value(&self) -> JsonValue {
+        JsonValue::Object(self.0.clone())
     }
 }
 
-impl<T, V> Default for PayloadField<T, V> {
-    fn default() -> Self {
-        Self::absent()
-    }
+/// Policy artifact payload preserving `accessVersion` presence inspection for [`access`].
+#[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
+#[schemars(with = "BTreeMap<String, JsonValue>")]
+pub struct PolicyPayload {
+    pub access_version: PayloadPresence,
+    object: BTreeMap<String, JsonValue>,
 }
 
-impl<T, V: Clone> Clone for PayloadField<T, V> {
-    fn clone(&self) -> Self {
+impl PolicyPayload {
+    #[must_use]
+    pub fn from_json_object(object: BTreeMap<String, JsonValue>) -> Self {
+        let present = object.contains_key("accessVersion");
         Self {
-            value: self.value.clone(),
-            contract: PhantomData,
+            access_version: PayloadPresence { present },
+            object,
         }
     }
-}
 
-impl<T, V: PartialEq> PartialEq for PayloadField<T, V> {
-    fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-    }
-}
-
-impl<T, V: std::fmt::Debug> std::fmt::Debug for PayloadField<T, V> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.value {
-            None => formatter.write_str("Absent"),
-            Some(value) => formatter.debug_tuple("Present").field(value).finish(),
-        }
-    }
-}
-
-impl<T: JsonSchema, V> JsonSchema for PayloadField<T, V> {
-    fn inline_schema() -> bool {
-        T::inline_schema()
-    }
-
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        T::schema_name()
-    }
-
-    fn schema_id() -> std::borrow::Cow<'static, str> {
-        T::schema_id()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> Schema {
-        T::json_schema(generator)
-    }
-}
-
-impl<T, V: Serialize> Serialize for PayloadField<T, V> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match &self.value {
-            None => serializer.serialize_unit(),
-            Some(value) => value.serialize(serializer),
-        }
-    }
-}
-
-impl<'de, T, V: Deserialize<'de>> Deserialize<'de> for PayloadField<T, V> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        V::deserialize(deserializer).map(Self::present)
-    }
-}
-
-macro_rules! define_payload_root {
-    ($(#[$container:meta])* $name:ident $body:tt) => {
-        define_payload_root!(@storage JsonValue; $(#[$container])* $name $body);
-    };
-    (@storage $wire:ident;
-        $(#[$container:meta])*
-        $name:ident {
-            required {
-                $($required_field:ident => $required_wire_name:literal as $required_ty:ty),*
-                $(,)?
-            }
-            optional {
-                $($optional_field:ident => $optional_wire_name:literal as $optional_ty:ty),*
-                $(,)?
-            }
-        }
-    ) => {
-        #[derive(Debug, Clone, PartialEq, JsonSchema)]
-        #[serde(
-            rename_all = "camelCase",
-            deny_unknown_fields
-        )]
-        $(#[$container])*
-        pub struct $name {
-            $(
-                #[serde(skip_serializing_if = "PayloadField::is_absent")]
-                pub $required_field: PayloadField<$required_ty, $wire>,
-            )*
-            $(
-                #[serde(default, skip_serializing_if = "PayloadField::is_absent")]
-                pub $optional_field: PayloadField<$optional_ty, $wire>,
-            )*
-            /// Reserved extension slots keyed by `<name>/<semver>`.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[schemars(with = "BTreeMap<String, JsonValue>")]
-            pub extensions: Option<BTreeMap<String, $wire>>,
-            #[schemars(skip)]
-            #[serde(skip)]
-            unknown_fields: BTreeSet<String>,
-            #[schemars(skip)]
-            #[serde(skip)]
-            unknown_field_values: BTreeMap<String, $wire>,
-            #[serde(skip)]
-            #[schemars(skip)]
-            invalid_extensions: Option<$wire>,
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                let mut entries: Vec<(&str, payload_root::BorrowedPayloadEntry<'_, $wire>)> =
-                    Vec::with_capacity(self.unknown_field_values.len().saturating_add(8));
-                $(
-                    if let Some(value) = self.$required_field.as_value() {
-                        entries.push(($required_wire_name, payload_root::BorrowedPayloadEntry::Value(value)));
-                    }
-                )*
-                $(
-                    if let Some(value) = self.$optional_field.as_value() {
-                        entries.push(($optional_wire_name, payload_root::BorrowedPayloadEntry::Value(value)));
-                    }
-                )*
-                if let Some(extensions) = &self.extensions {
-                    entries.push(("extensions", payload_root::BorrowedPayloadEntry::Object(extensions)));
-                } else if let Some(raw_extensions) = &self.invalid_extensions {
-                    entries.push(("extensions", payload_root::BorrowedPayloadEntry::Value(raw_extensions)));
-                }
-                for (key, value) in &self.unknown_field_values {
-                    entries.push((key.as_str(), payload_root::BorrowedPayloadEntry::Value(value)));
-                }
-                payload_root::serialize_sorted_payload_entries(serializer, entries)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                BTreeMap::<String, $wire>::deserialize(deserializer).map(Self::from_json_object)
-            }
-        }
-
-        impl From<BTreeMap<String, $wire>> for $name {
-            fn from(object: BTreeMap<String, $wire>) -> Self {
-                Self::from_json_object(object)
-            }
-        }
-
-        impl From<$name> for $wire {
-            fn from(root: $name) -> Self {
-                root.to_json_value()
-            }
-        }
-
-        impl $name {
-            fn from_json_object(mut object: BTreeMap<String, $wire>) -> Self {
-                let (extensions, invalid_extensions) = match object.remove("extensions") {
-                    Some($wire::Object(extensions)) => (Some(extensions), None),
-                    Some(raw) => (None, Some(raw)),
-                    None => (None, None),
-                };
-
-                $(
-                    let $required_field = PayloadField::from_option(object.remove($required_wire_name));
-                )*
-                $(
-                    let $optional_field = PayloadField::from_option(object.remove($optional_wire_name));
-                )*
-
-                let unknown_fields = object.keys().cloned().collect();
-                Self {
-                    $($required_field,)*
-                    $($optional_field,)*
-                    extensions,
-                    unknown_fields,
-                    unknown_field_values: object,
-                    invalid_extensions,
-                }
-            }
-
-            #[must_use]
-            pub fn to_json_value(&self) -> $wire {
-                let mut object = BTreeMap::new();
-                $(
-                    if let Some(value) = self.$required_field.as_value() {
-                        object.insert($required_wire_name.to_string(), value.clone());
-                    }
-                )*
-                $(
-                    if let Some(value) = self.$optional_field.as_value() {
-                        object.insert($optional_wire_name.to_string(), value.clone());
-                    }
-                )*
-                if let Some(extensions) = &self.extensions {
-                    object.insert(
-                        "extensions".to_string(),
-                        $wire::Object(extensions.clone()),
-                    );
-                } else if let Some(raw_extensions) = &self.invalid_extensions {
-                    object.insert("extensions".to_string(), raw_extensions.clone());
-                }
-                for (key, value) in &self.unknown_field_values {
-                    object.insert(key.clone(), value.clone());
-                }
-                $wire::Object(object)
-            }
-
-            /// Top-level payload members that are not declared by this closed root.
-            ///
-            /// Decoding is lenient so the checker can report them as path-based
-            /// diagnostics.
-            #[must_use]
-            pub const fn unknown_fields(&self) -> &BTreeSet<String> {
-                &self.unknown_fields
-            }
-
-            /// Whether the wire `extensions` member was present but not an object map.
-            #[must_use]
-            pub const fn has_invalid_extensions(&self) -> bool {
-                self.invalid_extensions.is_some()
-            }
-        }
-    };
-}
-
-define_payload_root!(
-    /// The payload of an `entity` artifact: EntityIR v1 (`objectKind` and a
-    /// `fields` map; no `entityVersion`) or EntityIR v2 (`entityVersion`
-    /// "2.0" and exactly one definition: `objectType`, `interface`,
-    /// `objectTypeExtension`, `propertyTypes`, or `markings`). V1 fields and
-    /// V2 definitions can both declare default-empty marking lists.
-    #[schemars(with = "EntityRoot")]
-    EntityPayload {
-        required {
-            object_kind => "objectKind" as String,
-            fields => "fields" as BTreeMap<String, EntityFieldV1>
-        }
-        optional {
-            mutation_authority => "mutationAuthority" as EntityMutationAuthority,
-            overlay_sources => "overlaySources" as Vec<String>,
-            entity_version => "entityVersion" as EntityIrVersion,
-            object_type => "objectType" as ObjectTypeDef,
-            interface => "interface" as InterfaceDef,
-            object_type_extension => "objectTypeExtension" as ObjectTypeExtension,
-            property_types => "propertyTypes" as Vec<PropertyTypeDef>,
-            markings => "markings" as JsonValue
-        }
-    }
-);
-
-impl EntityPayload {
-    /// Whether the payload is in the EntityIR v2 form (`entityVersion` is
-    /// present, whatever its value; the checker validates the value).
     #[must_use]
-    pub const fn is_entity_ir_v2(&self) -> bool {
-        !self.entity_version.is_absent()
+    pub fn to_json_value(&self) -> JsonValue {
+        JsonValue::Object(self.object.clone())
     }
 }
 
-define_payload_root!(RelationPayload {
-    required { from => "from" as String, to => "to" as String }
-    optional { cardinality => "cardinality" as RelationCardinalityV1 }
-});
-
-define_payload_root!(ActionPayload {
-    required {
-        action_id => "actionId" as String,
-        scope_required => "scopeRequired" as Vec<String>,
-        idempotent => "idempotent" as bool,
-        ledgered => "ledgered" as bool,
-        input_schema => "inputSchema" as JsonObject,
-        output_schema => "outputSchema" as JsonObject
-    }
-    optional {
-        effect_program => "effectProgram" as ActionEffectProgram,
-        quantity_effect => "quantityEffect" as ActionQuantityEffect,
-        create_links => "createLinks" as Vec<ActionCreateLink>,
-        title => "title" as String,
-        description => "description" as String,
-        ledger_category => "ledgerCategory" as String,
-        preconditions => "preconditions" as Vec<v2::core::CoreProgram>,
-        slice => "slice" as Vec<SliceDeclaration>,
-        aggregates => "aggregates" as Vec<ActionAggregateInput>,
-        derive => "derive" as Vec<ActionInputDerivation>,
-        commands => "commands" as Vec<ActionCommand>,
-        synchronous_rule => "synchronousRule" as action::ActionRuleRef,
-        writes => "writes" as Vec<ActionWrite>,
-        compensation => "compensation" as ActionCompensation,
-        access => "access" as AccessRef,
-        slice_read_policy => "sliceReadPolicy" as SliceReadPolicy,
-        independent_of => "independentOf" as Vec<PropertyId>,
-        ui_effects => "uiEffects" as ActionUiEffects,
-        interval => "interval" as ActionInterval
-    }
-});
-
-define_payload_root!(RulePayload {
-    required {
-        rule_id => "ruleId" as String,
-        rule_version => "ruleVersion" as rule::DecisionVersion,
-        input_schema => "inputSchema" as JsonObject,
-        output_schema => "outputSchema" as JsonObject,
-        scope_required => "scopeRequired" as Vec<String>
-    }
-    optional {
-        decision => "decision" as RuleDecisionV1,
-        graph => "graph" as JdmGraph,
-        contract => "contract" as RuleContractV2,
-        triggers => "triggers" as Vec<RuleTrigger>,
-        slice => "slice" as Vec<SliceDeclaration>,
-        source_commands => "sourceCommands" as Vec<RuleSourceCommand>,
-        principal_inputs => "principalInputs" as Vec<rule::PrincipalInputDeclaration>,
-        defaults => "defaults" as JsonObject,
-        side_effects => "sideEffects" as JsonFalse,
-        required_services => "requiredServices" as EmptyList
-    }
-});
-
-define_payload_root!(ConnectorPayload {
-    required {
-        connector_version => "connectorVersion" as IrVersion01,
-        auth => "auth" as ConnectorAuth,
-        resources => "resources" as Vec<ConnectorResource>,
-        mappings => "mappings" as Vec<ConnectorMapping>
-    }
-    optional {
-        cursor => "cursor" as ConnectorCursor,
-        dead_letter_policy => "deadLetterPolicy" as DeadLetterPolicy,
-        commands => "commands" as Vec<ConnectorCommand>,
-        supported_versions => "supportedVersions" as ConnectorSupportedVersions,
-        custom_step_hook_ids => "customStepHookIds" as Vec<String>,
-        custom_step_hooks => "customStepHooks" as Vec<ConnectorCustomStepHook>,
-        proposal => "proposal" as ProposalMetadata
-    }
-});
-
-define_payload_root!(WidgetPayload {
-    required {
-        widget_version => "widgetVersion" as IrVersion01,
-        widget_id => "widgetId" as String,
-        data_dependencies => "dataDependencies" as Vec<WidgetDataDependency>,
-        view_states => "viewStates" as Vec<WidgetViewState>,
-        action_bindings => "actionBindings" as Vec<WidgetActionBinding>,
-        permissions => "permissions" as Vec<WidgetPermission>
-    }
-    optional {
-        projection_hints => "projectionHints" as WidgetProjectionHints,
-        proposal => "proposal" as ProposalMetadata,
-        ux => "ux" as WidgetUx
-    }
-});
-
-define_payload_root!(CustomizationPayload {
-    required {
-        customization_version => "customizationVersion" as IrVersion01,
-        customization_id => "customizationId" as String,
-        intent => "intent" as CustomizationIntent,
-        target_artifact => "targetArtifact" as CustomizationTarget,
-        overlay => "overlay" as CustomizationOverlay,
-        approval => "approval" as CustomizationApproval,
-        scope_required => "scopeRequired" as Vec<String>
-    }
-    optional { executable => "executable" as CustomizationExecutable }
-});
-
-define_payload_root!(
-    /// The payload of a `setting` artifact: one reviewed, effective-dated
-    /// value whose JSON type is fixed by `valueType`.
-    #[schemars(with = "SettingRoot")]
-    SettingPayload {
-    required {
-        setting_version => "settingVersion" as IrVersion01,
-        setting_key => "settingKey" as String,
-        value_type => "valueType" as SettingValueType,
-        value => "value" as JsonValue,
-        effective_from => "effectiveFrom" as String,
-        review => "review" as SettingReview,
-        scope_required => "scopeRequired" as Vec<String>
-    }
-    optional {
-        effective_to => "effectiveTo" as String,
-        supersedes => "supersedes" as SettingSupersedes
-    }
-    }
-);
-
-define_payload_root!(
-    /// A composition, ontology, link or quantity ledger business pack.
-    #[schemars(with = "BusinessPackRoot")]
-    BusinessPackPayload {
-    required { pack_id => "packId" as String, pack_version => "packVersion" as String }
-    optional {
-        pack_kind => "packKind" as BusinessPackKind,
-        ledger => "ledger" as quantity_ledger::LedgerPackIr,
-        account_limit => "accountLimit" as u32,
-        unrestricted_accounts => "unrestrictedAccounts" as Vec<String>,
-        provides => "provides" as Vec<String>,
-        artifacts => "artifacts" as Vec<PackArtifactRef>,
-        instances => "instances" as Vec<PackInstance>,
-        sources => "sources" as Vec<OntologySource>,
-        terms => "terms" as Vec<OntologyTerm>,
-        mappings => "mappings" as Vec<OntologyMapping>,
-        shapes => "shapes" as Vec<OntologyShape>,
-        from_pack => "fromPack" as LinkedPack,
-        to_pack => "toPack" as LinkedPack,
-        correspondences => "correspondences" as Vec<TermCorrespondence>,
-        residuals => "residuals" as Vec<LinkResidual>
+impl Serialize for PolicyPayload {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.object.serialize(serializer)
     }
 }
-);
 
-define_payload_root!(
-    /// The payload of a `policy` (Access) artifact: the `AccessIR` form
-    /// (`accessVersion` present), the versioned obligations form (any of
-    /// `policyVersion`, `obligations`, `scopeRequired` present), or the
-    /// pre-versioned approval form.
-    #[schemars(with = "PolicyRoot")]
-    PolicyPayload {
-        required { policy_id => "policyId" as String }
-        optional {
-            policy_version => "policyVersion" as IrVersion01,
-            scope_required => "scopeRequired" as Vec<String>,
-            obligations => "obligations" as Vec<PolicyObligation>,
-            applies_to => "appliesTo" as String,
-            review_required_when => "reviewRequiredWhen" as String,
-            approval_roles => "approvalRoles" as Vec<String>,
-            access_version => "accessVersion" as IrVersion01,
-            rules => "rules" as Vec<access::AccessRule>,
-            generic_rules => "genericRules" as Vec<access::GenericAccessRule>,
-            principal_catalog => "principalCatalog" as Vec<access::PrincipalCatalogEntry>
-        }
+impl<'de> Deserialize<'de> for PolicyPayload {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        BTreeMap::<String, JsonValue>::deserialize(deserializer).map(Self::from_json_object)
     }
-);
-
-define_payload_root!(
-    /// The payload of a `source_schema` artifact: a discovered source schema
-    /// ([`source_schema::SourceSchemaIr`]).
-    #[schemars(with = "source_schema::SourceSchemaIr")]
-    SourceSchemaPayload {
-        required {
-            format => "format" as source_schema::SourceSchemaFormat,
-            source => "source" as source_schema::SourceIdentity,
-            observed_at => "observedAt" as String,
-            adapter => "adapter" as source_schema::SourceAdapter,
-            raw_metadata => "rawMetadata" as source_schema::EvidenceRef
-        }
-        optional {
-            datasets => "datasets" as Vec<source_schema::SourceDataset>,
-            fields => "fields" as Vec<source_schema::SourceField>,
-            constraints => "constraints" as Vec<source_schema::SourceConstraint>,
-            profiles => "profiles" as Vec<source_schema::SourceProfile>,
-            code_sets => "codeSets" as Vec<source_schema::CodeSet>,
-            lineage => "lineage" as Vec<source_schema::SourceLineage>
-        }
-    }
-);
-
-define_payload_root!(
-    /// The payload of a `mapping` artifact: source-record transforms or a
-    /// separately checked law interpretation ([`mapping::MappingDocument`]).
-    #[schemars(with = "mapping::MappingDocument")]
-    MappingPayload {
-        required {
-            format => "format" as mapping::MappingDocumentFormat
-        }
-        optional {
-            source => "source" as mapping::SourceBinding,
-            interfaces => "interfaces" as Vec<String>,
-            maps => "maps" as Vec<mapping::ObjectMap>,
-            role => "role" as mapping::InterpretationRole,
-            source_layer => "sourceLayer" as mapping::InterpretationEndpoint,
-            target_layer => "targetLayer" as mapping::InterpretationEndpoint,
-            members => "members" as Vec<mapping::MemberInterpretation>,
-            entitlements => "entitlements" as Vec<mapping::EntitlementMap>,
-            identity_bindings => "identityBindings" as Vec<mapping::IdentityBinding>,
-            path_mappings => "pathMappings" as Vec<mapping::PathMappingBinding>,
-            source_acl => "sourceAcl" as mapping::source_acl::SourceAclMapping
-        }
-    }
-);
-
-define_payload_root!(
-    /// The payload of a `law` artifact, strictly projected from LawIR.
-    #[schemars(with = "LawIR")]
-    LawPayload {
-        required {
-            law_version => "lawVersion" as IrVersion01,
-            id => "id" as String,
-            owner => "owner" as String,
-            severity => "severity" as LawSeverity,
-            rationale => "rationale" as String,
-            provenance => "provenance" as LawProvenance,
-            scope => "scope" as LawScope,
-            subject => "subject" as String,
-            modality => "modality" as LawModality,
-            response => "response" as LawResponse
-        }
-        optional {
-            condition => "condition" as v2::core::CoreProgram,
-            timing => "timing" as LawTiming,
-            exceptions => "exceptions" as Vec<LawException>,
-            settings => "settings" as Vec<LawSettingBinding>
-        }
-    }
-);
-
-define_payload_root!(
-    /// Pack-owned classification; never a writable object store.
-    #[schemars(with = "DefinedConceptRoot")]
-    DefinedConceptPayload {
-        required {
-            id => "id" as String,
-            version => "version" as String,
-            base => "base" as definition_catalog::MemberRef,
-            predicate => "predicate" as v2::core::CoreProgram,
-            dependencies => "dependencies" as Vec<definition_catalog::MemberRef>,
-            bounds => "bounds" as ResourceLimitProfile
-        }
-        optional {}
-    }
-);
-
-define_payload_root!(
-    /// Localized presentation labels for definitions ([`labels`]).
-    #[schemars(with = "LabelCatalogRoot")]
-    LabelsPayload {
-        required {
-            labels_version => "labelsVersion" as IrVersion01,
-            entries => "entries" as Vec<LabelEntry>
-        }
-        optional {
-            required_locales => "requiredLocales" as Vec<String>,
-            glossary => "glossary" as Vec<GlossaryLock>
-        }
-    }
-);
-
-define_payload_root!(
-    /// A typed predictive model with opaque internals ([`model`]).
-    #[schemars(with = "ModelRoot")]
-    ModelPayload {
-        required {
-            model_id => "modelId" as String,
-            title => "title" as String,
-            version => "version" as String,
-            input => "input" as ModelInput,
-            features => "features" as Vec<PropertyId>,
-            outputs => "outputs" as Vec<ModelOutput>,
-            trust => "trust" as TrustLevel,
-            method => "method" as ModelMethod
-        }
-        optional {
-            target => "target" as PropertyId,
-            contracts => "contracts" as Vec<ModelContract>,
-            predictions => "predictions" as ModelPredictions
-        }
-    }
-);
-
-define_payload_root!(DerivedPayload {
-    required {
-        view_version => "viewVersion" as IrVersion01,
-        view_id => "viewId" as String,
-        inputs => "inputs" as Vec<ViewInputRef>,
-        calc => "calc" as CalcExpr,
-        output_schema => "outputSchema" as JsonObject,
-        maintenance => "maintenance" as ViewMaintenance
-    }
-    optional {
-        refresh => "refresh" as ViewRefresh,
-        temporal_scope => "temporalScope" as TemporalScope,
-        scope_required => "scopeRequired" as Vec<String>
-    }
-});
-
-macro_rules! define_artifact_payload {
-    ($($variant:ident => $payload:ty),+ $(,)?) => {
-        /// The closed root set for canonical artifact payloads, adjacently tagged by `kind`.
-        ///
-        /// On its own the enum encodes as `{"kind": "<kind>", "payload": {..}}`. Flattened into
-        /// the envelope wire form that is exactly the existing `ArtifactEnvelope` shape: the
-        /// envelope's `kind` is the tag and its `payload` is the kind root's object, so legacy
-        /// envelopes keep their wire bytes and hashes. Use [`ArtifactPayload::to_json_value`]
-        /// for the bare payload object.
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-        #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-        pub enum ArtifactPayload {
-            $($variant($payload),)+
-        }
-
-        impl ArtifactPayload {
-            pub fn from_kind_json(
-                kind: &ArtifactKind,
-                value: JsonValue,
-            ) -> Result<Self, PayloadRootDecodeError> {
-                let JsonValue::Object(object) = value else {
-                    return Err(PayloadRootDecodeError);
-                };
-
-                Ok(Self::from_kind_object(kind, object))
-            }
-
-            /// Construct a closed root from an already checked JSON object.
-            #[must_use]
-            pub fn from_kind_object(
-                kind: &ArtifactKind,
-                object: BTreeMap<String, JsonValue>,
-            ) -> Self {
-                match kind {
-                    $(ArtifactKind::$variant => Self::$variant(<$payload>::from_json_object(object)),)+
-                }
-            }
-
-            /// The artifact kind whose closed root this payload is.
-            #[must_use]
-            pub const fn kind(&self) -> ArtifactKind {
-                match self {
-                    $(Self::$variant(_) => ArtifactKind::$variant,)+
-                }
-            }
-
-            /// The bare payload object, as it appears under the envelope's `payload` key.
-            #[must_use]
-            pub fn to_json_value(&self) -> JsonValue {
-                match self {
-                    $(Self::$variant(payload) => payload.to_json_value(),)+
-                }
-            }
-
-            /// Top-level payload members that are not declared by the selected closed root.
-            #[must_use]
-            pub const fn unknown_fields(&self) -> &BTreeSet<String> {
-                match self {
-                    $(Self::$variant(payload) => payload.unknown_fields(),)+
-                }
-            }
-
-            /// Whether the wire `extensions` member was present but not an object map.
-            #[must_use]
-            pub const fn has_invalid_extensions(&self) -> bool {
-                match self {
-                    $(Self::$variant(payload) => payload.has_invalid_extensions(),)+
-                }
-            }
-        }
-
-        struct ArtifactPayloadWire<'a>(&'a ArtifactPayload);
-
-        impl Serialize for ArtifactPayloadWire<'_> {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                match self.0 {
-                    $(ArtifactPayload::$variant(payload) => payload.serialize(serializer),)+
-                }
-            }
-        }
-
-        /// Emit the JSON Schema for the closed payload root selected by an envelope kind.
-        #[must_use]
-        pub fn artifact_payload_schema(kind: &ArtifactKind) -> Schema {
-            match kind {
-                $(ArtifactKind::$variant => schema_for!($payload),)+
-            }
-        }
-    };
 }
 
-define_artifact_payload!(
-    Entity => EntityPayload,
-    Relation => RelationPayload,
-    Action => ActionPayload,
-    Rule => RulePayload,
-    Connector => ConnectorPayload,
-    Widget => WidgetPayload,
-    Customization => CustomizationPayload,
-    Setting => SettingPayload,
-    BusinessPack => BusinessPackPayload,
-    Policy => PolicyPayload,
-    Derived => DerivedPayload,
-    SourceSchema => SourceSchemaPayload,
-    Mapping => MappingPayload,
-    Law => LawPayload,
-    DefinedConcept => DefinedConceptPayload,
-    Labels => LabelsPayload,
-    Model => ModelPayload,
-);
+/// Canonical artifact payload paired with its [`ArtifactKind`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum ArtifactPayload {
+    Entity(OpaquePayload),
+    Relation(OpaquePayload),
+    Action(OpaquePayload),
+    Rule(OpaquePayload),
+    Connector(OpaquePayload),
+    Widget(OpaquePayload),
+    Customization(OpaquePayload),
+    Setting(OpaquePayload),
+    BusinessPack(OpaquePayload),
+    Policy(PolicyPayload),
+    Derived(OpaquePayload),
+    SourceSchema(OpaquePayload),
+    Mapping(OpaquePayload),
+    Law(OpaquePayload),
+    DefinedConcept(OpaquePayload),
+    Labels(OpaquePayload),
+    Model(OpaquePayload),
+}
+
+impl ArtifactPayload {
+    pub fn from_kind_json(
+        kind: &ArtifactKind,
+        value: JsonValue,
+    ) -> Result<Self, PayloadRootDecodeError> {
+        let JsonValue::Object(object) = value else {
+            return Err(PayloadRootDecodeError);
+        };
+        Ok(Self::from_kind_object(kind, object))
+    }
+
+    #[must_use]
+    pub fn from_kind_object(kind: &ArtifactKind, payload: BTreeMap<String, JsonValue>) -> Self {
+        match kind {
+            ArtifactKind::Entity => Self::Entity(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Relation => Self::Relation(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Action => Self::Action(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Rule => Self::Rule(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Connector => Self::Connector(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Widget => Self::Widget(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Customization => {
+                Self::Customization(OpaquePayload::from_json_object(payload))
+            }
+            ArtifactKind::Setting => Self::Setting(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::BusinessPack => {
+                Self::BusinessPack(OpaquePayload::from_json_object(payload))
+            }
+            ArtifactKind::Policy => Self::Policy(PolicyPayload::from_json_object(payload)),
+            ArtifactKind::Derived => Self::Derived(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::SourceSchema => {
+                Self::SourceSchema(OpaquePayload::from_json_object(payload))
+            }
+            ArtifactKind::Mapping => Self::Mapping(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Law => Self::Law(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::DefinedConcept => {
+                Self::DefinedConcept(OpaquePayload::from_json_object(payload))
+            }
+            ArtifactKind::Labels => Self::Labels(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Model => Self::Model(OpaquePayload::from_json_object(payload)),
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> ArtifactKind {
+        match self {
+            Self::Entity(_) => ArtifactKind::Entity,
+            Self::Relation(_) => ArtifactKind::Relation,
+            Self::Action(_) => ArtifactKind::Action,
+            Self::Rule(_) => ArtifactKind::Rule,
+            Self::Connector(_) => ArtifactKind::Connector,
+            Self::Widget(_) => ArtifactKind::Widget,
+            Self::Customization(_) => ArtifactKind::Customization,
+            Self::Setting(_) => ArtifactKind::Setting,
+            Self::BusinessPack(_) => ArtifactKind::BusinessPack,
+            Self::Policy(_) => ArtifactKind::Policy,
+            Self::Derived(_) => ArtifactKind::Derived,
+            Self::SourceSchema(_) => ArtifactKind::SourceSchema,
+            Self::Mapping(_) => ArtifactKind::Mapping,
+            Self::Law(_) => ArtifactKind::Law,
+            Self::DefinedConcept(_) => ArtifactKind::DefinedConcept,
+            Self::Labels(_) => ArtifactKind::Labels,
+            Self::Model(_) => ArtifactKind::Model,
+        }
+    }
+
+    #[must_use]
+    pub fn to_json_value(&self) -> JsonValue {
+        match self {
+            Self::Entity(p)
+            | Self::Relation(p)
+            | Self::Action(p)
+            | Self::Rule(p)
+            | Self::Connector(p)
+            | Self::Widget(p)
+            | Self::Customization(p)
+            | Self::Setting(p)
+            | Self::BusinessPack(p)
+            | Self::Derived(p)
+            | Self::SourceSchema(p)
+            | Self::Mapping(p)
+            | Self::Law(p)
+            | Self::DefinedConcept(p)
+            | Self::Labels(p)
+            | Self::Model(p) => p.to_json_value(),
+            Self::Policy(p) => p.to_json_value(),
+        }
+    }
+
+    fn as_object_map(&self) -> &BTreeMap<String, JsonValue> {
+        match self {
+            Self::Entity(p)
+            | Self::Relation(p)
+            | Self::Action(p)
+            | Self::Rule(p)
+            | Self::Connector(p)
+            | Self::Widget(p)
+            | Self::Customization(p)
+            | Self::Setting(p)
+            | Self::BusinessPack(p)
+            | Self::Derived(p)
+            | Self::SourceSchema(p)
+            | Self::Mapping(p)
+            | Self::Law(p)
+            | Self::DefinedConcept(p)
+            | Self::Labels(p)
+            | Self::Model(p) => &p.0,
+            Self::Policy(p) => &p.object,
+        }
+    }
+}
 
 impl PartialEq<JsonValue> for ArtifactPayload {
     fn eq(&self, other: &JsonValue) -> bool {
@@ -1598,14 +795,7 @@ impl PartialEq<ArtifactPayload> for JsonValue {
     }
 }
 
-/// A canonical artifact. Decoding goes through the wire form, whose flattened
-/// [`ArtifactPayload`] pairs `kind` with the matching closed payload root; the JSON Schema
-/// is derived from that same wire form (one `oneOf` branch per kind).
-///
-/// The wire `kind` is not stored separately: it is the tag of [`Self::payload`], read with
-/// [`Self::kind`], so an envelope whose kind disagrees with its payload root cannot be
-/// constructed. Wire bytes and hashes are unchanged (the serializer writes the tag back as
-/// `kind`).
+/// A canonical artifact envelope.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(from = "ArtifactEnvelopeWire")]
 pub struct ArtifactEnvelope {
@@ -1622,7 +812,6 @@ pub struct ArtifactEnvelope {
 }
 
 impl ArtifactEnvelope {
-    /// The artifact kind: the tag of its closed payload root.
     #[must_use]
     pub const fn kind(&self) -> ArtifactKind {
         self.payload.kind()
@@ -1645,7 +834,7 @@ impl Serialize for ArtifactEnvelope {
             scope: ScopeRefWire(&self.scope),
             dependencies: &self.dependencies,
             provenance: ArtifactProvenanceWire(&self.provenance),
-            payload: ArtifactPayloadWire(&self.payload),
+            payload: self.payload.as_object_map(),
         }
         .serialize(serializer)
     }
@@ -1664,10 +853,10 @@ struct ArtifactEnvelopeSerializer<'a> {
     scope: ScopeRefWire<'a>,
     dependencies: &'a [ArtifactDependency],
     provenance: ArtifactProvenanceWire<'a>,
-    payload: ArtifactPayloadWire<'a>,
+    payload: &'a BTreeMap<String, JsonValue>,
 }
 
-struct ScopeRefWire<'a>(&'a ScopeRef);
+pub(crate) struct ScopeRefWire<'a>(pub(crate) &'a ScopeRef);
 
 impl Serialize for ScopeRefWire<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1737,12 +926,13 @@ impl<'a> From<&'a ArtifactProvenance> for ArtifactProvenanceJson<'a> {
     }
 }
 
-#[derive(JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "ArtifactEnvelope")]
 struct ArtifactEnvelopeWire {
     ir_version: String,
     artifact_id: String,
+    kind: ArtifactKind,
     namespace: String,
     name: String,
     version: String,
@@ -1750,30 +940,7 @@ struct ArtifactEnvelopeWire {
     scope: ScopeRef,
     dependencies: Vec<ArtifactDependency>,
     provenance: ArtifactProvenance,
-    /// `kind` plus the matching closed `payload` root (adjacently tagged).
-    #[serde(flatten)]
-    payload: ArtifactPayload,
-}
-
-impl<'de> Deserialize<'de> for ArtifactEnvelopeWire {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let decoded = payload_root::deserialize_envelope(deserializer)?;
-        Ok(Self {
-            ir_version: decoded.ir_version,
-            artifact_id: decoded.artifact_id,
-            namespace: decoded.namespace,
-            name: decoded.name,
-            version: decoded.version,
-            lifecycle: decoded.lifecycle,
-            scope: decoded.scope,
-            dependencies: decoded.dependencies,
-            provenance: decoded.provenance,
-            payload: decoded.payload,
-        })
-    }
+    payload: BTreeMap<String, JsonValue>,
 }
 
 impl From<ArtifactEnvelopeWire> for ArtifactEnvelope {
@@ -1788,7 +955,7 @@ impl From<ArtifactEnvelopeWire> for ArtifactEnvelope {
             scope: wire.scope,
             dependencies: wire.dependencies,
             provenance: wire.provenance,
-            payload: wire.payload,
+            payload: ArtifactPayload::from_kind_object(&wire.kind, wire.payload),
         }
     }
 }
@@ -1812,17 +979,12 @@ pub enum DiagnosticRemediation {
 }
 
 /// Structured refusal evidence shared by checker and transport projections.
-/// DIAG-REASON-1: declaration pins and operands are disclosed as one unit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefusalReason {
-    /// Stable governing law or invariant identity.
     pub law: String,
-    /// Subject of the refused change.
     pub subject: String,
-    /// Typed operands; disclosure authority is required before projection.
     pub values: BTreeMap<String, RuntimeValue>,
-    /// Exact governing declaration, absent only in historical unpinned reasons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<DataQualityRuleRef>,
 }
@@ -1843,126 +1005,13 @@ pub struct Diagnostic {
     pub remediation: Option<DiagnosticRemediation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GraphTraversalDirection {
-    Outbound,
-    Inbound,
-    Either,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphRelationShape {
-    pub relation_kind: String,
-    pub direction: GraphTraversalDirection,
-    pub target_object_kind: String,
-    pub fields: Vec<String>,
-    pub include_relation_metadata: Option<bool>,
-    pub limit: u32,
-    #[serde(default)]
-    pub relations: Vec<GraphRelationShape>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphReadShape {
-    pub root_object_kind: String,
-    pub root_ids: Vec<String>,
-    pub fields: Vec<String>,
-    pub relations: Vec<GraphRelationShape>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphQueryBudget {
-    pub max_depth: u32,
-    pub max_root_objects: u32,
-    pub max_relation_shapes: u32,
-    pub max_relation_batches: u32,
-    pub max_rows: u64,
-    pub allow_higher_risk_policy: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphLoadRequest {
-    pub request_id: String,
-    pub correlation_id: String,
-    pub scope: ScopeRef,
-    pub scope_required: Vec<String>,
-    pub shape: GraphReadShape,
-    pub budget: GraphQueryBudget,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RelationBatchPlan {
-    pub batch_id: String,
-    pub relation_kind: String,
-    pub direction: GraphTraversalDirection,
-    pub source_object_kind: String,
-    pub target_object_kind: String,
-    pub depth: u32,
-    pub limit: u32,
-    pub source_identity_keys: Vec<String>,
-    pub scope_pushdown: ScopeRef,
-    pub include_relation_metadata: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphLoadEvidence {
-    pub correlation_id: String,
-    pub depth: u32,
-    pub relation_shape_count: u32,
-    pub relation_batch_count: u32,
-    pub estimated_rows: u64,
-    pub budget: GraphQueryBudget,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GraphLoadPlan {
-    pub request_id: String,
-    pub correlation_id: String,
-    pub root_identity_keys: Vec<String>,
-    pub relation_batches: Vec<RelationBatchPlan>,
-    pub evidence: GraphLoadEvidence,
-    pub diagnostics: Vec<Diagnostic>,
-    pub can_execute: bool,
-}
-
-/// Emit the envelope schema with `kind` and `payload` paired in each branch.
-#[must_use]
-pub fn artifact_envelope_schema() -> Schema {
-    schema_for!(ArtifactEnvelope)
-}
-
-/// Emit the JSON Schema for the canonical resource-limit profile reference.
-#[must_use]
-pub fn limit_profile_ref_schema() -> Schema {
-    schema_for!(LimitProfileRef)
-}
-
-/// Emit the JSON Schema for the canonical diagnostic severity.
-#[must_use]
-pub fn diagnostic_severity_schema() -> Schema {
-    schema_for!(DiagnosticSeverity)
-}
-
-/// Emit the JSON Schema for the canonical diagnostic remediation class.
-#[must_use]
-pub fn diagnostic_remediation_schema() -> Schema {
-    schema_for!(DiagnosticRemediation)
-}
-
 #[cfg(test)]
 fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
     let mut cases = domain.into_iter().peekable();
     assert!(cases.peek().is_some(), "empty property domain");
     cases.for_each(law);
 }
+
 #[cfg(test)]
 fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
     let settings = hegel::Settings::new()
@@ -1972,6 +1021,7 @@ fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
         .suppress_health_check([hegel::HealthCheck::TooSlow]);
     hegel::Hegel::new(property).settings(settings).run();
 }
+
 #[cfg(test)]
 fn check_oracle<T, E>(
     domain: impl IntoIterator<Item = T>,
@@ -1980,85 +1030,4 @@ fn check_oracle<T, E>(
     let mut cases = domain.into_iter().peekable();
     assert!(cases.peek().is_some(), "empty oracle domain");
     cases.try_for_each(law)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn json_value_numbers_decode_independently_of_serde_json_features() {
-        crate::check_property(1..=8, |zeros| {
-            let source =
-                r#"{"a":1.50,"b":1e2,"c":-0,"d":9007199254740993,"e":[0.1,-7],"f":{"g":3}}"#;
-            let expected = JsonValue::Object(BTreeMap::from([
-                ("a".to_owned(), JsonValue::Number(1.5)),
-                ("b".to_owned(), JsonValue::Number(100.0)),
-                ("c".to_owned(), JsonValue::Number(0.0)),
-                ("d".to_owned(), JsonValue::Number(9_007_199_254_740_992.0)),
-                (
-                    "e".to_owned(),
-                    JsonValue::Array(vec![JsonValue::Number(0.1), JsonValue::Number(-7.0)]),
-                ),
-                (
-                    "f".to_owned(),
-                    JsonValue::Object(BTreeMap::from([("g".to_owned(), JsonValue::Number(3.0))])),
-                ),
-            ]));
-            let spelling = source.replace("1.50", &format!("1.5{}", "0".repeat(zeros)));
-            let from_bytes: JsonValue = serde_json::from_str(&spelling).expect("bytes decode");
-            let value: serde_json::Value = serde_json::from_str(source).expect("value decode");
-            let from_value: JsonValue = serde_json::from_value(value).expect("from_value decode");
-            let in_memory: JsonValue = json_tree_from_value(json!({
-                "a": 1.5, "b": 100.0, "c": -0.0, "d": 9_007_199_254_740_992_u64,
-                "e": [0.1, -7], "f": { "g": 3 }
-            }))
-            .expect("in-memory decode");
-            assert_eq!(in_memory, expected);
-            assert_eq!(from_bytes, expected);
-            assert_eq!(from_value, expected);
-            let JsonValue::Number(zero) = &from_bytes.as_object().expect("object")["c"] else {
-                panic!("c must be a number");
-            };
-            assert!(zero.is_sign_positive(), "negative zero collapses to 0");
-            assert_eq!(
-                serde_json::to_string(&from_bytes).expect("serialize"),
-                r#"{"a":1.5,"b":100,"c":0,"d":9007199254740992,"e":[0.1,-7],"f":{"g":3}}"#
-            );
-            assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
-        });
-    }
-
-    #[test]
-    fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
-        use serde::de::IntoDeserializer;
-        crate::assert_hegel(256, |tc| {
-            let value = tc.draw(
-                hegel::generators::floats::<f64>()
-                    .allow_nan(false)
-                    .allow_infinity(false),
-            );
-            tc.assume(value.to_bits() != (-0.0_f64).to_bits());
-            let source = JsonValue::Array(vec![JsonValue::Number(value)]);
-            let serialized = serde_json::to_value(&source).expect("serialize");
-            let via_from_value: JsonValue =
-                serde_json::from_value(serialized.clone()).expect("from_value decode");
-            assert_eq!(via_from_value, source, "{value:e}");
-            let decoded: JsonValue = json_tree_from_value(serialized).expect("in-memory decode");
-            let JsonValue::Array(items) = &decoded else {
-                panic!("array expected");
-            };
-            let [JsonValue::Number(number)] = items.as_slice() else {
-                panic!("one number expected");
-            };
-            assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
-            let typed: Vec<f64> =
-                serde::Deserialize::deserialize(
-                    IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
-                )
-                .expect("typed decode");
-            assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
-        });
-    }
 }

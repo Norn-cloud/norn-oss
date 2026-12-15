@@ -1,19 +1,11 @@
 //! Canonical signed integer encodings for evidence and typed programs.
-use serde::{Deserialize, Deserializer, Serializer};
+use serde::Serializer;
 pub(crate) fn schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": "string", "pattern": format!("^(0|{}|-{})(?![\\s\\S])",
             magnitude(i64::MAX.unsigned_abs()), magnitude(i64::MIN.unsigned_abs()))})
 }
 pub(crate) fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&value.to_string())
-}
-pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    let value: i64 = text.parse().map_err(serde::de::Error::custom)?;
-    if value.to_string() != text {
-        return Err(serde::de::Error::custom("canonical integer text required"));
-    }
-    Ok(value)
 }
 fn magnitude(maximum: u64) -> String {
     let digits = maximum.to_string();

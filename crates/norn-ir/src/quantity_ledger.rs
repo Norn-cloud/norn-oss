@@ -18,25 +18,42 @@ use serde::{Deserialize, Serialize};
 
 use crate::Diagnostic;
 
-mod decimal;
-mod lower;
-pub use decimal::{canonical_parts, checked_pow10};
-pub use lower::lower_ledger_amount_expression;
-mod boundary;
 mod cell;
 pub use cell::{
     QUANTITY_CELL_VERSION, QuantityBalanceVersion, QuantityOperation, QuantityRequest,
     QuantityResolution, QuantitySlice,
 };
-mod expression;
-pub use boundary::{
-    QuantityAuthorityCommitObservation, QuantityCommitStatus, QuantityIdempotencyRecord,
-    QuantityOutboxRecord, QuantityPostingCommitment, QuantityPostingIntent, QuantityReplayDecision,
-};
-pub use expression::{
-    LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
-    LedgerAmountLoweringError, LedgerAmountLoweringErrorCode,
-};
+
+/// VAL-EXACT-1: remove only representational zeros; retain the exact value.
+#[must_use]
+pub fn canonical_parts(mut unscaled: i128, mut scale: u8) -> (i128, u8) {
+    if unscaled == 0 {
+        return (0, 0);
+    }
+    while scale > 0 && unscaled.checked_rem(10) == Some(0) {
+        let Some(next) = unscaled.checked_div(10) else {
+            break;
+        };
+        unscaled = next;
+        let Some(next_scale) = scale.checked_sub(1) else {
+            break;
+        };
+        scale = next_scale;
+    }
+    (unscaled, scale)
+}
+
+/// VAL-EXACT-1: exact decimal alignment multiplier, or overflow refusal.
+#[must_use]
+pub fn checked_pow10(exponent: u8) -> Option<i128> {
+    let mut value = 1_i128;
+    let mut remaining = exponent;
+    while let Some(next_remaining) = remaining.checked_sub(1) {
+        value = value.checked_mul(10)?;
+        remaining = next_remaining;
+    }
+    Some(value)
+}
 
 /// Wire version of the narrow v1 quantity-ledger checker input.
 pub const LEDGER_PACK_IR_VERSION: &str = "1.2";

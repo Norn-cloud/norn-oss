@@ -6,7 +6,12 @@
 
 use crate::action_commit::{ACTION_CALL_TYPE, OWNED_ROWS_TYPE};
 use crate::naming_series::NAMING_SERIES_COUNTER_TYPE;
-use crate::snapshot_observe::{OBSERVED_TOMBSTONE_TYPE, SOURCE_OWNERSHIP_TYPE};
+
+/// Observed source-delete tombstone record type.
+pub const OBSERVED_TOMBSTONE_TYPE: &str = "norn.ObservedTombstone";
+
+/// Observed source ownership marker record type.
+pub const SOURCE_OWNERSHIP_TYPE: &str = "norn.ObservedSource";
 
 /// The object type whose `state` property holds a Function command's
 /// reconciliation state, written with its enqueue.

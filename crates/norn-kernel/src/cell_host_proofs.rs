@@ -5,6 +5,12 @@ use crate::cell_host::{
     PredicateReadExpectation,
 };
 
+/// Opaque proof that creator-stamp fields were verified for a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatorStampProof {
+    _private: (),
+}
+
 /// How a quantity commit obtains its optimistic balance fences.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum QuantityFenceMode {
@@ -21,6 +27,10 @@ pub enum QuantityFenceMode {
 /// The proof has no wire representation and no public constructor. It is
 /// created only after the kernel has prepared and authorized the complete
 /// parent/child mutation, then consumed by the host admission check.
+#[allow(
+    dead_code,
+    reason = "proof fields retained for host owned-row commit verification"
+)]
 pub struct OwnedRowsCommitProof {
     quantity: Option<(
         norn_ir::quantity_ledger::QuantityRequest,
@@ -36,6 +46,10 @@ pub struct OwnedRowsCommitProof {
     predicate_reads: Vec<PredicateReadExpectation>,
 }
 
+#[allow(
+    dead_code,
+    reason = "proof accessors retained for host owned-row commit verification"
+)]
 impl OwnedRowsCommitProof {
     pub(crate) fn new<E, C, T>(
         commit: &CellCommit<E, C, T>,
