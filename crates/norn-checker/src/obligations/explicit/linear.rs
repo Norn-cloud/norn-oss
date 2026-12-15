@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) use super::super::solver::{Affine, Decision, decide_conjunction};
+pub(crate) use super::super::solver::Affine;
 use super::expr::{Compare, Node};
 
 const MAX_DISJUNCTS: usize = 256;
@@ -72,42 +72,6 @@ fn comparison(operator: Compare, negate: bool, difference: &Affine) -> Result<Dn
     }
 }
 
-pub(crate) fn dnf_cost(node: &Node, negate: bool) -> usize {
-    let (disjuncts, width) = shape(node, negate);
-    disjuncts.saturating_mul(width.saturating_add(1))
-}
-
-fn shape(node: &Node, negate: bool) -> (usize, usize) {
-    match node {
-        Node::Bool(_) => (1, 0),
-        Node::Not(inner) => shape(inner, !negate),
-        Node::Logic(conjunction, items) => {
-            let parts: Vec<(usize, usize)> = items.iter().map(|item| shape(item, negate)).collect();
-            if *conjunction == negate {
-                (
-                    parts.iter().fold(0, |sum, part| sum.saturating_add(part.0)),
-                    parts.iter().map(|part| part.1).max().unwrap_or(0),
-                )
-            } else {
-                (
-                    parts
-                        .iter()
-                        .fold(1, |product, part| product.saturating_mul(part.0)),
-                    parts.iter().fold(0, |sum, part| sum.saturating_add(part.1)),
-                )
-            }
-        }
-        Node::Compare(_, left, right) => {
-            let (l, r) = (shape(left, false), shape(right, false));
-            (
-                l.0.saturating_mul(r.0).saturating_mul(4).max(2),
-                l.1.saturating_add(r.1).saturating_add(2),
-            )
-        }
-        Node::Int(_) | Node::Slot(_) | Node::Neg(_) | Node::Sum(..) => (1, 1),
-    }
-}
-
 pub(crate) fn dnf(
     node: &Node,
     negate: bool,
@@ -164,13 +128,4 @@ pub(crate) fn dnf(
             Err("a number where a Boolean was expected".into())
         }
     }
-}
-
-pub(crate) fn unsatisfiable(formula: &Dnf, work: &mut u64) -> Result<bool, String> {
-    for disjunct in formula {
-        if decide_conjunction(disjunct, work)? == Decision::Open {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }

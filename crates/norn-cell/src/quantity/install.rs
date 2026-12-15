@@ -1,23 +1,22 @@
 //! Derive the immutable ledger activations carried by a definition install.
 use std::collections::BTreeMap;
 
-use norn_ir::ArtifactEnvelope;
-use norn_ir::quantity_ledger::{QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest};
+use norn_ir::quantity_ledger::QuantityRequest;
 
 use crate::store::QuantityBatch;
 use crate::{CellError, CommitBatch};
 
-fn declarations(_set: &str) -> Result<BTreeMap<String, QuantityRequest>, CellError> {
-    Ok(BTreeMap::new())
+fn declarations(_set: &str) -> BTreeMap<String, QuantityRequest> {
+    BTreeMap::new()
 }
 
 pub(crate) fn additions(
     previous: Option<&str>,
     candidate: &str,
 ) -> Result<Option<QuantityBatch<QuantityRequest>>, CellError> {
-    let mut next = declarations(candidate)?;
+    let mut next = declarations(candidate);
     if let Some(prev) = previous {
-        for (id, prior) in declarations(prev)? {
+        for (id, prior) in declarations(prev) {
             if next.remove(&id).as_ref() != Some(&prior) {
                 return Err(CellError::DefinitionMigrationRefused(format!(
                     "installed ledger {id} is immutable"
@@ -67,7 +66,7 @@ pub(crate) fn verify_record(
         ..CommitBatch::default()
     };
     if let Some(requests) = &record.batch.quantity {
-        let mut allowed = declarations(&install.installed.canonical_set)?;
+        let mut allowed = declarations(&install.installed.canonical_set);
         if requests.is_empty()
             || requests
                 .iter()

@@ -76,12 +76,12 @@ fn run_steps(fixture: &str, steps: &[Step]) -> TestResult {
     let mut cell: Cell = SqliteCell::open_in_memory(model.clone(), SCOPE, |_| JsonObject::new())?;
     cell.advance_to(LogicalTime::from_millis(NOW_MS));
     let policy = V2Policy::from_artifacts(&artifacts)?;
-    for (act_id, actor, key, body, want_ok) in steps {
-        let action = actions.get(act_id).ok_or("missing action")?;
+    for (action_name, actor, key, body, want_ok) in steps {
+        let action = actions.get(action_name).ok_or("missing action")?;
         let input: JsonObject = serde_json::from_value(body.clone())?;
-        let call = ActionCall {
+        let request = ActionCall {
             action,
-            action_artifact_id: &format!("{act_id}.action"),
+            action_artifact_id: &format!("{action_name}.action"),
             action_version: "1.0.0",
             scope: BTreeMap::from([
                 ("orgId".to_owned(), "org_demo".to_owned()),
@@ -101,8 +101,12 @@ fn run_steps(fixture: &str, steps: &[Step]) -> TestResult {
             },
         };
         let res: Result<ActionOutcome, _> =
-            commit_action(&mut cell, &types, &call, &AllowV2(&policy));
-        assert_eq!(res.is_ok(), *want_ok, "{act_id}/{actor}/{key}: {res:?}");
+            commit_action(&mut cell, &types, &request, &AllowV2(&policy));
+        assert_eq!(
+            res.is_ok(),
+            *want_ok,
+            "{action_name}/{actor}/{key}: {res:?}"
+        );
     }
     Ok(())
 }

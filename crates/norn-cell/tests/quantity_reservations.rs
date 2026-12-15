@@ -425,8 +425,15 @@ fn quantity_boundaries_netting_and_restore_replay_hold() -> Result {
     store.commit(&CommitBatch {
         world: WORLD.into(),
         scope: SCOPE.into(),
-        idempotency_key: Some("grp".into()),
-        quantity: Some(QuantityBatch(vec![define(), post(0, "p1", "fund", 25)])),
+        idempotency_key: Some("grp-def".into()),
+        quantity: Some(QuantityBatch(vec![define()])),
+        ..CommitBatch::default()
+    })?;
+    store.commit(&CommitBatch {
+        world: WORLD.into(),
+        scope: SCOPE.into(),
+        idempotency_key: Some("grp-post".into()),
+        quantity: Some(QuantityBatch(vec![post(0, "p1", "fund", 25)])),
         ..CommitBatch::default()
     })?;
     let rt = tokio::runtime::Builder::new_current_thread()

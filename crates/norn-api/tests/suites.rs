@@ -2,6 +2,7 @@
 #![allow(
     dead_code,
     unreachable_pub,
+    unused_macros,
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
@@ -47,7 +48,6 @@ mod cell_fixture;
 mod hosted_read;
 #[path = "support/query_support.rs"]
 mod query_support;
-use query_support::governed;
 
 mod catalog_counts;
 mod host_perimeter;

@@ -3,10 +3,11 @@
 //! action service tests and the HTTP route tests. Only public crate APIs are
 //! used, so both crates include this file by path.
 #![allow(
+    dead_code,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    reason = "fixture admission must succeed before any assertion"
+    reason = "shared fixture module included by multiple test targets"
 )]
 use std::collections::BTreeSet;
 

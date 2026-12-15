@@ -370,15 +370,20 @@ mod confidential_outcome {
         let model = f.cell.owner().model().clone();
         let catalog = TypeCatalog::new(model.object_types());
         let authz = TreasuryPolicyAuthz(&f.policy);
-        let outcome =
-            commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| match err {
+        let outcome = commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| {
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "test harness only distinguishes 422/409/403 from unexpected 500 refusals"
+            )]
+            match err {
                 ActionRefusal::V2Domain { refusal, .. } => (422, refusal.code),
                 ActionRefusal::IdempotencyConflict { .. } => {
                     (409, "action.idempotency_conflict".into())
                 }
                 ActionRefusal::PermissionDenied { .. } => (403, "authz.denied".into()),
                 other => (500, format!("{other:?}")),
-            })?;
+            }
+        })?;
         if should_redact_outcome(&f.host, &f.policy, &f.action, actor) {
             return Ok(opaque_receipt("treasury.disburse", key, &outcome, &[7; 32]));
         }

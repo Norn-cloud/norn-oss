@@ -406,7 +406,7 @@ pub fn function_command_record_type() -> ObjectTypeDef {
         &["state"],
     )
 }
-pub const OBSERVED_TOMBSTONE_TYPE: &str = "norn.ObservedTombstone";
+pub(crate) const OBSERVED_TOMBSTONE_TYPE: &str = "norn.ObservedTombstone";
 
 #[must_use]
 pub fn observed_tombstone_record_type() -> ObjectTypeDef {

@@ -21,35 +21,14 @@ impl<T> TestMust<T> for Option<T> {
 }
 
 pub(crate) trait JsonAt {
-    fn at<I: serde_json::value::Index>(&self, index: I) -> &serde_json::Value;
-    fn at_mut<I: serde_json::value::Index>(&mut self, index: I) -> &mut serde_json::Value;
     fn set(&mut self, key: &str, value: serde_json::Value);
 }
 
 impl JsonAt for serde_json::Value {
-    fn at<I: serde_json::value::Index>(&self, index: I) -> &serde_json::Value {
-        self.get(index).req("json index")
-    }
-
-    fn at_mut<I: serde_json::value::Index>(&mut self, index: I) -> &mut serde_json::Value {
-        self.get_mut(index).req("json index mut")
-    }
-
     fn set(&mut self, key: &str, value: serde_json::Value) {
         self.as_object_mut()
             .req("json object for set")
             .insert(key.to_owned(), value);
-    }
-}
-
-fn context<'a>(
-    base: &'a [norn_ir::ArtifactEnvelope],
-    registry: &'a std::collections::BTreeSet<norn_ir::PropertyTypeName>,
-) -> norn_checker::EntityArtifactSetContext<'a> {
-    norn_checker::EntityArtifactSetContext {
-        base,
-        registry,
-        tenant: None,
     }
 }
 

@@ -363,11 +363,6 @@ impl EffectiveProperty {
         matches!(self.post_create, PostCreateMutability::Immutable)
     }
 
-    /// Resolved members of the closed record, including referenced constraints.
-    pub(crate) fn record_members(&self) -> &[Self] {
-        &self.record_members
-    }
-
     /// Resolve one declared property without inheritance or interface requirements.
     /// The complete artifact set must still pass admission before runtime use.
     #[must_use]
@@ -723,7 +718,7 @@ impl EffectiveProperty {
             PropertyType::Timestamp { timezone } => {
                 Self::check_timestamp_value(*timezone, value.as_str())
             }
-            PropertyType::JsonExt { .. } => self.check_runtime_json(value, base),
+            PropertyType::JsonExt { .. } => Self::check_runtime_json(value, base),
             other @ (PropertyType::Duration { .. }
             | PropertyType::DecimalBinding { .. }
             | PropertyType::Ref { .. }) => Err(self.unsupported_kind(other)),
@@ -863,11 +858,7 @@ impl EffectiveProperty {
             .map_or_else(|_| value.clone(), RuntimeValue::String)
     }
 
-    fn check_runtime_json(
-        &self,
-        value: &RuntimeValue,
-        base: &PropertyType,
-    ) -> Result<(), InstanceError> {
+    fn check_runtime_json(value: &RuntimeValue, base: &PropertyType) -> Result<(), InstanceError> {
         let matches = match json_ext_type(base) {
             Some("number") => value.as_decimal().is_some(),
             Some("object") => value.as_object().is_some(),
@@ -881,20 +872,6 @@ impl EffectiveProperty {
         } else {
             Err(InstanceError::TypeMismatch("json-ext"))
         }
-    }
-
-    /// Predicate bounds need the value's type, not the stored column's bounds.
-    /// Optional paths admit null for equality even when the terminal is non-null.
-    pub(crate) fn check_predicate_literal(
-        &self,
-        value: &RuntimeValue,
-        nullable: bool,
-    ) -> Result<(), InstanceError> {
-        let mut literal_type = self.clone();
-        literal_type.constraints.clear();
-        literal_type.patterns.clear();
-        literal_type.nullable = nullable;
-        literal_type.check_runtime_value(value)
     }
 
     /// Check a value under the candidate contract while accounting for its
@@ -1632,7 +1609,6 @@ pub struct EffectiveCatalog {
     pub(crate) interface_names: BTreeSet<String>,
     pub(crate) links_by_name: BTreeMap<String, Vec<EffectiveLink>>,
     pub(crate) lineages: BTreeMap<String, Vec<ObjectTypeName>>,
-    conserved_metric_terms: BTreeMap<String, BTreeSet<PropertyId>>,
 }
 
 /// Codes whose findings depend on the layer an artifact is installed in.
@@ -1644,27 +1620,6 @@ pub(crate) const LAYER_DEPENDENT: &[&str] = &[
 ];
 
 impl EffectiveCatalog {
-    pub(crate) fn record_conserved_metric_terms(
-        &mut self,
-        object_type: &str,
-        terms: &BTreeSet<PropertyId>,
-    ) {
-        self.conserved_metric_terms
-            .entry(object_type.to_owned())
-            .or_default()
-            .extend(terms.iter().cloned());
-    }
-
-    pub(crate) fn is_conserved_metric_term(
-        &self,
-        object_type: &str,
-        property: &PropertyId,
-    ) -> bool {
-        self.conserved_metric_terms
-            .get(object_type)
-            .is_some_and(|terms| terms.contains(property))
-    }
-
     pub(crate) fn build_single_layer(
         artifacts: &[&ArtifactEnvelope],
         layer: &Layer,

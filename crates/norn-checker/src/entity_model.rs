@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::ReadSource;
 use norn_ir::{
     ExtensionNamespace, InterfaceDef, InterfaceName, MarkingId, ObjectTypeDef, ObjectTypeExtension,
     ObjectTypeName, Property, PropertyId, PropertyType, PropertyTypeDef, PropertyTypeName,
@@ -177,25 +176,6 @@ pub fn effective_object_types(
     let mut state = State::new(model, context, &Roots::DOCUMENT);
     state.prepare()?;
     Ok(state.effective_objects())
-}
-
-pub(crate) fn admit_classification(
-    _view: &crate::entity_scopes::ScopedView<'_>,
-    _base: &norn_ir::EntityRoot,
-    program: &norn_ir::v2::core::CoreProgram,
-) -> Result<norn_core::AdmittedCore, &'static str> {
-    let env = norn_core::CoreEnv {
-        aliases: [("self".to_owned(), ReadSource::Snapshot)].into(),
-        budget: 10_000,
-    };
-    let core = norn_core::admit_core(program.clone(), &env).map_err(
-        |_err| "classification requires a total Boolean Core program over the pinned base",
-    )?;
-    if core.totality() == norn_core::Totality::Total && core.range() == &norn_core::Abs::Bool {
-        Ok(core)
-    } else {
-        Err("classification requires a total Boolean Core program over the pinned base")
-    }
 }
 
 fn check_with_effective_objects_in(

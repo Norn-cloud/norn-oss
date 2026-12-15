@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use norn_ir::{
-    DefaultValue, MEMBER_ID_PATTERN, MarkingId, OBJECT_TYPE_NAME_PATTERN, ObjectTypeDef, Property,
-    PropertyConstraints, PropertyTypeDef, PropertyTypeName, TimezonePolicy,
+    DefaultValue, MEMBER_ID_PATTERN, MarkingId, ObjectTypeDef, Property, PropertyConstraints,
+    PropertyTypeDef, PropertyTypeName, TimezonePolicy,
 };
 
 use crate::Diagnostic;
@@ -73,8 +73,6 @@ pub mod codes {
     pub const EMPTY_INVARIANT_MESSAGE: &str = "object_type.validation.empty_invariant_message";
 }
 
-pub(crate) static OBJECT_NAME_GRAMMAR: LazyLock<Option<regex_lite::Regex>> =
-    LazyLock::new(|| regex_lite::Regex::new(OBJECT_TYPE_NAME_PATTERN).ok());
 pub(crate) static MEMBER_ID_GRAMMAR: LazyLock<Option<regex_lite::Regex>> =
     LazyLock::new(|| regex_lite::Regex::new(MEMBER_ID_PATTERN).ok());
 pub(crate) static UUID_GRAMMAR: LazyLock<Option<regex_lite::Regex>> = LazyLock::new(|| {

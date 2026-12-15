@@ -19,8 +19,6 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
     for artifact in candidates {
         let vocabulary = pinned_codes(artifact, &catalogs);
         let codes = vocabulary.as_ref();
-        let payload = artifact.payload.to_json_value();
-        visit_schema(&payload, "/payload", artifact, codes, &mut out);
         let Decoded::Root(root) = decode_v2(artifact) else {
             continue;
         };
@@ -212,38 +210,5 @@ fn visit(
         | PropertyType::JsonExt { .. }
         | PropertyType::DecimalBinding { .. }
         | PropertyType::Ref { .. } => {}
-    }
-}
-
-fn visit_schema(
-    value: &norn_ir::JsonValue,
-    path: &str,
-    owner: &ArtifactEnvelope,
-    codes: Option<&BTreeSet<&str>>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let mut pending = vec![(value, path.to_owned())];
-    while let Some((value, path)) = pending.pop() {
-        match value {
-            norn_ir::JsonValue::Object(fields) => {
-                pending.extend(
-                    fields
-                        .iter()
-                        .map(|(key, value)| (value, format!("{path}/{key}"))),
-                );
-            }
-            norn_ir::JsonValue::Array(items) => {
-                pending.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(index, value)| (value, format!("{path}/{index}"))),
-                );
-            }
-            norn_ir::JsonValue::Null
-            | norn_ir::JsonValue::Bool(_)
-            | norn_ir::JsonValue::Number(_)
-            | norn_ir::JsonValue::String(_) => {}
-        }
     }
 }

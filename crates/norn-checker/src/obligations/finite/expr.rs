@@ -172,37 +172,6 @@ fn admit_program(
     Ok(admitted)
 }
 
-fn reachable_and_read_deps(program: &CoreProgram) -> (BTreeSet<ValueId>, BTreeSet<ValueId>) {
-    let mut read_dependent = BTreeSet::new();
-    for binding in &program.body.lets {
-        let depends = if matches!(&binding.op, Op::Read { .. }) {
-            true
-        } else if let Op::Un { arg, .. } = &binding.op {
-            BTreeSet::contains(&read_dependent, arg)
-        } else if let Op::Bin { lhs, rhs, .. } = &binding.op {
-            BTreeSet::contains(&read_dependent, lhs) || BTreeSet::contains(&read_dependent, rhs)
-        } else {
-            false
-        };
-        if depends {
-            read_dependent.insert(binding.id);
-        }
-    }
-    let mut reachable = BTreeSet::from([program.body.result]);
-    for binding in program.body.lets.iter().rev() {
-        if !BTreeSet::contains(&reachable, &binding.id) {
-            continue;
-        }
-        if let Op::Un { arg, .. } = &binding.op {
-            reachable.insert(*arg);
-        } else if let Op::Bin { lhs, rhs, .. } = &binding.op {
-            reachable.insert(*lhs);
-            reachable.insert(*rhs);
-        }
-    }
-    (reachable, read_dependent)
-}
-
 fn lower_program_body(program: &CoreProgram, context: &LowerContext<'_>) -> Result<String, String> {
     let mut bindings = BTreeMap::new();
     let mut budget = Budget::default();
@@ -219,40 +188,6 @@ fn lower_program_body(program: &CoreProgram, context: &LowerContext<'_>) -> Resu
         "expanded expression exceeds exact arithmetic budget",
     )?;
     Ok(result.text)
-}
-
-pub(super) fn expression(
-    program: &CoreProgram,
-    fields: &BTreeMap<String, String>,
-    scale: u32,
-    alias: &str,
-) -> Result<String, String> {
-    demand(scale <= MAX_SCALE, "decimal exceeds exact bounded profile")?;
-    let source = resolve_source(alias)?;
-    validate_shape(program, fields, alias)?;
-    let admitted = admit_program(program, alias, source)?;
-    let (reachable, read_dependent) = reachable_and_read_deps(program);
-    for site in &admitted.report().traps {
-        demand(
-            site.kind == TrapKind::Overflow,
-            "Core expression may trap outside exact arithmetic profile",
-        )?;
-        demand(
-            BTreeSet::contains(&reachable, &site.at),
-            "unused Core binding may overflow",
-        )?;
-        demand(
-            BTreeSet::contains(&read_dependent, &site.at),
-            "constant Core expression may overflow",
-        )?;
-    }
-    let context = LowerContext {
-        fields,
-        trapped: admitted.report().traps.iter().map(|site| site.at).collect(),
-        scale,
-        alias,
-    };
-    lower_program_body(program, &context)
 }
 
 pub(super) fn expression_bounded(

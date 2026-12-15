@@ -3,7 +3,7 @@
 //! its canonical text and receipt, and the projected model. Cell
 //! provisioning and flow installs run this one path.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::{Model, model::ModelDefinitionSnapshot};
@@ -1142,6 +1142,10 @@ fn derived_advice(
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches fallible closure hook in cell_definitions install"
+)]
 pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
     _store: &norn_cell::store::HostStore<E>,
     _catalog: Option<&norn_checker::EffectiveCatalog>,

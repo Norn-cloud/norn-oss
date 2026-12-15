@@ -86,6 +86,10 @@ struct Lowered {
 }
 
 /// Lowers one `Norn.action(domain, spec)` to its declaration and core programs.
+#[expect(
+    clippy::too_many_lines,
+    reason = "lowers action record, bindings, decide body, and confidential options together"
+)]
 pub(super) fn action(
     scope: &Scope,
     registry: &Registry,

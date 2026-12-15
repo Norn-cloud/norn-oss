@@ -379,7 +379,6 @@ pub(crate) struct ExtractedSet {
     /// An unresolved writer leaves the entire set of trusted targets unknown.
     observed_types: Option<BTreeSet<String>>,
     pub(crate) policies: Vec<AccessIr>,
-    pub(crate) policy_artifacts: BTreeMap<String, String>,
     pub(crate) decode_errors: Vec<String>,
 }
 
@@ -389,7 +388,6 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
     let mut interfaces = BTreeMap::new();
     let mut actions = Vec::new();
     let mut policies = Vec::new();
-    let mut policy_artifacts = BTreeMap::new();
     let mut decode_errors = Vec::new();
     for artifact in artifacts {
         match &artifact.payload {
@@ -432,8 +430,6 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
             ArtifactPayload::Policy(policy) => {
                 match policy.to_json_value().decode::<PolicyRoot>() {
                     Ok(PolicyRoot::Access(access)) => {
-                        policy_artifacts
-                            .insert(artifact.artifact_id.clone(), access.policy_id.clone());
                         policies.push(access);
                     }
                     Ok(PolicyRoot::Obligations(_) | PolicyRoot::Approval(_)) => {}
@@ -465,7 +461,6 @@ pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
         interfaces,
         actions,
         policies,
-        policy_artifacts,
         decode_errors,
     }
 }

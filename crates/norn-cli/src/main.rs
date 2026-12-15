@@ -475,7 +475,7 @@ fn compute_source_tree_digest(files: &[(String, Vec<u8>)]) -> Result<String, Str
     for (path, bytes) in files {
         let mut hex = String::with_capacity(bytes.len().saturating_mul(2));
         for byte in bytes {
-            let _ = write!(&mut hex, "{byte:02x}");
+            let _written = write!(&mut hex, "{byte:02x}");
         }
         let file_hash = norn_ir::canonical::domain_hash_hex(
             b"norn/source-file/v1",

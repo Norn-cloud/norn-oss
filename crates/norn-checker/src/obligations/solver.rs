@@ -16,7 +16,6 @@ mod simplex;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::exact_rational::Rational;
 use crate::residual_slicer::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, LawSite, LinearInequality,
     Obligation, VerifiedCertificate,
@@ -609,88 +608,4 @@ pub(crate) fn extract_integer_witness(
         }
     }
     Some(values)
-}
-
-/// Failure mode of [`solve_rational_equalities`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RationalSolveError {
-    Malformed,
-    Limit,
-    Infeasible,
-}
-
-/// Reduced row-echelon elimination over exact [`Rational`] augmented matrix
-/// `[A | b]` with `n` unknown columns and RHS in column `n`. Free variables
-/// deterministically take zero.
-pub(crate) fn solve_rational_equalities(
-    mut equations: Vec<Vec<Rational>>,
-    n: usize,
-    work_limit: usize,
-) -> Result<Vec<Rational>, RationalSolveError> {
-    const ZERO: Rational = Rational {
-        numerator: 0,
-        denominator: 1,
-    };
-    let mut pivots = Vec::new();
-    let mut work = 0_usize;
-    for column in 0..n {
-        let rank = pivots.len();
-        let mut pivot = None;
-        for (i, row) in equations.iter().enumerate().skip(rank) {
-            if row.get(column).is_some_and(|q| q.numerator != 0) {
-                pivot = Some(i);
-                break;
-            }
-        }
-        let Some(pivot) = pivot else {
-            continue;
-        };
-        equations.swap(rank, pivot);
-        let row = equations
-            .get_mut(rank)
-            .ok_or(RationalSolveError::Malformed)?;
-        let divisor = *row.get(column).ok_or(RationalSolveError::Malformed)?;
-        for coefficient in row.iter_mut().skip(column) {
-            *coefficient = coefficient
-                .checked_div(divisor)
-                .ok_or(RationalSolveError::Limit)?;
-        }
-        let normalized = row.clone();
-        for (index, row) in equations.iter_mut().enumerate() {
-            if index == rank {
-                continue;
-            }
-            let factor = *row.get(column).ok_or(RationalSolveError::Malformed)?;
-            if factor.numerator == 0 {
-                continue;
-            }
-            for (coefficient, pivot_val) in row.iter_mut().zip(&normalized).skip(column) {
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return Err(RationalSolveError::Limit);
-                }
-                *coefficient = pivot_val
-                    .mul(factor)
-                    .and_then(Rational::checked_neg)
-                    .and_then(|v| coefficient.add(v))
-                    .ok_or(RationalSolveError::Limit)?;
-            }
-        }
-        pivots.push(column);
-    }
-    if equations.iter().any(|row| {
-        row.iter().take(n).all(|q| q.numerator == 0) && row.last().is_some_and(|q| q.numerator != 0)
-    }) {
-        return Err(RationalSolveError::Infeasible);
-    }
-    let mut result = vec![ZERO; n];
-    for (rank, column) in pivots.iter().enumerate() {
-        *result
-            .get_mut(*column)
-            .ok_or(RationalSolveError::Malformed)? = *equations
-            .get(rank)
-            .and_then(|r| r.last())
-            .ok_or(RationalSolveError::Malformed)?;
-    }
-    Ok(result)
 }

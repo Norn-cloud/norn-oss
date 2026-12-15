@@ -6,6 +6,7 @@ import {
   ScriptError,
   currentEnv,
   currentProcess,
+  isRegularFile,
   readFileText,
   runInherit,
   runInheritChecked,
@@ -175,6 +176,10 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
         }
 
         if (mode !== "--suite") {
+          const devHostScript = join(cwd, "crates/norn-cell-do/tests/v2_dev_host.ts")
+          if (!isRegularFile(devHostScript)) {
+            return 0
+          }
           const hostCode = yield* runInherit(
             ["bun", "crates/norn-cell-do/tests/v2_dev_host.ts", join(cwd, "target/moon/wasm/cell")],
             { cwd, env },

@@ -34,8 +34,8 @@ fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
 #[test]
 fn atomic_writes_cannot_cross_links() {
     crate::test_support::assert_hegel(12, |tc| {
-        let values = tc.draw(gs::vecs(gs::from_regex(".{1,50}")).min_size(2).max_size(5));
         use std::os::unix::fs::symlink;
+        let values = tc.draw(gs::vecs(gs::from_regex(".{1,50}")).min_size(2).max_size(5));
         let scratch = TempWorkspace::new("atomic")?;
         let outside = TempWorkspace::new("outside")?;
         let secret = outside.write("secret.txt", "original")?;

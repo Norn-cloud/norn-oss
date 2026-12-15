@@ -122,7 +122,7 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
         if (runDatafusion) {
           const code = yield* withNativeCache(
             "datafusion-check",
-            ["cargo", "check", "--locked", "-p", "norn-cell-do", "--features", "datafusion", "--bin", "norn-olapd"],
+            ["cargo", "check", "--locked", "-p", "norn-api", "--features", "datafusion", "-p", "norn-olap-datafusion"],
             { cwd, env: taskEnv },
           )
           if (code !== 0) return code

@@ -210,17 +210,6 @@ impl CompiledLedgerLeg {
     }
 }
 
-pub(crate) fn normalize_ledger_pack_for_conservation(
-    pack: &LedgerPackIr,
-) -> Result<CompiledLedgerPack, LedgerPackValidation> {
-    let (v, compiled, _, trunc) = check_ledger_pack_raw(pack);
-    let only_bal = !trunc
-        && v.diagnostics
-            .iter()
-            .all(|d| d.code == c::UNBALANCED_CONSTANT || d.code == c::UNBALANCED_COEFFICIENT);
-    if only_bal { Ok(compiled) } else { Err(v) }
-}
-
 /// Checked pack plus the exact conservation certificates the runtime may rely on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerPackSeal {

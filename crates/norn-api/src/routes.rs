@@ -393,10 +393,7 @@ fn context_unavailable() -> Refusal {
 #[allow(clippy::unwrap_used, reason = "authorized read correspondence")]
 mod tests {
     use super::*;
-    use crate::{
-        authz::{AccessRequest, Authorizer},
-        scope::CellScope,
-    };
+    use crate::scope::CellScope;
     use hegel::generators as gs;
     use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
     use norn_checker::{EntityArtifactSetContext, ReceiptSources};
@@ -444,19 +441,6 @@ mod tests {
         host.active_definitions().unwrap().unwrap()
     }
     const DEMO_SCOPE: &str = r#"{"orgId":"org_demo","environmentId":"dev"}"#;
-    fn query() -> DefinitionsQuery {
-        serde_json::from_str(DEMO_SCOPE).unwrap()
-    }
-    struct Fixture;
-    impl Authorizer for Fixture {
-        fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
-            if req.actor == Some("reviewer@demo") {
-                Ok(())
-            } else {
-                crate::authz::DenyAll.authorize(req)
-            }
-        }
-    }
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
         base_ids: Vec<String>,

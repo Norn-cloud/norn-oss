@@ -7,7 +7,6 @@ pub mod agent;
 pub mod artifact_set;
 pub mod cardinality;
 pub mod codes;
-mod concept_roles;
 pub mod connector_path;
 pub mod consumption;
 pub(crate) mod core_expr;

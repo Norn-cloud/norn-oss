@@ -2,46 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use norn_ir::ArtifactEnvelope;
 
 /// Maximum nesting depth of sub-decision calls.
 pub const MAX_SUB_DECISION_DEPTH: usize = 3;
 /// Maximum sub-decision closure size.
 pub const MAX_SUB_DECISION_CLOSURE: usize = 16;
-
-/// Minimal rule lookup pool used by structural adapters.
-pub(crate) struct Pool<'a> {
-    by_id: BTreeMap<(&'a str, &'a str), &'a ArtifactEnvelope>,
-}
-
-impl<'a> Pool<'a> {
-    pub(crate) fn new(artifacts: &'a [ArtifactEnvelope], base: &'a [ArtifactEnvelope]) -> Self {
-        let mut by_id = BTreeMap::new();
-        for artifact in base.iter().chain(artifacts) {
-            if artifact.kind() == ArtifactKind::Rule {
-                by_id.insert(
-                    (artifact.artifact_id.as_str(), artifact.version.as_str()),
-                    artifact,
-                );
-            }
-        }
-        Self { by_id }
-    }
-
-    pub(crate) fn target(
-        &self,
-        owner: &ArtifactEnvelope,
-        key: &str,
-    ) -> Option<&'a ArtifactEnvelope> {
-        let dep = owner
-            .dependencies
-            .iter()
-            .find(|dep| dep.kind == ArtifactKind::Rule && dep.artifact_id == key)?;
-        self.by_id
-            .get(&(dep.artifact_id.as_str(), dep.version.as_deref()?))
-            .copied()
-    }
-}
 
 /// Sub-decision closure handle retained for `norn-checker-wasm` ABI compatibility.
 #[derive(Debug, Clone)]

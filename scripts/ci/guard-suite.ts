@@ -77,9 +77,13 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       let updated = original
       for (const code of codes) {
         const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        const pattern = new RegExp(`\\s*CodeDecl\\s*\\{\\s*code:\\s*"${escaped}"[\\s\\S]*?since:\\s*"[^"]*",\\s*\\},\\n?`)
-        if (pattern.test(updated)) {
-          updated = updated.replace(pattern, "")
+        const structPattern = new RegExp(`\\s*CodeDecl\\s*\\{\\s*code:\\s*"${escaped}"[\\s\\S]*?since:\\s*"[^"]*",\\s*\\},\\n?`)
+        const macroPattern = new RegExp(`[ \\t]*"${escaped}",\\s*[A-Za-z0-9_]+,\\s*[A-Za-z0-9_]+,\\s*"[^"]*",\\s*"[^"]*";\\n?`)
+        if (structPattern.test(updated)) {
+          updated = updated.replace(structPattern, "")
+          removed.add(code)
+        } else if (macroPattern.test(updated)) {
+          updated = updated.replace(macroPattern, "")
           removed.add(code)
         }
       }

@@ -6,15 +6,15 @@
 )]
 pub(crate) mod overlay_core;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::ObjectTypeName;
+use norn_ir::{ConstraintClass, DataQualityOutcome, InvariantOwner, Multiplicity, ObjectTypeName};
 use serde::Serialize;
 
 use crate::cell_host::{
-    CellCommit, CommitError, CommitReceipt, CommitVersions, Consumed, FactKey, FactVersion,
-    LinkKey, LinkReadTarget, OwnedRowsCommitProof, PredicateQuery, PredicateReadMember,
-    WrittenLinkVersion, WrittenVersion,
+    CellCommit, CommitError, CommitReceipt, CommitVersions, Consumed, FactKey, FactMutation,
+    FactVersion, LinkKey, LinkMutation, LinkReadTarget, OwnedRowsCommitProof, PredicateQuery,
+    PredicateReadMember, WrittenLinkVersion, WrittenVersion,
 };
 use crate::decision_commit::TypeCatalog;
 
@@ -234,7 +234,7 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         model: &CommitModel<'_, '_>,
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
-        let versions = check_commit(self.commit, model, view)?;
+        let versions = check_commit(self.commit, *model, view)?;
         Ok(Checked {
             commit: self.commit,
             versions,
@@ -287,9 +287,13 @@ impl Committed {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequential commit admission stages (CAS, links, reads, cardinality, invariants)"
+)]
 fn check_commit<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
-    model: &CommitModel<'_, '_>,
+    model: CommitModel<'_, '_>,
     view: &V,
 ) -> Result<CommitVersions, CommitError<V::Error>> {
     check_commit_identifiers(commit)?;
@@ -399,7 +403,165 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
+    check_link_cardinality(commit, model, view)?;
+    check_object_invariants(commit, model)?;
     Ok(CommitVersions { written, linked })
+}
+
+fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
+    commit: &CellCommit<E, C, T>,
+    model: CommitModel<'_, '_>,
+    view: &V,
+) -> Result<(), CommitError<V::Error>> {
+    if commit.links.is_empty() {
+        return Ok(());
+    }
+    let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
+    for write in &commit.writes {
+        let canonical = model.canonical(&write.key);
+        let ty = match &write.mutation {
+            FactMutation::Put { .. } => Some(write.key.object_type.clone()),
+            FactMutation::Delete => None,
+        };
+        post_types.insert(canonical, ty);
+    }
+    let mut post_changes: Vec<(LinkKey, bool)> = Vec::with_capacity(commit.links.len());
+    for link in &commit.links {
+        let key = model.canonical_link(&link.key);
+        let is_add = matches!(link.mutation, LinkMutation::Add { .. });
+        post_changes.push((key, is_add));
+    }
+    let resolve_type =
+        |canonical: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
+            if let Some(ty) = post_types.get(canonical) {
+                return Ok(ty.clone());
+            }
+            view.concrete(canonical).map_err(CommitError::Host)
+        };
+    for (link, (key, is_add)) in commit.links.iter().zip(&post_changes) {
+        if !*is_add {
+            continue;
+        }
+        let source_type =
+            resolve_type(&key.source)?.unwrap_or_else(|| link.key.source.object_type.clone());
+        let Some(decl) = model.link(&source_type, &key.link) else {
+            continue;
+        };
+        let Some(owner) = model.link_owner(&source_type, &key.link) else {
+            continue;
+        };
+        if decl.cardinality.to == Multiplicity::One {
+            let mut added = false;
+            let mut excluded = BTreeSet::new();
+            for (edge, add) in &post_changes {
+                if edge.link == key.link && edge.source == key.source {
+                    if *add && added {
+                        return Err(CommitError::LinkCardinality {
+                            key: Box::new(link.key.clone()),
+                            endpoint: key.source.clone(),
+                        });
+                    }
+                    added |= *add;
+                    excluded.insert(edge.target.clone());
+                }
+            }
+            if view
+                .has_link_target(&key.source, &key.link, &excluded)
+                .map_err(CommitError::Host)?
+                == Some(true)
+            {
+                return Err(CommitError::LinkCardinality {
+                    key: Box::new(link.key.clone()),
+                    endpoint: key.source.clone(),
+                });
+            }
+        }
+        if decl.cardinality.from == Multiplicity::One {
+            let mut added = false;
+            let mut excluded = BTreeSet::new();
+            for (edge, add) in &post_changes {
+                if edge.link != key.link || edge.target != key.target {
+                    continue;
+                }
+                let edge_src =
+                    resolve_type(&edge.source)?.unwrap_or_else(|| edge.source.object_type.clone());
+                if model.link_owner(&edge_src, &edge.link).as_ref() != Some(&owner) {
+                    continue;
+                }
+                if *add && added {
+                    return Err(CommitError::LinkCardinality {
+                        key: Box::new(link.key.clone()),
+                        endpoint: key.target.clone(),
+                    });
+                }
+                added |= *add;
+                excluded.insert(edge.source.clone());
+            }
+            if view
+                .has_link_source(&owner, &key.target, &key.link, &excluded)
+                .map_err(CommitError::Host)?
+                == Some(true)
+            {
+                return Err(CommitError::LinkCardinality {
+                    key: Box::new(link.key.clone()),
+                    endpoint: key.target.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_object_invariants<E, C, T, X>(
+    commit: &CellCommit<E, C, T>,
+    model: CommitModel<'_, '_>,
+) -> Result<(), CommitError<X>> {
+    for write in &commit.writes {
+        let FactMutation::Put { values } = &write.mutation else {
+            continue;
+        };
+        let effective = match model
+            .catalog
+            .effective_object_values(&write.key.object_type, values)
+        {
+            Ok(vals) => vals,
+            Err(err) => {
+                return Err(CommitError::EffectiveValues {
+                    key: write.key.clone(),
+                    reason: err.to_string(),
+                });
+            }
+        };
+        for def in model.catalog.ancestry(&write.key.object_type) {
+            for inv in &def.invariants {
+                if inv.classification != ConstraintClass::Integrity {
+                    continue;
+                }
+                match crate::action_commit::v2_row_laws::evaluate_invariant_row(
+                    &inv.rule, &effective,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Err(CommitError::InvariantViolation {
+                            key: Box::new(write.key.clone()),
+                            owner: InvariantOwner::Object(def.name.clone()),
+                            version: "3".to_owned(),
+                            id: inv.id.clone(),
+                            message: inv.message.clone(),
+                            outcome: Box::new(DataQualityOutcome::NotSatisfied),
+                        });
+                    }
+                    Err(reason) => {
+                        return Err(CommitError::EffectiveValues {
+                            key: write.key.clone(),
+                            reason,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Enforce declared UTF-8 byte limits on every fact key and link key in `commit`.

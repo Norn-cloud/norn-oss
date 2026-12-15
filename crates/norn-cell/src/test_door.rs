@@ -14,6 +14,7 @@ pub(crate) trait TestCommit<E: SqlEngine> {
         batch: &CommitBatch,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError>;
+    #[expect(dead_code, reason = "test hook kept for guarded commit tests")]
     fn commit_guarded<T: Default, X>(
         &mut self,
         batch: &CommitBatch,

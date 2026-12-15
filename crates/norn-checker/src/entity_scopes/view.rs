@@ -203,18 +203,6 @@ impl<'a> ScopedViews<'a> {
         self.get(consumer)
             .expect("consumer scope belongs to the artifact set")
     }
-
-    pub(crate) fn serves(
-        &self,
-        artifacts: &[ArtifactEnvelope],
-        base: &[ArtifactEnvelope],
-        registry: &BTreeSet<PropertyTypeName>,
-    ) -> bool {
-        let same = |held: &[ArtifactEnvelope], given: &[ArtifactEnvelope]| {
-            std::ptr::eq(held, given) || (held.is_empty() && given.is_empty())
-        };
-        same(self.artifacts, artifacts) && same(self.base, base) && self.registry == *registry
-    }
 }
 
 /// Shared admission views under the active registry and the empty registry.

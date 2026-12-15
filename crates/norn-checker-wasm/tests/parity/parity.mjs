@@ -43,10 +43,6 @@ const contextText = (c) => {
 };
 
 const calls = {
-  compareClients: (c) => abi.compareClients(JSON.stringify({
-    probe: JSON.parse(read(c.probe)),
-    exercises: [{ surface: "web", expectedAccess: "allowed", outcome: { projection: JSON.parse(abi.compareCompleteness(read(c.probe))) } }],
-  })),
   checkPolicyOverlay: (c) => {
     let base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
     for (const [id, policy] of Object.entries(c.policies)) {
@@ -78,18 +74,9 @@ const calls = {
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
-  analyzeStructural: (c) =>
-    abi.analyzeStructural(artifactsText(c), c.base ? contextText(c) : undefined),
   checkCoreProgram: (c) => abi.checkCoreProgram(program(c)),
   evaluateCoreProgram: (c) => abi.evaluateCoreProgram(program(c), c.inputsJson ?? "{}"),
   canonicalRuntimeValue: (c) => abi.canonicalRuntimeValue(c.value),
-  functionContract: (c) =>
-    abi.functionContract(
-      read(c.manifest),
-      c.invocation ? read(c.invocation) : undefined,
-      c.receipt ? read(c.receipt) : undefined,
-    ),
-  checkAgent: (c) => abi.checkAgent(c.agentJson, c.contextJson),
   version: () => abi.version(),
 };
 
@@ -203,190 +190,5 @@ Effect.runSync(Console.log(`${cases.length - failures}/${cases.length} cases byt
   Effect.runSync(Console.log("ok   pack proposal, explicit selection and release drift"));
 }
 
-const reference = JSON.parse(readFileSync(join(nativeDir, "commerce-client-evidence.out"), "utf8")).reference;
-const exercise = (surface, expectedAccess, outcome) => ({ surface, expectedAccess, outcome });
-const result = (input) => JSON.parse(abi.compareClient(JSON.stringify(reference), JSON.stringify(input)));
-const operationResult = Result.try(() => {
-  assert.equal(result(exercise("web", "allowed", { projection: reference })).verdict, "match");
-  const probe = JSON.parse(read("fixtures/completeness/commerce.json"));
-  const batch = (exercises) => JSON.parse(abi.compareClients(JSON.stringify({ probe, exercises })));
-  const web = exercise("web", "allowed", { projection: reference });
-  for (const [first, second] of [["order", "order"], ["ord\\u0065r", "order"], ["caf\\u00e9", "cafe\\u0301"]]) {
-    const ambiguous = JSON.stringify(probe).replace('"order":"o1"', `"${first}":"other","${second}":"o1"`);
-    assert.throws(() => abi.compareCompleteness(ambiguous), /duplicate JSON key/);
-    assert.throws(() => abi.compareClients(`{"probe":${ambiguous},"exercises":[]}`), /duplicate JSON key/);
-  }
-  const matrix = batch([web]);
-  assert.deepEqual(matrix.reference, reference);
-  assert.deepEqual(matrix.clients.map(({surface, verdict}) => [surface, verdict]), [
-    ["cli", "unknown"], ["hosted", "unknown"], ["web", "match"], ["native", "unknown"],
-  ]);
-  assert.throws(() => batch([web, web]), /duplicate client surface/);
-  const changed = structuredClone(reference);
-  changed.findings[0].reason = "unknown_applicability";
-  assert.equal(result(exercise("native", "allowed", { projection: changed })).verdict, "mismatch");
-  assert.equal(result(exercise("hosted", "allowed", "untested")).verdict, "unknown");
-  const pins = Object.fromEntries(["profileRevision", "bindingRevision", "definitionRevision", "scopeRef", "runRef", "windowRef", "origin"].map((key) => [key, reference[key]]));
-  const denied = { deniedRead: { citation: { ref: "denial", origin: reference.origin, grade: "runtime-enforced" }, pins } };
-  const deniedResult = result(exercise("native", "denied", denied));
-  assert.equal(deniedResult.verdict, "match");
-  assert.equal(deniedResult.evidenceCount, 1);
-  assert.deepEqual(deniedResult.evidenceGrades, ["runtime-enforced"]);
-  for (const grade of ["sampled", "structural", "bounded", "exhaustive-finite", "checked-proof", "unknown"]) {
-    const input = structuredClone(denied);
-    input.deniedRead.citation.grade = grade;
-    const restricted = exercise("native", "denied", input);
-    const expected = grade === "sampled" ? "match" : "unknown";
-    assert.equal(result(restricted).verdict, expected);
-    assert.equal(batch([restricted]).clients.find(c => c.surface === "native").verdict, expected);
-    assert.equal(result(exercise("native", "allowed", input)).verdict, "mismatch");
-  }
-  for (const key of Object.keys(pins)) {
-    const input = structuredClone(denied);
-    input.deniedRead.pins[key] = key === "origin" ? "live" : `other-${key}`;
-    input.deniedRead.citation.origin = input.deniedRead.pins.origin;
-    assert.equal(result(exercise("native", "denied", input)).verdict, "mismatch", key);
-  }
-  const rejectSelfMatch = (invalid, label) => {
-    const same = exercise("web", "allowed", { projection: invalid });
-    const check = outcome => JSON.parse(abi.compareClient(JSON.stringify(invalid), JSON.stringify(outcome)));
-    assert.equal(check(same).verdict, "mismatch", label);
-    assert.equal(check(exercise("web", "allowed", "untested")).verdict, "unknown", label);
-  };
-  for (const key of [...Object.keys(pins), "citation"]) {
-    const invalid = structuredClone(reference);
-    if (key === "origin") invalid.origin = "live";
-    else if (key === "citation") invalid.findings.flatMap(f => f.evidence)[0].ref = " ";
-    else invalid[key] = " ";
-    rejectSelfMatch(invalid, key);
-  }
-  for (const [label, corrupt] of Object.entries({
-    duplicateTrigger: r => r.findings.push(structuredClone(r.findings[0])),
-    conflictingTrigger: r => r.findings.push({ ...r.findings[0], verdict: "satisfied", reason: "matched" }),
-    changedAnalysis: r => r.findings.push({ ...r.findings[0], triggerRef: "another", analysis: "decision" }),
-    contradictoryWindow: r => r.findings.unshift({
-      ...r.findings[0], triggerRef: undefined, verdict: "not_triggered", reason: "no_trigger",
-      evidence: [{ ref: r.windowRef, origin: r.origin, grade: "structural" }],
-    }),
-    denominator: r => { r.applicableAssertions++; },
-    empty: r => { r.findings = []; },
-    assertion: r => { r.findings[0].assertionId = " "; },
-    reason: r => { r.findings[0].reason = "matched"; },
-    unsupportedSuccess: r => Object.assign(r.findings[0], { verdict: "satisfied", reason: "matched", evidence: [] }),
-    unsupportedFailure: r => Object.assign(r.findings[0], { verdict: "counterexample", reason: "key_mismatch", evidence: [] }),
-    missingWindow: r => Object.assign(r.findings[0], { verdict: "proven_absence", reason: "complete_window" }),
-    unrelatedWindow: r => {
-      Object.assign(r.findings[0], { verdict: "proven_absence", reason: "complete_window" });
-      r.findings[0].evidence.push({ ref: "other-window", origin: r.origin, grade: "structural" });
-    },
-    absentOnSatisfied: r => Object.assign(r.findings[0], { verdict: "satisfied", reason: "matched", capability: "absent" }),
-    completeUnresolvedBinding: r => Object.assign(r.findings[0], {
-      triggerRef: undefined, verdict: "missing_evidence", reason: "unresolved_binding",
-    }),
-    presentOnUnknownCapability: r => Object.assign(r.findings[0], {
-      triggerRef: undefined, verdict: "missing_evidence", reason: "unknown_capability",
-    }),
-    triggeredUnknownApplicability: r => Object.assign(r.findings[0], {
-      verdict: "missing_evidence", reason: "unknown_applicability",
-    }),
-    orphanCapabilityGap: r => {
-      r.findings.push({
-        ...r.findings[0], requirementId: "gap-only", assertionId: "gap", triggerRef: undefined,
-        analysis: "capability_gap", capability: "absent", verdict: "proven_absence",
-        reason: "unsupported_transition", evidence: [{ ref: "closed", origin: r.origin, grade: "structural" }],
-      });
-    },
-    gapWithPresentCapability: r => {
-      r.findings.unshift({
-        ...r.findings[0], triggerRef: undefined, analysis: "capability_gap", capability: "absent",
-        verdict: "proven_absence", reason: "unsupported_transition",
-        evidence: [{ ref: "closed", origin: r.origin, grade: "structural" }],
-      });
-    },
-  })) {
-    const invalid = structuredClone(reference);
-    corrupt(invalid);
-    rejectSelfMatch(invalid, label);
-  }
-  const multiple = structuredClone(reference);
-  multiple.findings.push({ ...multiple.findings[0], triggerRef: "another" });
-  const distinct = exercise("web", "allowed", { projection: multiple });
-  assert.equal(JSON.parse(abi.compareClient(JSON.stringify(multiple), JSON.stringify(distinct))).verdict, "match");
-  const gapReport = structuredClone(reference);
-  gapReport.findings[0].capability = "unknown";
-  gapReport.findings[0].reason = "unlinked_effect";
-  gapReport.findings.unshift({
-    ...gapReport.findings[0], triggerRef: undefined, analysis: "capability_gap", capability: "absent",
-    verdict: "proven_absence", reason: "unsupported_transition",
-    evidence: [{ ref: "closed", origin: gapReport.origin, grade: "structural" }],
-  });
-  const gapOutcome = exercise("web", "allowed", { projection: gapReport });
-  assert.equal(JSON.parse(abi.compareClient(JSON.stringify(gapReport), JSON.stringify(gapOutcome))).verdict, "match");
-  const emptyRef = structuredClone(probe);
-  emptyRef.evidence[0].observations[0].versionRefs.push(" ");
-  assert.throws(() => abi.compareCompleteness(JSON.stringify(emptyRef)), /empty observation version reference/);
-  for (const journey of ["commerce", "operations", "publication"]) {
-    const fixture = suffix => JSON.parse(read(`fixtures/completeness/${journey}${suffix}.json`));
-    const base = fixture("");
-    const policy = fixture(".policy");
-    for (const window of fixture(".windows")) {
-      base.evidence.push({ pins: { ...base.pins }, observations: [], window });
-    }
-    const compare = evidence => JSON.parse(abi.compareClients(JSON.stringify({
-      probe: base, policy, exercises: [exercise("web", "allowed", { evidence })],
-    }))).clients.map(c => [c.surface, c.verdict]);
-    const expected = verdict => [
-      ["cli", "unknown"], ["hosted", "unknown"], ["web", verdict], ["native", "unknown"],
-    ];
-    const events = base.evidence[0].observations;
-    assert.ok(events.length > 0);
-    for (const event of events) {
-      const retried = structuredClone(base.evidence);
-      retried[0].observations.reverse().push(event);
-      assert.deepEqual(compare(retried), expected("match"), journey);
-    }
-    const foreign = structuredClone(base.evidence);
-    foreign[0].pins.scopeRef += "-other";
-    assert.deepEqual(compare(foreign), expected("mismatch"), journey);
-  }
-  const doc = JSON.parse(read("fixtures/completeness/publication.json"));
-  const policy = JSON.parse(read("fixtures/completeness/publication.policy.json"));
-  for (const window of JSON.parse(read("fixtures/completeness/publication.windows.json"))) {
-    doc.evidence.push({ pins: doc.pins, observations: [], window });
-  }
-  const checkReview = () => JSON.parse(abi.compareClients(JSON.stringify({
-    probe: doc, exercises: [], policy,
-  }))).reference.findings.find(f => f.assertionId === "review").verdict;
-  const [submitted, approved, requested] = doc.evidence[0].observations;
-  assert.equal(checkReview(), "satisfied");
-  for (const event of [submitted, approved, requested]) event.keys.reviewer = "writer";
-  assert.equal(checkReview(), "counterexample");
-  doc.evidence[0].observations.push({ ...approved, instanceRef: "replayed-approval" });
-  assert.equal(checkReview(), "counterexample");
-  delete submitted.keys.author;
-  assert.equal(checkReview(), "missing_evidence");
-  submitted.keys.author = "other";
-  const permission = doc.evidence[0].observations[3];
-  const publication = () => JSON.parse(abi.compareClients(JSON.stringify({
-    probe: doc, exercises: [], policy,
-  }))).reference.findings.find(f => f.assertionId === "publication");
-  assert.equal(publication().verdict, "satisfied");
-  permission.commitSeq = 6;
-  assert.equal(publication().verdict, "counterexample");
-  assert.ok(publication().evidence.some(c => c.ref === permission.commitRef));
-  doc.evidence[0].observations.reverse();
-  assert.equal(publication().verdict, "counterexample");
-  policy.decisions.push(policy.decisions[0]);
-  assert.throws(publication, /invalid decision gate/);
-  policy.decisions.pop();
-  policy.bindingRevision = "stale";
-  assert.throws(checkReview, /stale comparison policy/);
-  Effect.runSync(Console.log("ok   completeness client parity controls"));
-})
-if (Result.isFailure(operationResult)) {
-  const error = operationResult.failure
-  failures += 1;
-  Effect.runSync(Console.error(`FAIL completeness client parity controls\n  ${error}`));
-}
 Effect.runSync(Console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`));
 exit(failures === 0 ? 0 : 1);

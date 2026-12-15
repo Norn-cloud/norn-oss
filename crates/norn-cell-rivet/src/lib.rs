@@ -8,6 +8,7 @@
 
 pub mod actor;
 pub mod alarm;
+pub mod config;
 pub mod engine;
 pub mod router;
 pub mod thread;

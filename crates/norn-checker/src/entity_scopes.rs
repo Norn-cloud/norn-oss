@@ -22,8 +22,8 @@ use crate::entity_artifacts::{Decoded, Layer, decode_v2};
 use crate::entity_instance::EffectiveCatalog;
 use crate::{Diagnostic, Span};
 
+pub(crate) use refs::check_decoded_entity_reference_scopes;
 pub use refs::check_entity_reference_scopes_all;
-pub(crate) use refs::{check_decoded_entity_reference_scopes, check_entity_reference_scopes};
 pub(crate) use view::AdmissionViews;
 pub use view::{Model, ScopedView, ScopedViews};
 
@@ -47,14 +47,7 @@ pub fn scope_visible(consumer: &ScopeRef, target: &ScopeRef) -> bool {
 }
 
 impl EffectiveCatalog {
-    /// The inventory catalog of `artifacts`: each object type resolved
-    /// against what its own declaring scope sees.
-    #[must_use]
-    pub(crate) fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Self {
-        Self::from_artifacts_with_registry(artifacts, &BTreeSet::new())
-    }
-
-    /// [`Self::from_artifacts`] against the registry value type names `registry`.
+    /// The inventory catalog of `artifacts` against the registry value type names `registry`.
     #[must_use]
     pub(crate) fn from_artifacts_with_registry(
         artifacts: &[ArtifactEnvelope],

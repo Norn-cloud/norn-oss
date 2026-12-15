@@ -45,12 +45,6 @@ pub(crate) enum Type {
     Bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Val {
-    Int(i128),
-    Bool(bool),
-}
-
 static EXPR_LEXER: std::sync::LazyLock<Option<regex_lite::Regex>> =
     std::sync::LazyLock::new(|| {
         regex_lite::Regex::new(r"^\s*([A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|[()+<>-])").ok()
@@ -249,64 +243,5 @@ fn type_of(node: &Node) -> Result<Type, String> {
             }
             Ok(Type::Bool)
         }
-    }
-}
-
-fn int(node: &Node, env: &[i128]) -> Result<i128, String> {
-    match eval(node, env)? {
-        Val::Int(value) => Ok(value),
-        Val::Bool(_) => Err("expected a number".into()),
-    }
-}
-
-pub(crate) fn eval(node: &Node, env: &[i128]) -> Result<Val, String> {
-    let overflow = || "explicit-state arithmetic overflow".to_owned();
-    Ok(match node {
-        Node::Int(value) => Val::Int(*value),
-        Node::Bool(flag) => Val::Bool(*flag),
-        Node::Slot(slot) => Val::Int(env.get(*slot).copied().ok_or("unbound slot")?),
-        Node::Neg(inner) => Val::Int(int(inner, env)?.checked_neg().ok_or_else(overflow)?),
-        Node::Sum(left, right, subtract) => {
-            let (left, right) = (int(left, env)?, int(right, env)?);
-            let value = if *subtract {
-                left.checked_sub(right)
-            } else {
-                left.checked_add(right)
-            };
-            Val::Int(value.ok_or_else(overflow)?)
-        }
-        Node::Not(inner) => Val::Bool(!truth(inner, env)?),
-        Node::Compare(operator, left, right) => {
-            let (left, right) = (eval(left, env)?, eval(right, env)?);
-            Val::Bool(match (operator, left, right) {
-                (Compare::Eq, left, right) => left == right,
-                (Compare::Ne, left, right) => left != right,
-                (Compare::Le, Val::Int(left), Val::Int(right)) => left <= right,
-                (Compare::Ge, Val::Int(left), Val::Int(right)) => left >= right,
-                (Compare::Lt, Val::Int(left), Val::Int(right)) => left < right,
-                (Compare::Gt, Val::Int(left), Val::Int(right)) => left > right,
-                (Compare::Le | Compare::Ge | Compare::Lt | Compare::Gt, _, _) => {
-                    return Err("ordering of Booleans".into());
-                }
-            })
-        }
-        Node::Logic(conjunction, items) => {
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                values.push(truth(item, env)?);
-            }
-            Val::Bool(if *conjunction {
-                values.iter().all(|value| *value)
-            } else {
-                values.iter().any(|value| *value)
-            })
-        }
-    })
-}
-
-pub(crate) fn truth(node: &Node, env: &[i128]) -> Result<bool, String> {
-    match eval(node, env)? {
-        Val::Bool(flag) => Ok(flag),
-        Val::Int(_) => Err("expected a Boolean".into()),
     }
 }

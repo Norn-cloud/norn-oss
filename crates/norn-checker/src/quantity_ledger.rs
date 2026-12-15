@@ -12,7 +12,6 @@ use norn_ir::{Diagnostic, DiagnosticRemediation, DiagnosticSeverity};
 mod boundary;
 pub mod diagnostic_codes;
 
-pub(crate) use boundary::normalize_ledger_pack_for_conservation;
 pub use boundary::{
     LedgerPackSeal, compile_ledger_pack, conservation_certificate_sha256, evaluate_ledger_template,
     ledger_pack_sha256, ledger_unit_bindings_sha256, seal_ledger_pack, validate_ledger_pack,

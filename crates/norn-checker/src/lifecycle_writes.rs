@@ -1,6 +1,6 @@
 //! Minimal compatibility shim for legacy v1 fact-decision inspection.
 
-use norn_ir::{ArtifactEnvelope, FactChangeOp, JsonValue};
+use norn_ir::{FactChangeOp, JsonValue};
 
 pub mod codes {
     pub const UNKNOWN_TRANSITION: &str = "lifecycle.write.unknown_transition";
@@ -24,16 +24,4 @@ impl<'a> FactSchema<'a> {
     pub const fn values(&self, _field: &str) -> Option<Vec<&'a str>> {
         None
     }
-}
-
-pub(crate) fn fact_decisions<'a>(
-    _artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
-) -> Vec<(&'a ArtifactEnvelope, JsonValue)> {
-    Vec::new()
-}
-
-pub(crate) fn rule_emitted_transitions(
-    _artifact: &ArtifactEnvelope,
-) -> Option<Vec<(String, String, String)>> {
-    None
 }

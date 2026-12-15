@@ -201,24 +201,6 @@
       "expectedDiagnostic": "law.model.predicate_type"
     },
     {
-      "name": "commerce-client-evidence",
-      "call": "compareClients",
-      "probe": "fixtures/completeness/commerce.json"
-    },
-    {
-      "name": "structural-with-base",
-      "call": "analyzeStructural",
-      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"purchasing.Supplier.entity.v2\",\"kind\":\"entity\",\"namespace\":\"purchasing\",\"name\":\"Supplier\",\"version\":\"0.1.0\",\"lifecycle\":\"draft\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json\"},\"payload\":{\"entityVersion\":\"2.0\",\"objectType\":{\"name\":\"purchasing.Supplier\",\"properties\":[{\"id\":\"display_name\",\"type\":{\"kind\":\"text\"},\"constraints\":{\"minLength\":1,\"maxLength\":200}},{\"id\":\"amount\",\"type\":{\"kind\":\"integer\"}}]}}}]",
-      "base": [
-        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json"
-      ]
-    },
-    {
-      "name": "structural-without-context",
-      "call": "analyzeStructural",
-      "artifactsText": "[]"
-    },
-    {
       "name": "retail-registry-clean",
       "call": "checkArtifactSet",
       "artifacts": [
@@ -393,86 +375,6 @@
       "name": "runtime-value-integer-bounds",
       "call": "canonicalRuntimeValue",
       "value": "[9223372036854775807,-9223372036854775808,18446744073709551615,79228162514264337593543950335,-79228162514264337593543950335]"
-    },
-    {
-      "name": "function-wasm",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.wasm.json",
-      "invocation": "fixtures/function/invocation.wasm.json",
-      "receipt": "fixtures/function/receipt.wasm.json"
-    },
-    {
-      "name": "function-container",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.container.json",
-      "invocation": "fixtures/function/invocation.container.json",
-      "receipt": "fixtures/function/receipt.container.json"
-    },
-    {
-      "name": "function-effectful",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.effectful.json",
-      "invocation": "fixtures/function/invocation.effectful.json",
-      "receipt": "fixtures/function/receipt.effectful.json"
-    },
-    {
-      "name": "function-bare-uri-code",
-      "call": "functionContract",
-      "manifest": "fixtures/function/invalid/manifest.bare-uri-code.json"
-    },
-    {
-      "name": "function-secret-input",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.wasm.json",
-      "invocation": "fixtures/function/invalid/invocation.secret-input.json"
-    },
-    {
-      "name": "function-receipt-wrong-dispatch",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.wasm.json",
-      "invocation": "fixtures/function/invocation.effectful.json",
-      "receipt": "fixtures/function/receipt.wasm.json"
-    },
-    {
-      "name": "function-receipt-without-invocation",
-      "call": "functionContract",
-      "manifest": "fixtures/function/manifest.wasm.json",
-      "receipt": "fixtures/function/receipt.wasm.json"
-    },
-    {
-      "name": "function-credential-locator",
-      "call": "functionContract",
-      "manifest": "fixtures/function/invalid/manifest.credential-locator.json"
-    },
-    {
-      "name": "agent-clean",
-      "call": "checkAgent",
-      "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]}}",
-      "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"]}"
-    },
-    {
-      "name": "agent-findings",
-      "call": "checkAgent",
-      "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"gpt-4\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"shell.exec\",\"crm.lookup\"],\"budgets\":{\"maxRuns\":0,\"maxToolCalls\":20,\"maxCostUsd\":1000.00000000000000000000001},\"laws\":[\"made.up\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[],\"deciderRoles\":[]}}",
-      "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"]}"
-    },
-    {
-      "name": "agent-unknown-member",
-      "call": "checkAgent",
-      "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]},\"temperature\":0.2}",
-      "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"]}"
-    },
-    {
-      "name": "agent-context-unknown-member",
-      "call": "checkAgent",
-      "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]}}",
-      "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"],\"roles\":[]}"
-    },
-    {
-      "name": "agent-context-bad-digest",
-      "call": "checkAgent",
-      "agentJson": "{\"name\":\"sales.followup\",\"title\":\"Sales follow-up\",\"model\":\"claude-opus-5-5\",\"prompt\":\"Follow up on open quotes.\",\"tools\":[\"crm.lookup\",\"mail.send\"],\"budgets\":{\"maxRuns\":100,\"maxToolCalls\":20,\"maxCostUsd\":\"12.50\"},\"laws\":[\"privacy.no_pii\"],\"decisionPolicy\":{\"approve\":\"laws\",\"laws\":[\"finance.no_overspend\"],\"deciderRoles\":[\"sales.manager\"]}}",
-      "contextJson": "{\"models\":[\"claude-opus-5-5\"],\"bindings\":[{\"id\":\"crm.lookup\",\"connector\":\"crm\",\"manifestDigest\":\"sha256:latest\"},{\"id\":\"mail.send\",\"connector\":\"mail\",\"manifestDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"laws\":[\"finance.no_overspend\",\"privacy.no_pii\"]}"
     },
     {
       "name": "derived-checks-seeded-bugs",

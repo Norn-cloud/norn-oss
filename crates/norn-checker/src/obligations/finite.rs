@@ -321,14 +321,6 @@ fn extract_scaled_range(
     }
 }
 
-pub(super) fn expression(
-    program: &norn_ir::v2::core::CoreProgram,
-    fields: &BTreeMap<String, String>,
-    scale: u32,
-    alias: &str,
-) -> Result<String, String> {
-    expr::expression(program, fields, scale, alias)
-}
 #[allow(
     clippy::too_many_lines,
     reason = "one closed lowering profile with explicit refusal at every unsupported declaration"
@@ -629,7 +621,7 @@ fn lower(
     let predicate: norn_ir::v2::core::CoreProgram =
         if resp.get("kind").and_then(serde_json::Value::as_str) == Some("predicate") {
             let expr_val = resp.get("expression").ok_or("unsupported law response")?;
-            serde_json::from_value(expr_val.clone()).map_err(|_| "unsupported law response")?
+            serde_json::from_value(expr_val.clone()).map_err(|_err| "unsupported law response")?
         } else {
             return Err("unsupported law response".into());
         };
@@ -661,7 +653,7 @@ fn lower(
         .filter(|v| !v.is_null())
         .map(|cond_val| {
             let cond: norn_ir::v2::core::CoreProgram = serde_json::from_value(cond_val.clone())
-                .map_err(|_| "unsupported law condition".to_owned())?;
+                .map_err(|_err| "unsupported law condition".to_owned())?;
             let lowered = expr::expression_bounded(&cond, &self_bounds)?;
             demand(lowered.range.is_none(), "Boolean law condition required")?;
             Ok::<_, String>(lowered.text)

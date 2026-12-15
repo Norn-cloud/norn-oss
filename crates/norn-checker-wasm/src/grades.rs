@@ -147,7 +147,6 @@ pub fn grades_sidecar_with_context_json(
         .collect::<Result<Vec<_>, _>>()?;
     let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
     let grading = grading_with_context(artifacts_json, context_json, Some(admitted))?;
-    let document =
-        sidecar(&grading, receipt, &pins).map_err(|error| AbiError::Receipt(error.to_string()))?;
+    let document = sidecar(&grading, receipt, &pins).map_err(AbiError::Receipt)?;
     Ok(crate::abi_json(document))
 }

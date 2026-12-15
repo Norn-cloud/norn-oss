@@ -1778,7 +1778,7 @@
           "multiple": false,
           "required": false,
           "default": [
-            "norn-host"
+            "norn-cell"
           ],
           "values": []
         },

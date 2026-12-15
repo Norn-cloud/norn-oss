@@ -13,6 +13,10 @@ const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.j
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;
 const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor"],"clearance":["treasury.blind_count"]},{"subject":"ivy","kind":"user","roles":[],"clearance":["treasury.blind_count"]},{"subject":"cal","kind":"user","roles":["cashier"],"clearance":[]},{"subject":"sam","kind":"agent","roles":["supervisor"],"clearance":["treasury.blind_count"]}]"#;
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end local preflight vs server parity test"
+)]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res {
     fn rcode(pf: &wasm::Preflight) -> Option<&str> {
         pf.refusal.as_ref().map(|r| r.code.as_str())

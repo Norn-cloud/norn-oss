@@ -82,10 +82,3 @@ pub(super) fn record(
         }
     }
 }
-
-impl ActionEndorsement {
-    /// An admitted binding is unique within its enclosing program.
-    pub(crate) fn location(&self) -> (&str, &str, ValueId) {
-        (&self.artifact_id, &self.pointer, self.site.at)
-    }
-}

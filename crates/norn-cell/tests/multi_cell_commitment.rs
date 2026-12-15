@@ -1,5 +1,5 @@
-use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::hegel_support::{assert_hegel, draw};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
 
@@ -14,14 +14,13 @@ use norn_cell::federation::{
     PartitionTopology,
 };
 use norn_cell::{CellError::LedgerCorrupt, HostStore, Model, StoreOptions};
-use norn_ir::{ObjectTypeDef, RuntimeValue};
+use norn_ir::RuntimeValue;
 use norn_kernel::cell_commitment::{CommitmentEnvelope, CommitmentError, CommitmentState as State};
 use norn_kernel::escrow::{
     EscrowBudget,
     EscrowError::{InsufficientSlack, ZeroAmount},
     EscrowId,
 };
-use serde_json::{Value, json};
 
 const SCOPE: &str = "org/network";
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
