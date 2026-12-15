@@ -76,13 +76,15 @@ static DETECTORS: LazyLock<Result<Vec<Detector>>> = LazyLock::new(|| {
         ),
     ]
     .into_iter()
-    .map(|(kind, pattern, group)| {
-        Regex::new(pattern)
-            .map(|regex| (kind, regex, group))
-            .or_invalid("PII detector")
-    })
+    .map(compile_detector)
     .collect()
 });
+
+fn compile_detector((kind, pattern, group): (Kind, &str, usize)) -> Result<(Kind, Regex, usize)> {
+    Regex::new(pattern)
+        .map(|regex| (kind, regex, group))
+        .or_invalid("PII detector")
+}
 
 /// Scrub deterministic PII patterns before exposing text to an LLM. PAN and
 /// IBAN candidates must pass their respective checksums. National IDs are

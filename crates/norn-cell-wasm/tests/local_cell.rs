@@ -12,56 +12,11 @@ const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_bala
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;
 const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor"],"clearance":["treasury.blind_count"]},{"subject":"ivy","kind":"user","roles":[],"clearance":["treasury.blind_count"]},{"subject":"cal","kind":"user","roles":["cashier"],"clearance":[]},{"subject":"sam","kind":"agent","roles":["supervisor"],"clearance":["treasury.blind_count"]}]"#;
-fn check_delta_oracle(cell: &treasury::Cell, sup: &Principal, ks: &[FactKey], defs: &str) -> Res {
-    let pin = wasm::Snapshot::capture(cell, sup.clone(), ks, BTreeSet::new(), 10)?.pinned(SCOPE, 3);
-    let mut loc = LocalCell::load(defs, &serde_json::to_string(&pin)?)?;
-    let mut head = 3;
-    let oracle = |h: &mut i32, s: &str, b: i32, v: i32| match (s != SCOPE, b != *h, v <= *h) {
-        (true, _, _) => Some("delta.scope_mismatch"),
-        (_, true, _) => Some("delta.out_of_order"),
-        (_, _, true) => Some("delta.not_advancing"),
-        _ => {
-            *h = v;
-            None
-        }
-    };
-    for s in ["other/dev", SCOPE] {
-        for b in 1..=6 {
-            for v in 1..=7 {
-                let d = json!({"scopeKey": s, "baseVersion": b, "version": v}).to_string();
-                let err = loc.apply(&d).err();
-                let got = err.as_ref().and_then(|e| e.0.split(':').next());
-                assert_eq!(got, oracle(&mut head, s, b, v));
-                let q: Value = from_str(&loc.query_json(DQ)?)?;
-                assert_eq!(q.get("version"), Some(&json!(head)));
-            }
-        }
-    }
-    Ok(())
-}
-fn commit_and_verify(cell: &mut treasury::Cell, ok: wasm::Decided) -> Res {
-    let prev = ok.preflight.optimistic_preview.ok_or("p")?;
-    let com = ok.commit.ok_or("c")?;
-    let exact = com.writes.iter().find_map(|w| match &w.mutation {
-        FactMutation::Put { values } => values.get("variance").cloned(),
-        FactMutation::Delete => None,
-    });
-    let cnt = prev.output.get("count").ok_or("count")?;
-    let want_v = RuntimeValue::String("-10.00".into());
-    assert!(ok.preflight.can_run && matches!(exact, Some(RuntimeValue::Number(_))));
-    assert_eq!(cnt.get("variance"), Some(&want_v));
-    let mut commit = CellCommit::empty();
-    (commit.events, commit.writes) = (cell.lifecycle_events(&com.writes)?, com.writes);
-    cell.commit_v2(commit, &com.admitted, None, None, None)?;
-    let key = FactKey::new("treasury.CashCount", "c-t1");
-    assert_eq!(
-        cell.load(&key)?.values.ok_or("r")?.get("band"),
-        cnt.get("band")
-    );
-    Ok(())
-}
 #[test]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res {
+    fn rcode(pf: &wasm::Preflight) -> Option<&str> {
+        pf.refusal.as_ref().map(|r| r.code.as_str())
+    }
     let (key, mut cell) = (SigningKey::from_bytes(&[7; 32]), seeded()?);
     let (definitions, policies) = fixture(&key);
     let defs = Definitions::from_json(&definitions)?;
@@ -69,7 +24,32 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
     let raw: Vec<(&str, &str)> = from_str(KEYS)?;
     let ks: Vec<_> = raw.into_iter().map(|(t, k)| FactKey::new(t, k)).collect();
     let mut cases = Vec::new();
-    check_delta_oracle(&cell, &sup, &ks, &definitions)?;
+    let pin =
+        wasm::Snapshot::capture(&cell, sup.clone(), &ks, BTreeSet::new(), 10)?.pinned(SCOPE, 3);
+    let mut loc = LocalCell::load(&definitions, &serde_json::to_string(&pin)?)?;
+    let mut head = 3;
+    let check_oracle =
+        |head: &mut i32, s: &str, b: i32, v: i32| match (s != SCOPE, b != *head, v <= *head) {
+            (true, _, _) => Some("delta.scope_mismatch"),
+            (_, true, _) => Some("delta.out_of_order"),
+            (_, _, true) => Some("delta.not_advancing"),
+            _ => {
+                *head = v;
+                None
+            }
+        };
+    for s in ["other/dev", SCOPE] {
+        for b in 1..=6 {
+            for v in 1..=7 {
+                let d = json!({"scopeKey": s, "baseVersion": b, "version": v}).to_string();
+                let err = loc.apply(&d).err();
+                let got = err.as_ref().and_then(|e| e.0.split(':').next());
+                assert_eq!(got, check_oracle(&mut head, s, b, v));
+                let q: Value = from_str(&loc.query_json(DQ)?)?;
+                assert_eq!(q.get("version"), Some(&json!(head)));
+            }
+        }
+    }
     let issue = |w: &Principal, m: &ActionMsg| {
         let g = Grant {
             now_ms: 10,
@@ -82,18 +62,18 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
     let mut run_local = |c: &treasury::Cell,
                          w: &Principal,
                          m: &ActionMsg,
-                         tok: Option<_>,
+                         tok: Option<wasm::CapabilityToken>,
                          t|
      -> Res<_> {
         let seen = c.consumed_claims(&ks)?;
         let snap = serde_json::to_string(&wasm::Snapshot::capture(c, w.clone(), &ks, seen, 10)?)?;
         let pf = LocalCell::load(&definitions, &snap)?.preflight(m, tok.as_ref(), t);
-        let code = pf.refusal.as_ref().map_or("ok", |r| r.code.as_str());
-        let name = format!("{}:{code}", w.subject);
-        cases.push(json!({"name": name, "snapshot": snap, "msg": m, "token": tok, "nowMs": t, "preflight": pf}));
+        let name = format!("{}:{}", w.subject, rcode(&pf).unwrap_or("ok"));
+        let r = json!({"name": name, "snapshot": snap, "msg": m, "token": tok, "nowMs": t, "preflight": pf});
+        cases.push(r);
         Ok(pf)
     };
-    let mut diff = |c: &treasury::Cell, w: &Principal, m: &ActionMsg| -> Res<_> {
+    let mut assert_differential = |c: &treasury::Cell, w: &Principal, m: &ActionMsg| -> Res<_> {
         let pf = run_local(c, w, m, Some(issue(w, m)?), 10)?;
         let consumed = c.consumed_claims(&ks)?;
         let ctx = Ctx {
@@ -104,26 +84,46 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
             now_ms: 10,
             authz: &policies,
         };
-        let srv = wasm::decide(&ctx, m);
-        assert_eq!(pf, srv.preflight);
-        Ok(srv)
+        let srv_reference = wasm::decide(&ctx, m);
+        assert_eq!(pf, srv_reference.preflight);
+        Ok(srv_reference)
     };
     for (w, a, want) in [
         (&ivy, "reconcile_count", "authz.denied"),
         (&cal, "reconcile_count", "ifc.uncleared"),
         (&sup, "begin_count", "treasury.shift_not_open"),
     ] {
-        let pf = diff(&cell, w, &msg(a, "t1"))?.preflight;
-        assert!(!pf.can_run && pf.refusal.as_ref().map(|r| r.code.as_str()) == Some(want));
+        let pf = assert_differential(&cell, w, &msg(a, "t1"))?.preflight;
+        assert!(!pf.can_run && rcode(&pf) == Some(want));
     }
-    let ok = diff(&cell, &sup, &msg("reconcile_count", "t1"))?;
-    commit_and_verify(&mut cell, ok)?;
+    let ok = assert_differential(&cell, &sup, &msg("reconcile_count", "t1"))?;
+    let (prev, com) = (
+        ok.preflight.optimistic_preview.ok_or("p")?,
+        ok.commit.ok_or("c")?,
+    );
+    let exact = com.writes.iter().find_map(|w| match &w.mutation {
+        FactMutation::Put { values } => values.get("variance").cloned(),
+        FactMutation::Delete => None,
+    });
+    let cnt = prev.output.get("count").ok_or("count")?;
+    let want_v = RuntimeValue::String("-10.00".into());
+    assert!(ok.preflight.can_run && matches!(exact, Some(RuntimeValue::Number(_))));
+    assert_eq!(cnt.get("variance"), Some(&want_v));
+    let mut commit = CellCommit::empty();
+    commit.events = cell.lifecycle_events(&com.writes)?;
+    commit.writes = com.writes;
+    cell.commit_v2(commit, &com.admitted, None, None, None)?;
+    let row = cell
+        .load(&FactKey::new("treasury.CashCount", "c-t1"))?
+        .values
+        .ok_or("r")?;
+    assert_eq!(row.get("band"), cnt.get("band"));
     for (turn, code) in [
         ("t1", "commit.v2.replayed"),
         ("t2", "claims.already_consumed"),
     ] {
-        let pf = diff(&cell, &sup, &msg("reconcile_count", turn))?.preflight;
-        assert_eq!(pf.refusal.as_ref().map(|r| r.code.as_str()), Some(code));
+        let pf = assert_differential(&cell, &sup, &msg("reconcile_count", turn))?.preflight;
+        assert_eq!(rcode(&pf), Some(code));
     }
     let m3 = msg("reconcile_count", "t3");
     let g = issue(&sup, &m3)?;
@@ -146,8 +146,8 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         std::fs::create_dir_all(&dir)?;
         let out = json!({"definitions": definitions, "cases": cases}).to_string();
         std::fs::write(dir.join("cases.json"), out)?;
-        let conf = wasm::conformance_json(MANIFEST)?;
-        std::fs::write(dir.join("conformance.json"), conf)?;
+        let conformance = wasm::conformance_json(MANIFEST)?;
+        std::fs::write(dir.join("conformance.json"), conformance)?;
     }
     Ok(())
 }

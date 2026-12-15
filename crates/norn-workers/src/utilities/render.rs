@@ -191,6 +191,10 @@ fn page_svg(title: &Bilingual, rows: &[ReportRow], families: (&str, &str)) -> Re
     Ok(svg)
 }
 
+fn fits_column(text: &str, size: usize) -> bool {
+    text.chars().count() <= if size > 10 { 22 } else { 42 } && !text.contains(['\n', '\r'])
+}
+
 fn svg_pair(
     svg: &mut String,
     pair: &Bilingual,
@@ -202,7 +206,7 @@ fn svg_pair(
         (pair.en.as_str(), families.0, 32, "start"),
         (pair.ar.as_str(), families.1, 563, "end"),
     ] {
-        if text.chars().count() > if size > 10 { 22 } else { 42 } || text.contains(['\n', '\r']) {
+        if !fits_column(text, size) {
             return Err(WorkerError::Limit(
                 "PDF column text; use shorter report lines",
             ));

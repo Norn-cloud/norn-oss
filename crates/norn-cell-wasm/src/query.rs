@@ -150,6 +150,12 @@ fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<&str>) -> Option<
     })
 }
 
+fn row_is_cleared(row: &Row, clearance: &BTreeSet<&str>) -> bool {
+    row.markings
+        .get("")
+        .is_some_and(|marked| marked.iter().all(|m| clearance.contains(m.as_str())))
+}
+
 pub(crate) fn apply_overlay(
     defs: &Definitions,
     principal: &Principal,
@@ -166,11 +172,7 @@ pub(crate) fn apply_overlay(
         let row = match rows.entry(fact_key) {
             std::collections::btree_map::Entry::Occupied(entry) => {
                 let row = entry.into_mut();
-                let row_visible = row
-                    .markings
-                    .get("")
-                    .is_some_and(|marked| marked.iter().all(|m| clearance.contains(m.as_str())));
-                if !row_visible {
+                if !row_is_cleared(row, &clearance) {
                     continue;
                 }
                 row

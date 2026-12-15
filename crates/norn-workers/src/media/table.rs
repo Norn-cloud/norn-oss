@@ -185,31 +185,13 @@ fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     ))
 }
 
-fn row_has_object(row: &[Value]) -> bool {
-    row.iter().any(has_object)
-}
-
 fn write_jsonl(table: &Table) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for row in &table.rows {
-        if row_has_object(row) {
-            let mut value = Value::Array(row.clone());
-            value.sort_all_objects();
-            serde_json::to_writer(&mut bytes, &value).or_invalid("JSONL")?;
-        } else {
-            serde_json::to_writer(&mut bytes, row).or_invalid("JSONL")?;
-        }
+        bytes.extend_from_slice(&crate::canonical_json("JSONL", row)?);
         bytes.push(b'\n');
     }
     Ok(bytes)
-}
-
-fn has_object(value: &Value) -> bool {
-    match value {
-        Value::Object(_) => true,
-        Value::Array(items) => items.iter().any(has_object),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
-    }
 }
 
 fn json_bytes(value: &Value) -> Result<Vec<u8>> {
