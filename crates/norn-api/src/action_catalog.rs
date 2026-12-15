@@ -422,7 +422,7 @@ fn v2_declaration(action: &ActionRoot) -> Option<V2Declaration> {
 fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInputLink>)> {
     let decl = v2_declaration(action)?;
     let bindings = decl.contract.bindings;
-    let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+    let trigger = BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))?
         .clone();
