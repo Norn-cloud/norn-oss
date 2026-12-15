@@ -398,13 +398,23 @@ fn emit_self_ratifiable(finding: &SelfRatifiableFinding, index: &ArtifactIndex) 
         .get(&finding.action_id)
         .cloned()
         .or_else(|| Some(finding.action_id.clone()));
+    let prefix = finding.unguarded_prefix.as_ref().map_or_else(
+        || "No ungated route from a declared initial state found. Check prior approvals".to_owned(),
+        |states| format!("Possible ungated approach via {}", states.join(" -> ")),
+    );
     error_diag(
         RED_TEAM_SELF_RATIFIABLE_TRANSITION,
         artifact_id,
         Some("/payload/independentOf".to_owned()),
         format!(
-            "Role `{}` can both create `{}` and fire sensitive transition `{}` via `{}` without separation of duties",
-            finding.role, finding.object_type, finding.transition_id, finding.action_id
+            "Role `{}` can create `{}` and fire transition `{}` via `{}`. Separation of duties unproven on possible `{}` path {} ({}). {prefix}.",
+            finding.role,
+            finding.object_type,
+            finding.transition_id,
+            finding.action_id,
+            finding.lifecycle,
+            finding.state_path.join(" -> "),
+            finding.sensitivity
         ),
     )
 }
