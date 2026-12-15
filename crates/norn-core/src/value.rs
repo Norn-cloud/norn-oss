@@ -260,6 +260,9 @@ impl Value {
     /// The exact order of two values of one shape; `None` across shapes.
     #[must_use]
     pub fn compare(&self, other: &Self) -> Option<Ordering> {
+        if let (Self::Int(a), Self::Int(b)) = (self, other) {
+            return Some(a.cmp(b));
+        }
         if let (Some(a), Some(b)) = (self.num(), other.num()) {
             return num::compare(a, b);
         }

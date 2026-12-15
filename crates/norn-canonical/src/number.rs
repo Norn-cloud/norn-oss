@@ -412,13 +412,15 @@ impl<'de, T: JsonTree> serde::de::Visitor<'de> for JsonTreeVisitor<T> {
     }
 
     fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<T, E> {
-        JsonNumber::parse_literal(value.to_string().as_str())
+        let mut buf = [0_u8; 40];
+        JsonNumber::parse_literal(crate::direct::format_u128(value, &mut buf))
             .map(T::number)
             .map_err(E::custom)
     }
 
     fn visit_i128<E: serde::de::Error>(self, value: i128) -> Result<T, E> {
-        JsonNumber::parse_literal(value.to_string().as_str())
+        let mut buf = [0_u8; 40];
+        JsonNumber::parse_literal(crate::direct::format_i128(value, &mut buf))
             .map(T::number)
             .map_err(E::custom)
     }

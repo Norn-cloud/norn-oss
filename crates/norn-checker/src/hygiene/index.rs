@@ -30,7 +30,7 @@ pub(super) fn members(value: &JsonValue) -> impl Iterator<Item = (&str, &JsonVal
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(key, value)| (key.as_str(), value))
+        .map(|(k, v)| (k.as_str(), v))
 }
 
 pub(super) fn flag(value: &JsonValue, key: &str) -> bool {
@@ -38,8 +38,10 @@ pub(super) fn flag(value: &JsonValue, key: &str) -> bool {
 }
 
 pub(super) fn pointer(base: &str, key: &str) -> Span {
-    let escaped = key.replace('~', "~0").replace('/', "~1");
-    Span::pointer(format!("{base}/{escaped}"))
+    Span::pointer(format!(
+        "{base}/{}",
+        key.replace('~', "~0").replace('/', "~1")
+    ))
 }
 
 pub(super) fn visit(value: &JsonValue, f: &mut impl FnMut(&JsonValue)) {
@@ -47,8 +49,8 @@ pub(super) fn visit(value: &JsonValue, f: &mut impl FnMut(&JsonValue)) {
     while let Some(node) = pending.pop() {
         f(node);
         match node {
-            JsonValue::Object(object) => pending.extend(object.values()),
-            JsonValue::Array(array) => pending.extend(array),
+            JsonValue::Object(obj) => pending.extend(obj.values()),
+            JsonValue::Array(arr) => pending.extend(arr),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
         }
     }
@@ -67,19 +69,19 @@ impl Document<'_> {
             return None;
         }
         let (root, path, key) = get(&self.payload, "objectType")
-            .map_or((&self.payload, "/payload", "objectKind"), |root| {
-                (root, "/payload/objectType", "name")
+            .map_or((&self.payload, "/payload", "objectKind"), |r| {
+                (r, "/payload/objectType", "name")
             });
         let name = string(root, key)?;
         let properties = if key == "name" {
             items(root, "properties")
                 .iter()
                 .enumerate()
-                .filter_map(|(index, property)| {
+                .filter_map(|(i, p)| {
                     Some(Property {
-                        id: string(property, "id")?,
-                        declaration: property,
-                        path: format!("{path}/properties/{index}"),
+                        id: string(p, "id")?,
+                        declaration: p,
+                        path: format!("{path}/properties/{i}"),
                     })
                 })
                 .collect()
@@ -87,9 +89,9 @@ impl Document<'_> {
             get(root, "fields")
                 .into_iter()
                 .flat_map(members)
-                .map(|(id, field)| Property {
+                .map(|(id, f)| Property {
                     id,
-                    declaration: field,
+                    declaration: f,
                     path: pointer("/payload/fields", id).pointer,
                 })
                 .collect()
@@ -110,10 +112,9 @@ impl Document<'_> {
 
     pub(super) fn flow(&self) -> bool {
         self.kind == ArtifactKind::Rule
-            && (string(&self.payload, "ruleId").is_some_and(|id| {
-                id.rsplit_once('.')
-                    .is_some_and(|(_, suffix)| suffix == "flow")
-            }) || string(&self.payload, "kind") == Some("flow"))
+            && (string(&self.payload, "ruleId")
+                .is_some_and(|id| id.rsplit_once('.').is_some_and(|(_, s)| s == "flow"))
+                || string(&self.payload, "kind") == Some("flow"))
     }
 }
 
@@ -138,27 +139,25 @@ impl<'a> Bundle<'a> {
     pub(super) fn new(artifacts: &'a [ArtifactEnvelope]) -> Self {
         let mut documents: Vec<_> = artifacts
             .iter()
-            .map(|artifact| Document {
-                id: &artifact.artifact_id,
-                kind: artifact.kind(),
-                artifact,
-                payload: artifact.payload.to_json_value(),
+            .map(|a| Document {
+                id: &a.artifact_id,
+                kind: a.kind(),
+                artifact: a,
+                payload: a.payload.to_json_value(),
             })
             .collect();
-        documents.sort_unstable_by_key(|document| (document.id, &document.artifact.version));
+        documents.sort_unstable_by_key(|d| (d.id, &d.artifact.version));
         Self { documents }
     }
 }
 
-/// Semantic references by slot, excluding schema, descriptions and pack membership.
-/// The envelope's dependency list is handled separately by the relevant passes.
 pub(super) fn references(value: &JsonValue) -> BTreeSet<&str> {
     let mut found = BTreeSet::new();
     let mut pending = vec![value];
     while let Some(node) = pending.pop() {
         match node {
             JsonValue::Object(_) => {
-                for (key, value) in members(node) {
+                for (key, val) in members(node) {
                     match key {
                         "inputSchema" | "outputSchema" | "schema" | "artifacts"
                         | "distinctFrom" | "default" | "examples" | "description" => continue,
@@ -169,10 +168,9 @@ pub(super) fn references(value: &JsonValue) -> BTreeSet<&str> {
                         | "action" | "actions" | "rule" | "law" | "function" | "operationId"
                         | "linkId" | "relationId" | "relation" | "flow" | "decision"
                         | "question" | "calls" => {
-                            found.extend(value.as_string());
+                            found.extend(val.as_string());
                             found.extend(
-                                value
-                                    .as_array()
+                                val.as_array()
                                     .into_iter()
                                     .flatten()
                                     .filter_map(JsonValue::as_string),
@@ -180,10 +178,10 @@ pub(super) fn references(value: &JsonValue) -> BTreeSet<&str> {
                         }
                         _ => {}
                     }
-                    pending.push(value);
+                    pending.push(val);
                 }
             }
-            JsonValue::Array(array) => pending.extend(array),
+            JsonValue::Array(arr) => pending.extend(arr),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
         }
     }
@@ -193,17 +191,14 @@ pub(super) fn references(value: &JsonValue) -> BTreeSet<&str> {
 pub(super) fn table_rows(
     payload: &JsonValue,
 ) -> impl Iterator<Item = (usize, &JsonValue, usize, &JsonValue)> {
-    get(payload, "graph").into_iter().flat_map(|graph| {
-        items(graph, "nodes")
-            .iter()
-            .enumerate()
-            .flat_map(|(node_index, node)| {
-                get(node, "content").into_iter().flat_map(move |content| {
-                    items(content, "rules")
-                        .iter()
-                        .enumerate()
-                        .map(move |(row_index, row)| (node_index, content, row_index, row))
-                })
+    get(payload, "graph").into_iter().flat_map(|g| {
+        items(g, "nodes").iter().enumerate().flat_map(|(ni, node)| {
+            get(node, "content").into_iter().flat_map(move |content| {
+                items(content, "rules")
+                    .iter()
+                    .enumerate()
+                    .map(move |(ri, row)| (ni, content, ri, row))
             })
+        })
     })
 }

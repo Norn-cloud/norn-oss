@@ -198,6 +198,11 @@ impl<'a> CreatorAccumulator<'a> {
             self.poison_related_type(&write.entity_kind);
         }
         for write in v2_json_array(v2_action, "writes") {
+            self.record_write_actor_tracking(
+                v2_json_get(write, "rule"),
+                v2_json_str(write, "binding").and_then(|name| parsed.by_name.get(name)),
+                v2_json_str(write, "objectType"),
+            );
             if let Some(obj) = v2_json_str(write, "objectType") {
                 saw_specific = true;
                 self.poison_related_type(obj);
@@ -450,6 +455,9 @@ pub(super) fn analyze_v2_creators(
             );
         } else {
             acc.inspect_non_v2_action(action);
+            if let Some(decl) = action_v2_decl(action) {
+                acc.inspect_v2_action(action, decl, true);
+            }
         }
     }
     acc.finish()

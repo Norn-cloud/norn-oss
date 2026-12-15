@@ -13,6 +13,7 @@ use norn_ir::v2::core::{
 use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{self, Abs, Fault, clamp_dec, clamp_int};
+use crate::compiled::CompiledType;
 use crate::num::{self, Arith, MAX_MANTISSA, MAX_SCALE, Num};
 use crate::value::{self, DATE_MAX, DATE_MIN, Date, Dec, Value};
 
@@ -332,13 +333,15 @@ fn arith_value(op: Arith, a: &Value, b: &Value) -> Result<Value, Fault> {
         (Value::Date(_), Value::Date(_))
         | (Value::Instant(_), Value::Instant(_))
         | (Value::Duration(_), Value::Duration(_)) => pick(a.compare(b)),
-        (Value::Int(_), Value::Int(_)) => {
-            let left = a.num().ok_or(Fault::Shape)?;
-            let right = b.num().ok_or(Fault::Shape)?;
-            let out = num::arith(op, left, right)?;
-            i64::try_from(out.m)
-                .map(Value::Int)
-                .map_err(|_error| OVERFLOW)
+        (Value::Int(left), Value::Int(right)) => {
+            let out = match op {
+                Arith::Add => left.checked_add(*right),
+                Arith::Sub => left.checked_sub(*right),
+                Arith::Mul => left.checked_mul(*right),
+                Arith::Min => Some((*left).min(*right)),
+                Arith::Max => Some((*left).max(*right)),
+            };
+            out.map(Value::Int).ok_or(OVERFLOW)
         }
         _ => {
             let left = a.num().ok_or(Fault::Shape)?;
@@ -353,20 +356,19 @@ pub(crate) fn binary_value(
     fun: BinOp,
     a: &Value,
     b: &Value,
-    output: &norn_ir::v2::ty::CoreType,
+    output: &CompiledType,
 ) -> Result<Value, Fault> {
     if fun == BinOp::Add
         && let (Value::Text(left), Value::Text(right)) = (a, b)
     {
-        let norn_ir::v2::ty::CoreType::Text { max_bytes } = output else {
+        let CompiledType::Text { byte_cap } = output else {
             return Err(Fault::Shape);
         };
-        let limit = norn_ir::ValueLimits::DEFAULT.effective_string_byte_bound(Some(*max_bytes));
         let length = left
             .len()
             .checked_add(right.len())
             .ok_or(Fault::Trap(TrapKind::TextTooLong))?;
-        if !u64::try_from(length).is_ok_and(|length| length <= limit) {
+        if !u64::try_from(length).is_ok_and(|length| length <= *byte_cap) {
             return Err(Fault::Trap(TrapKind::TextTooLong));
         }
         let mut joined = String::with_capacity(length);
@@ -503,14 +505,14 @@ pub(crate) fn divide(
 pub(crate) fn divide_value(
     (num, den): (&Value, &Value),
     (scale, rounding): (u8, Rounding),
-    ty: &CoreType,
+    ty: &CompiledType,
 ) -> Result<Value, Fault> {
     let (n, d) = (
         num.num().ok_or(Fault::Shape)?,
         den.num().ok_or(Fault::Shape)?,
     );
     let q = num::div(n, d, scale, rounding)?;
-    if matches!(ty, CoreType::Int(_)) {
+    if ty.is_int() {
         return i64::try_from(q).map(Value::Int).map_err(|_error| OVERFLOW);
     }
     Dec::new(q, scale).map(Value::Dec).ok_or(OVERFLOW)

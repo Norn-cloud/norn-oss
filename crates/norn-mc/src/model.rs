@@ -489,7 +489,11 @@ impl McModel {
 }
 
 /// Set membership: a logarithmic lookup.
-pub(crate) fn holds<T: Ord>(set: &BTreeSet<T>, item: &T) -> bool {
+pub(crate) fn holds<T, Q>(set: &BTreeSet<T>, item: &Q) -> bool
+where
+    T: Ord + std::borrow::Borrow<Q>,
+    Q: Ord + ?Sized,
+{
     set.contains(item)
 }
 

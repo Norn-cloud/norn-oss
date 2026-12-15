@@ -13,12 +13,15 @@ use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
 use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, fit};
+use crate::compiled::{self, CompiledProgram};
 use crate::footprint::{self, Footprints};
 use crate::ops::{self, Traps};
 use crate::{pat, tally, tokens};
 
 mod narrow;
 mod ops_ext;
+
+use ops_ext::{join, unique};
 
 /// The step budget of one match table's coverage and disjointness analysis.
 const MATCH_BUDGET: u64 = norn_match::DEFAULT_BUDGET;
@@ -105,10 +108,13 @@ pub struct AdmittedCore {
     footprints: Footprints,
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
+    read_abs: Vec<(ReadPath, Abs, bool)>,
+    has_required_reads: bool,
     settings: BTreeMap<String, CoreType>,
-    costs: BTreeMap<ValueId, u64>,
+    setting_abs: BTreeMap<String, Abs>,
     matches: BTreeMap<TableId, MatchReport>,
     elidable: BTreeSet<ValueId>,
+    compiled: CompiledProgram,
 }
 
 impl AdmittedCore {
@@ -220,8 +226,20 @@ impl AdmittedCore {
             && certificate.proven_elidable.is_subset(&self.elidable)
     }
 
-    pub(crate) fn cost_of(&self, id: ValueId) -> u64 {
-        self.costs.get(&id).copied().unwrap_or(u64::MAX)
+    pub(crate) fn compiled(&self) -> &CompiledProgram {
+        &self.compiled
+    }
+
+    pub(crate) fn read_abs(&self) -> &[(ReadPath, Abs, bool)] {
+        &self.read_abs
+    }
+
+    pub(crate) const fn has_required_reads(&self) -> bool {
+        self.has_required_reads
+    }
+
+    pub(crate) const fn setting_abs(&self) -> &BTreeMap<String, Abs> {
+        &self.setting_abs
     }
 }
 
@@ -279,6 +297,9 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     };
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
     let footprints = footprint::infer(&program, &env.aliases, &trapping);
+    let compiled = compiled::compile_program(&program, &costs, &elidable)?;
+    let (read_abs, has_required_reads) = compiled::compile_read_abs(&reads)?;
+    let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
         program,
         digest,
@@ -288,10 +309,13 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         footprints,
         params,
         reads,
+        read_abs,
+        has_required_reads,
         settings,
-        costs,
+        setting_abs,
         matches,
         elidable,
+        compiled,
     })
 }
 
@@ -967,34 +991,5 @@ impl<'p> Analyzer<'p> {
         let per_item = declared.weight().saturating_add(1).saturating_add(cost);
         let nested = u64::from(max_len).saturating_mul(per_item);
         Ok((join(Some(start), &stepped, at)?, 0, nested))
-    }
-}
-
-fn join(acc: Option<Abs>, next: &Abs, at: Option<ValueId>) -> Result<Abs, CheckError> {
-    match acc {
-        None => Ok(next.clone()),
-        Some(prev) => prev
-            .join(next)
-            .ok_or_else(|| err(at, ErrorCode::Type, format!("{prev:?} and {next:?} differ"))),
-    }
-}
-
-/// A `unique` table must be proven disjoint over its reachable scrutinees;
-/// a report the match budget cut short proves nothing and refuses.
-fn unique(table_id: TableId, report: &MatchReport, at: Option<ValueId>) -> Result<(), CheckError> {
-    if let Exhaustiveness::TooLarge { bound } = report.exhaustiveness {
-        return Err(err(
-            at,
-            ErrorCode::Overlap,
-            format!("{table_id:?}: disjointness exceeds the match budget of {bound}"),
-        ));
-    }
-    match report.overlaps.first() {
-        Some([first, second]) => Err(err(
-            at,
-            ErrorCode::Overlap,
-            format!("{table_id:?}: arms {first:?} and {second:?} overlap"),
-        )),
-        None => Ok(()),
     }
 }

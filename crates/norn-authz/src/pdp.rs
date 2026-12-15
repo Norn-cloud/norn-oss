@@ -14,23 +14,33 @@
 //! this PDP on every request (`norn_kernel::authz`); the gateway is never the
 //! trust boundary.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 
-use crate::entitlement::{EntitlementEvaluation, EntitlementMatches, evaluate_entitlements};
 use cedar_policy::{
-    Authorizer, Context, Decision, Entities, Entity, EntityTypeName, EntityUid, Request, Response,
-    RestrictedExpression,
+    Authorizer, Context, Decision, Entities, Entity, EntityId, EntityTypeName, EntityUid, Request,
+    Response, RestrictedExpression,
 };
 
 use crate::admit::ValidatedPolicySet;
+use crate::base::AuthzSchema;
 use crate::diag::AuthzError;
-use crate::grants::{CapabilityQuery, CompiledGrants, cached_uid, scope_record, uid};
-use crate::lower::{ACTION_TYPE, ACTOR_TYPE, ROLE_TYPE, SCOPE_ATTRIBUTE, cedar_type_name};
-use crate::lower::{DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID};
+use crate::entitlement::{
+    EntitlementEvaluation, EntitlementMatches, evaluate_enforced_kinds, evaluate_entitlements,
+};
+use crate::grants::{CapabilityQuery, CompiledGrants, cached_uid, scope_record};
+use crate::lower::{
+    ACTION_TYPE, ACTOR_TYPE, DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID,
+    ROLE_TYPE, SCOPE_ATTRIBUTE, parse_cedar_type_name,
+};
 use crate::request::{
     AccessRequest, AttrValue, CapabilityGrant, Delegation, EntitlementInput, EntityRef,
     ResourceInput, ScopeKey, is_exact_value,
 };
+
+static ACTOR_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
+static ROLE_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
+static ACTION_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 
 /// Why the PDP denied. The decision is the contract; the reason is for audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,8 +183,7 @@ impl Pdp {
     /// cannot be evaluated is a denial.
     #[must_use]
     pub fn decide(&self, request: &AccessRequest) -> PdpDecision {
-        self.explain_internal(request, &self.entitlements, false)
-            .decision
+        self.decide_with_entitlements(request, &self.entitlements)
     }
 
     /// Decide with one trusted immutable entitlement snapshot.
@@ -184,7 +193,29 @@ impl Pdp {
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
     ) -> PdpDecision {
-        self.explain_internal(request, entitlements, false).decision
+        if !is_well_formed(request) {
+            return PdpDecision::Deny(DenyReason::InvalidRequest);
+        }
+        let Some(scope) = &request.scope else {
+            return PdpDecision::Deny(DenyReason::AbsentScope);
+        };
+        let scope_expr = scope_record(scope);
+        let capability = capability_query(request);
+        if !self.grants.allows(&capability, scope_expr.as_ref()) {
+            return PdpDecision::Deny(DenyReason::Capability);
+        }
+        if request.delegation != Delegation::Direct {
+            return PdpDecision::Deny(DenyReason::Delegation);
+        }
+        let enforced_kinds = if self.access.uses_entitlements() && !entitlements.is_empty() {
+            evaluate_enforced_kinds(request, scope, entitlements)
+        } else {
+            BTreeSet::new()
+        };
+        access_decision(
+            self.access_evaluation(request, scope, scope_expr.as_ref(), &enforced_kinds, false)
+                .outcome,
+        )
     }
 
     /// Explain one request using the same ordered, fail-closed path as
@@ -202,15 +233,6 @@ impl Pdp {
         &self,
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
-    ) -> PdpExplanation {
-        self.explain_internal(request, entitlements, true)
-    }
-
-    fn explain_internal(
-        &self,
-        request: &AccessRequest,
-        entitlements: &[EntitlementInput],
-        explain: bool,
     ) -> PdpExplanation {
         let mut explanation = PdpExplanation {
             decision: PdpDecision::Deny(DenyReason::InvalidRequest),
@@ -234,29 +256,16 @@ impl Pdp {
             explanation.decision = PdpDecision::Deny(DenyReason::AbsentScope);
             return explanation;
         };
-        let entitlement_matches = if explain {
-            let matches = evaluate_entitlements(request, scope, entitlements, true);
-            explanation.entitlement_evaluation = matches.evaluation.clone();
-            Some(matches)
-        } else {
-            None
-        };
-        let principal = &request.principal;
-        let capability = CapabilityQuery {
-            subject_id: &principal.subject_id,
-            actor_kind: principal.actor_kind.as_str(),
-            agent_session_id: principal.agent_session_id.as_deref(),
-            scope,
-            capability: &request.capability,
-            binding: request.binding(),
-        };
-        if !self.grants.allows(&capability) {
+        let scope_expr = scope_record(scope);
+        let entitlement_matches = evaluate_entitlements(request, scope, entitlements);
+        explanation.entitlement_evaluation = entitlement_matches.evaluation.clone();
+
+        let capability = capability_query(request);
+        if !self.grants.allows(&capability, scope_expr.as_ref()) {
             explanation.capability = ConjunctOutcome::Deny;
             explanation.decision = PdpDecision::Deny(DenyReason::Capability);
             explanation.entitlement_evaluation.outcome = ConjunctOutcome::NotEvaluated;
-            if let Some(matches) = &entitlement_matches {
-                set_shadow_counterfactual(&mut explanation, false, matches);
-            }
+            set_shadow_counterfactual(&mut explanation, false, &entitlement_matches);
             return explanation;
         }
         explanation.capability = ConjunctOutcome::Allow;
@@ -264,39 +273,30 @@ impl Pdp {
             explanation.delegation = ConjunctOutcome::Deny;
             explanation.decision = PdpDecision::Deny(DenyReason::Delegation);
             explanation.entitlement_evaluation.outcome = ConjunctOutcome::NotEvaluated;
-            if let Some(matches) = &entitlement_matches {
-                set_shadow_counterfactual(&mut explanation, false, matches);
-            }
+            set_shadow_counterfactual(&mut explanation, false, &entitlement_matches);
             return explanation;
         }
         explanation.delegation = ConjunctOutcome::Allow;
 
-        let entitlement_matches = match entitlement_matches {
-            Some(matches) => Some(matches),
-            None if self.access.uses_entitlements() && !entitlements.is_empty() => {
-                Some(evaluate_entitlements(request, scope, entitlements, false))
-            }
-            None => None,
-        };
-        let empty_kinds = std::collections::BTreeSet::new();
-        let enforced_kinds = entitlement_matches
-            .as_ref()
-            .map_or(&empty_kinds, |matches| &matches.enforced_kinds);
-        let access = self.access_evaluation(request, scope, enforced_kinds, explain);
+        let access = self.access_evaluation(
+            request,
+            scope,
+            scope_expr.as_ref(),
+            &entitlement_matches.enforced_kinds,
+            true,
+        );
         explanation.access = access.outcome;
         explanation.determining_policies = access.determining_policies;
         explanation.diagnostics = access.diagnostics;
-        explanation.decision = match explanation.access {
-            ConjunctOutcome::Allow => PdpDecision::Allow,
-            ConjunctOutcome::Deny => PdpDecision::Deny(DenyReason::Access),
-            ConjunctOutcome::Error | ConjunctOutcome::NotEvaluated => {
-                PdpDecision::Deny(DenyReason::AccessError)
-            }
-        };
-        if let Some(matches) = &entitlement_matches
-            && matches.has_relevant_shadow
-        {
-            let counterfactual = self.access_evaluation(request, scope, &matches.all_kinds, false);
+        explanation.decision = access_decision(explanation.access);
+        if entitlement_matches.has_relevant_shadow {
+            let counterfactual = self.access_evaluation(
+                request,
+                scope,
+                scope_expr.as_ref(),
+                &entitlement_matches.all_kinds,
+                false,
+            );
             explanation.entitlement_evaluation.would_allow_if_enforced = Some(
                 explanation.access != ConjunctOutcome::Error
                     && counterfactual.outcome == ConjunctOutcome::Allow,
@@ -337,10 +337,11 @@ impl Pdp {
         &self,
         request: &AccessRequest,
         scope: &ScopeKey,
-        entitlement_kinds: &std::collections::BTreeSet<&'static str>,
+        scope_expr: Option<&RestrictedExpression>,
+        entitlement_kinds: &BTreeSet<&'static str>,
         explain: bool,
     ) -> AccessEvaluation {
-        let response = match self.cedar_response(request, scope, entitlement_kinds) {
+        let response = match self.cedar_response(request, scope, scope_expr, entitlement_kinds) {
             Ok(response) => response,
             Err(diagnostic) => {
                 return AccessEvaluation {
@@ -406,62 +407,67 @@ impl Pdp {
         &self,
         request: &AccessRequest,
         scope: &ScopeKey,
-        entitlement_kinds: &std::collections::BTreeSet<&'static str>,
+        scope_expr: Option<&RestrictedExpression>,
+        entitlement_kinds: &BTreeSet<&'static str>,
     ) -> Result<Response, String> {
-        static ACTOR_NAME: std::sync::OnceLock<Option<EntityTypeName>> = std::sync::OnceLock::new();
-        static ROLE_NAME: std::sync::OnceLock<Option<EntityTypeName>> = std::sync::OnceLock::new();
-        static ACTION_NAME: std::sync::OnceLock<Option<EntityTypeName>> =
-            std::sync::OnceLock::new();
-        let schema = self.access.schema().cedar();
+        let authz_schema = self.access.schema();
+        let schema = authz_schema.cedar();
+        let scope_value =
+            scope_expr.ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
+
         let principal_uid = cached_uid(&ACTOR_NAME, ACTOR_TYPE, &request.principal.subject_id)
             .ok_or_else(|| "principal could not be lowered to a Cedar entity id".to_owned())?;
-        let mut role_entities = Vec::with_capacity(request.principal.roles.len());
-        let mut parents = HashSet::new();
-        let roles: std::collections::BTreeSet<&str> =
-            request.principal.roles.iter().map(String::as_str).collect();
-        for role in roles {
+        let mut entities = Vec::with_capacity(request.principal.roles.len().saturating_add(2));
+        let mut parents = HashSet::with_capacity(request.principal.roles.len());
+        for role in &request.principal.roles {
             let role_uid = cached_uid(&ROLE_NAME, ROLE_TYPE, role)
                 .ok_or_else(|| "role could not be lowered to a Cedar entity id".to_owned())?;
-            role_entities.push(Entity::new_no_attrs(role_uid.clone(), HashSet::new()));
-            parents.insert(role_uid);
+            if parents.insert(role_uid.clone()) {
+                entities.push(Entity::new_no_attrs(role_uid, HashSet::new()));
+            }
         }
-        let principal_attributes = principal_attributes(
-            scope,
+        let principal_attributes = build_attributes(
+            authz_schema,
+            scope_value,
             &request.principal.attributes,
-            self.access.uses_entitlements().then_some(entitlement_kinds),
+            AttributeMode::Principal(self.access.uses_entitlements().then_some(entitlement_kinds)),
         )
         .ok_or_else(|| "principal attributes could not be lowered to Cedar".to_owned())?;
         let principal = Entity::new(principal_uid.clone(), principal_attributes, parents)
             .map_err(|error| error.to_string())?;
+        entities.push(principal);
 
-        let mut type_diagnostics = Vec::new();
-        let resource_type = cedar_type_name(&request.resource.object_type, &mut type_diagnostics)
-            .ok_or_else(|| {
-            type_diagnostics
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        })?;
-        let resource_uid = uid(&resource_type, &request.resource.id)
-            .ok_or_else(|| "resource could not be lowered to a Cedar entity id".to_owned())?;
-        let resource_attributes = attributes(&request.resource.scope, &request.resource.attributes)
-            .ok_or_else(|| "resource attributes could not be lowered to Cedar".to_owned())?;
+        let resource_type = resolve_entity_type(authz_schema, &request.resource.object_type)?;
+        let resource_uid =
+            EntityUid::from_type_name_and_id(resource_type, EntityId::new(&request.resource.id));
+        let owned_resource_scope;
+        let resource_scope_expr = if &request.resource.scope == scope {
+            scope_value
+        } else {
+            owned_resource_scope = scope_record(&request.resource.scope)
+                .ok_or_else(|| "resource attributes could not be lowered to Cedar".to_owned())?;
+            &owned_resource_scope
+        };
+        let resource_attributes = build_attributes(
+            authz_schema,
+            resource_scope_expr,
+            &request.resource.attributes,
+            AttributeMode::Resource,
+        )
+        .ok_or_else(|| "resource attributes could not be lowered to Cedar".to_owned())?;
         let resource = Entity::new(resource_uid.clone(), resource_attributes, HashSet::new())
             .map_err(|error| error.to_string())?;
+        entities.push(resource);
 
-        let mut entities = vec![principal, resource];
-        entities.extend(role_entities);
         let entities =
             Entities::from_entities(entities, Some(schema)).map_err(|error| error.to_string())?;
 
-        let scope_value = scope_record(scope)
-            .ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
-        let mut pairs = vec![(SCOPE_ATTRIBUTE.to_owned(), scope_value)];
+        let mut pairs = Vec::with_capacity(request.context.len().saturating_add(1));
+        pairs.push((SCOPE_ATTRIBUTE.to_owned(), scope_value.clone()));
         for (name, value) in &request.context {
             pairs.push((
                 name.clone(),
-                restricted(value).ok_or_else(|| {
+                restricted(authz_schema, value).ok_or_else(|| {
                     format!("context value '{name}' could not be lowered to Cedar")
                 })?,
             ));
@@ -483,26 +489,67 @@ impl Pdp {
     }
 }
 
+fn capability_query(request: &AccessRequest) -> CapabilityQuery<'_> {
+    let principal = &request.principal;
+    CapabilityQuery {
+        subject_id: &principal.subject_id,
+        actor_kind: principal.actor_kind.as_str(),
+        agent_session_id: principal.agent_session_id.as_deref(),
+        capability: &request.capability,
+        binding: request.binding(),
+    }
+}
+
+const fn access_decision(outcome: ConjunctOutcome) -> PdpDecision {
+    match outcome {
+        ConjunctOutcome::Allow => PdpDecision::Allow,
+        ConjunctOutcome::Deny => PdpDecision::Deny(DenyReason::Access),
+        ConjunctOutcome::Error | ConjunctOutcome::NotEvaluated => {
+            PdpDecision::Deny(DenyReason::AccessError)
+        }
+    }
+}
+
+fn resolve_entity_type(schema: &AuthzSchema, object_type: &str) -> Result<EntityTypeName, String> {
+    if let Some(cached) = schema.lookup_entity_type(object_type) {
+        return Ok(cached.clone());
+    }
+    let mut diagnostics = Vec::new();
+    parse_cedar_type_name(object_type, &mut diagnostics).ok_or_else(|| {
+        diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
 fn marking_request(request: &AccessRequest, marking_id: &str, action_id: &str) -> AccessRequest {
-    let mut marking_request = request.clone();
     let valid_action = matches!(action_id, REVEAL_ACTION_ID | DECLASSIFY_ACTION_ID);
     if !valid_action || !crate::lower::canonical_marking_id(marking_id) {
-        marking_request.capability.clear();
-        return marking_request;
+        let mut invalid = request.clone();
+        invalid.capability.clear();
+        return invalid;
     }
 
-    action_id.clone_into(&mut marking_request.capability);
-    action_id.clone_into(&mut marking_request.action_id);
-    marking_request.resource = ResourceInput {
-        object_type: MARKING_RESOURCE_TYPE.to_owned(),
-        id: marking_id.to_owned(),
-        scope: request.resource.scope.clone(),
-        attributes: BTreeMap::from([("id".to_owned(), AttrValue::String(marking_id.to_owned()))]),
-    };
-    marking_request.context.clear();
-    marking_request.binding =
-        crate::request::Binding::Unbound(crate::request::UnboundProfile::MarkingDecision);
-    marking_request
+    AccessRequest {
+        principal: request.principal.clone(),
+        scope: request.scope.clone(),
+        capability: action_id.to_owned(),
+        action_id: action_id.to_owned(),
+        resource: ResourceInput {
+            object_type: MARKING_RESOURCE_TYPE.to_owned(),
+            id: marking_id.to_owned(),
+            scope: request.resource.scope.clone(),
+            attributes: BTreeMap::from([(
+                "id".to_owned(),
+                AttrValue::String(marking_id.to_owned()),
+            )]),
+        },
+        context: BTreeMap::new(),
+        binding: crate::request::Binding::Unbound(crate::request::UnboundProfile::MarkingDecision),
+        delegation: request.delegation.clone(),
+    }
 }
 
 fn set_shadow_counterfactual(
@@ -519,6 +566,12 @@ struct AccessEvaluation {
     outcome: ConjunctOutcome,
     determining_policies: Vec<DeterminingPolicy>,
     diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum AttributeMode<'a> {
+    Principal(Option<&'a BTreeSet<&'static str>>),
+    Resource,
 }
 
 /// Pre-decision checks, the reserved `scope`
@@ -555,20 +608,28 @@ fn is_well_formed(request: &AccessRequest) -> bool {
         })
 }
 
-fn principal_attributes(
-    scope: &ScopeKey,
+fn build_attributes(
+    schema: &AuthzSchema,
+    scope_expr: &RestrictedExpression,
     values: &BTreeMap<String, AttrValue>,
-    entitlement_kinds: Option<&std::collections::BTreeSet<&'static str>>,
+    mode: AttributeMode<'_>,
 ) -> Option<HashMap<String, RestrictedExpression>> {
-    let mut out = HashMap::with_capacity(values.len().saturating_add(2));
-    out.insert(SCOPE_ATTRIBUTE.to_owned(), scope_record(scope)?);
+    let extra = match mode {
+        AttributeMode::Principal(Some(_)) => 2_usize,
+        AttributeMode::Principal(None) | AttributeMode::Resource => 1_usize,
+    };
+    let mut out = HashMap::with_capacity(values.len().saturating_add(extra));
+    out.insert(SCOPE_ATTRIBUTE.to_owned(), scope_expr.clone());
+    let skip_entitlement_meta = matches!(mode, AttributeMode::Principal(_));
     for (name, value) in values {
-        if matches!(name.as_str(), "entitlement_roles" | "entitlement_groups") {
+        if skip_entitlement_meta
+            && matches!(name.as_str(), "entitlement_roles" | "entitlement_groups")
+        {
             continue;
         }
-        out.insert(name.clone(), restricted(value)?);
+        out.insert(name.clone(), restricted(schema, value)?);
     }
-    if let Some(kinds) = entitlement_kinds {
+    if let AttributeMode::Principal(Some(kinds)) = mode {
         out.insert(
             "entitlement_kinds".to_owned(),
             RestrictedExpression::new_set(
@@ -581,45 +642,39 @@ fn principal_attributes(
     Some(out)
 }
 
-fn attributes(
-    scope: &ScopeKey,
-    values: &BTreeMap<String, AttrValue>,
-) -> Option<HashMap<String, RestrictedExpression>> {
-    let mut out = HashMap::with_capacity(values.len().saturating_add(1));
-    out.insert(SCOPE_ATTRIBUTE.to_owned(), scope_record(scope)?);
-    for (name, value) in values {
-        out.insert(name.clone(), restricted(value)?);
-    }
-    Some(out)
-}
-
-fn restricted(value: &AttrValue) -> Option<RestrictedExpression> {
+fn restricted(schema: &AuthzSchema, value: &AttrValue) -> Option<RestrictedExpression> {
     Some(match value {
         AttrValue::Bool(value) => RestrictedExpression::new_bool(*value),
         AttrValue::Long(value) => RestrictedExpression::new_long(*value),
         AttrValue::String(value) => RestrictedExpression::new_string(value.clone()),
         AttrValue::Entity(reference) => {
-            RestrictedExpression::new_entity_uid(entity_ref(reference)?)
+            RestrictedExpression::new_entity_uid(entity_ref(schema, reference)?)
         }
-        AttrValue::Set(items) => {
-            RestrictedExpression::new_set(items.iter().map(restricted).collect::<Option<Vec<_>>>()?)
-        }
+        AttrValue::Set(items) => RestrictedExpression::new_set(
+            items
+                .iter()
+                .map(|item| restricted(schema, item))
+                .collect::<Option<Vec<_>>>()?,
+        ),
         AttrValue::Record(fields) => RestrictedExpression::new_record(
             fields
                 .iter()
-                .map(|(name, value)| restricted(value).map(|value| (name.clone(), value)))
+                .map(|(name, value)| restricted(schema, value).map(|value| (name.clone(), value)))
                 .collect::<Option<Vec<_>>>()?,
         )
         .ok()?,
     })
 }
 
-fn entity_ref(reference: &EntityRef) -> Option<EntityUid> {
+fn entity_ref(schema: &AuthzSchema, reference: &EntityRef) -> Option<EntityUid> {
     match reference {
-        EntityRef::Actor(id) => uid(ACTOR_TYPE, id),
+        EntityRef::Actor(id) => cached_uid(&ACTOR_NAME, ACTOR_TYPE, id),
         EntityRef::Object { object_type, id } => {
-            let mut diagnostics = Vec::new();
-            uid(&cedar_type_name(object_type, &mut diagnostics)?, id)
+            let type_name = resolve_entity_type(schema, object_type).ok()?;
+            Some(EntityUid::from_type_name_and_id(
+                type_name,
+                EntityId::new(id),
+            ))
         }
     }
 }

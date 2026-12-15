@@ -16,7 +16,6 @@
 //!   ordinary conformance reports them in. Nothing is kept past either
 //!   declared bound.
 
-use norn_ir::ValueLimits;
 use norn_ir::v2::core::{MAX_TOKEN_BYTES, MAX_TOKEN_COUNT, TrapKind};
 use norn_ir::v2::ty::CoreType;
 
@@ -77,19 +76,15 @@ pub(crate) fn analyze(
 pub(crate) fn evaluate(
     text: &Value,
     (max_count, max_bytes): (u32, u32),
-    ty: &CoreType,
+    (item_cap, byte_cap): (usize, u64),
 ) -> Result<Value, Fault> {
     caps(max_count, max_bytes).map_err(|_error| Fault::Shape)?;
-    let (Value::Text(text), Some((max_len, elem_bytes))) = (text, declared(ty)) else {
+    let Value::Text(text) = text else {
         return Err(Fault::Shape);
     };
     if max_count == 0 || max_bytes == 0 {
         return Ok(Value::List(Vec::new()));
     }
-    let limits = ValueLimits::DEFAULT;
-    let item_cap = usize::try_from(limits.effective_collection_max_items(Some(max_len)))
-        .map_err(|_error| Fault::Shape)?;
-    let byte_cap = limits.effective_string_byte_bound(Some(elem_bytes));
     let (count, bytes) = (
         usize::try_from(max_count).map_err(|_error| Fault::Shape)?,
         usize::try_from(max_bytes).map_err(|_error| Fault::Shape)?,

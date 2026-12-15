@@ -69,14 +69,16 @@ fn assert_admission(core: &AdmittedCore, case: &Json, label: &str) {
         }
     );
     assert!(case["expectOverBudget"] != true || over, "{label}");
-    let relations = [
+    let rels = [
         ("exactTraps", BTreeSet::eq as fn(&_, &_) -> bool),
         ("hasTraps", BTreeSet::is_subset),
         ("noTraps", BTreeSet::is_disjoint),
     ];
-    for (key, holds) in relations {
-        let ok = listed(key).is_none_or(|kinds| holds(&kinds, &seen));
-        assert!(ok, "{label}: {key} {seen:?}");
+    for (key, holds) in rels {
+        assert!(
+            listed(key).is_none_or(|kinds| holds(&kinds, &seen)),
+            "{label}: {key} {seen:?}"
+        );
     }
 }
 fn assert_exit(got: &EvalExit, want: &Json, label: &str) {
@@ -164,11 +166,17 @@ fn assert_conformance(name: &str) {
 fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
     let mut params = IdxVec::new();
     if let Some(ty) = param {
-        let name = "p0".to_owned();
-        params.push(Param { name, ty }).unwrap();
+        params
+            .push(Param {
+                name: "p0".into(),
+                ty,
+            })
+            .unwrap();
     }
-    let lets = vec![Let { id: v(0), ty, op }];
-    let body = Block { lets, result: v(0) };
+    let body = Block {
+        lets: vec![Let { id: v(0), ty, op }],
+        result: v(0),
+    };
     CoreProgram {
         params,
         tables: IdxVec::new(),
@@ -212,29 +220,11 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
     assert_eq!(counts, [1071, 155, 70]);
 }
 #[test]
-fn checked_arithmetic_traps_where_the_analysis_says() {
-    let n = super::check_property(["checkedArith", "tryMul"], assert_conformance);
-    assert_eq!(n, 2);
-}
-#[test]
-fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    let n = super::check_property(["division", "nearestQuotients"], assert_conformance);
-    assert_eq!(n, 2);
-}
-#[test]
-fn branch_conditions_narrow_divisors() {
-    let n = super::check_property(["branchNarrowing"], assert_conformance);
-    assert_eq!(n, 1);
-}
-#[test]
-fn is_some_guards_narrow_options() {
-    let n = super::check_property(["optionNarrowing"], assert_conformance);
-    assert_eq!(n, 1);
-}
-#[test]
-fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    let n = super::check_property(["foldFuel"], assert_conformance);
-    assert_eq!(n, 1);
+fn conformance_vectors_match_analysis_and_fuel() {
+    let suites =
+        "checkedArith tryMul division nearestQuotients branchNarrowing optionNarrowing foldFuel";
+    let n = super::check_property(suites.split_whitespace(), assert_conformance);
+    assert_eq!(n, 7);
 }
 #[test]
 fn snapshot_list_bytes_are_checked_before_evaluation() {
@@ -251,6 +241,12 @@ fn snapshot_list_bytes_are_checked_before_evaluation() {
         let expected = (n < 16).then_some(EvalExit::Value(list)).ok_or(too_long);
         assert_eq!(got, expected);
     });
+    let esc_list = Value::List(vec![Value::Text("\u{1}".repeat(10_923)); 16]);
+    let esc_reads = BTreeMap::from([(path.clone(), esc_list)]);
+    assert_eq!(
+        ValidatedInputs::new(&core, vec![], esc_reads).unwrap_err(),
+        ContractError::ReadValue(path)
+    );
 }
 #[test]
 fn admission_refuses_ill_formed_programs() {

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use cedar_policy::{Schema, SchemaFragment};
 use norn_ir::canonical::{JsonValue, parse_json, serialize};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct NamespaceDef {
     common_types: BTreeMap<String, JsonValue>,
     entity_types: BTreeMap<String, JsonValue>,
@@ -23,6 +23,7 @@ struct NamespaceDef {
 }
 
 /// Merged Cedar JSON schema index for constructing minimal per-resource schemas.
+#[derive(Debug)]
 pub(crate) struct SchemaNarrower {
     namespaces: BTreeMap<String, NamespaceDef>,
 }
@@ -74,30 +75,18 @@ impl SchemaNarrower {
         resource_type: &str,
         actions: &BTreeSet<&str>,
     ) -> Option<Schema> {
-        let mut included_entities: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut queue: VecDeque<(String, String)> = VecDeque::new();
+        let mut included: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut queue: VecDeque<(&str, &str)> = VecDeque::new();
 
         for (ns, local) in [
             ("Norn", "Actor"),
             ("Norn", "Role"),
             ("Norn", "ScopeWitness"),
         ] {
-            enqueue_entity(
-                &self.namespaces,
-                ns,
-                local,
-                &mut included_entities,
-                &mut queue,
-            );
+            enqueue_entity(&self.namespaces, ns, local, &mut included, &mut queue);
         }
         if let Some((ns, local)) = split_cedar_name(resource_type) {
-            enqueue_entity(
-                &self.namespaces,
-                ns,
-                local,
-                &mut included_entities,
-                &mut queue,
-            );
+            enqueue_entity(&self.namespaces, ns, local, &mut included, &mut queue);
         }
 
         let mut narrowed_actions: BTreeMap<String, JsonValue> = BTreeMap::new();
@@ -109,7 +98,7 @@ impl SchemaNarrower {
                         &self.namespaces,
                         "Norn",
                         &narrowed,
-                        &mut included_entities,
+                        &mut included,
                         &mut queue,
                     );
                     narrowed_actions.insert(action_id.to_owned(), narrowed);
@@ -123,7 +112,7 @@ impl SchemaNarrower {
                     &self.namespaces,
                     ns_name,
                     def,
-                    &mut included_entities,
+                    &mut included,
                     &mut queue,
                 );
             }
@@ -132,14 +121,14 @@ impl SchemaNarrower {
         while let Some((ns_name, local)) = queue.pop_front() {
             if let Some(def) = self
                 .namespaces
-                .get(&ns_name)
-                .and_then(|ns| ns.entity_types.get(&local))
+                .get(ns_name)
+                .and_then(|ns| ns.entity_types.get(local))
             {
                 collect_referenced_entities(
                     &self.namespaces,
-                    &ns_name,
+                    ns_name,
                     def,
-                    &mut included_entities,
+                    &mut included,
                     &mut queue,
                 );
             }
@@ -148,15 +137,15 @@ impl SchemaNarrower {
         let mut out_namespaces: BTreeMap<String, JsonValue> = BTreeMap::new();
         for (ns_name, ns_def) in &self.namespaces {
             let mut entities = BTreeMap::new();
-            for (ent_ns, ent_local) in &included_entities {
-                if ent_ns == ns_name
-                    && let Some(def) = ns_def.entity_types.get(ent_local)
-                {
-                    entities.insert(ent_local.clone(), def.clone());
+            if let Some(locals) = included.get(ns_name.as_str()) {
+                for &ent_local in locals {
+                    if let Some(def) = ns_def.entity_types.get(ent_local) {
+                        entities.insert(ent_local.to_owned(), def.clone());
+                    }
                 }
             }
             let ns_actions = if ns_name == "Norn" {
-                narrowed_actions.clone()
+                std::mem::take(&mut narrowed_actions)
             } else {
                 BTreeMap::new()
             };
@@ -204,30 +193,30 @@ fn qualify_type_name(current_ns: &str, name: &str) -> String {
     }
 }
 
-fn enqueue_entity(
-    namespaces: &BTreeMap<String, NamespaceDef>,
+fn enqueue_entity<'a>(
+    namespaces: &'a BTreeMap<String, NamespaceDef>,
     ns: &str,
     local: &str,
-    included: &mut BTreeSet<(String, String)>,
-    queue: &mut VecDeque<(String, String)>,
+    included: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+    queue: &mut VecDeque<(&'a str, &'a str)>,
 ) {
-    if namespaces
-        .get(ns)
-        .is_some_and(|def| def.entity_types.contains_key(local))
+    if let Some((ns_key, def)) = namespaces.get_key_value(ns)
+        && let Some((local_key, _)) = def.entity_types.get_key_value(local)
+        && included
+            .entry(ns_key.as_str())
+            .or_default()
+            .insert(local_key.as_str())
     {
-        let key = (ns.to_owned(), local.to_owned());
-        if included.insert(key.clone()) {
-            queue.push_back(key);
-        }
+        queue.push_back((ns_key.as_str(), local_key.as_str()));
     }
 }
 
-fn resolve_and_enqueue(
-    namespaces: &BTreeMap<String, NamespaceDef>,
+fn resolve_and_enqueue<'a>(
+    namespaces: &'a BTreeMap<String, NamespaceDef>,
     current_ns: &str,
     name: &str,
-    included: &mut BTreeSet<(String, String)>,
-    queue: &mut VecDeque<(String, String)>,
+    included: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+    queue: &mut VecDeque<(&'a str, &'a str)>,
 ) {
     if let Some((ns, local)) = name.rsplit_once("::") {
         enqueue_entity(namespaces, ns, local, included, queue);
@@ -260,33 +249,21 @@ fn is_builtin_cedar_type(name: &str) -> bool {
     )
 }
 
-fn collect_referenced_entities(
-    namespaces: &BTreeMap<String, NamespaceDef>,
+fn collect_referenced_entities<'a>(
+    namespaces: &'a BTreeMap<String, NamespaceDef>,
     current_ns: &str,
     value: &JsonValue,
-    included: &mut BTreeSet<(String, String)>,
-    queue: &mut VecDeque<(String, String)>,
+    included: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+    queue: &mut VecDeque<(&'a str, &'a str)>,
 ) {
     match value {
         JsonValue::Object(map) => {
-            if let Some(JsonValue::Array(members)) = map.get("memberOfTypes") {
-                for item in members {
-                    if let JsonValue::String(name) = item {
-                        resolve_and_enqueue(namespaces, current_ns, name, included, queue);
-                    }
-                }
-            }
-            if let Some(JsonValue::Array(types)) = map.get("principalTypes") {
-                for item in types {
-                    if let JsonValue::String(name) = item {
-                        resolve_and_enqueue(namespaces, current_ns, name, included, queue);
-                    }
-                }
-            }
-            if let Some(JsonValue::Array(types)) = map.get("resourceTypes") {
-                for item in types {
-                    if let JsonValue::String(name) = item {
-                        resolve_and_enqueue(namespaces, current_ns, name, included, queue);
+            for key in ["memberOfTypes", "principalTypes", "resourceTypes"] {
+                if let Some(JsonValue::Array(items)) = map.get(key) {
+                    for item in items {
+                        if let JsonValue::String(name) = item {
+                            resolve_and_enqueue(namespaces, current_ns, name, included, queue);
+                        }
                     }
                 }
             }
