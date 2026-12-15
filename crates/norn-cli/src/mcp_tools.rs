@@ -664,6 +664,7 @@ pub(crate) fn call_tool(
         | Command::Question(_)
         | Command::Dashboard(_)
         | Command::Openapi
+        | Command::Osi(_)
         | Command::SourceDigest { .. }
         | Command::Version { .. }
         | Command::Dev(_)

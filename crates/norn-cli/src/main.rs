@@ -16,6 +16,7 @@ mod introspect;
 mod local;
 mod mcp;
 mod mcp_tools;
+mod osi_cmd;
 mod pack_lock;
 mod red_team;
 use clap::{Args, Parser, Subcommand};
@@ -180,6 +181,8 @@ pub(crate) enum Command {
     Check(CheckArgs),
     /// Print generated core IR and checker `OpenAPI` components.
     Openapi,
+    /// Export, import, or scaffold OSI 0.1.1 and Apache Ossie 0.2.0 semantic models.
+    Osi(osi_cmd::OsiArgs),
     /// Print the HOST-TREE-1 source-tree digest of a directory.
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -297,6 +300,7 @@ fn command_wants_json(command: &Command) -> bool {
     match command {
         Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
         Command::Cell(args) => args.wants_json(),
+        Command::Osi(args) => args.wants_json(),
         Command::Test(args) => args.json,
         Command::Introspect(args) => args.json,
         Command::Perform(_) => true,
@@ -342,6 +346,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 .map(|document| (document, true))
                 .map_err(|error| error.to_string()),
         ),
+        Command::Osi(args) => osi_cmd::execute(&args),
         Command::SourceDigest { dir } => {
             legacy_to_output(source_digest(&dir).map(|document| (document, true)))
         }
