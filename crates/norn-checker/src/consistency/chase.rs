@@ -53,7 +53,11 @@ pub struct ChaseBudget {
 
 impl Default for ChaseBudget {
     fn default() -> Self {
-        Self { max_facts: 4096, max_nulls: 4096, max_steps: 1_000_000 }
+        Self {
+            max_facts: 4096,
+            max_nulls: 4096,
+            max_steps: 1_000_000,
+        }
     }
 }
 
@@ -98,8 +102,13 @@ impl std::io::Write for &AdmissionWork {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChaseError {
     Theory(TheoryError),
-    NotWeaklyAcyclic { rules: Vec<String> },
-    BudgetExceeded { resource: &'static str, limit: usize },
+    NotWeaklyAcyclic {
+        rules: Vec<String>,
+    },
+    BudgetExceeded {
+        resource: &'static str,
+        limit: usize,
+    },
     Internal(String),
 }
 
@@ -149,7 +158,10 @@ impl Job<'_> {
             };
             for v in &fact.values {
                 if let Value::Null(id) = v {
-                    state.next_null = state.next_null.zip(id.checked_add(1)).map(|(a, b)| a.max(b));
+                    state.next_null = state
+                        .next_null
+                        .zip(id.checked_add(1))
+                        .map(|(a, b)| a.max(b));
                 }
             }
             state.insert(fact.clone(), BTreeSet::new(), BTreeSet::from([idx]))?;
@@ -193,7 +205,12 @@ pub(crate) fn chase_with_work(
         record_arity(&mut sig, &f.relation, f.values.len()).map_err(ChaseError::Theory)?;
     }
     weakly_acyclic(theory, &sig, budget, work)?;
-    let job = Job { deps: &theory.dependencies, facts, budget, work };
+    let job = Job {
+        deps: &theory.dependencies,
+        facts,
+        budget,
+        work,
+    };
     let all_rules: Vec<usize> = (0..job.deps.len()).collect();
     let all_facts: Vec<usize> = (0..facts.len()).collect();
     let failure = match job.run(&all_rules, &all_facts) {
@@ -212,7 +229,11 @@ pub(crate) fn chase_with_work(
     let min = match job.run(&rules, &inputs) {
         Err(Halt::Conflict(m)) => *m,
         Err(Halt::Refused(err)) => return Err(err),
-        Ok(_) => return Err(ChaseError::Internal("the minimised conflict no longer fails".into())),
+        Ok(_) => {
+            return Err(ChaseError::Internal(
+                "the minimised conflict no longer fails".into(),
+            ));
+        }
     };
     let rule_id = |i: &usize| job.deps.get(*i).map(|d| d.id().to_owned());
     Ok(ChaseOutcome::Conflict(Conflict {
@@ -220,7 +241,10 @@ pub(crate) fn chase_with_work(
         left: min.left,
         right: min.right,
         rules: rules.iter().filter_map(rule_id).collect(),
-        witness: inputs.iter().filter_map(|i| facts.get(*i).cloned()).collect(),
+        witness: inputs
+            .iter()
+            .filter_map(|i| facts.get(*i).cloned())
+            .collect(),
         matched: min.matched,
     }))
 }
@@ -257,7 +281,11 @@ fn weakly_acyclic(
         let Dependency::Tgd(tgd) = dep else {
             continue;
         };
-        let (bvars, hvars, hpos) = (variables(&tgd.body), variables(&tgd.head), positions(&tgd.head));
+        let (bvars, hvars, hpos) = (
+            variables(&tgd.body),
+            variables(&tgd.head),
+            positions(&tgd.head),
+        );
         for (var, from) in positions(&tgd.body) {
             let in_head = BTreeSet::contains(&hvars, var);
             for (hvar, to) in &hpos {
@@ -271,7 +299,10 @@ fn weakly_acyclic(
             }
         }
     }
-    let graph = Graph { nodes, edges: edges.into_iter().collect() };
+    let graph = Graph {
+        nodes,
+        edges: edges.into_iter().collect(),
+    };
     let limits = Budget {
         max_nodes: graph.nodes.len(),
         max_edges: graph.edges.len(),
@@ -281,13 +312,17 @@ fn weakly_acyclic(
     let unit = graph.nodes.len().saturating_add(graph.edges.len());
     for (from, to, rule) in special {
         work.charge_units(unit)?;
-        let reached = reachability(&graph, &[to], Direction::Downstream, limits).map_err(|err| {
-            if let norn_datalog::graph::Error::BudgetExceeded(e) = &err {
-                ChaseError::BudgetExceeded { resource: "steps", limit: e.limit }
-            } else {
-                ChaseError::Internal(err.to_string())
-            }
-        })?;
+        let reached =
+            reachability(&graph, &[to], Direction::Downstream, limits).map_err(|err| {
+                if let norn_datalog::graph::Error::BudgetExceeded(e) = &err {
+                    ChaseError::BudgetExceeded {
+                        resource: "steps",
+                        limit: e.limit,
+                    }
+                } else {
+                    ChaseError::Internal(err.to_string())
+                }
+            })?;
         if BTreeSet::contains(&reached, &from) {
             cyclic.insert(rule.to_owned());
         }
@@ -295,7 +330,9 @@ fn weakly_acyclic(
     if cyclic.is_empty() {
         Ok(())
     } else {
-        Err(ChaseError::NotWeaklyAcyclic { rules: cyclic.into_iter().collect() })
+        Err(ChaseError::NotWeaklyAcyclic {
+            rules: cyclic.into_iter().collect(),
+        })
     }
 }
 
@@ -337,10 +374,15 @@ pub(crate) fn first_violation_with_work(
         Halt::Refused(e) => e,
         Halt::Conflict(_) => ChaseError::Internal("closed-world check cannot conflict".into()),
     };
-    let found = state.matches(dependency.body(), &mut Binding::new(), false).map_err(refused)?;
+    let found = state
+        .matches(dependency.body(), &mut Binding::new(), false)
+        .map_err(refused)?;
     for (mut binding, used) in found {
         let violated = match dependency {
-            Dependency::Tgd(t) => state.matches(&t.head, &mut binding, true).map_err(refused)?.is_empty(),
+            Dependency::Tgd(t) => state
+                .matches(&t.head, &mut binding, true)
+                .map_err(refused)?
+                .is_empty(),
             Dependency::Egd(e) => resolve(&e.left, &binding) != resolve(&e.right, &binding),
         };
         if violated {
@@ -412,11 +454,23 @@ impl State {
 
     fn push_unchecked(&mut self, fact: Fact, rules: BTreeSet<usize>, inputs: BTreeSet<usize>) {
         let idx = self.records.len();
-        self.by_rel.entry(fact.relation.clone()).or_default().push(idx);
-        self.records.push(Record { fact, rules, inputs });
+        self.by_rel
+            .entry(fact.relation.clone())
+            .or_default()
+            .push(idx);
+        self.records.push(Record {
+            fact,
+            rules,
+            inputs,
+        });
     }
 
-    fn insert(&mut self, fact: Fact, rules: BTreeSet<usize>, inputs: BTreeSet<usize>) -> Result<bool, Halt> {
+    fn insert(
+        &mut self,
+        fact: Fact,
+        rules: BTreeSet<usize>,
+        inputs: BTreeSet<usize>,
+    ) -> Result<bool, Halt> {
         if !self.seen.insert(fact.clone()) {
             return Ok(false);
         }
@@ -429,14 +483,19 @@ impl State {
     }
 
     fn facts_at(&self, indices: &[usize]) -> Vec<Fact> {
-        indices.iter().filter_map(|&i| self.records.get(i).map(|r| r.fact.clone())).collect()
+        indices
+            .iter()
+            .filter_map(|&i| self.records.get(i).map(|r| r.fact.clone()))
+            .collect()
     }
 
     fn fresh_null(&mut self) -> Result<Value, Halt> {
         if self.created_nulls >= self.budget.max_nulls {
             return Err(over("nulls", self.budget.max_nulls));
         }
-        let id = self.next_null.ok_or_else(|| over("null labels", usize::MAX))?;
+        let id = self
+            .next_null
+            .ok_or_else(|| over("null labels", usize::MAX))?;
         self.next_null = id.checked_add(1);
         self.created_nulls = self.created_nulls.saturating_add(1);
         Ok(Value::Null(id))
@@ -448,12 +507,21 @@ impl State {
         binding: &mut Binding,
         first_only: bool,
     ) -> Result<Vec<(Binding, Vec<usize>)>, Halt> {
-        let mut out = MatchOut { used: Vec::new(), found: Vec::new(), first_only };
+        let mut out = MatchOut {
+            used: Vec::new(),
+            found: Vec::new(),
+            first_only,
+        };
         self.extend(atoms, binding, &mut out)?;
         Ok(out.found)
     }
 
-    fn extend(&mut self, atoms: &[Atom], binding: &mut Binding, out: &mut MatchOut) -> Result<(), Halt> {
+    fn extend(
+        &mut self,
+        atoms: &[Atom],
+        binding: &mut Binding,
+        out: &mut MatchOut,
+    ) -> Result<(), Halt> {
         let Some((atom, rest)) = atoms.split_first() else {
             out.found.push((binding.clone(), out.used.clone()));
             return Ok(());
@@ -473,18 +541,22 @@ impl State {
                 continue;
             }
             let mut bound = Vec::new();
-            let unified = atom.terms.iter().zip(&rec.fact.values).all(|(t, v)| match t {
-                Term::Const(text) => matches!(v, Value::Const(c) if c == text),
-                Term::Var(name) => {
-                    if let Some(ex) = binding.get(name) {
-                        ex == v
-                    } else {
-                        binding.insert(name.clone(), v.clone());
-                        bound.push(name.clone());
-                        true
+            let unified = atom
+                .terms
+                .iter()
+                .zip(&rec.fact.values)
+                .all(|(t, v)| match t {
+                    Term::Const(text) => matches!(v, Value::Const(c) if c == text),
+                    Term::Var(name) => {
+                        if let Some(ex) = binding.get(name) {
+                            ex == v
+                        } else {
+                            binding.insert(name.clone(), v.clone());
+                            bound.push(name.clone());
+                            true
+                        }
                     }
-                }
-            });
+                });
             if unified {
                 out.used.push(index);
                 self.extend(rest, binding, out)?;
@@ -518,14 +590,23 @@ impl State {
                         (Value::Const(_), Value::Const(_)) => {
                             let matched = self.facts_at(&used);
                             return Err(Halt::Conflict(Box::new(Failure {
-                                egd: index, left, right, matched, rules, inputs,
+                                egd: index,
+                                left,
+                                right,
+                                matched,
+                                rules,
+                                inputs,
                             })));
                         }
                         (Value::Null(_), Value::Const(_)) => true,
                         (Value::Const(_), Value::Null(_)) => false,
                         (Value::Null(a), Value::Null(b)) => a > b,
                     };
-                    let (from, to) = if replace_left { (left, right) } else { (right, left) };
+                    let (from, to) = if replace_left {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
                     self.substitute(&from, &to, &rules, &inputs)?;
                     continue 'restart;
                 }
@@ -588,7 +669,10 @@ impl State {
                     values.push(val);
                 }
                 changed |= self.insert(
-                    Fact { relation: atom.relation.clone(), values },
+                    Fact {
+                        relation: atom.relation.clone(),
+                        values,
+                    },
                     rules.clone(),
                     inputs.clone(),
                 )?;

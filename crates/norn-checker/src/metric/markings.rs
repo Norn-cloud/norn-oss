@@ -38,7 +38,11 @@ impl Checker<'_> {
         at: &str,
     ) {
         if let Some(prop) = property {
-            self.unmarked(object_type, &dimension_path(prop), &format!("{at}/aggregate"));
+            self.unmarked(
+                object_type,
+                &dimension_path(prop),
+                &format!("{at}/aggregate"),
+            );
         }
         self.unmarked(object_type, time_dimension, &format!("{at}/window"));
     }
@@ -56,9 +60,11 @@ pub fn retained_metric_markings(
         .filter_map(|(i, def)| super::bind_metric(i, def).ok())
         .collect();
     let mut checker = Checker::new(catalog);
-    checker
-        .metrics
-        .extend(bound.iter().map(|m| (m.def.name.as_str(), (m.source_index, m))));
+    checker.metrics.extend(
+        bound
+            .iter()
+            .map(|m| (m.def.name.as_str(), (m.source_index, m))),
+    );
     for m in &bound {
         let at = format!("/metrics/{}", m.source_index);
         let root = match m.measure {

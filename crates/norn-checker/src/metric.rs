@@ -193,10 +193,7 @@ fn check_bound_metrics<'a>(
         if !valid_name(&m.def.name) {
             c.reject_at(codes::INVALID_NAME, &at, "name");
         }
-        if c.metrics
-            .insert(&m.def.name, (m.source_index, m))
-            .is_some()
-        {
+        if c.metrics.insert(&m.def.name, (m.source_index, m)).is_some() {
             c.reject_at(codes::DUPLICATE_METRIC, &at, "name");
         }
         let owner = m.def.norn.owner.as_str();
@@ -574,7 +571,13 @@ impl<'a> Checker<'a> {
             self.numeric_additivity(root, prop, metric, agg, at);
         }
         if resolved.is_some_and(|p| {
-            matches!(&p.kind, EK::Base(PT::Decimal { per_unit: Some(_), .. }))
+            matches!(
+                &p.kind,
+                EK::Base(PT::Decimal {
+                    per_unit: Some(_),
+                    ..
+                })
+            )
         }) {
             self.reject_at(codes::UNSUPPORTED_SEMANTICS, at, "measure");
             return None;
@@ -594,7 +597,13 @@ impl<'a> Checker<'a> {
         if !matches!(agg, Agg::Sum | Agg::Count) && *add != Add::NonAdditive {
             self.reject_at(codes::INVALID_ADDITIVITY, at, "additivity");
         }
-        if matches!(add, Add::SemiAdditive { aggregate: Reaggregate::Sum, .. }) {
+        if matches!(
+            add,
+            Add::SemiAdditive {
+                aggregate: Reaggregate::Sum,
+                ..
+            }
+        ) {
             self.reject_at(codes::INVALID_ADDITIVITY, at, "additivity/aggregate");
         }
         self.time_and_filters(metric, root, at);
@@ -627,7 +636,10 @@ impl<'a> Checker<'a> {
         at: &str,
     ) -> Option<SignatureCurrency> {
         let source = prop.and_then(|p| {
-            if let EK::Base(PT::Decimal { currency_source, .. }) = &p.kind {
+            if let EK::Base(PT::Decimal {
+                currency_source, ..
+            }) = &p.kind
+            {
                 currency_source.as_ref()
             } else {
                 None
@@ -672,7 +684,8 @@ impl<'a> Checker<'a> {
         {
             self.reject_at(codes::INVALID_TIME, at, "timeDimension");
         }
-        let wg_pfx = "type_params/metric_aggregation_params/non_additive_dimension/window_groupings";
+        let wg_pfx =
+            "type_params/metric_aggregation_params/non_additive_dimension/window_groupings";
         for (i, g) in metric.snapshot_groupings.iter().enumerate() {
             let g_at = format!("{at}/{wg_pfx}/{i}");
             if let Some(p) = self.path(root, g, &g_at)
@@ -751,7 +764,8 @@ impl<'a> Checker<'a> {
                     matches!(filter.value, RuntimeValue::Null) && nullable
                 }
             } else {
-                prop.check_predicate_literal(&filter.value, nullable).is_ok()
+                prop.check_predicate_literal(&filter.value, nullable)
+                    .is_ok()
             };
             if !is_scalar(prop)
                 || !literal
@@ -822,7 +836,8 @@ fn bind_simple<'a>(
                 "type_params/metric_aggregation_params/non_additive_dimension/name",
             ));
         }
-        if snap.window_groupings.iter().collect::<BTreeSet<_>>().len() != snap.window_groupings.len()
+        if snap.window_groupings.iter().collect::<BTreeSet<_>>().len()
+            != snap.window_groupings.len()
         {
             return Err((
                 codes::INVALID_DIMENSION,
