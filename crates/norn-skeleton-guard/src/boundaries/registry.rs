@@ -240,6 +240,7 @@ pub(super) const CRATES: &[Boundary] = &[
             "norn-cell",
             "norn-checker",
             "norn-core",
+            "norn-datalog",
             "norn-ir",
             "norn-kernel",
             "norn-projections",
@@ -269,7 +270,7 @@ pub(super) const CRATES: &[Boundary] = &[
     Boundary {
         name: "norn-skeleton-guard",
         ring: Ring::Tooling,
-        allowed_norn: &["norn-canonical"],
+        allowed_norn: &["norn-canonical", "norn-datalog"],
         dev_only_norn: &[],
         third_party: &[],
     },

@@ -1,5 +1,5 @@
 //! `ArrowSnapshotBus` extraction and governed reads (cache miss against cache
-//! hit), the two-stage `datafox` recursive bill-of-materials closure over the
+//! hit), the two-stage `norn-datalog` recursive bill-of-materials closure over the
 //! governed edge batch, and the governed SQL join of that closure with part
 //! costs through the sandboxed compose engine.
 

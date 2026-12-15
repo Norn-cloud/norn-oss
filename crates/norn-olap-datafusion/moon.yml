@@ -4,6 +4,7 @@ dependsOn:
   - norn-cell
   - norn-checker
   - norn-core
+  - norn-datalog
   - norn-ir
   - norn-projections
 project:
