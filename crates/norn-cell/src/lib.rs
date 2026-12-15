@@ -60,6 +60,7 @@ pub mod retained;
 mod scrub;
 pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;
+pub mod search;
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
