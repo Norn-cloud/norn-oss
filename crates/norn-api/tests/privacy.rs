@@ -380,7 +380,7 @@ impl Hooked {
     fn fire(&self, sql: &str, params: &[SqlValue]) {
         let m = norn_cell::dataset_manifest::MANIFEST_EVENT;
         let has = |p: &SqlValue| matches!(p, SqlValue::Text(t) if t == m);
-        if (sql.contains(m) || params.iter().any(has))
+        if (sql.contains(m) || sql.contains("(\"event_kind\" & 8)") || params.iter().any(has))
             && let Some(hook) = self.hook.lock().unwrap().take()
         {
             hook();
