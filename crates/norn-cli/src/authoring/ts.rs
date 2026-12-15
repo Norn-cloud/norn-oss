@@ -6,6 +6,7 @@
 
 mod effect;
 mod output;
+mod raw_cache;
 pub(crate) mod v2;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,7 +18,7 @@ use norn_authoring::{
     DefinitionsCompileOptions, DefinitionsCompileOutcome, EnvelopeOptions, FlowCompileOptions,
     FlowCompileOutcome, PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker, ProfileDiagnostic,
     QuestionsCompileOutcome, compile_dashboards_vfs, compile_definitions_program,
-    compile_flow_program, compile_questions_vfs, extract_relative_module_specifiers,
+    compile_flow_program, compile_questions_vfs, extract_module_imports,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -25,6 +26,10 @@ use serde_json::{Value, json};
 use crate::cache::{self, Entry, sha256_hex};
 
 use self::output::{ArtifactSink, Emission, collect_retained_questions, emit_artifact};
+pub(super) use self::raw_cache::normalize_lexical_relative;
+use self::raw_cache::{
+    count_leading_parent_dirs, fold_within_root, normalize_display_join, relative_candidates,
+};
 use super::AuthoringFailure;
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{
@@ -75,6 +80,7 @@ pub(super) struct MountedTsContext {
     pub(super) source_paths: BTreeMap<String, String>,
     closure_hash: Option<String>,
     effect_dir: Option<PathBuf>,
+    extra_imports: Vec<(PathBuf, String)>,
 }
 
 fn diagnostics_json(file: &str, diagnostics: &[ProfileDiagnostic]) -> String {
@@ -88,7 +94,6 @@ fn diagnostics_json(file: &str, diagnostics: &[ProfileDiagnostic]) -> String {
 
 pub(super) struct TsCompileCache {
     entry: Entry,
-    effect_key: String,
 }
 
 impl TsCompileCache {
@@ -99,16 +104,12 @@ impl TsCompileCache {
 
 impl MountedTsContext {
     /// Confined callers revalidate the external package with a bounded, no-follow mount.
-    fn effect_key(&self, boundary_root: Option<&Path>, memoized: bool) -> Option<String> {
+    fn effect_key(&self, boundary_root: Option<&Path>) -> Option<String> {
         match &self.effect_dir {
             None => Some(String::new()),
             Some(dir) if boundary_root.is_none() => {
                 let _stage = cache::stage("effect_fingerprint");
-                if memoized {
-                    cache::memoized_effect_fingerprint(dir, effect::fingerprint)
-                } else {
-                    effect::fingerprint(dir)
-                }
+                cache::memoized_effect_fingerprint(dir, effect::fingerprint)
             }
             Some(_) => None,
         }
@@ -121,12 +122,11 @@ impl MountedTsContext {
         options: impl Serialize,
     ) -> Option<TsCompileCache> {
         let closure = self.closure_hash.as_ref()?;
-        let effect_key = self.effect_key(boundary_root, true)?;
+        let effect_key = self.effect_key(boundary_root)?;
         let entry = Entry::new(stage, (closure, &effect_key, options))?;
-        Some(TsCompileCache { entry, effect_key })
+        Some(TsCompileCache { entry })
     }
 
-    /// Check the fingerprint again after mounting before publishing a result.
     pub(super) fn mount_for_compile(
         &mut self,
         boundary_root: Option<&Path>,
@@ -135,9 +135,7 @@ impl MountedTsContext {
         if boundary_root.is_none() {
             self.mount_effect()?;
         }
-        Ok(cache.and_then(|cache| {
-            (self.effect_key(boundary_root, false)? == cache.effect_key).then_some(cache.entry)
-        }))
+        Ok(cache.map(|cache| cache.entry))
     }
 
     fn mount_effect(&mut self) -> Result<(), AuthoringFailure> {
@@ -170,92 +168,6 @@ fn enrich_effect_resolution_hint(diagnostics: Vec<ProfileDiagnostic>) -> Vec<Pro
 
 pub(super) fn is_ts_support_file(_name: &str, path: &Path) -> bool {
     classify_source_file(path) == Some(SourceLang::TypeScript) || is_json_file(path)
-}
-
-pub(super) fn normalize_lexical_relative(path: &Path) -> PathBuf {
-    let mut up_count: usize = 0;
-    let mut normals: Vec<&std::ffi::OsStr> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::ParentDir => {
-                if normals.pop().is_none() {
-                    up_count = up_count.saturating_add(1);
-                }
-            }
-            Component::Normal(part) => normals.push(part),
-        }
-    }
-    let mut normalized = PathBuf::new();
-    for _step in 0..up_count {
-        normalized.push("..");
-    }
-    for part in normals {
-        normalized.push(part);
-    }
-    normalized
-}
-
-fn normalize_display_join(base: &Path, rel: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in base.join(rel).components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(Path::new("/")),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
-}
-
-fn relative_candidates(importer_rel: &Path, specifier: &str) -> Vec<PathBuf> {
-    let importer_dir = importer_rel.parent().unwrap_or_else(|| Path::new(""));
-    let base = normalize_lexical_relative(&importer_dir.join(specifier));
-    let mut probes = Vec::with_capacity(6);
-    probes.push(base.clone());
-    for suffix in [".ts", ".tsx", ".d.ts", ".json"] {
-        let mut with_ext = base.as_os_str().to_os_string();
-        with_ext.push(suffix);
-        probes.push(PathBuf::from(with_ext));
-    }
-    probes.push(base.join("index.ts"));
-    probes
-}
-
-/// Folds `..` lexically in a workspace-relative path; `None` when it climbs above the root.
-fn fold_within_root(rel: &Path) -> Option<PathBuf> {
-    let mut folded = PathBuf::new();
-    for component in rel.components() {
-        match component {
-            Component::Normal(segment) => folded.push(segment),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !folded.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(folded)
-}
-
-fn count_leading_parent_dirs(rel: &Path) -> usize {
-    let mut count = 0_usize;
-    for comp in rel.components() {
-        if comp == Component::ParentDir {
-            count = count.saturating_add(1);
-        } else {
-            break;
-        }
-    }
-    count
 }
 
 fn virtual_path_from_rel(rel: &Path, up_levels: usize) -> Result<String, AuthoringFailure> {
@@ -369,12 +281,19 @@ fn seed_closure_inputs(inputs: TsClosureInputs<'_>) -> Result<SeededClosure, Aut
     })
 }
 
+struct CollectedClosure {
+    root_rels: Vec<PathBuf>,
+    loaded: Vec<LoadedFile>,
+    needs_full_effect: bool,
+    extra_imports: Vec<(PathBuf, String)>,
+}
+
 fn collect_ts_import_closure(
     base_dir: &TrustedDir,
     inputs: TsClosureInputs<'_>,
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
-) -> Result<(Vec<PathBuf>, Vec<LoadedFile>), AuthoringFailure> {
+) -> Result<CollectedClosure, AuthoringFailure> {
     let package_hint_path = inputs.package_hint_path;
     let confined_root = boundary_root
         .map(|root| -> Result<(TrustedDir, PathBuf), AuthoringFailure> {
@@ -395,10 +314,15 @@ fn collect_ts_import_closure(
         mut loaded,
     } = seed_closure_inputs(inputs)?;
     let mut imported_count: usize = 0;
+    let mut needs_full_effect = false;
+    let mut extra_imports: Vec<(PathBuf, String)> = Vec::new();
+    let track_hashes = boundary_root.is_none() && cache::active();
     while let Some((current, depth)) = queue.pop_front() {
         if depth < MAX_LOCAL_IMPORT_DEPTH && !is_json_file(&current.display_path) {
             let file_name = display_posix_path(&current.rel_path);
-            for spec in extract_relative_module_specifiers(&current.content, &file_name) {
+            let extracted = extract_module_imports(&current.content, &file_name);
+            needs_full_effect |= extracted.needs_full_effect;
+            for spec in extracted.relative {
                 for candidate in relative_candidates(&current.rel_path, &spec) {
                     if visited.contains(&candidate) {
                         break;
@@ -424,6 +348,10 @@ fn collect_ts_import_closure(
                             )));
                         }
                         imported_count = imported_count.saturating_add(1);
+                        if track_hashes {
+                            extra_imports
+                                .push((candidate.clone(), sha256_hex(imported_text.as_bytes())));
+                        }
                         let candidate_display =
                             normalize_display_join(base_dir.display_path(), &candidate);
                         visited.insert(candidate.clone());
@@ -442,7 +370,12 @@ fn collect_ts_import_closure(
         }
         loaded.push(current);
     }
-    Ok((root_rels, loaded))
+    Ok(CollectedClosure {
+        root_rels,
+        loaded,
+        needs_full_effect,
+        extra_imports,
+    })
 }
 
 fn load_profile() -> Result<Profile, AuthoringFailure> {
@@ -462,17 +395,26 @@ pub(super) fn prepare_ts_closure(
     budget: &mut InvocationBudget,
 ) -> Result<MountedTsContext, AuthoringFailure> {
     let _stage = cache::stage("mount_vfs");
+    let package_hint_path = inputs.package_hint_path;
+    let CollectedClosure {
+        root_rels,
+        loaded,
+        needs_full_effect,
+        extra_imports,
+    } = collect_ts_import_closure(base_dir, inputs, boundary_root, budget)?;
     let profile = load_profile()?;
     let mut vfs = BoundedVfs::default();
-    let effect_dir =
-        discover_tool_root(inputs.package_hint_path, explicit_tool_root, boundary_root)
+    let effect_dir = if explicit_tool_root.is_some() || needs_full_effect {
+        discover_tool_root(package_hint_path, explicit_tool_root, boundary_root)
             .map_err(AuthoringFailure::Io)?
-            .map(|root| root.join("node_modules/effect"));
+            .map(|root| root.join("node_modules/effect"))
+    } else {
+        None
+    };
     if boundary_root.is_some() {
         effect::mount(&mut vfs, &profile, effect_dir.as_deref(), boundary_root)?;
     }
 
-    let (root_rels, loaded) = collect_ts_import_closure(base_dir, inputs, boundary_root, budget)?;
     let up_levels = loaded
         .iter()
         .map(|file| count_leading_parent_dirs(&file.rel_path))
@@ -520,6 +462,7 @@ pub(super) fn prepare_ts_closure(
         source_paths,
         closure_hash,
         effect_dir,
+        extra_imports,
     })
 }
 
@@ -752,6 +695,14 @@ pub(crate) fn compile_ts_targets_into(
         TsCompileTarget::SingleFile { .. } => true,
         TsCompileTarget::Directory { root_files, .. } => root_files.len() == 1,
     };
+    let (raw_entry, subdir_files_loaded) =
+        match raw_cache::try_hit(&target, opts, single_module, seen_ids, out, budget)? {
+            raw_cache::RawCacheLookup::Hit => return Ok(()),
+            raw_cache::RawCacheLookup::Miss {
+                entry,
+                subdir_files,
+            } => (entry, subdir_files),
+        };
     let mut mounted = match target {
         TsCompileTarget::SingleFile {
             parent_dir,
@@ -773,9 +724,11 @@ pub(crate) fn compile_ts_targets_into(
             support_files,
             pinned_subdirs,
         } => {
-            let subdir_files =
-                read_files_in_pinned_subdirs(pinned_subdirs, is_ts_support_file, budget)
-                    .map_err(AuthoringFailure::Io)?;
+            let subdir_files = match subdir_files_loaded {
+                Some(files) => files,
+                None => read_files_in_pinned_subdirs(pinned_subdirs, is_ts_support_file, budget)
+                    .map_err(AuthoringFailure::Io)?,
+            };
             let inputs = TsClosureInputs {
                 root_files,
                 support_files,
@@ -790,6 +743,8 @@ pub(crate) fn compile_ts_targets_into(
         *source_path =
             super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
     }
+    let raw_recorder =
+        raw_cache::RawCacheRecorder::new(raw_entry, out, &mut mounted, opts.boundary_root);
     let cached = mounted.compile_cache(
         "ts_compile",
         opts.boundary_root,
@@ -812,15 +767,24 @@ pub(crate) fn compile_ts_targets_into(
         .as_ref()
         .and_then(TsCompileCache::read::<Vec<Emission>>)
     {
-        return emissions
+        emissions
             .iter()
-            .try_for_each(|emission| emission.apply(&mut sink));
+            .try_for_each(|emission| emission.apply(&mut sink))?;
+        if let Some(recorder) = &raw_recorder {
+            recorder.record(&emissions, sink.out);
+        }
+        return Ok(());
     }
     let entry = mounted.mount_for_compile(opts.boundary_root, cached)?;
-    sink.emissions = entry.as_ref().map(|_| Vec::new());
+    sink.emissions = (entry.is_some() || raw_recorder.is_some()).then(Vec::new);
     run_ts_program_compilation_into(mounted, opts, single_module, &mut sink)?;
-    if let Some((entry, emissions)) = entry.zip(sink.emissions) {
-        entry.write(&emissions);
+    if let Some(emissions) = sink.emissions {
+        if let Some(recorder) = &raw_recorder {
+            recorder.record(&emissions, sink.out);
+        }
+        if let Some(entry) = entry {
+            entry.write(&emissions);
+        }
     }
     Ok(())
 }
@@ -838,13 +802,12 @@ pub(crate) fn compile_ts_targets(
         .map_err(AuthoringFailure::Io)
 }
 
-/// Runs `ProfileChecker` on a single `TypeScript` file and returns `(reports_json, all_clean)`.
-pub(crate) fn run_profile(
+fn mount_single_ts_file(
     path: &Path,
     tool_root: Option<&Path>,
-) -> Result<(String, bool), AuthoringFailure> {
-    let mut budget = InvocationBudget::new();
-    let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
+    budget: &mut InvocationBudget,
+) -> Result<MountedTsContext, AuthoringFailure> {
+    let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, budget)?;
     let mut mounted = prepare_single_file_closure(
         &parent_dir,
         &file_name,
@@ -852,9 +815,52 @@ pub(crate) fn run_profile(
         content,
         tool_root,
         None,
-        &mut budget,
+        budget,
     )?;
     mounted.mount_effect()?;
+    Ok(mounted)
+}
+
+fn finish_standalone_values(
+    label: &str,
+    path: &Path,
+    out: Option<&Path>,
+    result: Result<Vec<Value>, Vec<ProfileDiagnostic>>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
+    match result {
+        Ok(values) => {
+            let mut array = BoundedJsonArray::new();
+            for item in &values {
+                array
+                    .push_value(label, item, budget)
+                    .map_err(AuthoringFailure::Io)?;
+            }
+            let rendered = array.finish(label, budget).map_err(AuthoringFailure::Io)?;
+            if let Some(out_path) = out {
+                write_file_atomic(out_path, &rendered).map_err(AuthoringFailure::Io)?;
+                Ok(String::new())
+            } else {
+                Ok(rendered)
+            }
+        }
+        Err(diagnostics) => {
+            let diagnostics = enrich_effect_resolution_hint(diagnostics);
+            Err(AuthoringFailure::Diagnostics(diagnostics_json(
+                &display_posix_path(path),
+                &diagnostics,
+            )))
+        }
+    }
+}
+
+/// Runs `ProfileChecker` on a single `TypeScript` file and returns `(reports_json, all_clean)`.
+pub(crate) fn run_profile(
+    path: &Path,
+    tool_root: Option<&Path>,
+) -> Result<(String, bool), AuthoringFailure> {
+    let mut budget = InvocationBudget::new();
+    let mounted = mount_single_ts_file(path, tool_root, &mut budget)?;
     let root_slices: Vec<&str> = mounted.root_vpaths.iter().map(String::as_str).collect();
     let checker = ProfileChecker::new(mounted.profile);
     let mut reports = checker
@@ -887,17 +893,7 @@ pub(crate) fn run_question(
     allow_empty: bool,
 ) -> Result<String, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
-    let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
-    let mut mounted = prepare_single_file_closure(
-        &parent_dir,
-        &file_name,
-        path,
-        content,
-        tool_root,
-        None,
-        &mut budget,
-    )?;
-    mounted.mount_effect()?;
+    let mounted = mount_single_ts_file(path, tool_root, &mut budget)?;
     let vpath = mounted
         .root_vpaths
         .first()
@@ -912,32 +908,11 @@ pub(crate) fn run_question(
         allow_empty,
     )
     .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
-    match outcome {
-        QuestionsCompileOutcome::Ok { questions } => {
-            let mut array = BoundedJsonArray::new();
-            for question in &questions {
-                array
-                    .push_value("question output", question, &mut budget)
-                    .map_err(AuthoringFailure::Io)?;
-            }
-            let rendered = array
-                .finish("question output", &mut budget)
-                .map_err(AuthoringFailure::Io)?;
-            if let Some(out_path) = out {
-                write_file_atomic(out_path, &rendered).map_err(AuthoringFailure::Io)?;
-                Ok(String::new())
-            } else {
-                Ok(rendered)
-            }
-        }
-        QuestionsCompileOutcome::Err { diagnostics } => {
-            let diagnostics = enrich_effect_resolution_hint(diagnostics);
-            Err(AuthoringFailure::Diagnostics(diagnostics_json(
-                &display_posix_path(path),
-                &diagnostics,
-            )))
-        }
-    }
+    let result = match outcome {
+        QuestionsCompileOutcome::Ok { questions } => Ok(questions),
+        QuestionsCompileOutcome::Err { diagnostics } => Err(diagnostics),
+    };
+    finish_standalone_values("question output", path, out, result, &mut budget)
 }
 
 /// Compiles standalone `Norn.dashboard` declarations from a `TypeScript` file.
@@ -947,17 +922,7 @@ pub(crate) fn run_dashboard(
     tool_root: Option<&Path>,
 ) -> Result<String, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
-    let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
-    let mut mounted = prepare_single_file_closure(
-        &parent_dir,
-        &file_name,
-        path,
-        content,
-        tool_root,
-        None,
-        &mut budget,
-    )?;
-    mounted.mount_effect()?;
+    let mounted = mount_single_ts_file(path, tool_root, &mut budget)?;
     let vpath = mounted
         .root_vpaths
         .first()
@@ -971,30 +936,9 @@ pub(crate) fn run_dashboard(
         CompilerLimits::default(),
     )
     .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
-    match outcome {
-        DashboardsCompileOutcome::Ok { dashboards } => {
-            let mut array = BoundedJsonArray::new();
-            for dashboard in &dashboards {
-                array
-                    .push_value("dashboard output", dashboard, &mut budget)
-                    .map_err(AuthoringFailure::Io)?;
-            }
-            let rendered = array
-                .finish("dashboard output", &mut budget)
-                .map_err(AuthoringFailure::Io)?;
-            if let Some(out_path) = out {
-                write_file_atomic(out_path, &rendered).map_err(AuthoringFailure::Io)?;
-                Ok(String::new())
-            } else {
-                Ok(rendered)
-            }
-        }
-        DashboardsCompileOutcome::Err { diagnostics } => {
-            let diagnostics = enrich_effect_resolution_hint(diagnostics);
-            Err(AuthoringFailure::Diagnostics(diagnostics_json(
-                &display_posix_path(path),
-                &diagnostics,
-            )))
-        }
-    }
+    let result = match outcome {
+        DashboardsCompileOutcome::Ok { dashboards } => Ok(dashboards),
+        DashboardsCompileOutcome::Err { diagnostics } => Err(diagnostics),
+    };
+    finish_standalone_values("dashboard output", path, out, result, &mut budget)
 }

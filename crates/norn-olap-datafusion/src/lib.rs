@@ -4,6 +4,7 @@
 //! zero-copy bridge into the columnar data science engines, the reactive
 //! rollup mirror, and live Tier-2 view execution over the snapshot bus.
 
+pub(crate) mod arrow_conv;
 pub mod compose;
 pub mod datafusion;
 pub mod datalog_bridge;

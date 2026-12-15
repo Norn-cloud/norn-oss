@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::MarkingId;
 use crate::ObjectTypeName;
-use crate::members::present_non_null;
 
 /// Grammar of a [`UtcTimestamp`] (published as the schema `pattern`;
 /// `norn-checker` also checks the date and time exist): RFC 3339 in UTC
@@ -136,52 +135,40 @@ impl FactRef {
     }
 }
 
-/// Where one instance (or one version of it) came from: one record per
-/// contributing source record. See the module docs.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InstanceProvenance {
-    /// The source record the fact was produced from.
-    pub source: SourceRecordRef,
-    /// The mapping version that produced it.
-    pub mapping_version: MappingVersion,
-    /// The transform within that mapping (a mapping rule id such as
-    /// `sales_order.header`); omitted when the mapping has one.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "String")]
-    pub transform: Option<String>,
-    /// When the source system reported the record, when it says so.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "UtcTimestamp")]
-    pub observed_at: Option<UtcTimestamp>,
-    /// When Norn recorded the fact.
-    pub recorded_at: UtcTimestamp,
-    /// Source fields read by the value-producing expression, plus the map's
-    /// subject, source-record, and guard expressions, in mapping source order.
-    /// Nested property reads include the parent collection and qualified child
-    /// predicate/value fields (`collection.field`).
-    /// Omitted when unavailable or empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_fields: Vec<String>,
-    /// Effective classifications propagated from the value-producing and
-    /// identity-source fields, guards, and parent collections. Omitted when
-    /// empty for older or unmarked facts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markings: Vec<MarkingId>,
-    /// The upstream facts the transform read, in mapping order. Omitted when
-    /// empty (the fact came from the source record alone).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub upstream: Vec<FactRef>,
+crate::members::ir_types! {
+    /// Where one instance (or one version of it) came from: one record per
+    /// contributing source record. See the module docs.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct InstanceProvenance {
+        /// The source record the fact was produced from.
+        pub source: SourceRecordRef,
+        /// The mapping version that produced it.
+        pub mapping_version: MappingVersion,
+        /// The transform within that mapping (a mapping rule id such as
+        /// `sales_order.header`); omitted when the mapping has one.
+        opt pub transform: String,
+        /// When the source system reported the record, when it says so.
+        opt pub observed_at: UtcTimestamp,
+        /// When Norn recorded the fact.
+        pub recorded_at: UtcTimestamp,
+        /// Source fields read by the value-producing expression, plus the map's
+        /// subject, source-record, and guard expressions, in mapping source order.
+        /// Nested property reads include the parent collection and qualified child
+        /// predicate/value fields (`collection.field`).
+        /// Omitted when unavailable or empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub source_fields: Vec<String>,
+        /// Effective classifications propagated from the value-producing and
+        /// identity-source fields, guards, and parent collections. Omitted when
+        /// empty for older or unmarked facts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub markings: Vec<MarkingId>,
+        /// The upstream facts the transform read, in mapping order. Omitted when
+        /// empty (the fact came from the source record alone).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub upstream: Vec<FactRef>,
+    }
 }
 
 /// One fact with every provenance record of the source records that resolved

@@ -52,7 +52,6 @@ use crate::entity_v2::interface::InterfaceDef;
 use crate::entity_v2::object::ObjectTypeDef;
 use crate::entity_v2::property::PropertyTypeDef;
 use crate::marking::{MarkingId, MarkingIr};
-use crate::members::present_non_null;
 use crate::rule::JsonObject;
 
 /// `entityVersion` of an EntityIR v2 `entity` payload. A v1 payload has no
@@ -133,257 +132,158 @@ pub enum EntityIrVersion {
     V2_0,
 }
 
-/// EntityIR v2 payload of an `entity` artifact: one object type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EntityRootV2 {
-    /// The form selector; always [`ENTITY_IR_V2_VERSION`].
-    pub entity_version: EntityIrVersion,
-    /// The object type. Its `name` is the artifact's object kind (v1
-    /// `objectKind`), and its `links` are the type's relations.
-    pub object_type: ObjectTypeDef,
-    /// Who may mutate objects of this type. Omitted: generic actions.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "EntityMutationAuthority")]
-    pub mutation_authority: Option<EntityMutationAuthority>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+crate::members::ir_types! {
+    /// EntityIR v2 payload of an `entity` artifact: one object type.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EntityRootV2 {
+        /// The form selector; always [`ENTITY_IR_V2_VERSION`].
+        pub entity_version: EntityIrVersion,
+        /// The object type. Its `name` is the artifact's object kind (v1
+        /// `objectKind`), and its `links` are the type's relations.
+        pub object_type: ObjectTypeDef,
+        /// Who may mutate objects of this type. Omitted: generic actions.
+        opt pub mutation_authority: EntityMutationAuthority,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// EntityIR v2 payload of an `entity` artifact that carries one interface.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EntityInterfaceRootV2 {
-    /// The form selector; always [`ENTITY_IR_V2_VERSION`].
-    pub entity_version: EntityIrVersion,
-    /// The interface.
-    pub interface: InterfaceDef,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+    /// EntityIR v2 payload of an `entity` artifact that carries one interface.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EntityInterfaceRootV2 {
+        /// The form selector; always [`ENTITY_IR_V2_VERSION`].
+        pub entity_version: EntityIrVersion,
+        /// The interface.
+        pub interface: InterfaceDef,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// EntityIR v2 payload of an `entity` artifact that carries one extension of
-/// an object type another layer owns. (`extensions` stays the reserved
-/// extension-slot map every payload root has.)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EntityExtensionRootV2 {
-    /// The form selector; always [`ENTITY_IR_V2_VERSION`].
-    pub entity_version: EntityIrVersion,
-    /// The extension.
-    pub object_type_extension: ObjectTypeExtension,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+    /// EntityIR v2 payload of an `entity` artifact that carries one extension of
+    /// an object type another layer owns. (`extensions` stays the reserved
+    /// extension-slot map every payload root has.)
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EntityExtensionRootV2 {
+        /// The form selector; always [`ENTITY_IR_V2_VERSION`].
+        pub entity_version: EntityIrVersion,
+        /// The extension.
+        pub object_type_extension: ObjectTypeExtension,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// EntityIR v2 payload of an `entity` artifact that carries a catalog of
-/// shared property types (non-empty; checker rule).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PropertyTypeCatalogRootV2 {
-    /// The form selector; always [`ENTITY_IR_V2_VERSION`].
-    pub entity_version: EntityIrVersion,
-    /// The shared property types, in presentation order.
-    pub property_types: Vec<PropertyTypeDef>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+    /// EntityIR v2 payload of an `entity` artifact that carries a catalog of
+    /// shared property types (non-empty; checker rule).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct PropertyTypeCatalogRootV2 {
+        /// The form selector; always [`ENTITY_IR_V2_VERSION`].
+        pub entity_version: EntityIrVersion,
+        /// The shared property types, in presentation order.
+        pub property_types: Vec<PropertyTypeDef>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// EntityIR v2 payload of an `entity` artifact that carries data marking
-/// definitions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MarkingCatalogRootV2 {
-    /// The form selector; always [`ENTITY_IR_V2_VERSION`].
-    pub entity_version: EntityIrVersion,
-    /// The marking definitions, in presentation order.
-    pub markings: Vec<MarkingIr>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+    /// EntityIR v2 payload of an `entity` artifact that carries data marking
+    /// definitions.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct MarkingCatalogRootV2 {
+        /// The form selector; always [`ENTITY_IR_V2_VERSION`].
+        pub entity_version: EntityIrVersion,
+        /// The marking definitions, in presentation order.
+        pub markings: Vec<MarkingIr>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// EntityIR v1 payload of an `entity` artifact (the map-backed form).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EntityRootV1 {
-    /// The object kind: an exact identity without whitespace, control
-    /// characters, or wildcards (checker rule).
-    pub object_kind: String,
-    /// Field name → field definition. Names are non-empty (checker rule).
-    pub fields: BTreeMap<String, EntityFieldV1>,
-    /// Classification markings inherited by every field. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markings: Vec<MarkingId>,
-    /// Who may mutate objects of this kind. Omitted: generic actions.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "EntityMutationAuthority")]
-    pub mutation_authority: Option<EntityMutationAuthority>,
-    /// Customization artifact ids whose `add_field` overlays the engine
-    /// applied, in application order. Each is a non-empty string (checker
-    /// rule); the list may be empty.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub overlay_sources: Option<Vec<String>>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
-}
+    /// EntityIR v1 payload of an `entity` artifact (the map-backed form).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct EntityRootV1 {
+        /// The object kind: an exact identity without whitespace, control
+        /// characters, or wildcards (checker rule).
+        pub object_kind: String,
+        /// Field name → field definition. Names are non-empty (checker rule).
+        pub fields: BTreeMap<String, EntityFieldV1>,
+        /// Classification markings inherited by every field. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub markings: Vec<MarkingId>,
+        /// Who may mutate objects of this kind. Omitted: generic actions.
+        opt pub mutation_authority: EntityMutationAuthority,
+        /// Customization artifact ids whose `add_field` overlays the engine
+        /// applied, in application order. Each is a non-empty string (checker
+        /// rule); the list may be empty.
+        #[schemars(with = "Vec<String>")]
+        opt pub overlay_sources: Vec<String>,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 
-/// One EntityIR v1 field definition, tagged by `type`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum EntityFieldV1 {
-    Text {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    String {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    Integer {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    Number {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    Boolean {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    Object {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    Array {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-    },
-    /// A closed set of string values: non-empty, unique, and each non-blank
-    /// (checker rules).
-    Enum {
-        #[serde(
-            default,
-            deserialize_with = "present_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "bool")]
-        required: Option<bool>,
-        /// Classification markings declared on this field. Omitted when empty.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        markings: Vec<MarkingId>,
-        values: Vec<String>,
-    },
+    /// One EntityIR v1 field definition, tagged by `type`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(
+        tag = "type",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    pub enum EntityFieldV1 {
+        Text {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        String {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        Integer {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        Number {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        Boolean {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        Object {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        Array {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+        },
+        /// A closed set of string values: non-empty, unique, and each non-blank
+        /// (checker rules).
+        Enum {
+            opt required: bool,
+            /// Classification markings declared on this field. Omitted when empty.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            markings: Vec<MarkingId>,
+            values: Vec<String>,
+        },
+    }
 }
 
 impl EntityFieldV1 {
@@ -446,32 +346,22 @@ pub enum EntityAuthorityDomain {
     Tax,
 }
 
-/// Typed payload of a `relation` artifact (RelationIR v1).
-///
-/// v1 only: in EntityIR v2 a relation is a [`crate::Link`] on its source
-/// object type (see the module docs).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RelationRoot {
-    /// Source entity kind (`retail.Item`); non-empty (checker rule).
-    pub from: String,
-    /// Target entity kind; non-empty (checker rule).
-    pub to: String,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "RelationCardinalityV1")]
-    pub cardinality: Option<RelationCardinalityV1>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
+crate::members::ir_types! {
+    /// Typed payload of a `relation` artifact (RelationIR v1).
+    ///
+    /// v1 only: in EntityIR v2 a relation is a [`crate::Link`] on its source
+    /// object type (see the module docs).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct RelationRoot {
+        /// Source entity kind (`retail.Item`); non-empty (checker rule).
+        pub from: String,
+        /// Target entity kind; non-empty (checker rule).
+        pub to: String,
+        opt pub cardinality: RelationCardinalityV1,
+        /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+        opt pub extensions: JsonObject,
+    }
 }
 
 /// RelationIR v1 cardinality, read from `from` to `to`.

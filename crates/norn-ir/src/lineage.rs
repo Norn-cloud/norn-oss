@@ -21,7 +21,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::members::present_non_null;
 use crate::rule::JsonObject;
 use crate::{
     FactRef, InstanceProvenance, LinkId, ObjectTypeName, ProvenancedInstance, UtcTimestamp,
@@ -122,42 +121,32 @@ impl DecisionRef {
     }
 }
 
-/// One cell ledger commit, as lineage reads it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LineageCommit {
-    /// The world committed to (`main`).
-    pub world: String,
-    /// The commit's ledger position (1-based within the world's cell).
-    pub seq: u64,
-    /// When the commit was recorded (the turn's logical time as UTC).
-    pub recorded_at: UtcTimestamp,
-    /// The delivery the commit consumed. Omitted for a direct command.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "LineageTrigger")]
-    pub consumed: Option<LineageTrigger>,
-    /// The decision that produced the commit, when one did.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "DecisionRef")]
-    pub decision: Option<DecisionRef>,
-    /// The fact versions the commit read and was guarded on. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reads: Vec<FactRef>,
-    /// The fact versions the commit wrote. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub written: Vec<FactRef>,
-    /// The commit's ledger events, as recorded. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<JsonObject>,
+crate::members::ir_types! {
+    /// One cell ledger commit, as lineage reads it.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct LineageCommit {
+        /// The world committed to (`main`).
+        pub world: String,
+        /// The commit's ledger position (1-based within the world's cell).
+        pub seq: u64,
+        /// When the commit was recorded (the turn's logical time as UTC).
+        pub recorded_at: UtcTimestamp,
+        /// The delivery the commit consumed. Omitted for a direct command.
+        opt pub consumed: LineageTrigger,
+        /// The decision that produced the commit, when one did.
+        opt pub decision: DecisionRef,
+        /// The fact versions the commit read and was guarded on. Omitted when
+        /// empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub reads: Vec<FactRef>,
+        /// The fact versions the commit wrote. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub written: Vec<FactRef>,
+        /// The commit's ledger events, as recorded. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub events: Vec<JsonObject>,
+    }
 }
 
 impl LineageCommit {

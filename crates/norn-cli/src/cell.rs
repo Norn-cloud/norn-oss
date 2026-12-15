@@ -234,31 +234,36 @@ fn open_no_follow<P: rustix::path::Arg>(
         })
 }
 
+fn read_file_bytes_bounded(
+    path: &Path,
+    file: std::fs::File,
+    limit: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let shown = path.display();
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    let used = u64::try_from(bytes.len()).map_err(|e| format!("{shown}: {e}"))?;
+    if used > limit {
+        return Err(format!("{shown}: exceeds the {label}"));
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn read_file_bounded(
     path: &Path,
     file: std::fs::File,
     limit: u64,
     label: &str,
 ) -> Result<String, String> {
-    let shown = path.display();
-    let mut text = String::new();
-    file.take(limit.saturating_add(1))
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{shown}: {e}"))?;
-    let used = u64::try_from(text.len()).map_err(|e| format!("{shown}: {e}"))?;
-    if used > limit {
-        return Err(format!("{shown}: exceeds the {label}"));
-    }
-    Ok(text)
+    let bytes = read_file_bytes_bounded(path, file, limit, label)?;
+    String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Read one regular file without following final symlinks or blocking on FIFOs.
 #[cfg(unix)]
-pub(crate) fn read_regular_file_bounded(
-    path: &Path,
-    limit: u64,
-    label: &str,
-) -> Result<String, String> {
+fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::ffi::OsStrExt as _;
     let shown = path.display();
     let raw = path.as_os_str().as_bytes();
@@ -274,16 +279,11 @@ pub(crate) fn read_regular_file_bounded(
     if !regular {
         return Err(format!("{shown}: not a regular file"));
     }
-    read_file_bounded(path, opened, limit, label)
+    Ok(opened)
 }
 
-/// Read one regular file without following symlinks (non-Unix fallback).
 #[cfg(not(unix))]
-pub(crate) fn read_regular_file_bounded(
-    path: &Path,
-    limit: u64,
-    label: &str,
-) -> Result<String, String> {
+fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
     let shown = path.display();
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
     if meta.file_type().is_symlink() {
@@ -300,7 +300,27 @@ pub(crate) fn read_regular_file_bounded(
     {
         return Err(format!("{shown}: not a regular file"));
     }
-    read_file_bounded(path, file, limit, label)
+    Ok(file)
+}
+
+/// Read one regular file's raw bytes without following final symlinks or blocking on FIFOs.
+pub(crate) fn read_regular_file_bytes_bounded(
+    path: &Path,
+    limit: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let opened = open_regular_file_no_follow(path)?;
+    read_file_bytes_bounded(path, opened, limit, label)
+}
+
+/// Read one regular file without following final symlinks or blocking on FIFOs.
+pub(crate) fn read_regular_file_bounded(
+    path: &Path,
+    limit: u64,
+    label: &str,
+) -> Result<String, String> {
+    let opened = open_regular_file_no_follow(path)?;
+    read_file_bounded(path, opened, limit, label)
 }
 
 /// Read every `*.json` regular file directly under `dir` in sorted name order,
