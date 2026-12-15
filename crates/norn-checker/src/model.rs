@@ -31,16 +31,15 @@ use std::sync::LazyLock;
 use norn_ir::model::MODEL_ID_PATTERN;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, ContractRule, Diagnostic as LegacyDiagnostic,
-    DiagnosticSeverity, EntityFieldV1, EntityRoot, ModelOutput, ModelRoot, PropertyType,
-    PropertyTypeDef, TrustLevel,
+    EntityFieldV1, EntityRoot, ModelOutput, ModelRoot, PropertyType, PropertyTypeDef, TrustLevel,
 };
 
+use crate::Diagnostic;
 use crate::artifact_set::scope_finding;
 use crate::entity_scopes::ScopedViews;
 use crate::envelope::invalid_diagnostic;
 use crate::object_types::{MEMBER_ID_GRAMMAR, OBJECT_NAME_GRAMMAR};
 use crate::property_types::{Decimal, matches_grammar};
-use crate::{Diagnostic, DiagnosticCode, Span};
 
 const INVALID_PAYLOAD: &str = "model.validation.invalid_payload";
 const INVALID_ID: &str = "model.validation.invalid_id";
@@ -958,15 +957,5 @@ fn finding(
     pointer: String,
     artifact: &ArtifactEnvelope,
 ) -> Diagnostic {
-    Diagnostic {
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(
-            norn_ir::DiagnosticRemediation::FixDefinition,
-        ),
-        witness: None,
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }

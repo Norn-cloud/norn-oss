@@ -1,6 +1,14 @@
 //! Lossless migration and reference checking for versioned editor layout.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod fast_path;
+pub(crate) use fast_path::prepare_artifact_source_ref;
+use fast_path::{
+    decode_canonical_runtime_source, has_rule_v2_graph, json_rule_graph_needs_extraction,
+    runtime_rule_needs_extraction,
+};
 
 use crate::{Diagnostic, DiagnosticCode, Span};
 use norn_ir::{
@@ -25,32 +33,17 @@ pub struct PreparedArtifact {
 
 /// Extract inline layout from exact source JSON and decode the semantic envelope.
 ///
-/// This is the raw admission preparation boundary. It consumes the source and
-/// returns its normalized exact value beside the decoded envelope and layout.
-///
 /// # Errors
 /// Returns extraction or envelope decode diagnostics.
 pub fn prepare_artifact_source(source: RuntimeValue) -> Result<PreparedArtifact, Vec<Diagnostic>> {
     let mut semantic_source = source;
-    let layout = extract_inline_layout(&mut semantic_source)?;
-    let bytes = semantic_source.canonical_json().map_err(|error| {
-        vec![invalid_source_diagnostic(
-            None,
-            &format!("normalized artifact source cannot be canonicalized: {error}"),
-        )]
-    })?;
-    let document = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|error| {
-        vec![invalid_source_diagnostic(
-            None,
-            &format!("normalized artifact source cannot be decoded: {error}"),
-        )]
-    })?;
-    let artifact = crate::decode_artifact_json(&document).map_err(|legacy| {
-        legacy
-            .into_iter()
-            .map(|diagnostic| Diagnostic::from_legacy_in(diagnostic, &document))
-            .collect::<Vec<_>>()
-    })?;
+    let layout =
+        if has_rule_v2_graph(&semantic_source) && runtime_rule_needs_extraction(&semantic_source) {
+            extract_inline_layout_in_place(&mut semantic_source).map_err(|diag| vec![diag])?
+        } else {
+            LayoutSidecar::default()
+        };
+    let (artifact, _bytes) = decode_canonical_runtime_source(&semantic_source)?;
     Ok(PreparedArtifact {
         artifact,
         source: semantic_source,
@@ -64,18 +57,32 @@ pub fn prepare_artifact_source(source: RuntimeValue) -> Result<PreparedArtifact,
 pub fn normalize_artifact(
     artifact: &ArtifactEnvelope,
 ) -> Result<(ArtifactEnvelope, LayoutSidecar), Vec<Diagnostic>> {
+    normalize_artifact_cow(artifact).map(|(normalized, layout)| (normalized.into_owned(), layout))
+}
+
+/// Borrowed variant of [`normalize_artifact`] that avoids cloning non-Rule and
+/// already-normalized Rule v2 envelopes.
+///
+/// # Errors
+/// Returns layout extraction diagnostics if legacy inline layout fields are malformed.
+pub(crate) fn normalize_artifact_cow(
+    artifact: &ArtifactEnvelope,
+) -> Result<(Cow<'_, ArtifactEnvelope>, LayoutSidecar), Vec<Diagnostic>> {
     let ArtifactPayload::Rule(rule) = &artifact.payload else {
-        return Ok((artifact.clone(), LayoutSidecar::default()));
+        return Ok((Cow::Borrowed(artifact), LayoutSidecar::default()));
     };
     let Some(rule_version) = rule.rule_version.as_value() else {
-        return Ok((artifact.clone(), LayoutSidecar::default()));
+        return Ok((Cow::Borrowed(artifact), LayoutSidecar::default()));
     };
     if rule_version.as_string() != Some(RULE_IR_V2_VERSION) {
-        return Ok((artifact.clone(), LayoutSidecar::default()));
+        return Ok((Cow::Borrowed(artifact), LayoutSidecar::default()));
     }
     let Some(graph) = rule.graph.as_value() else {
-        return Ok((artifact.clone(), LayoutSidecar::default()));
+        return Ok((Cow::Borrowed(artifact), LayoutSidecar::default()));
     };
+    if !json_rule_graph_needs_extraction(graph) {
+        return Ok((Cow::Borrowed(artifact), LayoutSidecar::default()));
+    }
     let graph = RuntimeValue::from_ir(graph).map_err(|error| {
         vec![invalid_source_diagnostic(
             Some(artifact.artifact_id.clone()),
@@ -96,7 +103,7 @@ pub fn normalize_artifact(
     envelope.insert("kind".to_owned(), RuntimeValue::String("rule".to_owned()));
     envelope.insert("payload".to_owned(), RuntimeValue::Object(payload));
     let mut source = RuntimeValue::Object(envelope);
-    let layout = extract_inline_layout(&mut source)?;
+    let layout = extract_inline_layout_in_place(&mut source).map_err(|diag| vec![diag])?;
     let normalized_graph = source
         .get("payload")
         .and_then(|value| value.get("graph"))
@@ -116,18 +123,17 @@ pub fn normalize_artifact(
     if let ArtifactPayload::Rule(rule) = &mut normalized.payload {
         rule.graph = PayloadField::present(graph);
     }
-    Ok((normalized, layout))
+    Ok((Cow::Owned(normalized), layout))
 }
 
 fn invalid_source_diagnostic(artifact_id: Option<String>, message: &str) -> Diagnostic {
     Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new("ir.validation.invalid_envelope"),
-        severity: DiagnosticSeverity::Error,
-        message: message.to_owned(),
-        span: Some(Span::pointer("/payload/graph")),
         artifact_id,
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+        ..Diagnostic::error_at(
+            "ir.validation.invalid_envelope",
+            message,
+            Span::pointer("/payload/graph"),
+        )
     }
 }
 
@@ -144,6 +150,9 @@ fn invalid_source_diagnostic(artifact_id: Option<String>, message: &str) -> Diag
 pub fn extract_inline_layout(
     artifact: &mut RuntimeValue,
 ) -> Result<LayoutSidecar, Vec<Diagnostic>> {
+    if !has_rule_v2_graph(artifact) || !runtime_rule_needs_extraction(artifact) {
+        return Ok(LayoutSidecar::default());
+    }
     let mut candidate = artifact.clone();
     match extract_inline_layout_in_place(&mut candidate) {
         Ok(layout) => {
@@ -226,46 +235,34 @@ fn extract_inline_layout_in_place(
                 ));
             }
             let mut node_layout = NodeLayout::default();
-            let position_path = vec![
-                "payload".to_owned(),
-                "graph".to_owned(),
-                "nodes".to_owned(),
-                index.to_string(),
-                "position".to_owned(),
-            ];
+            let node_path = |field: &str| {
+                [
+                    "payload".to_owned(),
+                    "graph".to_owned(),
+                    "nodes".to_owned(),
+                    index.to_string(),
+                    field.to_owned(),
+                ]
+            };
             node_layout.position = take_optional(
                 node_object,
                 "position",
                 &artifact_id,
-                &position_path,
+                &node_path("position"),
                 norn_ir::runtime::decode::<Option<CanvasPosition>>,
             )?;
-            let description_path = vec![
-                "payload".to_owned(),
-                "graph".to_owned(),
-                "nodes".to_owned(),
-                index.to_string(),
-                "description".to_owned(),
-            ];
             node_layout.description = take_optional(
                 node_object,
                 "description",
                 &artifact_id,
-                &description_path,
+                &node_path("description"),
                 norn_ir::runtime::decode::<Option<String>>,
             )?;
-            let folded_path = vec![
-                "payload".to_owned(),
-                "graph".to_owned(),
-                "nodes".to_owned(),
-                index.to_string(),
-                "folded".to_owned(),
-            ];
             node_layout.folded = take_optional(
                 node_object,
                 "folded",
                 &artifact_id,
-                &folded_path,
+                &node_path("folded"),
                 norn_ir::runtime::decode::<Option<bool>>,
             )?;
 
@@ -448,13 +445,12 @@ fn duplicate_jdm_id<const N: usize>(
     path: [&str; N],
 ) -> Diagnostic {
     Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new("rule.validation.jdm_duplicate_id"),
-        severity: DiagnosticSeverity::Error,
-        message: format!("{kind} id {id:?} is not unique"),
-        span: Some(Span::from_segments(path)),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+        ..Diagnostic::error_at(
+            "rule.validation.jdm_duplicate_id",
+            format!("{kind} id {id:?} is not unique"),
+            Span::from_segments(path),
+        )
     }
 }
 

@@ -1,7 +1,7 @@
 use lopdf::{Document, LoadOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::{LossKind, Parsed, Result, WorkerError, invalid, limit_input, loss};
+use crate::{LossKind, Parsed, Result, ResultExt as _, WorkerError, invalid, limit_input, loss};
 
 const MAX_PAGES: usize = 512;
 const MAX_PAGE_CONTENT: usize = 4 * 1024 * 1024;
@@ -29,7 +29,6 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
     }
     let mut text_bytes = 0_usize;
     for (&page, &id) in &pages {
-        let location = format!("page {page}");
         let mut text = String::new();
         let mut incomplete = false;
         for chunk in document.extract_text_chunks_with_limit(&[page], MAX_PAGE_CONTENT) {
@@ -38,7 +37,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
                 Err(error) => {
                     losses.push(loss(
                         LossKind::UnsupportedContent,
-                        &location,
+                        format!("page {page}"),
                         error.to_string(),
                     ));
                     incomplete = true;
@@ -49,17 +48,13 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
         if text_bytes > crate::MAX_EXPANDED_BYTES {
             return Err(WorkerError::Limit("extracted PDF text bytes"));
         }
-        let operations = document
-            .get_page_content_with_limit(id, MAX_PAGE_CONTENT)
-            .ok()
-            .and_then(|content| lopdf::content::Content::decode(&content).ok());
         let text_chars = text.trim().chars().take(65).count();
         let needs_vision_ocr =
-            incomplete || page_needs_vision_ocr(&document, id, text_chars, operations.as_ref());
+            incomplete || (text_chars <= 64 && page_needs_vision_ocr(&document, id, text_chars));
         if needs_vision_ocr {
             losses.push(loss(
                 LossKind::VisionRequired,
-                location,
+                format!("page {page}"),
                 "visual content has no complete text representation",
             ));
         }
@@ -79,44 +74,43 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
     Ok(Parsed::new(bytes, result, losses))
 }
 
-fn page_needs_vision_ocr(
-    document: &Document,
-    id: lopdf::ObjectId,
-    text_chars: usize,
-    operations: Option<&lopdf::content::Content>,
-) -> bool {
-    let has_graphics = operations.is_some_and(|content| {
-        content.operations.iter().any(|operation| {
-            matches!(
-                operation.operator.as_str(),
-                "Do" | "BI" | "sh" | "S" | "f" | "F" | "f*" | "B" | "B*"
-            )
-        })
-    });
-    let has_large_image = text_chars <= 64
-        && operations.is_some_and(|content| {
-            content
-                .operations
-                .iter()
-                .any(|operation| operation.operator == "BI")
-                || (content
-                    .operations
+fn page_needs_vision_ocr(document: &Document, id: lopdf::ObjectId, text_chars: usize) -> bool {
+    let Some(content) = document
+        .get_page_content_with_limit(id, MAX_PAGE_CONTENT)
+        .ok()
+        .and_then(|content| lopdf::content::Content::decode(&content).ok())
+    else {
+        return false;
+    };
+    let (mut has_graphics, mut has_bi, mut has_do) = (false, false, false);
+    for operation in &content.operations {
+        match operation.operator.as_str() {
+            "BI" => {
+                has_graphics = true;
+                has_bi = true;
+            }
+            "Do" => {
+                has_graphics = true;
+                has_do = true;
+            }
+            "sh" | "S" | "f" | "F" | "f*" | "B" | "B*" => has_graphics = true,
+            _ => {}
+        }
+    }
+    (text_chars == 0 && has_graphics)
+        || has_bi
+        || (has_do
+            && document.get_page_images(id).is_ok_and(|images| {
+                images
                     .iter()
-                    .any(|operation| operation.operator == "Do")
-                    && document.get_page_images(id).is_ok_and(|images| {
-                        images
-                            .iter()
-                            .any(|image| image.width >= 256 && image.height >= 256)
-                    }))
-        });
-    (text_chars == 0 && has_graphics) || has_large_image
+                    .any(|image| image.width >= 256 && image.height >= 256)
+            }))
 }
 
 pub(crate) fn load(bytes: &[u8]) -> Result<Document> {
     limit_input(bytes)?;
     let options = LoadOptions::with_max_decompressed_size(16 * 1024 * 1024);
-    let document =
-        Document::load_mem_with_options(bytes, options).map_err(|error| invalid("PDF", error))?;
+    let document = Document::load_mem_with_options(bytes, options).or_invalid("PDF")?;
     if document.is_encrypted() {
         return Err(invalid(
             "PDF",

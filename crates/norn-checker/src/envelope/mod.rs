@@ -84,18 +84,34 @@ impl ArtifactValidation for ArtifactEnvelope {
 ///
 /// Returns every diagnostic found when the envelope is invalid.
 pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<Diagnostic>> {
-    let (normalized, layout_findings) = match crate::layout::normalize_artifact(artifact) {
+    use std::borrow::Cow;
+
+    let (normalized, layout_findings) = match crate::layout::normalize_artifact_cow(artifact) {
         Ok((normalized, _layout)) => (normalized, Vec::new()),
-        Err(findings) => (artifact.clone(), findings),
+        Err(findings) => (Cow::Borrowed(artifact), findings),
     };
     let (mut diagnostics, _) = collect_artifact_diagnostics(&normalized);
-    for diagnostic in layout_findings.into_iter().map(layout_finding_to_legacy) {
-        if !diagnostics.iter().any(|existing| {
-            existing.code == diagnostic.code
-                && existing.artifact_id == diagnostic.artifact_id
-                && existing.path == diagnostic.path
-        }) {
-            diagnostics.push(diagnostic);
+    if !layout_findings.is_empty() {
+        let mut seen: std::collections::BTreeSet<(String, Option<String>, Option<String>)> =
+            diagnostics
+                .iter()
+                .map(|existing| {
+                    (
+                        existing.code.clone(),
+                        existing.artifact_id.clone(),
+                        existing.path.clone(),
+                    )
+                })
+                .collect();
+        for diagnostic in layout_findings.into_iter().map(layout_finding_to_legacy) {
+            let key = (
+                diagnostic.code.clone(),
+                diagnostic.artifact_id.clone(),
+                diagnostic.path.clone(),
+            );
+            if seen.insert(key) {
+                diagnostics.push(diagnostic);
+            }
         }
     }
     if diagnostics

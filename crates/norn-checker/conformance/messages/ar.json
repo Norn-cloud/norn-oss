@@ -1622,7 +1622,7 @@
       "review": "needs_review"
     },
     "lifecycle.soundness.invalid_module_name": {
-      "message": "اسم وحدة Quint المولّدة ليس معرّفًا بسيطًا: {$detail}",
+      "message": "اسم وحدة النموذج المولّدة ليس معرّفًا بسيطًا: {$detail}",
       "review": "needs_review"
     },
     "lifecycle.soundness.invalid_trigger": {

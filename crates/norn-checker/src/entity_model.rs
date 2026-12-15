@@ -395,26 +395,30 @@ pub(crate) type EffectiveObjects = BTreeMap<
     ),
 >;
 
-pub(crate) fn check_with_effective_objects(
-    model: &EntityModel<'_>,
-    context: &EntityContext<'_>,
-) -> (
+pub(crate) type CheckedEffectiveObjects = (
     Vec<Diagnostic>,
     Result<EffectiveObjects, EffectiveViewRefused>,
-) {
+    Option<Result<ZenTypeEnv, Vec<norn_expr::EnvError>>>,
+);
+
+pub(crate) fn check_with_effective_objects_and_env(
+    model: &EntityModel<'_>,
+    context: &EntityContext<'_>,
+) -> CheckedEffectiveObjects {
     let mut checker = Checker::new(model, context, &Roots::DOCUMENT, false);
     let effective = match checker.prepare() {
         Ok(()) => {
             checker.check_registered();
             let findings = std::mem::take(&mut checker.out);
-            return (findings, Ok(checker.effective_objects()));
+            let env = checker.expression_env.take();
+            return (findings, Ok(checker.effective_objects()), env);
         }
         Err(refusal) => {
             checker.out.push(refusal.diagnostic());
             Err(refusal)
         }
     };
-    (checker.out, effective)
+    (checker.out, effective, None)
 }
 
 impl<'a, 'r> Checker<'a, 'r> {
@@ -729,6 +733,22 @@ fn expression_env(
     model: &EntityModel<'_>,
     context: &EntityContext<'_>,
 ) -> Result<ZenTypeEnv, Vec<norn_expr::EnvError>> {
+    if context.base.interfaces.is_empty()
+        && context.base.object_types.is_empty()
+        && context.base.extensions.is_empty()
+    {
+        let definitions = EntityDefinitions {
+            property_types: context.catalog,
+            interfaces: model.interfaces,
+            object_types: model.object_types,
+            extensions: model.extensions,
+        };
+        return ZenTypeEnv::from_artifact_set_for_checking(
+            &definitions,
+            context.registry,
+            EnvOptions::default(),
+        );
+    }
     let interfaces = context
         .base
         .interfaces

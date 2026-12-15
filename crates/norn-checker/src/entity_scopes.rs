@@ -227,15 +227,20 @@ fn receipt_type_env_in(
     limits: &ResourceLimitProfile,
     views: &ScopedViews<'_>,
 ) -> Result<TypeEnvRef, Result<Vec<EnvError>, CanonicalJsonError>> {
+    let whole_view = views.whole_set_view();
     let owned_layer;
-    let layer = if let Some(view) = views.whole_set_view() {
+    let layer = if let Some(view) = whole_view {
         view.layer()
     } else {
         owned_layer = Layer::decode(pool.iter().copied());
         &owned_layer
     };
     if !has_narrower_extension(pool, layer) {
-        let env = definitions_env(layer, pool.iter().copied(), limits).map_err(Ok)?;
+        let env = if let Some(view) = whole_view {
+            view.receipt_env(limits).map_err(Ok)?
+        } else {
+            definitions_env(layer, pool.iter().copied(), limits).map_err(Ok)?
+        };
         return env.reference().map_err(Err);
     }
     let scopes: BTreeMap<ScopeKey, &ArtifactEnvelope> = pool

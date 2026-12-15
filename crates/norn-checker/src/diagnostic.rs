@@ -586,6 +586,47 @@ impl Diagnostic {
         }
     }
 
+    /// Construct an error diagnostic with [`DiagnosticRemediation::FixDefinition`]
+    /// anchored at `pointer` on `artifact`.
+    #[must_use]
+    pub fn artifact_error(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        artifact: &norn_ir::ArtifactEnvelope,
+        pointer: impl Into<String>,
+    ) -> Self {
+        Self::error_at(code, message, Span::pointer(pointer)).with_artifact(artifact)
+    }
+
+    /// Construct an error diagnostic with [`DiagnosticRemediation::FixDefinition`]
+    /// at `span` without an artifact id.
+    #[must_use]
+    pub fn error_at(code: impl Into<String>, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            code: DiagnosticCode::new(code),
+            severity: DiagnosticSeverity::Error,
+            message: message.into(),
+            span: Some(span),
+            artifact_id: None,
+            remediation: RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+            witness: None,
+        }
+    }
+
+    /// Attach an artifact's id to this diagnostic.
+    #[must_use]
+    pub fn with_artifact(mut self, artifact: &norn_ir::ArtifactEnvelope) -> Self {
+        self.artifact_id = Some(artifact.artifact_id.clone());
+        self
+    }
+
+    /// Attach a structured witness to this diagnostic.
+    #[must_use]
+    pub fn with_witness(mut self, witness: Option<DiagnosticWitness>) -> Self {
+        self.witness = witness;
+        self
+    }
+
     /// Whether this finding rejects the checked input.
     #[must_use]
     pub fn is_error(&self) -> bool {
