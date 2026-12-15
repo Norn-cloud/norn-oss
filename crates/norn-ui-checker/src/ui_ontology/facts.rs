@@ -566,6 +566,15 @@ fn extract_action_attachments(ux: &WidgetUx, facts: &mut FactBag) {
             facts.add("ab_direct_db", [form.submit_binding_id.as_str(), db]);
         }
     }
+    let form_db: BTreeMap<&str, &str> = ux
+        .forms
+        .iter()
+        .filter_map(|f| {
+            f.data_binding_id
+                .as_deref()
+                .map(|db| (f.form_id.as_str(), db))
+        })
+        .collect();
     for page in &ux.pages {
         let mut stack: Vec<(&WidgetNode, Option<&str>)> = vec![(&page.root, None)];
         while let Some((node, surface)) = stack.pop() {
@@ -576,10 +585,7 @@ fn extract_action_attachments(ux: &WidgetUx, facts: &mut FactBag) {
             {
                 Some(data_binding_id.as_str())
             } else if let WidgetComponent::Form { form_id } = &node.component {
-                ux.forms
-                    .iter()
-                    .find(|f| f.form_id == *form_id)
-                    .and_then(|f| f.data_binding_id.as_deref())
+                form_db.get(form_id.as_str()).copied()
             } else {
                 if let WidgetComponent::ChildGrid {
                     data_binding_id: Some(db),

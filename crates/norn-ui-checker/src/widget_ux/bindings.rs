@@ -35,6 +35,26 @@ fn is_detail_query(query: &WidgetDataQuery) -> bool {
     )
 }
 
+fn first_cycle_edge<'a>(
+    refs: &'a [(usize, usize, String)],
+    group: &BTreeSet<usize>,
+) -> Option<&'a str> {
+    refs.iter()
+        .find(|(from, to, _)| set_has_usize(group, *from) && set_has_usize(group, *to))
+        .map(|(_, _, ptr)| ptr.as_str())
+}
+
+fn find_property<'a>(
+    def: &'a norn_ir::ObjectTypeDef,
+    property_id: &str,
+) -> Option<&'a norn_ir::Property> {
+    def.properties.iter().find(|p| p.id.as_str() == property_id)
+}
+
+fn is_inherited(inherited: &BTreeSet<String>, id: &str) -> bool {
+    inherited.contains(id)
+}
+
 fn is_sort_type(property: &EffectiveProperty) -> bool {
     matches!(
         &property.kind,
@@ -122,10 +142,7 @@ impl UxChecker<'_, '_, '_, '_> {
         }
         let (_, blocked) = topological_order(&requires, |i| i);
         for group in cycle_groups(&requires, &blocked) {
-            let Some((_, _, ptr)) = refs
-                .iter()
-                .find(|(from, to, _)| set_has_usize(&group, *from) && set_has_usize(&group, *to))
-            else {
+            let Some(ptr) = first_cycle_edge(&refs, &group) else {
                 continue;
             };
             let names: Vec<&str> = group
@@ -517,7 +534,7 @@ impl UxChecker<'_, '_, '_, '_> {
             let def = self
                 .object_type_definition(name.as_str())
                 .ok_or(BindingColumnError::Unavailable)?;
-            if let Some(prop) = def.properties.iter().find(|p| p.id.as_str() == property_id) {
+            if let Some(prop) = find_property(&def, property_id) {
                 decl = Some((li, name.as_str().to_owned(), def.clone(), prop.clone()));
                 break;
             }
@@ -536,7 +553,7 @@ impl UxChecker<'_, '_, '_, '_> {
         let stored: Vec<_> = def
             .properties
             .iter()
-            .filter(|c| c.computed.is_none() && !inherited.contains(c.id.as_str()))
+            .filter(|c| c.computed.is_none() && !is_inherited(&inherited, c.id.as_str()))
             .collect();
         let col = stored
             .iter()

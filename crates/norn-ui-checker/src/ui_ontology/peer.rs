@@ -117,7 +117,7 @@ fn seed_owner_nav(
             for (tk, req_bid, lineage) in target_keys {
                 if has_str(lineage, &nav_obj) && req_bid.is_none_or(|b| data_binding_id == b) {
                     for (wk, handled) in &peers {
-                        if wk != owner_key && handled.iter().any(|o| has_str(lineage, o)) {
+                        if wk != owner_key && handled_matches(handled, |o| has_str(lineage, o)) {
                             facts.add("nav_seed", [tk.as_str(), wk.as_str(), "*"]);
                         }
                     }
@@ -125,6 +125,10 @@ fn seed_owner_nav(
             }
         }
     }
+}
+
+fn handled_matches(handled: &BTreeSet<String>, predicate: impl Fn(&str) -> bool) -> bool {
+    handled.iter().any(|o| predicate(o))
 }
 
 fn emit_peer_widgets(ontology: &OntologyPool, facts: &mut FactBag) {

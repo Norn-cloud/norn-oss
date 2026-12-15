@@ -357,11 +357,7 @@ pub(super) fn check_transition_exprs(
                 }
             }
             WidgetMachineEffect::Navigate { item_id } => {
-                if !ux
-                    .navigation_items
-                    .iter()
-                    .any(|item| &item.item_id == item_id)
-                {
+                if !has_nav_item(ux, item_id) {
                     findings.push((
                         UNKNOWN_REFERENCE,
                         format!("{at}/itemId"),
@@ -372,4 +368,10 @@ pub(super) fn check_transition_exprs(
             WidgetMachineEffect::Cancel => {}
         }
     }
+}
+
+fn has_nav_item(ux: &WidgetUx, item_id: &str) -> bool {
+    ux.navigation_items
+        .iter()
+        .any(|item| item.item_id == item_id)
 }
