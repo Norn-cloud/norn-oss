@@ -15,7 +15,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { defaultCargoTargetDir } from "./task-env.ts"
-import { parseTestTier, scanWorkspaceTests, selectTsTestFiles } from "./test-tiers.ts"
+import { resolveEffectiveTestTier, scanWorkspaceTests, selectTsTestFiles } from "./test-tiers.ts"
 
 const SKIP_ALLOWED = new Set(["test/engine-alpha.test.ts"])
 
@@ -108,7 +108,10 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
     }
 
     const baseEnv = currentEnv()
-    const tier = yield* parseTestTier(baseEnv.NORN_TEST_TIER)
+    const { tier, profile } = yield* resolveEffectiveTestTier(
+      baseEnv.NORN_TEST_TIER,
+      baseEnv.NORN_TEST_PROFILE,
+    )
     const env = {
       ...baseEnv,
       CI: "true",
@@ -125,45 +128,50 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
           const inventory = yield* scanWorkspaceTests(cwd)
           const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
           if (tests.length === 0) {
-            return yield* Effect.fail(
-              new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
+            if (tier === "fast") {
+              yield* writeLine(
+                `::notice::authoring suite tier=${tier} profile=${profile} selects no test files; skipping`,
+              )
+            } else {
+              return yield* Effect.fail(
+                new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
+              )
+            }
+          } else {
+            yield* writeLine(`::notice::authoring suite tier=${tier} profile=${profile} files=${tests.length}`)
+            const cpus = Math.max(1, availableParallelism())
+            const workers = cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus)
+            const timingsPath = join(upstream, "authoring-timings.json")
+            const junitPath = join(upstream, "authoring.xml")
+            yield* writeFileText(
+              timingsPath,
+              '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000,"test/registry-packs.test.ts":50000}}\n',
             )
-          }
-          yield* writeLine(
-            `::notice::authoring suite tier=${tier} profile=${baseEnv.NORN_TEST_PROFILE || "default"} files=${tests.length}`,
-          )
-          const cpus = Math.max(1, availableParallelism())
-          const workers = cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus)
-          const timingsPath = join(upstream, "authoring-timings.json")
-          const junitPath = join(upstream, "authoring.xml")
-          yield* writeFileText(
-            timingsPath,
-            '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000,"test/registry-packs.test.ts":50000}}\n',
-          )
-          const suiteCode = yield* runInherit(
-            [
-              "bun",
-              "test",
-              `--parallel=${workers}`,
-              `--timings=${timingsPath}`,
-              "--timeout",
-              "60000",
-              "--reporter=junit",
-              `--reporter-outfile=${junitPath}`,
-              ...tests,
-            ],
-            {
-              cwd: toolDir,
-              env: {
-                ...env,
-                LC_ALL: "C",
-                NORN_CHECKER_WASM_PKG: baseEnv.NORN_CHECKER_WASM_PKG || join(cwd, "target/moon/wasm/checker"),
+            const suiteCode = yield* runInherit(
+              [
+                "bun",
+                "test",
+                `--parallel=${workers}`,
+                `--timings=${timingsPath}`,
+                "--timeout",
+                "60000",
+                "--reporter=junit",
+                `--reporter-outfile=${junitPath}`,
+                ...tests,
+              ],
+              {
+                cwd: toolDir,
+                env: {
+                  ...env,
+                  LC_ALL: "C",
+                  NORN_CHECKER_WASM_PKG: baseEnv.NORN_CHECKER_WASM_PKG || join(cwd, "target/moon/wasm/checker"),
+                },
               },
-            },
-          )
-          if (suiteCode !== 0) return suiteCode
-          const xmlText = yield* readFileText(junitPath)
-          yield* verifyAuthoringJunit(xmlText, tests)
+            )
+            if (suiteCode !== 0) return suiteCode
+            const xmlText = yield* readFileText(junitPath)
+            yield* verifyAuthoringJunit(xmlText, tests)
+          }
         }
 
         if (mode !== "--suite") {
