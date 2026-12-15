@@ -1,7 +1,7 @@
-# Typed authoring (`@norn/authoring`, `norn-ts`)
+# Typed authoring (`@norn/authoring/v2`, `norn-ts`)
 
-Norn compiles `@norn/authoring/v2` (typed Core / `norn-core/1`) and `@norn/authoring`
-(Effect Schema + `Effect.gen` flows) to canonical JSON IR without executing user code.
+Norn compiles `@norn/authoring/v2` (typed Core / `norn-core/1`: `RuleIR v3`,
+`ActionContract v2`, `EntityIR v2`) to canonical JSON IR without executing user code.
 The Rust checker decides admission.
 
 Install exact dependencies with `bun install --frozen-lockfile`. Run `bun src/cli.ts`
@@ -12,8 +12,7 @@ and runtime cache paths (`XDG_CACHE_HOME`, `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HO
 
 ## Exports
 
-- `@norn/authoring` (`profile/norn-authoring.d.ts`): v1 builders and Effect flows.
-- `@norn/authoring/v2` (`src/v2/index.ts`): typed Core domain/rule/action/access/view/lexicon builders and nominal brands (see [v2 guide](../../crates/norn-authoring/README.md)).
+- `@norn/authoring/v2` (`src/v2/index.ts`): typed Core domain/object/rule/action/access/view/lexicon builders and nominal brands (see [v2 guide](../../crates/norn-authoring/README.md)).
 - `@norn/authoring/client` and `@norn/authoring/client/effect`: runtime client for `norn compile --client-out` modules.
 
 ## `norn-ts` commands
@@ -30,7 +29,7 @@ and runtime cache paths (`XDG_CACHE_HOME`, `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HO
 - `plan|apply <pack-dir|file.ts> --url URL --org ID --env ID` calls a hosted cell's `definitions:plan`/`:apply` (`--password-env` + `--email`, or `--token-env`).
 - `explain <action|law|concept> <id> [--json]` explains a project declaration, its reads/writes, laws, and refusals.
 
-Run `norn-gate check --no-cargo` and `bun test`.
+Run `norn-gate check --no-proofs --no-cargo` and `bun test`.
 
 ### Embedded rows and typed catalogs
 
@@ -42,11 +41,3 @@ Run `bunx norn-ts seed` with the same flags against local dev governed actions t
 
 Set `NORN_BIN` to the `norn` binary, then run `bun test test/domain-examples.test.ts` to exercise
 the [v2 domain examples](../../fixtures/authoring_v2/domain_examples) (inferred inputs, guard revisions, schema upgrades).
-
-### Standalone typed questions
-
-`bun src/cli.ts question file.ts` (or native `norn question file.ts`) emits candidate `QuestionIR`
-from `Norn.question({ name, of, where, measure, by, asOf, population })` (`population: { kind: "authorized_objects" }`,
-`asOf: { basis: "effective", from, to, freshness }`). The Rust compute checker admits the candidate and
-selected metrics before execution; [scrap-yield.ts](fixtures/questions/scrap-yield.ts) is checked in
-[compiler parity tests](../../crates/norn-authoring/tests/compiler_parity.rs).

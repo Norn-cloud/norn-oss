@@ -9,15 +9,13 @@ This is the versioned contract for every expression and every decision that Norn
 
 **Changing any rule below is a new profile id.** This includes the admitted grammar, a bound, the numeric or error semantics, and any semantic change from an engine update. Qualified compatibility-only source updates retain the profile id and re-pin this document’s hash. `tests/profile_conformance.rs` verifies this file's profile markers together with the id, so a rule change that does not bump the id fails CI.
 
-`norn-core/1` supersedes `norn-zen/7`: every expression and decision graph executes typed `CoreProgram` IR directly on `norn-core` (`ENGINE_TAG = "norn-core-decision/1"`), retiring the vendored ZEN parser, bytecode, and VM. Ordered folds execute under declared `Op::ScaledBinary` profiles and `Op::ListConcat`, and local timestamp resolution runs against validated versioned offline `TzdbBundle`s (`2025b` pinned default, plus explicit bundle-aware `evaluate_in` / `evaluate_core_metered_in`).
-
-`norn-zen/7` (2026-11-23) added four fail-closed deterministic temporal builtins on top of `norn-zen/6`: half-open proper-interval overlap, gap, and intersection in exact decimal seconds (`intervals_overlap`, `interval_gap_seconds`, `interval_intersection_seconds`), refusing improper intervals (`start >= end`) with `TemporalError::InvalidInterval`, and `resolve_local_timestamp(localWallTime, ianaTz, dstPolicy)` against the pinned IANA timezone database (`jiff-tzdb` 0.1.4, tzdb `2025b`). Earlier `norn-zen/1..6` revisions established exact runtime decimals, Unicode-scalar splitting, temporal ordering/arithmetic, and bounded string builtins (`tokens`, `take`, `join`).
+Every expression and decision graph executes typed `CoreProgram` IR directly on `norn-core` (`ENGINE_TAG = "norn-core-decision/1"`). Ordered folds execute under declared `Op::ScaledBinary` profiles and `Op::ListConcat`, temporal operations enforce half-open proper intervals (`start < end`) and bounded string/list ops, and local timestamp resolution runs against validated versioned offline `TzdbBundle`s (`2025b` pinned default, plus explicit bundle-aware `evaluate_in` / `evaluate_core_metered_in`).
 
 Enforcement and execution are Norn-owned: `norn-expr` admission and checking, the `norn-checker` profile, and the `norn-core` / `norn-match` ring-0 evaluator (`ENGINE_TAG = "norn-core-decision/1"`).
 
 ## Engine
 
-- **Implementation:** Norn-owned typed ANF core evaluator (`norn-core`) and match-table compiler (`norn-match`), exposed through `norn-expr` with `ENGINE_TAG = "norn-core-decision/1"`. Vendored GoRules ZEN crates are retired and banned in `deny.toml`.
+- **Implementation:** Norn-owned typed ANF core evaluator (`norn-core`) and match-table compiler (`norn-match`), exposed through `norn-expr` with `ENGINE_TAG = "norn-core-decision/1"`.
 - **Engine profile:** pure ring-0 deterministic execution with strict errors, deterministic key ordering, deterministic temporal operations, explicit fuel metering, and bounded string/list operations. There is no JavaScript, HTTP, JSON Schema, swc, host clock, or OS randomness. Fuel evidence in `crates/norn-expr/build.rs` hashes `crates/norn-expr`, `crates/norn-core`, `crates/norn-match`, `crates/norn-ir`, `crates/norn-canonical`, `Cargo.toml`, and `Cargo.lock`. An engine update that changes these semantics requires a new profile id.
 
 ## Core operations and JDM profile
@@ -37,12 +35,12 @@ The admitted profile is `norn-core/1` (`src/check.rs` and `norn-core`): typed A-
 
 **JDM nodes** (enforced by the `norn-checker` JDM profile and re-checked at decision admission):
 - Admitted: `inputNode`, `outputNode`, `expressionNode`, `decisionTableNode` (`first`/`collect`/`unique`), `switchNode` (`first`/`collect`), and `decisionNode` (a bounded sub-decision closure and declared `orderedFold` steps).
-- Rejected: `functionNode` and `customNode`, including custom-node template fields, which are never decoded (`rule.validation.jdm_custom_node_rejected`, v1). Graph imports and node-level schemas are also rejected.
+- Rejected: `functionNode` and `customNode`, including custom-node template fields, which are never decoded (`rule.validation.jdm_custom_node_rejected`). Graph imports and node-level schemas are also rejected.
 - Table `inputs[].field` and `inputField` are strict dotted paths; unary table input cells bind their subject exclusively to `Op::Param` index 0 named `"$"`, and absent input cells are wildcards.
 
 ## Types
 
-- Typed entity/invariant sites check `AdmittedCore` read paths against the closed `ZenTypeEnv` (`norn.expr.env/1`) via `check_core_reads`.
+- Typed entity/invariant sites check `AdmittedCore` read paths against the closed expression type environment (`norn.expr.env/1`) via `check_core_reads`.
 - Results are representable as a Norn `Value`. Record keys and strings are NFC-normalized at the Core boundary; colliding keys after NFC fail closed with `ExprError::KeyCollision`.
 - `date` is `YYYY-MM-DD`, `timestamp` is strict RFC 3339 normalized to UTC (explicit known offset; `-00:00`, leap seconds, and >9 fractional digits refused), and `resolve_local_timestamp` requires both local wall time and resolved UTC instant within years `0001..=9999`.
 
