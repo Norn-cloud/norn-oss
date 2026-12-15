@@ -17,6 +17,7 @@ pub(crate) const ALLOWED_ENV_READERS: &[&str] = &[
 ];
 
 pub(crate) const ALLOWED_WALL_CLOCK_READERS: &[&str] = &[
+    "crates/norn-api/src/http_server.rs",
     "crates/norn-cell-rivet/src/actor.rs",
     "crates/norn-cli/src/local/dev_server.rs",
 ];

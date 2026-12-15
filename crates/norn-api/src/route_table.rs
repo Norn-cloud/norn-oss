@@ -42,14 +42,6 @@ pub struct RouteMeta {
     pub effect: RouteEffect,
 }
 
-const DEFAULT_CELL_ROUTE: RouteMeta = RouteMeta {
-    method: "",
-    template: "",
-    max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-    authz: AuthzPolicy::CellAuthz,
-    effect: RouteEffect::Commits,
-};
-
 /// Canonical static route metadata table for the unified v2 host.
 pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
@@ -125,50 +117,58 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/definitions",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/defs",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/objects/{type}/{id}:reveal",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Commits,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/objects/{type}/{id}/reveal",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Commits,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/views/{viewId}",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/labels",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
@@ -180,8 +180,9 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/openapi.json",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
-        ..DEFAULT_CELL_ROUTE
     },
 ];
 

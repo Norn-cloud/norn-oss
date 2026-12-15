@@ -76,7 +76,9 @@ impl Catalog {
             #[cfg(feature = "fault-injection")]
             refuse_file: &self.refuse_file,
         })?;
-        let bytes = serde_json::to_vec(&draft).map_err(|e| engine_error(e.to_string()))?;
+        let bytes = serde_json::to_string(&draft)
+            .map(String::into_bytes)
+            .map_err(|e| engine_error(e.to_string()))?;
         let parent = self
             .path
             .parent()

@@ -3,7 +3,7 @@
 use norn_ir::{FactChangeOp, JsonValue};
 
 pub mod codes {
-    pub const UNKNOWN_TRANSITION: &str = "lifecycle.write.unknown_transition";
+    pub const UNKNOWN_TRANSITION: &str = "artifact_set.lifecycle.unknown_transition";
 }
 
 /// Compatibility wrapper over legacy fact-change output schemas.

@@ -36,7 +36,7 @@ fn command(cmd: &clap::Command) -> Value {
 fn contract() -> String {
     let mut doc = command(&super::Cli::command());
     if let Some(obj) = doc.as_object_mut() {
-        obj.insert("format".to_owned(), json!("norn-cli-contract/1"));
+        obj.insert("format".to_owned(), json!("norn-cli-contract/2"));
     }
     let json = serde_json::to_string_pretty(&doc).unwrap_or_default();
     format!("{json}\n")

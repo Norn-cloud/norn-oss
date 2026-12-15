@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
-use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken};
+use anyhow::Result;
+use norn_api::http_server::PrincipalResolver;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
@@ -24,35 +24,30 @@ pub const CELL_ACTOR: &str = "cell";
 pub const CELL_HEADER: &str = "x-norn-cell";
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
+static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
 /// Install the process-wide [`PrincipalResolver`] used by [`CellActor`].
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
 }
 
+/// Install the process-wide optional [`norn_cell::CheckpointKey`] used by [`CellActor`].
+pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>) {
+    let _installed = CHECKPOINT_KEY.set(key);
+}
+
 fn resolver() -> Arc<PrincipalResolver> {
     Arc::clone(RESOLVER.get_or_init(|| {
-        let jwks = match (
-            std::env::var("NORN_JWKS_URL").ok(),
-            std::env::var("NORN_JWT_ISSUER").ok(),
-        ) {
-            (Some(url), Some(issuer)) => {
-                let audience =
-                    std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
-                JwksVerifier::new(url, issuer, audience).ok()
-            }
-            _ => None,
-        };
-        let static_token = std::env::var("NORN_TOKEN_FILE")
-            .ok()
-            .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
-        let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
         Arc::new(PrincipalResolver {
-            dev_token,
-            static_token,
-            jwks,
+            dev_token: None,
+            static_token: None,
+            jwks: None,
         })
     }))
+}
+
+fn checkpoint_key() -> Option<norn_cell::CheckpointKey> {
+    CHECKPOINT_KEY.get().copied().flatten()
 }
 
 /// Canonical Rivet actor key for `scope`.
@@ -102,16 +97,10 @@ impl Actor for CellActor {
     const CONCURRENT_HTTP_CALLBACKS: bool = true;
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
-        let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
-            .ok()
-            .as_deref()
-            .map(norn_cell::CheckpointKey::from_hex)
-            .transpose()
-            .map_err(|error| anyhow!("NORN_CHECKPOINT_KEY: {error}"))?;
         let cell = CellThread::spawn(
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
-            checkpoint_key,
+            checkpoint_key(),
         )?;
         Ok(Self {
             cell,

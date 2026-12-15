@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken};
+use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
@@ -58,6 +60,33 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
+    let jwks = match (
+        std::env::var("NORN_JWKS_URL").ok(),
+        std::env::var("NORN_JWT_ISSUER").ok(),
+    ) {
+        (Some(url), Some(issuer)) => {
+            let audience =
+                std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
+            JwksVerifier::new(url, issuer, audience).ok()
+        }
+        _ => None,
+    };
+    let static_token = std::env::var("NORN_TOKEN_FILE")
+        .ok()
+        .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
+    let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
+    install_resolver(Arc::new(PrincipalResolver {
+        dev_token,
+        static_token,
+        jwks,
+    }));
+    let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
+        .ok()
+        .as_deref()
+        .map(norn_cell::CheckpointKey::from_hex)
+        .transpose()
+        .context("NORN_CHECKPOINT_KEY")?;
+    install_checkpoint_key(checkpoint_key);
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;

@@ -49,7 +49,7 @@ impl LedgerDiagnostics {
             return;
         }
         let d = diag(code, msg, path, self.artifact_id.clone());
-        let bytes = serde_json::to_vec(&d).map_or(usize::MAX, |v| v.len());
+        let bytes = serde_json::to_string(&d).map_or(usize::MAX, |s| s.len());
         let next = self.json_bytes.saturating_add(bytes).saturating_add(2);
         if self.entries.len() < MAX_LEDGER_DIAGNOSTICS.saturating_sub(1)
             && next <= MAX_LEDGER_DIAGNOSTIC_BYTES.saturating_sub(256)

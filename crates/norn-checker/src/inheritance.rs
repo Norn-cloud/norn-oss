@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use norn_ir::ObjectTypeName;
 
-pub(crate) const CYCLE_RULE_ID: &str = "registered.inheritance.cycle";
+pub(crate) const CYCLE_RULE_ID: &str = "object_type.validation.inheritance_cycle";
 
 /// Registered refusal: no partial classification may reach ancestry walkers.
 pub(crate) const BUDGET_EXHAUSTED: &str = "object_type.validation.inheritance_budget_exhausted";

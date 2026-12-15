@@ -17,9 +17,11 @@ pub(crate) use index::TypeIndex;
 use index::{resolve_with, structured_metadata_with};
 
 pub mod codes {
+    pub const UNIT_BINDING_REQUIRED: &str = "core.values.unit_binding_required";
+    pub const UNIT_MISMATCH: &str = "core.values.unit_mismatch";
     pub const INVALID_NAME: &str = "property_type.validation.invalid_name";
     pub const DUPLICATE_NAME: &str = "property_type.validation.duplicate_name";
-    pub const INVALID_SCALE: &str = "property_type.validation.invalid_scale";
+    pub const SCALE_OUT_OF_RANGE: &str = "property_type.validation.scale_out_of_range";
     pub const INVALID_UNIT: &str = "property_type.validation.invalid_unit";
     pub const EMPTY_ENUM: &str = "property_type.validation.empty_enum";
     pub const INVALID_ENUM_VALUE: &str = "property_type.validation.invalid_enum_value";
@@ -29,17 +31,12 @@ pub mod codes {
     pub const CONSTRAINT_NOT_APPLICABLE: &str =
         "property_type.validation.constraint_not_applicable";
     pub const INVALID_BOUND: &str = "property_type.validation.invalid_bound";
-    pub const INVALID_RANGE: &str = "property_type.validation.invalid_range";
+    pub const INVERTED_RANGE: &str = "property_type.validation.inverted_range";
     pub const INVALID_PATTERN: &str = "property_type.validation.invalid_pattern";
-    pub const INVALID_RATE_UNIT: &str = "property_type.validation.invalid_rate_unit";
-    pub const ADDITIVITY_NOT_APPLICABLE: &str =
-        "property_type.validation.additivity_not_applicable";
-    pub const ADDITIVITY_CONFLICT: &str = "property_type.validation.additivity_conflict";
-    pub const UNIT_BINDING_REQUIRED: &str = "property_type.validation.unit_binding_required";
-    pub const UNIT_SOURCE_NOT_APPLICABLE: &str =
-        "property_type.validation.unit_source_not_applicable";
-    pub const UNIT_SOURCE_INVALID: &str = "property_type.validation.unit_source_invalid";
-    pub const UNIT_SOURCE_CONFLICT: &str = "property_type.validation.unit_source_conflict";
+    pub const REF_ADDITIVITY_NOT_NUMERIC: &str =
+        "property_type.validation.ref_additivity_not_numeric";
+    pub const REF_ADDITIVITY_CONFLICT: &str = "property_type.validation.ref_additivity_conflict";
+    pub const INVALID_UNIT_SOURCE: &str = "property_type.validation.invalid_unit_source";
 }
 
 pub const MAX_DECIMAL_SCALE: u8 = norn_core::MAX_SCALE;
@@ -251,7 +248,7 @@ pub(crate) fn check_type_members(
         PropertyType::Decimal { scale, .. } => {
             if scale.0 > u64::from(MAX_DECIMAL_SCALE) {
                 out.push(error(
-                    codes::INVALID_SCALE,
+                    codes::SCALE_OUT_OF_RANGE,
                     format!(
                         "decimal scale {} exceeds maximum {}",
                         scale.0, MAX_DECIMAL_SCALE

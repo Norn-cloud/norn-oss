@@ -330,7 +330,27 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
         let current = view.version(&canonical).map_err(CommitError::Host)?;
-        if current != write.expected {
+        if matches!(write.mutation, FactMutation::Put { .. }) {
+            let live = view.concrete(&canonical).map_err(CommitError::Host)?;
+            if current.has_committed_deletion(live.is_some()) {
+                return Err(CommitError::IdentityReuse);
+            }
+            if current != write.expected {
+                return Err(CommitError::Conflict {
+                    key: write.key.clone(),
+                    expected: write.expected,
+                    current,
+                });
+            }
+            if let Some(concrete) = live
+                && concrete != write.key.object_type
+            {
+                return Err(CommitError::TypeMismatch {
+                    key: write.key.clone(),
+                    concrete,
+                });
+            }
+        } else if current != write.expected {
             return Err(CommitError::Conflict {
                 key: write.key.clone(),
                 expected: write.expected,
@@ -347,7 +367,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     let mut linked = Vec::with_capacity(commit.links.len());
     for link in &commit.links {
         let canonical = model.canonical_link(&link.key);
-        if !seen_links.insert(canonical) {
+        if !seen_links.insert(canonical.clone()) {
             return Err(CommitError::DuplicateLink {
                 key: Box::new(link.key.clone()),
             });
@@ -360,7 +380,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 key: Box::new(link.key.clone()),
             });
         }
-        let current = view.link_version(&link.key).map_err(CommitError::Host)?;
+        let current = view.link_version(&canonical).map_err(CommitError::Host)?;
         if current != link.expected {
             return Err(CommitError::LinkConflict {
                 key: Box::new(link.key.clone()),
@@ -375,8 +395,9 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
         });
     }
     for link_read in &commit.link_reads {
+        let source = model.canonical(&link_read.source);
         let Some(actual) = view
-            .link_targets(&link_read.source, &link_read.link)
+            .link_targets(&source, &link_read.link)
             .map_err(CommitError::Host)?
         else {
             return Err(CommitError::UnsupportedLinkRead {
@@ -384,7 +405,23 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 link: link_read.link.clone(),
             });
         };
-        if actual != link_read.targets {
+        let expected: Vec<_> = link_read
+            .targets
+            .iter()
+            .map(|target| LinkReadTarget {
+                key: model.canonical_link(&target.key),
+                version: target.version,
+            })
+            .collect();
+        let mut actual: Vec<_> = actual
+            .into_iter()
+            .map(|target| LinkReadTarget {
+                key: model.canonical_link(&target.key),
+                version: target.version,
+            })
+            .collect();
+        actual.sort_by(|left, right| left.key.cmp(&right.key));
+        if actual != expected {
             return Err(CommitError::LinkReadConflict {
                 source_key: link_read.source.clone(),
                 link: link_read.link.clone(),
