@@ -1,6 +1,4 @@
-mod common;
-
-use common::{render, rules_of};
+use crate::common::{render, rules_of};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

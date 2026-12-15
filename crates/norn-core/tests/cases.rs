@@ -1,6 +1,6 @@
 //! Edge cases over the shared typed vectors; each case's keys (`admitError`,
 //! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `conformance` runs.
-use crate::programs::{env, list_of, number, program, root, rows, text, v};
+use super::programs::{env, list_of, number, program, root, rows, text, v};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::{
     AdmittedCore, ContractError, Date, Dec, ErrorCode, EvalExit, SettingVersion, Settings,
@@ -195,7 +195,7 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
             "{entry}"
         );
     }
-    crate::check_property(["monthProgram"], assert_conformance);
+    super::check_property(["monthProgram"], assert_conformance);
 }
 #[test]
 fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() {
@@ -223,17 +223,17 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
 fn conformance_vectors_match_analysis_and_fuel() {
     let suites =
         "checkedArith tryMul division nearestQuotients branchNarrowing optionNarrowing foldFuel";
-    let n = crate::check_property(suites.split_whitespace(), assert_conformance);
+    let n = super::check_property(suites.split_whitespace(), assert_conformance);
     assert_eq!(n, 7);
 }
 #[test]
 fn snapshot_list_bytes_are_checked_before_evaluation() {
-    let path = crate::programs::row("items");
+    let path = super::programs::row("items");
     let ty = list_of(CoreType::Text { max_bytes: 65_536 }, 1000);
     let read = Op::Read { path: path.clone() };
     let core = admit_core(single(None, ty, read), &env(5_000_000)).unwrap();
     assert_eq!(core.totality(), Totality::Total);
-    crate::check_property(15..=17, |n| {
+    super::check_property(15..=17, |n| {
         let list = Value::List(vec![Value::Text("x".repeat(65_536)); n]);
         let reads = BTreeMap::from([(path.clone(), list.clone())]);
         let got = ValidatedInputs::new(&core, vec![], reads).map(|i| eval(&core, &i).unwrap().exit);
@@ -250,7 +250,7 @@ fn snapshot_list_bytes_are_checked_before_evaluation() {
 }
 #[test]
 fn admission_refuses_ill_formed_programs() {
-    let n = crate::check_property(["illFormed", "admissionTables"], assert_conformance);
+    let n = super::check_property(["illFormed", "admissionTables"], assert_conformance);
     assert_eq!(n, 2);
     for wire in rows(&root()["wires"]) {
         let parsed = serde_json::from_str::<CoreProgram>(text(&wire[0]));

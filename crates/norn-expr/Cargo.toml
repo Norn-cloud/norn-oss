@@ -9,6 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [[test]]
 name = "suites"

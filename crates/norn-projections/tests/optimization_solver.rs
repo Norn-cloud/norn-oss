@@ -12,7 +12,7 @@ use np::{
     SolverConfig,
 };
 
-use crate::{TestResult, int};
+use super::{TestResult, int};
 use T::{
     ConstitutionalHard as Ch, LegalNormative as Ln, OperationalTarget as Ot, SafetyHarmFloor as Sf,
     StrategicMission as Sm,
@@ -48,7 +48,7 @@ fn scen(id: String, core: f64, trend: f64, rhs: f64) -> ScenarioDraw {
 #[test]
 fn shift_rostering_milp_finds_exact_optimal_binary_schedule() {
     let names = ["a_d", "a_n", "b_d", "b_n", "c_d", "c_n"];
-    crate::hegel(32, |tc| {
+    super::hegel(32, |tc| {
         let mk = |_: usize| [0, 1].map(|_| f64::from(int(&tc, 1, 200)));
         let costs: Vec<[f64; 2]> = (0..3).map(mk).collect();
         let (day, night) = (int(&tc, 0, 3).unsigned_abs(), int(&tc, 0, 3).unsigned_abs());
@@ -86,7 +86,7 @@ fn shift_rostering_milp_finds_exact_optimal_binary_schedule() {
 }
 #[test]
 fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> TestResult {
-    crate::check_oracle(0..10, |shift| -> TestResult {
+    super::check_oracle(0..10, |shift| -> TestResult {
         let mk = |i: u8| scen(format!("s{i:02}"), 0.1, 0.2, 25.0);
         let mut sc: Vec<_> = (0_u8..9).map(mk).collect();
         sc.push(scen("s09_recession".into(), 0.3, 1.5, 60.0));
@@ -123,7 +123,7 @@ fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> Tes
 fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() {
     let raw = r#"{"goalTiers":{"g.safe":"safety_harm_floor","g.ops":"operational_target"},"objectives":[{"id":"o.p","goalId":"g.ops","scopeOwner":"org","metricExpr":"dept.profit","direction":"maximize","priorityTier":"operational_target","lowerBound":0,"weight":1000000,"epsilonTolerance":0},{"id":"o.c","goalId":"g.safe","scopeOwner":"org","metricExpr":"care.hours","direction":"maximize","priorityTier":"safety_harm_floor","lowerBound":0,"upperBound":60,"weight":1,"epsilonTolerance":0}],"constraints":[],"contributions":[]}"#;
     let goals: serde_json::Value = serde_json::from_str(raw).expect("goals");
-    crate::hegel(32, |tc| {
+    super::hegel(32, |tc| {
         let (cap, upper) = (int(&tc, 0, 200), int(&tc, 1, 100));
         let mut goals = goals.clone();
         goals["objectives"][1]["upperBound"] = upper.into();
@@ -172,7 +172,7 @@ fn economics(cs: [Option<f64>; 4], sf: Option<(T, f64)>) -> Result<(f64, Option<
 }
 #[test]
 fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() {
-    crate::hegel(256, |tc| {
+    super::hegel(256, |tc| {
         let pick = |hi: i32| usize::try_from(int(&tc, 0, hi)).expect("pick");
         let mag = |tc: &TestCase| f64::from(int(tc, 1, 999)) * 10_f64.powi(int(tc, -5, 305));
         let cost = || [None, Some(0.0), Some(mag(&tc)), Some(mag(&tc))][pick(3)];
@@ -231,7 +231,7 @@ fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() {
 fn fail_closed_statuses_and_deterministic_receipt_commitments() {
     let cfg = SolverConfig::default();
     let var_x = |top: f64| vec![V::continuous("x", 0.0, top)];
-    crate::hegel(32, |tc| {
+    super::hegel(32, |tc| {
         let (upper, lo, hi) = (int(&tc, 1, 30), int(&tc, 0, 30), int(&tc, 0, 30));
         let win = vec![
             C::ge("lo", [("x", 1.0)], f64::from(lo)),

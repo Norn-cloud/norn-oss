@@ -1,9 +1,4 @@
-#![allow(
-    dead_code,
-    unreachable_pub,
-    clippy::duplicate_mod,
-    reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
-)]
+#![allow(dead_code, unreachable_pub, clippy::duplicate_mod, reason = "suites")]
 mod artifact_set;
 mod check_receipt;
 #[path = "support/checker_fixture.rs"]
@@ -12,7 +7,6 @@ mod code_registry;
 mod completeness;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
-#[path = "core_units.rs"]
 mod core_units;
 mod defined_concepts;
 mod definitions_diff;
@@ -20,13 +14,11 @@ mod deontic;
 mod diagnosis;
 mod diagnosis_report;
 mod entity_instance;
-#[path = "entity_model.rs"]
 mod entity_model;
 mod evidence_pins;
 mod explain;
 mod extension_scope;
 mod function_admission;
-#[path = "incremental.rs"]
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;

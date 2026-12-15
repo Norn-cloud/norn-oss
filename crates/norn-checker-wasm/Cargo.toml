@@ -9,6 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [dependencies]
 norn-checker = { path = "../norn-checker", optional = true }
@@ -38,10 +39,6 @@ checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-ui-checker", "d
 [[test]]
 name = "parity"
 required-features = ["checker"]
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
 
 [[example]]
 name = "pack_admission"

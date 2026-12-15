@@ -17,10 +17,13 @@ description = "one tenant cell per Rivet actor on Rivet's embedded SQLite (ring 
 
 [lib]
 path = "src/lib.rs"
+test = false
+doctest = false
 
 [[bin]]
 name = "norn-cell-rivet"
 path = "src/bin/norn-cell-rivet.rs"
+test = false
 
 [dependencies]
 norn-api = { path = "../norn-api" }

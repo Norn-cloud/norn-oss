@@ -9,10 +9,12 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+[[bin]]
+name = "norn-format-read"
+path = "src/bin/norn-format-read.rs"
+test = false
 
 [dependencies]
 # RDF 1.1 N-Triples streaming parser for the OWL reader.

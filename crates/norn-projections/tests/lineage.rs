@@ -22,7 +22,7 @@ pub(crate) fn input() -> LineageInput {
 }
 #[test]
 fn lineage_follows_stored_instance_provenance() {
-    crate::check_property(1..=4, |version| {
+    super::check_property(1..=4, |version| {
         let mut inp = input();
         let fact = FactRef::new("crm.CreditExposure", "C-77", version);
         inp.instances.push(ProvenancedInstance {

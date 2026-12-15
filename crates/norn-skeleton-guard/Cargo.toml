@@ -5,13 +5,20 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 description = "Test-only guard enforcing the boundary.json crate boundaries (P0-SKEL-2)"
+autotests = false
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "norn-gate"
 path = "src/bin/norn_guard.rs"
+test = false
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
 
 [dependencies]
 cargo_metadata = "0.23.1"

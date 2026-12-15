@@ -9,10 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+test = false
 
 [dependencies]
 # The frozen v2 match-table contract (`norn_ir::v2::matching`).
@@ -20,6 +17,3 @@ norn-ir = { path = "../norn-ir" }
 
 [lints]
 workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-norn-testkit = { path = "../norn-testkit" }
