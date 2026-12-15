@@ -75,3 +75,124 @@ fn fmt_check_and_write_for_ts() {
         Ok(())
     });
 }
+
+fn pay_mod(states: &str, endings: &str, create_cmd: &str, actions: &[&str]) -> String {
+    let body = actions.join("\n");
+    format!(
+        "import {{ Norn, T }} from \"@norn/authoring/v2\"\n\
+export const pay = Norn.domain({{ namespace: \"pay\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"pay.ops\" }})\n\
+export const Transfer = Norn.object(pay, {{ name: \"Transfer\", implements: [\"finance.CashContainer\"], properties: {{ receipt_digest: T.text({{ maxBytes: 128 }}), note: T.text({{ maxBytes: 64 }}) }}, lifecycle: {{ states: [{states}], initial: \"pending\"{endings} }} }})\n\
+export const BadState = Norn.refusal(pay, {{ code: \"bad_state\", status: \"precondition\" }})\n\
+export const create = Norn.action(pay, {{ id: \"create\", produces: {{ transfer: Transfer }}, {create_cmd} decide: (_ctx) => ({{ write: {{ transfer: {{ status: \"pending\", receipt_digest: \"none\", note: \"init\" }} }} }}) }})\n\
+{body}\n\
+export const ops = Norn.access(pay, {{ id: \"ops\", roles: [\"operator\"] }})\n"
+    )
+}
+
+fn act(id: &str, attrs: &str, guard: &str, write: &str) -> String {
+    format!(
+        "export const {id} = Norn.action(pay, {{ id: \"{id}\", pins: {{ transfer: Transfer }}, {attrs} decide: (ctx) => ({{ refuse: [Norn.refuseIf({guard}, BadState)], write: {{ transfer: {{ {write} }} }} }}) }})"
+    )
+}
+
+fn check_pay(
+    name: &str,
+    src: &str,
+    flagged: Option<&str>,
+    clean: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = TempWorkspace::new(name)?;
+    let file = scratch.write("pay.ts", src)?;
+    let out = check_source(&file, Some("org_demo"), Some("dev"), false, None);
+    let code = "red_team.admission.unauthenticated_settlement";
+    if let Some(action) = flagged {
+        assert_eq!(out.exit_code, 1, "{name}: {} {}", out.stdout, out.stderr);
+        assert!(
+            out.stdout.contains(code) && out.stdout.contains(action),
+            "{name}: {}",
+            out.stdout
+        );
+        if let Some(ok_act) = clean {
+            assert!(
+                !out.stdout.contains(&format!("fired by `{ok_act}`")),
+                "{name}: {}",
+                out.stdout
+            );
+        }
+    } else {
+        assert_eq!(out.exit_code, 0, "{name}: {} {}", out.stdout, out.stderr);
+        assert!(!out.stdout.contains(code), "{name}: {}", out.stdout);
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_local_cancellation_vs_external_settlement_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    let rcpt = "acceptReceipt: { referenceField: \"provider_ref\", manifestDigest: \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", digestProperty: \"receipt_digest\" },";
+    let cmd = "commands: [{ connector: \"bank\", operation: \"create\", doctype: \"Transfer\", fields: { transfer_id: \"ids.transfer\" } }],";
+    let s4 = "\"pending\", \"dispatched\", \"settled\", \"rejected\"";
+    let e4 = ", endings: { settled: \"completed\", rejected: \"cancelled\" }";
+    let s5 = "\"pending\", \"dispatched\", \"settled\", \"rejected\", \"aborted\"";
+    let e5 =
+        ", endings: { settled: \"completed\", rejected: \"cancelled\", aborted: \"cancelled\" }";
+    let sp = "\"pending\", \"queued\", \"approved\", \"rejected\"";
+    let ep = ", endings: { approved: \"completed\", rejected: \"cancelled\" }";
+    let gp = "ctx.transfer.status !== \"pending\"";
+    let gd = "ctx.transfer.status !== \"dispatched\"";
+    let gm = "ctx.transfer.status !== \"pending\" && ctx.transfer.status !== \"dispatched\"";
+    let gpq = "ctx.transfer.status !== \"pending\" && ctx.transfer.status !== \"queued\"";
+    let d = act("dispatch", cmd, gp, "status: \"dispatched\"");
+    let r = act("reject", "", gp, "status: \"rejected\"");
+    let ok = act("settle", rcpt, gd, "status: \"settled\"");
+    let raw = act("settle", "", gd, "status: \"settled\"");
+    let after = act("cancel_after", "", gd, "status: \"aborted\"");
+    let mixed = act("reject", "", gm, "status: \"rejected\"");
+    let prov = act("provider_reject", rcpt, gd, "status: \"rejected\"");
+    let extra = act(
+        "reject",
+        "",
+        gp,
+        "status: \"rejected\", note: \"provider_err\"",
+    );
+    let retry = act("retry", "", gd, "status: \"pending\"");
+    let stage = act("stage", "", gp, "status: \"queued\"");
+    let appr = act(
+        "approve",
+        cmd,
+        "ctx.transfer.status !== \"queued\"",
+        "status: \"approved\"",
+    );
+    let pre = act("reject", "", gpq, "status: \"rejected\"");
+    let m4 = |e: &str, a: &[&str]| pay_mod(s4, e, "", a);
+    let rej = Some("pay.reject");
+    let refuse = |n: &str, src: &str| check_pay(n, src, rej, None);
+    let s2 = "\"pending\", \"rejected\"";
+    let e2 = ", endings: { rejected: \"cancelled\" }";
+    check_pay("admit_pending", &m4(e4, &[&d, &r, &ok]), None, None)?;
+    check_pay(
+        "no_receipt",
+        &m4(e4, &[&d, &r, &raw]),
+        Some("pay.settle"),
+        rej,
+    )?;
+    check_pay(
+        "after_disp",
+        &pay_mod(s5, e5, "", &[&d, &r, &ok, &after]),
+        Some("pay.cancel_after"),
+        rej,
+    )?;
+    refuse("mixed_cancel", &m4(e4, &[&d, &mixed, &ok]))?;
+    refuse("ambig_end", &m4(e4, &[&d, &r, &prov, &ok]))?;
+    refuse("no_endings", &m4("", &[&d, &r, &ok]))?;
+    refuse("extra_write", &m4(e4, &[&d, &extra, &ok]))?;
+    refuse("retry_loop", &m4(e4, &[&d, &retry, &r, &ok]))?;
+    check_pay(
+        "multi_pre",
+        &pay_mod(sp, ep, "", &[&stage, &appr, &pre]),
+        None,
+        None,
+    )?;
+    refuse("create_cmd", &pay_mod(s2, e2, cmd, &[&r]))?;
+    Ok(())
+}
