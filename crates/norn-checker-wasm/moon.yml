@@ -157,7 +157,6 @@ tasks:
       - "!/crates/norn-cell-wasm/tests/parity/**/*.ts"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
     deps: ["rust:refresh"]
-    outputs: ["/target/moon/native-parity/host/*"]
     options:
       mutex: native-cargo
       runFromWorkspaceRoot: true

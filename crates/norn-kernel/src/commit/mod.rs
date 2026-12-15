@@ -491,24 +491,6 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         }
         post_changes.push((key, is_add));
     }
-    for write in &commit.writes {
-        if !matches!(write.mutation, FactMutation::Delete) {
-            continue;
-        }
-        let canonical = model.canonical(&write.key);
-        for existing in view.links_of(&canonical).map_err(CommitError::Host)? {
-            let canonical_edge = model.canonical_link(&existing);
-            if !removed_links.contains(&canonical_edge) {
-                return Err(CommitError::DanglingLink {
-                    key: Box::new(existing),
-                    missing: write.key.clone(),
-                });
-            }
-        }
-    }
-    if commit.links.is_empty() {
-        return Ok(());
-    }
     let resolve_type =
         |canonical: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
             if let Some(ty) = post_types.get(canonical) {
@@ -516,6 +498,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
             }
             view.concrete(canonical).map_err(CommitError::Host)
         };
+    let mut resolved_adds = Vec::new();
     for (link, (key, is_add)) in commit.links.iter().zip(&post_changes) {
         if !*is_add {
             continue;
@@ -544,6 +527,33 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 key: Box::new(link.key.clone()),
             });
         };
+        resolved_adds.push((link, key, source_type, decl));
+    }
+    for write in &commit.writes {
+        if !matches!(write.mutation, FactMutation::Delete) {
+            continue;
+        }
+        let canonical = model.canonical(&write.key);
+        let mut live: BTreeSet<LinkKey> = view
+            .links_of(&canonical)
+            .map_err(CommitError::Host)?
+            .into_iter()
+            .map(|existing| model.canonical_link(&existing))
+            .filter(|edge| !removed_links.contains(edge))
+            .collect();
+        for (edge, is_add) in &post_changes {
+            if *is_add && (edge.source == canonical || edge.target == canonical) {
+                live.insert(edge.clone());
+            }
+        }
+        if let Some(dangling) = live.into_iter().next() {
+            return Err(CommitError::DanglingLink {
+                key: Box::new(dangling),
+                missing: write.key.clone(),
+            });
+        }
+    }
+    for (link, key, source_type, decl) in resolved_adds {
         let Some(owner) = model.link_owner(&source_type, &key.link) else {
             continue;
         };

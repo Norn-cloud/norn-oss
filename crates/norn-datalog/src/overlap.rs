@@ -31,6 +31,9 @@ pub fn declared_metadata_v1() -> Program {
     }
 }
 
+/// Canonical validation rule ID for registered inheritance cycles.
+pub const REGISTERED_INHERITANCE_CYCLE_RULE_ID: &str = "registered.inheritance.cycle";
+
 #[must_use]
 pub fn registered_inheritance_step_v1() -> Program {
     Program {
@@ -60,7 +63,7 @@ pub fn registered_inheritance_step_v1() -> Program {
                 ],
             ),
             rule(
-                "registered.inheritance.cycle",
+                REGISTERED_INHERITANCE_CYCLE_RULE_ID,
                 Mode::Validation,
                 atom("inheritance_cycle", &["scope", "root"]),
                 vec![
