@@ -16,8 +16,10 @@ import {
   REPO,
   type RustTestCase,
   buildRustNextestFilter,
+  classifyRustSource,
   parseTestProfile,
   parseTestTier,
+  resolveEffectiveTestTier,
   scanWorkspaceTests,
   selectTsTestFiles,
   verifyInventoryAndParity,
@@ -321,7 +323,32 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
           Effect.sync(() => {
             assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestTier(bad)))), true)
             assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestProfile(bad)))), true)
+            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier(bad, "pr")))), true)
+            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier("all", bad)))), true)
           }),
+        )
+        yield* checkProperty(
+          "resolveEffectiveTestTier switches PR profile default/all to fast while preserving explicit tiers and non-PR profiles",
+          [
+            { rawTier: "all", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: undefined, rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "fast", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
+            { rawTier: "heavy", rawProfile: "pr", expectedTier: "heavy", expectedProfile: "pr" },
+            { rawTier: "all", rawProfile: "nightly", expectedTier: "all", expectedProfile: "nightly" },
+            { rawTier: "heavy", rawProfile: "nightly", expectedTier: "heavy", expectedProfile: "nightly" },
+            { rawTier: "fast", rawProfile: "nightly", expectedTier: "fast", expectedProfile: "nightly" },
+            { rawTier: "all", rawProfile: "release", expectedTier: "all", expectedProfile: "release" },
+            { rawTier: "heavy", rawProfile: "release", expectedTier: "heavy", expectedProfile: "release" },
+            { rawTier: "all", rawProfile: "staging", expectedTier: "all", expectedProfile: "staging" },
+            { rawTier: "all", rawProfile: "default", expectedTier: "all", expectedProfile: "default" },
+            { rawTier: undefined, rawProfile: undefined, expectedTier: "all", expectedProfile: "default" },
+          ] as const,
+          kase =>
+            Effect.map(resolveEffectiveTestTier(kase.rawTier, kase.rawProfile), resolved => {
+              assert.equal(resolved.tier, kase.expectedTier)
+              assert.equal(resolved.profile, kase.expectedProfile)
+            }),
         )
         yield* checkProperty(
           "activePackagesFromScope strips excluded workspace packages accurately",
@@ -341,6 +368,77 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
             Effect.sync(() => {
               assert.deepEqual(activePackagesFromScope(kase.all, kase.args), kase.expected)
             }),
+        )
+      }),
+    )
+  })
+
+  test("insta snapshot tests and helpers calling them classify as heavy and stay out of PR fast tier", () => {
+    const fastFilter = buildRustNextestFilter(inventory, "fast")!
+    const heavyFilter = buildRustNextestFilter(inventory, "heavy")!
+    const active = inventory.rustTests.filter(t => !t.ignored)
+    const workspaceInsta = active.filter(t => t.reasons.includes("insta"))
+    assert.ok(workspaceInsta.length > 0, "expected workspace insta snapshot tests to be detected")
+
+    const kernelInsta = active.find(
+      t =>
+        t.package === "norn-kernel" &&
+        t.fullName === "action_preconditions::slice_refusals_are_atomic_and_opaque",
+    )
+    assert.ok(kernelInsta, "expected norn-kernel insta snapshot test in inventory")
+    assert.equal(kernelInsta.bucket, "heavy")
+    assert.ok(kernelInsta.reasons.includes("insta"))
+    assert.equal(evalNextestFilter(fastFilter, kernelInsta), false)
+    assert.equal(evalNextestFilter(heavyFilter, kernelInsta), true)
+
+    const macroCases = [
+      'insta::assert_snapshot!(out, @"ok");',
+      'assert_snapshot!(out, @"ok");',
+      'insta::assert_json_snapshot!(out);',
+      'assert_debug_snapshot!(out);',
+      'insta::assert_yaml_snapshot! { out };',
+      'insta::allow_duplicates! { insta::assert_snapshot!(out, @"ok"); }',
+    ] as const
+
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        yield* checkProperty("workspace insta tests stay heavy and execute in heavy tier", workspaceInsta, tc =>
+          Effect.sync(() => {
+            assert.notEqual(tc.bucket, "fast")
+            assert.equal(evalNextestFilter(heavyFilter, tc), true)
+            if (!tc.releaseEvidence) {
+              assert.equal(evalNextestFilter(fastFilter, tc), false)
+            }
+          }),
+        )
+        yield* checkProperty("direct and helper-wrapped insta macros classify as heavy", macroCases, call =>
+          Effect.sync(() => {
+            const src = [
+              "fn check_snap(out: &str) {",
+              `    ${call}`,
+              "}",
+              "#[test]",
+              "fn direct_insta() {",
+              `    ${call}`,
+              "}",
+              "#[test]",
+              "fn via_helper() {",
+              '    check_snap("ok");',
+              "}",
+              "#[test]",
+              "fn plain_unit() {",
+              "    assert_eq!(1 + 1, 2);",
+              "}",
+            ].join("\n")
+            const classified = classifyRustSource(src)
+            const byName = new Map(classified.map(c => [c.name, c]))
+            assert.equal(byName.get("direct_insta")?.heavy, true)
+            assert.ok(byName.get("direct_insta")?.reasons.includes("insta"))
+            assert.equal(byName.get("via_helper")?.heavy, true)
+            assert.ok(byName.get("via_helper")?.reasons.includes("helper:check_snap"))
+            assert.equal(byName.get("plain_unit")?.heavy, false)
+            assert.deepEqual(byName.get("plain_unit")?.reasons, [])
+          }),
         )
       }),
     )
