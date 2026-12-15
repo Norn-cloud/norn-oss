@@ -7,16 +7,42 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
-use regex::Regex;
-
 const DEFAULT_TOOLCHAIN: &str = "nightly-2026-08-18";
 const CRATES: [&str; 1] = ["norn-expr"];
 
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn exposes_zen(line: &str) -> bool {
+    if line.starts_with("pub use ") {
+        return true;
+    }
+    let bytes = line.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = line.get(offset..).and_then(|s| s.find("zen_")) {
+        let start = offset.saturating_add(pos);
+        let prev_ok = start == 0
+            || bytes
+                .get(start.saturating_sub(1))
+                .is_none_or(|&b| !is_ident(b));
+        if prev_ok {
+            let mut end = start.saturating_add(4);
+            while bytes.get(end).is_some_and(|&b| is_ident(b)) {
+                end = end.saturating_add(1);
+            }
+            if line.get(end..).is_some_and(|tail| tail.starts_with("::")) {
+                return true;
+            }
+        }
+        offset = start.saturating_add(4);
+    }
+    false
+}
+
 /// Returns the offending lines in `cargo public-api --simplified` output.
 pub fn find_violations(api: &str) -> Result<Vec<&str>, String> {
-    let re = Regex::new(r"(^|[^A-Za-z0-9_])zen_[A-Za-z0-9_]*::|^pub use ")
-        .map_err(|err| err.to_string())?;
-    Ok(api.lines().filter(|line| re.is_match(line)).collect())
+    Ok(api.lines().filter(|line| exposes_zen(line)).collect())
 }
 
 #[expect(

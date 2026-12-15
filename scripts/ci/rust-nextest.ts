@@ -17,7 +17,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
-import { buildRustNextestFilter, parseTestTier, scanWorkspaceTests } from "./test-tiers.ts"
+import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
 export function activePackagesFromScope(
   allPackages: readonly string[],
@@ -66,7 +66,10 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           return 0
         }
 
-        const tier = yield* parseTestTier(baseEnv.NORN_TEST_TIER)
+        const { tier, profile } = yield* resolveEffectiveTestTier(
+          baseEnv.NORN_TEST_TIER,
+          baseEnv.NORN_TEST_PROFILE,
+        )
         const inventory = tier === "all" ? null : yield* scanWorkspaceTests(cwd)
         const activePackages =
           inventory === null ? undefined : activePackagesFromScope(inventory.rustPackages, scope)
@@ -74,7 +77,9 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
 
         if (tierFilter === "none()") {
-          yield* writeLine(`::notice::nextest ${shard} tier=${tier} selects no tests in scope; skipping`)
+          yield* writeLine(
+            `::notice::nextest ${shard} tier=${tier} profile=${profile} selects no tests in scope; skipping`,
+          )
           if (shard === "all" || shard === "shard-1") {
             const junitDir = join(targetDir, "nextest/ci-rest-1")
             yield* ensureDir(junitDir)
@@ -91,7 +96,7 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         }
         if (tierFilter !== null) {
           yield* writeLine(
-            `::notice::nextest ${shard} tier=${tier} profile=${baseEnv.NORN_TEST_PROFILE || "default"} packages=${activePackages?.length ?? 0}`,
+            `::notice::nextest ${shard} tier=${tier} profile=${profile} packages=${activePackages?.length ?? 0}`,
           )
           if (tier === "fast" && !testArgs.includes("--no-tests=pass")) {
             testArgs.push("--no-tests=pass")
