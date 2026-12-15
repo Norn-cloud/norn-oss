@@ -1,0 +1,7 @@
+{
+  "contracts": "effect-v4-reconciler",
+  "scope": "explicit-namespace-and-state-store",
+  "runtime": "effect-and-rivet-actor",
+  "authority": "norn-cell-state",
+  "dependencies": "effect"
+}

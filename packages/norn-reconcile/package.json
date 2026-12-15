@@ -1,0 +1,33 @@
+{
+  "name": "@norn/reconcile",
+  "private": true,
+  "description": "Effect-native declarative resource reconciler core for Norn",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./state": "./src/state.ts",
+    "./policies": "./src/policies.ts",
+    "./diff": "./src/diff.ts",
+    "./provider": "./src/provider.ts",
+    "./retry": "./src/retry.ts",
+    "./events": "./src/events.ts",
+    "./plan": "./src/plan.ts",
+    "./apply": "./src/apply.ts",
+    "./drift": "./src/drift.ts",
+    "./actor": "./src/actor.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsrs --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "effect": "4.2.0",
+    "tsrs": "7.1.0-rc.3"
+  },
+  "sideEffects": false,
+  "peerDependencies": {
+    "effect": "^4.2.0"
+  }
+}
