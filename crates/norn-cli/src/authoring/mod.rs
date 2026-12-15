@@ -1,22 +1,23 @@
-//! Native Rust authoring subcommands (`compile`, `fmt`, `profile`, `question`, `dashboard`)
-//! and in-process `check --source` wiring `norn-authoring` (`TypeScript`) with zero Node/Bun/`tsc`.
+//! Native Rust `@norn/authoring/v2` subcommands (`compile`, `fmt`) and in-process
+//! `check --source` / `check --artifacts` wiring `norn-authoring` with zero Node/Bun/`tsc`.
+//!
+//! Retired v1 modes (`--pack-json`, `profile`, `question`, `dashboard`) return explicit
+//! retirement diagnostics while keeping CLI dispatch signatures intact.
 
-pub(crate) mod atomic_io;
 pub(crate) mod base_packs;
 mod check_artifacts;
 mod compile_scope;
 mod fmt;
 mod fs_io;
-mod pack_json;
-mod pack_manifest;
-mod retained;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]
 mod tests;
-mod trusted_dir;
 pub(crate) mod ts;
-mod zero_ci;
+
+pub(crate) mod atomic_io {
+    pub(crate) use super::fs_io::write_bytes_atomic;
+}
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,22 +25,21 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use serde_json::{Value, json};
 
-pub(crate) use self::atomic_io::write_file_atomic;
 pub(crate) use self::check_artifacts::{CheckArtifactsRequest, execute_check_artifacts};
-pub(crate) use self::fs_io::InvocationBudget;
 use self::fs_io::{
-    BoundedJsonArray, LoadedFile, SourceLang, classify_source_file, display_posix_path,
-    is_declaration_file, is_json_file, read_opened_file_budgeted, validate_safe_relative,
+    AppRootMatch, BoundedJsonArray, LoadedFile, SourceLang, classify_source_file,
+    display_posix_path, is_declaration_file, is_json_file, read_opened_file_budgeted,
+    validate_safe_relative,
+};
+pub(crate) use self::fs_io::{
+    InvocationBudget, PinnedSourceTarget, TrustedDir, find_norn_app_root_from_dir,
+    open_source_target_pinned, write_file_atomic,
 };
 #[cfg(unix)]
 pub(crate) use self::fs_io::{
     final_dir_flags, format_dir_open_error, open_dir_components_no_follow, open_entry_no_follow,
 };
-use self::retained::validate_retained_definition;
-pub(crate) use self::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
 use self::ts::{TsCompileOptions, TsCompileTarget};
-pub(crate) use self::zero_ci::find_norn_app_root_from_dir;
-use self::zero_ci::{AppRootMatch, ZeroCiOutcome, check_zero_ci_app_root};
 
 pub(super) const MAX_CHECK_CONTEXT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -128,29 +128,29 @@ pub(crate) struct CompileArgs {
     pub(crate) client: ts::v2::ClientArgs,
     #[command(flatten)]
     pub(crate) metadata: PackMetadataArgs,
-    /// Path to a JSON manifest listing explicit `TypeScript` modules to compile together.
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) modules: Option<PathBuf>,
-    /// Allow modules that declare no definitions or flows.
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) allow_empty: bool,
-    /// Optional per-module expansion work limit override (clamped to compiler ceilings).
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) max_expansion_work: Option<usize>,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct PackMetadataArgs {
-    /// Emit full pack compilation metadata (`artifacts`, `sources`, `sourceMap`, `warnings`, `examples`, `retained`, `flows`, `flowSourceMap`, `modules`) as JSON.
+    /// Retired v1 pack metadata mode.
     #[arg(long)]
     pub(crate) pack_json: bool,
-    /// Repo-relative registry package path (enables active/system envelopes with empty scope).
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) registry: Option<String>,
-    /// Provenance root directory for computing relative `sourcePath` and source-map paths.
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) root: Option<PathBuf>,
-    /// Explicit provenance `sourcePath` override for single-file compilation.
+    /// Retired v1 flag (requires `--pack-json`).
     #[arg(long, requires = "pack_json")]
     pub(crate) source_path: Option<String>,
 }
@@ -163,10 +163,10 @@ pub(crate) struct CompileScope {
     /// Environment scope (`scope.environmentId`; pair with `--org`, or omit both to use the enclosing `norn.json` scope).
     #[arg(long, requires = "org", conflicts_with = "registry")]
     pub(crate) env: Option<String>,
-    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors.
+    /// Legacy v1 flag accepted for CLI compatibility.
     #[arg(long)]
     pub(crate) forbid_unsafe_zen: bool,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    /// Legacy v1 flag accepted for CLI compatibility.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
@@ -181,41 +181,41 @@ pub(crate) struct FmtArgs {
     pub(crate) path: PathBuf,
 }
 
-/// Arguments for `norn profile`.
+/// Arguments for retired `norn profile`.
 #[derive(Debug, Args)]
 pub(crate) struct ProfileArgs {
-    /// `TypeScript` authoring file (`.ts`) to check against the `norn-effect` profile.
+    /// `TypeScript` authoring file (`.ts`).
     pub(crate) path: PathBuf,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    /// Legacy v1 option.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
 
-/// Arguments for `norn question`.
+/// Arguments for retired `norn question`.
 #[derive(Debug, Args)]
 pub(crate) struct QuestionArgs {
     /// `TypeScript` question module (`.ts`).
     pub(crate) path: PathBuf,
-    /// Write compiled JSON questions to this file instead of stdout.
+    /// Output path.
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    /// Legacy v1 option.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
-    /// Print `[]` for a module that declares no `Norn.question` instead of failing.
+    /// Legacy v1 option.
     #[arg(long)]
     pub(crate) allow_empty: bool,
 }
 
-/// Arguments for `norn dashboard`.
+/// Arguments for retired `norn dashboard`.
 #[derive(Debug, Args)]
 pub(crate) struct DashboardArgs {
     /// `TypeScript` dashboard module (`.ts`).
     pub(crate) path: PathBuf,
-    /// Write compiled JSON dashboards to this file instead of stdout.
+    /// Output path.
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    /// Legacy v1 option.
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
@@ -251,8 +251,6 @@ enum JsonSourceEntry {
 pub(super) struct CompileDirOptions<'a> {
     pub(super) org: &'a str,
     pub(super) env: &'a str,
-    pub(super) forbid_unsafe_zen: bool,
-    pub(super) tool_root: Option<&'a Path>,
     pub(super) boundary_root: Option<&'a Path>,
     pub(super) sources: CompileSourceOptions<'a>,
 }
@@ -290,8 +288,7 @@ pub(crate) fn read_norn_manifest_from_dir(
                 manifest_display.display()
             )
         })?;
-        let rel = validate_safe_relative(text)?;
-        sources.push(rel);
+        sources.push(validate_safe_relative(text)?);
     }
     let _validated_base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
     let _validated_strict_anchoring =
@@ -338,7 +335,7 @@ fn stream_unique_json_artifact(
         let refused = json!({
             "ok": false,
             "diagnostics": [{
-                "code": "NORN-FLOW-LITERAL",
+                "code": "NORN-V2-DUPLICATE",
                 "message": format!("duplicate artifactId `{id}` declared in `{source_label}`"),
                 "file": source_label,
             }],
@@ -359,7 +356,7 @@ fn classify_json_source(
         .map_err(|err| AuthoringFailure::Io(format!("{shown}: invalid JSON: {err}")))?;
     let Some(obj) = parsed.as_object() else {
         return Err(AuthoringFailure::Io(format!(
-            "{shown}: unsupported JSON source (expected a precompiled artifact envelope or retained definition object)"
+            "{shown}: unsupported JSON source (expected a precompiled artifact envelope)"
         )));
     };
     if obj.get("artifactId").and_then(Value::as_str).is_some()
@@ -375,10 +372,26 @@ fn classify_json_source(
     }
     if let Some(kind) = obj.get("kind").and_then(Value::as_str)
         && matches!(kind, "approval" | "question" | "dashboard")
+        && let Some(id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        && obj.get("payload").is_some_and(Value::is_object)
     {
-        validate_retained_definition(&shown, obj, kind, seen_retained_ids)?;
-        let is_question = kind == "question";
-        let doc = is_question
+        if !seen_retained_ids.insert(format!("{kind}:{id}")) {
+            return Err(AuthoringFailure::Diagnostics(
+                json!({
+                    "ok": false,
+                    "diagnostics": [{
+                        "code": "NORN-V2-DUPLICATE",
+                        "message": format!("duplicate retained {kind} `{id}` declared in `{shown}`"),
+                        "file": shown,
+                    }],
+                })
+                .to_string(),
+            ));
+        }
+        let doc = (kind == "question")
             .then(|| serde_json::from_value::<norn_authoring::RetainedDefinitionDoc>(parsed).ok())
             .flatten();
         return Ok(JsonSourceEntry::RetainedDefinition(doc));
@@ -434,8 +447,6 @@ fn compile_source_dir_entries(
         let ts_opts = TsCompileOptions {
             org: opts.org,
             env: opts.env,
-            forbid_unsafe_zen: opts.forbid_unsafe_zen,
-            tool_root: opts.tool_root,
             boundary_root: opts.boundary_root,
             provenance_root: opts.sources.provenance_root,
         };
@@ -490,8 +501,6 @@ fn compile_manifest_project(
     let dir_opts = CompileDirOptions {
         org: opts.org,
         env: opts.env,
-        forbid_unsafe_zen: opts.forbid_unsafe_zen,
-        tool_root: opts.tool_root,
         boundary_root: opts.boundary_root,
         sources: CompileSourceOptions {
             allow_empty: true,
@@ -545,8 +554,6 @@ pub(super) fn compile_single_file_pinned(
     let ts_opts = TsCompileOptions {
         org: opts.org,
         env: opts.env,
-        forbid_unsafe_zen: opts.forbid_unsafe_zen,
-        tool_root: opts.tool_root,
         boundary_root: opts.boundary_root,
         provenance_root: opts.sources.provenance_root,
     };
@@ -585,23 +592,32 @@ pub(super) fn compile_directory_pinned(
         .map_err(AuthoringFailure::Io)
 }
 
-fn compile_path_to_json(
+/// Compile the artifacts and retained questions of one embedded-cell pack together.
+pub(crate) fn compile_local_pack(
+    args: &CompileArgs,
+    boundary_root: Option<&Path>,
+) -> Result<(String, Vec<norn_authoring::RetainedDefinitionDoc>), AuthoringFailure> {
+    let mut budget = InvocationBudget::new();
+    budget.questions = Some(Vec::new());
+    let artifacts = compile_scope::compile_with_budget(args, boundary_root, &mut budget)?;
+    Ok((artifacts, budget.questions.take().unwrap_or_default()))
+}
+
+/// Compiles a `.ts` authoring file or directory to a canonical JSON artifact array.
+pub(crate) fn compile_source_to_json(
     path: &Path,
     org: &str,
     env: &str,
-    forbid_unsafe_zen: bool,
-    tool_root: Option<&Path>,
-    boundary_root: Option<&Path>,
-    budget: &mut InvocationBudget,
+    _forbid_unsafe_zen: bool,
+    _tool_root: Option<&Path>,
 ) -> Result<String, AuthoringFailure> {
     validate_non_empty_scope("--org", org)?;
     validate_non_empty_scope("--env", env)?;
+    let mut budget = InvocationBudget::new();
     let opts = CompileDirOptions {
         org,
         env,
-        forbid_unsafe_zen,
-        tool_root,
-        boundary_root,
+        boundary_root: None,
         sources: CompileSourceOptions {
             allow_empty: false,
             provenance_root: None,
@@ -619,46 +635,16 @@ fn compile_path_to_json(
             &display_path,
             opened,
             &opts,
-            budget,
+            &mut budget,
         ),
         PinnedSourceTarget::Directory(root_dir) => {
-            let manifest =
-                read_norn_manifest_from_dir(&root_dir, budget).map_err(AuthoringFailure::Io)?;
-            compile_directory_pinned(&root_dir, manifest.as_ref(), &opts, budget)
+            let manifest = read_norn_manifest_from_dir(&root_dir, &mut budget)
+                .map_err(AuthoringFailure::Io)?;
+            compile_directory_pinned(&root_dir, manifest.as_ref(), &opts, &mut budget)
         }
     }
 }
 
-/// Compile the artifacts and retained questions of one embedded-cell pack together.
-pub(crate) fn compile_local_pack(
-    args: &CompileArgs,
-    boundary_root: Option<&Path>,
-) -> Result<(String, Vec<norn_authoring::RetainedDefinitionDoc>), AuthoringFailure> {
-    let mut budget = InvocationBudget::new();
-    budget.questions = Some(Vec::new());
-    let artifacts = compile_scope::compile_with_budget(args, boundary_root, &mut budget)?;
-    Ok((artifacts, budget.questions.take().unwrap_or_default()))
-}
-
-/// Compiles a `.ts` authoring file or directory to a canonical JSON artifact array.
-pub(crate) fn compile_source_to_json(
-    path: &Path,
-    org: &str,
-    env: &str,
-    forbid_unsafe_zen: bool,
-    tool_root: Option<&Path>,
-) -> Result<String, AuthoringFailure> {
-    let mut budget = InvocationBudget::new();
-    compile_path_to_json(
-        path,
-        org,
-        env,
-        forbid_unsafe_zen,
-        tool_root,
-        None,
-        &mut budget,
-    )
-}
 /// Executes `norn compile`.
 pub(crate) fn execute_compile(args: &CompileArgs) -> CommandOutput {
     execute_compile_with_boundary(args, None)
@@ -674,7 +660,9 @@ fn execute_compile_with_boundary(
     boundary_root: Option<&Path>,
 ) -> CommandOutput {
     if args.metadata.pack_json {
-        return pack_json::execute_compile_pack_json(args, boundary_root);
+        return CommandOutput::usage_or_io_error(
+            "`norn compile --pack-json` is retired with the v1 authoring compiler; use `norn compile` with `@norn/authoring/v2`",
+        );
     }
     match ts::v2::compile_with_client(args, boundary_root) {
         Ok(canonical) => {
@@ -696,34 +684,25 @@ pub(crate) fn execute_fmt(args: &FmtArgs) -> CommandOutput {
     fmt::execute_fmt(args)
 }
 
-/// Executes `norn profile`.
-pub(crate) fn execute_profile(args: &ProfileArgs) -> CommandOutput {
-    match ts::run_profile(&args.path, args.tool_root.as_deref()) {
-        Ok((json_out, true)) => CommandOutput::ok(json_out),
-        Ok((json_out, false)) => CommandOutput::refused(json_out),
-        Err(failure) => failure.into_output(),
-    }
+/// Retired v1 `norn profile` subcommand.
+pub(crate) fn execute_profile(_args: &ProfileArgs) -> CommandOutput {
+    CommandOutput::usage_or_io_error(
+        "`norn profile` is retired with the v1 authoring compiler; `@norn/authoring/v2` enforces its grammar directly during `norn compile` and `norn check --source`",
+    )
 }
 
-/// Executes `norn question`.
-pub(crate) fn execute_question(args: &QuestionArgs) -> CommandOutput {
-    match ts::run_question(
-        &args.path,
-        args.out.as_deref(),
-        args.tool_root.as_deref(),
-        args.allow_empty,
-    ) {
-        Ok(output) => CommandOutput::ok(output),
-        Err(failure) => failure.into_output(),
-    }
+/// Retired v1 `norn question` subcommand.
+pub(crate) fn execute_question(_args: &QuestionArgs) -> CommandOutput {
+    CommandOutput::usage_or_io_error(
+        "`norn question` is retired with the v1 authoring compiler; use `Norn.view` in `@norn/authoring/v2`",
+    )
 }
 
-/// Executes `norn dashboard`.
-pub(crate) fn execute_dashboard(args: &DashboardArgs) -> CommandOutput {
-    match ts::run_dashboard(&args.path, args.out.as_deref(), args.tool_root.as_deref()) {
-        Ok(output) => CommandOutput::ok(output),
-        Err(failure) => failure.into_output(),
-    }
+/// Retired v1 `norn dashboard` subcommand.
+pub(crate) fn execute_dashboard(_args: &DashboardArgs) -> CommandOutput {
+    CommandOutput::usage_or_io_error(
+        "`norn dashboard` is retired with the v1 authoring compiler; use `@norn/authoring/v2`",
+    )
 }
 
 fn parse_norn_scope(parsed: &Value) -> Option<(String, String)> {
@@ -876,13 +855,6 @@ pub(crate) fn execute_check_source_run(
         Ok(matched) => matched,
         Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
     };
-    if let Some(matched) = app_root.as_ref() {
-        match check_zero_ci_app_root(matched.as_dir(start_dir)) {
-            ZeroCiOutcome::Clean => {}
-            ZeroCiOutcome::Refused(report) => return CommandOutput::refused(report).into(),
-            ZeroCiOutcome::IoError(err) => return CommandOutput::usage_or_io_error(&err).into(),
-        }
-    }
 
     let mut budget = InvocationBudget::new();
     let (manifest_base_packs, manifest_strict_anchoring) = match app_root.as_ref() {
@@ -937,8 +909,6 @@ pub(crate) fn execute_check_source_run(
     let opts = CompileDirOptions {
         org: &resolved_org,
         env: &resolved_env,
-        forbid_unsafe_zen: req.forbid_unsafe_zen,
-        tool_root: req.tool_root,
         boundary_root: req.boundary_root,
         sources: CompileSourceOptions {
             allow_empty: false,

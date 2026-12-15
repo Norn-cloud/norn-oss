@@ -8,11 +8,10 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use super::atomic_io::write_file_atomic;
-use super::fs_io::{BoundedJsonArray, BoundedJsonWriter, InvocationBudget, is_formattable_file};
-use super::tests::check_source;
-use super::trusted_dir::TrustedDir;
-use super::zero_ci::find_norn_app_root_from_dir_with_limit;
+use super::fs_io::{
+    BoundedJsonArray, BoundedJsonWriter, InvocationBudget, TrustedDir,
+    find_norn_app_root_from_dir_with_limit, is_formattable_file, write_file_atomic,
+};
 use super::{CompileArgs, execute_compile};
 
 fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
@@ -87,51 +86,8 @@ fn invocation_budget_is_shared() {
     });
 }
 
-#[cfg(unix)]
 #[test]
-fn zero_ci_fails_closed_on_github_workflows_symlinks_and_non_dirs() {
-    use crate::test_support::{range, rx};
-    crate::test_support::assert_hegel(10, |tc| {
-        use std::os::unix::fs::symlink;
-        let (src_dir, wf) = (rx(&tc, "src[a-z]{2,6}"), rx(&tc, "[a-z]{2,8}[.]yml"));
-        let mode = range(&tc, 0, 4);
-        let (scratch, decoy) = (TempWorkspace::new("zero-ci")?, TempWorkspace::new("decoy")?);
-        scratch.write("norn.json", &manifest_json("edge-app", &[&src_dir], true))?;
-        scratch.write(&format!("{src_dir}/app.ts"), "export const x = 1\n")?;
-        if mode == 4 {
-            scratch.write(&format!(".github/workflows/{wf}"), "name: ci\non: push\n")?;
-            let out = check_source(scratch.path(), None, None, false, None);
-            assert_eq!(out.exit_code, 1);
-            assert!(out.stdout.contains(super::zero_ci::ZERO_CI_DIAGNOSTIC_CODE));
-            return Ok(());
-        }
-        let needle = match mode {
-            0 => {
-                symlink(decoy.path(), scratch.path().join(".github"))?;
-                "symlink"
-            }
-            1 => {
-                scratch.write(".github/workflows", "not a dir\n")?;
-                "not a directory"
-            }
-            2 => {
-                std::fs::create_dir_all(scratch.path().join(".github"))?;
-                symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
-                "symlink"
-            }
-            _ => {
-                scratch.write(".github", "regular file\n")?;
-                "not a directory"
-            }
-        };
-        let out = check_source(scratch.path(), None, None, false, None);
-        assert!(out.exit_code == 2 && out.stdout.is_empty() && out.stderr.contains(needle));
-        Ok(())
-    });
-}
-
-#[test]
-fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest() {
+fn ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest() {
     use crate::test_support::{range, rx};
     crate::test_support::assert_hegel(8, |tc| {
         let depth = range(&tc, 2, 5);

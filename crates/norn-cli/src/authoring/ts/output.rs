@@ -1,15 +1,11 @@
 use std::collections::BTreeSet;
 
-use norn_authoring::{
-    AuthoringProgram, CompilerLimits, ProfileChecker, QuestionsCompileOutcome,
-    RetainedDefinitionDoc, compile_questions_program,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
 use super::{AuthoringFailure, BoundedJsonArray, InvocationBudget};
 
-/// Replay the original emission order so cache hits check the caller's duplicate IDs and budget.
+/// Replay the original emission order so cache hits check duplicate IDs and budget.
 #[derive(Serialize, Deserialize)]
 pub(super) enum Emission {
     Artifact {
@@ -17,7 +13,6 @@ pub(super) enum Emission {
         artifact_id: Option<String>,
         canonical_json: Box<RawValue>,
     },
-    Retained(String, RetainedDefinitionDoc),
 }
 
 impl Emission {
@@ -37,7 +32,6 @@ impl Emission {
                     )
                     .map_err(AuthoringFailure::Io)
             }
-            Self::Retained(path, doc) => retain_question(path, doc, sink),
         }
     }
 }
@@ -60,7 +54,7 @@ fn check_unique_artifact_id(
         let refused = json!({
             "ok": false,
             "diagnostics": [{
-                "code": "NORN-FLOW-LITERAL",
+                "code": "NORN-V2-DUPLICATE",
                 "message": format!("duplicate artifactId `{id}` declared in `{source_path}`"),
                 "file": source_path,
             }],
@@ -91,80 +85,4 @@ pub(super) fn emit_artifact(
         });
     }
     Ok(())
-}
-
-pub(super) fn retain_question(
-    source_path: &str,
-    doc: &RetainedDefinitionDoc,
-    sink: &mut ArtifactSink<'_>,
-) -> Result<(), AuthoringFailure> {
-    if doc.kind == "question" && sink.budget.questions.is_some() {
-        let bytes = norn_ir::canonical::canonical_json_of(doc)
-            .map_err(|error| AuthoringFailure::Io(error.to_string()))?;
-        sink.budget
-            .charge_output_bytes(source_path, bytes.len())
-            .map_err(AuthoringFailure::Io)?;
-        if let Some(list) = &mut sink.budget.questions {
-            if let Some(existing) = list.iter_mut().find(|q| q.id == doc.id) {
-                *existing = doc.clone();
-            } else {
-                list.push(doc.clone());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn set_contains_id(set: &BTreeSet<String>, id: &str) -> bool {
-    set.contains(id)
-}
-
-/// Retain projection-owned questions plus any standalone `Norn.question`
-/// declarations in `vpath`, returning whether at least one question was kept.
-pub(super) fn collect_retained_questions(
-    checker: &ProfileChecker,
-    program: &AuthoringProgram,
-    vpath: &str,
-    source_path: &str,
-    retained: Vec<RetainedDefinitionDoc>,
-    check_standalone: bool,
-    sink: &mut ArtifactSink<'_>,
-) -> Result<bool, AuthoringFailure> {
-    let mut has_retained = !retained.is_empty();
-    let mut already_retained = BTreeSet::new();
-    for doc in retained {
-        already_retained.insert(doc.id.clone());
-        retain_question(source_path, &doc, sink)?;
-        if let Some(emissions) = &mut sink.emissions {
-            emissions.push(Emission::Retained(source_path.to_owned(), doc));
-        }
-    }
-    if !check_standalone {
-        return Ok(has_retained);
-    }
-    let outcome =
-        compile_questions_program(checker, program, vpath, CompilerLimits::default(), true)
-            .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
-    let QuestionsCompileOutcome::Ok { questions } = outcome else {
-        return Ok(has_retained);
-    };
-    for payload in questions {
-        let Some(name) = payload.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        if set_contains_id(&already_retained, name) {
-            continue;
-        }
-        let doc = RetainedDefinitionDoc {
-            kind: "question".to_owned(),
-            id: name.to_owned(),
-            payload,
-        };
-        retain_question(source_path, &doc, sink)?;
-        if let Some(emissions) = &mut sink.emissions {
-            emissions.push(Emission::Retained(source_path.to_owned(), doc));
-        }
-        has_retained = true;
-    }
-    Ok(has_retained)
 }

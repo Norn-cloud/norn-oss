@@ -232,7 +232,7 @@ fn sort_imports_non_destructive(file_name: &str, text: &str) -> Result<String, A
         max_total_bytes: text.len().saturating_add(1_024),
         ..VfsLimits::default()
     };
-    let mut vfs = BoundedVfs::without_intrinsics(limits);
+    let mut vfs = BoundedVfs::new(limits);
     let normalized = vfs.add_file(file_name, text)?;
     let vfs_arc = Arc::new(vfs);
     let fs_dyn: Arc<dyn FS> = vfs_arc;

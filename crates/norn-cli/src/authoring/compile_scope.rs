@@ -4,9 +4,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use super::fs_io::{InvocationBudget, display_posix_path};
-use super::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
-use super::zero_ci::find_norn_app_root_from_dir;
+use super::fs_io::{
+    InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path,
+    find_norn_app_root_from_dir, open_source_target_pinned,
+};
 use super::{
     AuthoringFailure, CompileArgs, CompileDirOptions, compile_directory_pinned,
     compile_single_file_pinned, read_norn_manifest_from_dir, read_norn_scope_from_dir,
@@ -60,8 +61,6 @@ pub(super) fn compile_with_budget(
     let opts = CompileDirOptions {
         org: &org,
         env: &env,
-        forbid_unsafe_zen: args.scope.forbid_unsafe_zen,
-        tool_root: args.scope.tool_root.as_deref(),
         boundary_root,
         sources: crate::authoring::CompileSourceOptions {
             allow_empty: false,

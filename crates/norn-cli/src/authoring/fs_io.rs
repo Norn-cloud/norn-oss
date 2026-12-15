@@ -1,31 +1,30 @@
-//! Bounded, symlink-safe filesystem primitives and [`InvocationBudget`] for native Rust authoring.
+//! Unified bounded, symlink-safe filesystem primitives, FD-pinned [`TrustedDir`],
+//! atomic file writes, [`InvocationBudget`], and `norn.json` app-root discovery.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Maximum single authoring source file size (`4 MiB`).
 pub(crate) const MAX_SOURCE_FILE_BYTES: u64 = 4 * 1024 * 1024;
-
 /// Maximum single emitted output document size (`32 MiB`).
 pub(crate) const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
-
 /// Maximum recursive directory walk depth.
 pub(crate) const MAX_WALK_DEPTH: usize = 32;
-
 /// Maximum raw directory entries scanned across one CLI invocation.
 pub(crate) const MAX_SCANNED_ENTRIES: usize = 16_384;
-
 /// Maximum accepted files read across one CLI invocation.
 pub(crate) const MAX_TREE_FILES: usize = 1_024;
-
 /// Maximum cumulative source bytes read across one CLI invocation (`32 MiB`).
 pub(crate) const MAX_TREE_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum number of parent directory steps climbed when searching for `norn.json`.
+const MAX_ANCESTOR_DEPTH: usize = 64;
 
-/// Maximum JSON nesting depth allowed when streaming canonical JSON values.
-const MAX_CANONICAL_JSON_DEPTH: usize = 256;
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Invocation-wide resource budget shared across directory walks, file reads,
-/// import closures, manifest batches, and retained outputs.
+/// import closures, and retained outputs.
 #[derive(Clone, Debug)]
 pub(crate) struct InvocationBudget {
     pub(super) questions: Option<Vec<norn_authoring::RetainedDefinitionDoc>>,
@@ -41,9 +40,9 @@ pub(crate) struct InvocationBudget {
 }
 
 impl InvocationBudget {
-    /// Creates a new invocation budget with default hard ceilings.
     pub(crate) const fn new() -> Self {
         Self {
+            questions: None,
             max_scanned_entries: MAX_SCANNED_ENTRIES,
             scanned_entries: 0,
             max_accepted_files: MAX_TREE_FILES,
@@ -53,11 +52,9 @@ impl InvocationBudget {
             bytes_read: 0,
             max_output_bytes: MAX_OUTPUT_BYTES,
             retained_output_bytes: 0,
-            questions: None,
         }
     }
 
-    /// Creates a budget with custom ceilings for unit testing.
     #[cfg(test)]
     pub(crate) const fn with_limits(
         max_scanned_entries: usize,
@@ -67,6 +64,7 @@ impl InvocationBudget {
         max_output_bytes: usize,
     ) -> Self {
         Self {
+            questions: None,
             max_scanned_entries,
             scanned_entries: 0,
             max_accepted_files,
@@ -76,11 +74,9 @@ impl InvocationBudget {
             bytes_read: 0,
             max_output_bytes,
             retained_output_bytes: 0,
-            questions: None,
         }
     }
 
-    /// Charges one raw directory entry before storing or sorting it.
     pub(crate) fn charge_scanned_entry(&mut self, dir: &Path) -> Result<(), String> {
         let next = self
             .scanned_entries
@@ -97,7 +93,6 @@ impl InvocationBudget {
         Ok(())
     }
 
-    /// Charges one accepted source file before reading it.
     pub(crate) fn charge_accepted_file(&mut self, path: &Path) -> Result<(), String> {
         let next = self
             .accepted_files
@@ -114,7 +109,6 @@ impl InvocationBudget {
         Ok(())
     }
 
-    /// Fast-fails if a reported file length already exceeds per-file or remaining invocation limits.
     pub(crate) fn check_file_size_hint(
         &self,
         path: &Path,
@@ -141,8 +135,6 @@ impl InvocationBudget {
         Ok(())
     }
 
-    /// Charges a streamed chunk against both per-file and invocation-wide byte limits
-    /// *before* copying the chunk into memory.
     pub(crate) fn charge_read_chunk(
         &mut self,
         path: &Path,
@@ -171,7 +163,6 @@ impl InvocationBudget {
         Ok(())
     }
 
-    /// Charges retained output bytes emitted or staged during one invocation.
     pub(crate) fn charge_output_bytes(&mut self, label: &str, bytes: usize) -> Result<(), String> {
         let next = self
             .retained_output_bytes
@@ -187,13 +178,11 @@ impl InvocationBudget {
         Ok(())
     }
 
-    /// Returns cumulative source bytes charged so far (test inspection helper).
     #[cfg(test)]
     pub(crate) const fn bytes_read(&self) -> u64 {
         self.bytes_read
     }
 
-    /// Returns cumulative raw directory entries scanned so far (test inspection helper).
     #[cfg(test)]
     pub(crate) const fn scanned_entries(&self) -> usize {
         self.scanned_entries
@@ -203,23 +192,10 @@ impl InvocationBudget {
 /// Supported native authoring languages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceLang {
-    /// Typed `TypeScript` (`.ts` or `.tsx`, excluding declaration `.d.ts` files).
     TypeScript,
 }
 
-/// Result of inspecting `.github/workflows` relative to a trusted Norn app root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ZeroCiStatus {
-    /// Neither `.github` nor `.github/workflows` exists (verified via `ENOENT`).
-    Absent,
-    /// `.github/workflows` exists as a real directory.
-    Present(String),
-    /// Fail-closed inspection refusal (`ELOOP`, `ENOTDIR`, `EACCES`, or other OS error).
-    Error(String),
-}
-
-/// Streaming [`std::io::Write`] sink that charges every slice against an
-/// [`InvocationBudget`] *before* copying bytes into the output buffer.
+/// Streaming [`std::io::Write`] sink that charges every slice against [`InvocationBudget`].
 pub(crate) struct BoundedJsonWriter<'a> {
     label: &'a str,
     out: &'a mut Vec<u8>,
@@ -227,7 +203,6 @@ pub(crate) struct BoundedJsonWriter<'a> {
 }
 
 impl<'a> BoundedJsonWriter<'a> {
-    /// Creates a bounded streaming writer charging output bytes under `label`.
     pub(crate) fn new(
         label: &'a str,
         out: &'a mut Vec<u8>,
@@ -252,16 +227,12 @@ impl std::io::Write for BoundedJsonWriter<'_> {
 }
 
 /// Streaming JSON array accumulator backed by [`BoundedJsonWriter`].
-///
-/// Serializes each element directly into the bounded byte buffer as soon as it is
-/// produced, aborting mid-serialization before exceeding `MAX_OUTPUT_BYTES`.
 pub(crate) struct BoundedJsonArray {
     out: Vec<u8>,
     count: usize,
 }
 
 impl BoundedJsonArray {
-    /// Creates an empty streaming JSON array accumulator.
     pub(crate) const fn new() -> Self {
         Self {
             out: Vec::new(),
@@ -269,42 +240,21 @@ impl BoundedJsonArray {
         }
     }
 
-    /// Returns the number of elements streamed so far.
     pub(crate) const fn len(&self) -> usize {
         self.count
     }
 
-    /// Returns `true` when no elements have been streamed yet.
     pub(crate) const fn is_empty(&self) -> bool {
         self.count == 0
     }
 
-    /// Borrows a [`BoundedJsonWriter`] targeting this accumulator's output buffer.
-    pub(crate) fn writer<'a>(
-        &'a mut self,
-        label: &'a str,
-        budget: &'a mut InvocationBudget,
-    ) -> BoundedJsonWriter<'a> {
-        BoundedJsonWriter::new(label, &mut self.out, budget)
-    }
-
-    /// Writes `[` for the first element or `,` for subsequent elements through [`BoundedJsonWriter`].
-    pub(crate) fn push_prefix(
-        &mut self,
-        label: &str,
-        budget: &mut InvocationBudget,
-    ) -> Result<(), String> {
+    fn push_prefix(&mut self, label: &str, budget: &mut InvocationBudget) -> Result<(), String> {
         let prefix: &[u8] = if self.count == 0 { b"[" } else { b"," };
-        let mut writer = self.writer(label, budget);
-        writer.write_all(prefix).map_err(|err| err.to_string())
+        BoundedJsonWriter::new(label, &mut self.out, budget)
+            .write_all(prefix)
+            .map_err(|err| err.to_string())
     }
 
-    /// Increments the streamed element count after writing an element body.
-    pub(crate) fn mark_pushed(&mut self) {
-        self.count = self.count.saturating_add(1);
-    }
-
-    /// Streams one `serde_json::Value` element as compact canonical JSON through [`BoundedJsonWriter`].
     pub(crate) fn push_value(
         &mut self,
         label: &str,
@@ -315,8 +265,6 @@ impl BoundedJsonArray {
         Ok(())
     }
 
-    /// Streams one `serde_json::Value` element as compact canonical JSON and optionally captures
-    /// its exact canonical JSON text for compile-cache replay.
     pub(crate) fn push_value_capturing(
         &mut self,
         label: &str,
@@ -327,7 +275,7 @@ impl BoundedJsonArray {
         self.push_prefix(label, budget)?;
         let body_start = self.out.len();
         {
-            let mut writer = self.writer(label, budget);
+            let mut writer = BoundedJsonWriter::new(label, &mut self.out, budget);
             write_canonical_json_value(&mut writer, value)?;
         }
         let captured = if capture {
@@ -343,36 +291,10 @@ impl BoundedJsonArray {
         } else {
             None
         };
-        self.mark_pushed();
+        self.count = self.count.saturating_add(1);
         Ok(captured)
     }
 
-    /// Returns the raw canonical JSON bytes accumulated so far (without the closing `]\n`).
-    pub(crate) fn raw_bytes(&self) -> &[u8] {
-        &self.out
-    }
-
-    /// Streams one or more pre-canonicalized comma-separated JSON elements verbatim.
-    pub(crate) fn push_raw_items(
-        &mut self,
-        label: &str,
-        raw_items: &[u8],
-        item_count: usize,
-        budget: &mut InvocationBudget,
-    ) -> Result<(), String> {
-        if item_count == 0 || raw_items.is_empty() {
-            return Ok(());
-        }
-        self.push_prefix(label, budget)?;
-        {
-            let mut writer = self.writer(label, budget);
-            writer.write_all(raw_items).map_err(|err| err.to_string())?;
-        }
-        self.count = self.count.saturating_add(item_count);
-        Ok(())
-    }
-
-    /// Streams one pre-canonicalized JSON element verbatim through [`BoundedJsonWriter`].
     pub(crate) fn push_raw_json(
         &mut self,
         label: &str,
@@ -380,193 +302,51 @@ impl BoundedJsonArray {
         budget: &mut InvocationBudget,
     ) -> Result<(), String> {
         self.push_prefix(label, budget)?;
-        {
-            let mut writer = self.writer(label, budget);
-            writer
-                .write_all(raw_json.as_bytes())
-                .map_err(|err| err.to_string())?;
-        }
-        self.mark_pushed();
+        BoundedJsonWriter::new(label, &mut self.out, budget)
+            .write_all(raw_json.as_bytes())
+            .map_err(|err| err.to_string())?;
+        self.count = self.count.saturating_add(1);
         Ok(())
     }
 
-    /// Closes the JSON array (`[]\n` or `]\n`) through [`BoundedJsonWriter`] and returns UTF-8 text.
     pub(crate) fn finish(
         mut self,
         label: &str,
         budget: &mut InvocationBudget,
     ) -> Result<String, String> {
         let suffix: &[u8] = if self.count == 0 { b"[]\n" } else { b"]\n" };
-        {
-            let mut writer = BoundedJsonWriter::new(label, &mut self.out, budget);
-            writer.write_all(suffix).map_err(|err| err.to_string())?;
-        }
+        BoundedJsonWriter::new(label, &mut self.out, budget)
+            .write_all(suffix)
+            .map_err(|err| err.to_string())?;
         String::from_utf8(self.out).map_err(|err| format!("{label}: invalid UTF-8: {err}"))
     }
 }
 
-fn js_array_index(key: &str) -> Option<u32> {
-    if key == "0" {
-        return Some(0);
-    }
-    let first = key.bytes().next()?;
-    if !(b'1'..=b'9').contains(&first) || !key.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let idx = key.parse::<u32>().ok()?;
-    if idx == u32::MAX { None } else { Some(idx) }
-}
-
-fn js_key_cmp(left: &str, right: &str) -> std::cmp::Ordering {
-    match (js_array_index(left), js_array_index(right)) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => left.encode_utf16().cmp(right.encode_utf16()),
-    }
-}
-
-fn hex_nibble(nibble: u8) -> u8 {
-    if nibble < 10 {
-        b'0'.saturating_add(nibble)
-    } else {
-        b'a'.saturating_add(nibble.saturating_sub(10))
-    }
-}
-
-/// Streams an RFC 8259 JSON string into `writer` without `serde_json::to_writer`.
-pub(crate) fn write_json_string(
-    writer: &mut BoundedJsonWriter<'_>,
-    text: &str,
-) -> Result<(), String> {
-    writer.write_all(b"\"").map_err(|err| err.to_string())?;
-    let bytes = text.as_bytes();
-    let mut start = 0_usize;
-    for (idx, &byte) in bytes.iter().enumerate() {
-        let escaped: Option<&[u8]> = match byte {
-            b'"' => Some(b"\\\""),
-            b'\\' => Some(b"\\\\"),
-            0x08 => Some(b"\\b"),
-            0x0c => Some(b"\\f"),
-            b'\n' => Some(b"\\n"),
-            b'\r' => Some(b"\\r"),
-            b'\t' => Some(b"\\t"),
-            0x00..=0x1f => None,
-            _ => continue,
-        };
-        if let Some(chunk) = bytes.get(start..idx)
-            && !chunk.is_empty()
-        {
-            writer.write_all(chunk).map_err(|err| err.to_string())?;
-        }
-        if let Some(seq) = escaped {
-            writer.write_all(seq).map_err(|err| err.to_string())?;
-        } else {
-            let esc = [
-                b'\\',
-                b'u',
-                b'0',
-                b'0',
-                hex_nibble(byte >> 4),
-                hex_nibble(byte & 0x0f),
-            ];
-            writer.write_all(&esc).map_err(|err| err.to_string())?;
-        }
-        start = idx.saturating_add(1);
-    }
-    if let Some(tail) = bytes.get(start..)
-        && !tail.is_empty()
-    {
-        writer.write_all(tail).map_err(|err| err.to_string())?;
-    }
-    writer.write_all(b"\"").map_err(|err| err.to_string())
-}
-
-fn write_canonical_json_value_at(
-    writer: &mut BoundedJsonWriter<'_>,
-    value: &serde_json::Value,
-    depth: usize,
-) -> Result<(), String> {
-    if depth > MAX_CANONICAL_JSON_DEPTH {
-        return Err(format!(
-            "canonical JSON nesting exceeds {MAX_CANONICAL_JSON_DEPTH} levels"
-        ));
-    }
-    match value {
-        serde_json::Value::Null => writer.write_all(b"null").map_err(|err| err.to_string()),
-        serde_json::Value::Bool(true) => writer.write_all(b"true").map_err(|err| err.to_string()),
-        serde_json::Value::Bool(false) => writer.write_all(b"false").map_err(|err| err.to_string()),
-        serde_json::Value::Number(num) => {
-            let rendered =
-                norn_authoring::compact_canonical_json(&serde_json::Value::Number(num.clone()))
-                    .map_err(|err| err.to_string())?;
-            writer
-                .write_all(rendered.as_bytes())
-                .map_err(|err| err.to_string())
-        }
-        serde_json::Value::String(text) => write_json_string(writer, text),
-        serde_json::Value::Array(items) => {
-            writer.write_all(b"[").map_err(|err| err.to_string())?;
-            let next_depth = depth.saturating_add(1);
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    writer.write_all(b",").map_err(|err| err.to_string())?;
-                }
-                write_canonical_json_value_at(writer, item, next_depth)?;
-            }
-            writer.write_all(b"]").map_err(|err| err.to_string())
-        }
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(&str, &serde_json::Value)> =
-                map.iter().map(|(key, val)| (key.as_str(), val)).collect();
-            entries.sort_by(|(left, _), (right, _)| js_key_cmp(left, right));
-            writer.write_all(b"{").map_err(|err| err.to_string())?;
-            let next_depth = depth.saturating_add(1);
-            for (idx, (key, val)) in entries.into_iter().enumerate() {
-                if key == "__proto__" {
-                    return Err("__proto__ is not a portable JSON member name".to_owned());
-                }
-                if idx > 0 {
-                    writer.write_all(b",").map_err(|err| err.to_string())?;
-                }
-                write_json_string(writer, key)?;
-                writer.write_all(b":").map_err(|err| err.to_string())?;
-                write_canonical_json_value_at(writer, val, next_depth)?;
-            }
-            writer.write_all(b"}").map_err(|err| err.to_string())
-        }
-    }
-}
-
-/// Streams `value` as compact canonical JSON directly into `writer`, charging every
-/// byte against [`InvocationBudget`] before allocation.
+/// Streams `value` as compact canonical JSON into `writer`, enforcing [`InvocationBudget`].
 pub(crate) fn write_canonical_json_value(
     writer: &mut BoundedJsonWriter<'_>,
     value: &serde_json::Value,
 ) -> Result<(), String> {
-    write_canonical_json_value_at(writer, value, 0)
+    let rendered = norn_authoring::compact_canonical_json(value).map_err(|err| err.to_string())?;
+    writer
+        .write_all(rendered.as_bytes())
+        .map_err(|err| err.to_string())
 }
 
 /// A regular file already opened and read directly from a trusted descriptor.
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFile {
-    /// Logical display path (used for diagnostics and provenance).
     pub(crate) display_path: PathBuf,
-    /// Relative path from the owning directory handle.
     pub(crate) rel_path: PathBuf,
-    /// UTF-8 contents read directly from the opened descriptor.
     pub(crate) content: String,
 }
 
-/// Returns `true` if `file_name` is a `TypeScript` declaration file (`.d.ts`, `.d.mts`, `.d.cts`).
 pub(crate) fn is_declaration_file(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     bytes.ends_with(b".d.ts") || bytes.ends_with(b".d.mts") || bytes.ends_with(b".d.cts")
 }
 
-/// Returns `true` for a tooling file a source directory holds beside its
-/// artifacts; directory compilation skips it rather than reading it as input.
 pub(crate) fn is_tooling_file(file_name: &str) -> bool {
     matches!(
         file_name,
@@ -574,46 +354,60 @@ pub(crate) fn is_tooling_file(file_name: &str) -> bool {
     )
 }
 
-/// Classifies a source file path by case-insensitive extension.
 pub(crate) fn classify_source_file(path: &Path) -> Option<SourceLang> {
     let ext = path.extension()?;
     if ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx") {
         let name = path.file_name().and_then(std::ffi::OsStr::to_str)?;
-        if is_declaration_file(name) {
-            return None;
+        if !is_declaration_file(name) {
+            return Some(SourceLang::TypeScript);
         }
-        return Some(SourceLang::TypeScript);
     }
     None
 }
 
-/// Returns `true` if `path` has a `.json` extension (case-insensitive).
 pub(crate) fn is_json_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
-/// Returns `true` if `path` is formattable by `norn fmt` (`.ts` or `.tsx`).
 pub(crate) fn is_formattable_file(name: &str, path: &Path) -> bool {
-    if is_declaration_file(name) {
-        return false;
-    }
-    classify_source_file(path).is_some()
+    !is_declaration_file(name) && classify_source_file(path).is_some()
 }
 
-/// Formats `path` as a POSIX relative-style string (`/` separators, no leading `./`).
 pub(crate) fn display_posix_path(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
     raw.strip_prefix("./").unwrap_or(&raw).to_owned()
 }
 
-/// Returns `true` for directories skipped during recursive walks.
 pub(crate) fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "target"
 }
 
-/// Reads an already-opened regular file directly from its descriptor in fixed-size chunks,
-/// charging every chunk against `budget` *before* copying bytes into memory.
+pub(crate) fn validate_safe_relative(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(format!("invalid relative source path `{raw}`"));
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(format!("source path `{raw}` must be relative"));
+    }
+    let mut clean = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("source path `{raw}` must stay inside the project"));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(format!("source path `{raw}` must not be empty"));
+    }
+    Ok(clean)
+}
+
 pub(crate) fn read_opened_file_budgeted(
     mut file: std::fs::File,
     display_path: &Path,
@@ -695,8 +489,6 @@ pub(crate) fn format_dir_open_error(
     format!("{}: {err}", walked.display())
 }
 
-/// Opens `dir` component-by-component with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
-/// refusing any symlink along the path.
 #[cfg(unix)]
 pub(crate) fn open_dir_components_no_follow(dir: &Path) -> Result<std::os::fd::OwnedFd, String> {
     use rustix::fs::{CWD, Mode, openat};
@@ -715,13 +507,11 @@ pub(crate) fn open_dir_components_no_follow(dir: &Path) -> Result<std::os::fd::O
             }
         }
     }
-
     let start_name = if is_absolute { "/" } else { "." };
     if segments.is_empty() {
         return openat(CWD, start_name, final_dir_flags(), Mode::empty())
             .map_err(|err| format!("{}: {err}", dir.display()));
     }
-
     let mut current = openat(CWD, start_name, ancestor_dir_flags(), Mode::empty())
         .map_err(|err| format!("{start_name}: {err}"))?;
     let mut walked = if is_absolute {
@@ -766,9 +556,8 @@ pub(crate) fn open_entry_no_follow<P: rustix::path::Arg>(
         })
 }
 
-/// Verifies no ancestor directory of `dir` is a symlink (non-Unix fallback).
 #[cfg(not(unix))]
-pub(crate) fn verify_no_symlink_ancestors_non_unix(dir: &Path) -> Result<(), String> {
+fn verify_no_symlink_ancestors_non_unix(dir: &Path) -> Result<(), String> {
     let mut cursor = PathBuf::new();
     for comp in dir.components() {
         cursor.push(comp.as_os_str());
@@ -786,196 +575,1115 @@ pub(crate) fn verify_no_symlink_ancestors_non_unix(dir: &Path) -> Result<(), Str
     Ok(())
 }
 
-/// Validates a relative path from `norn.json` (`sources`) so it stays inside the project root.
-pub(crate) fn validate_safe_relative(raw: &str) -> Result<PathBuf, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed != raw {
-        return Err(format!("invalid relative source path `{raw}`"));
+/// A trusted directory handle pinned to an `OwnedFd` on Unix (or verified path on non-Unix).
+#[derive(Debug)]
+pub(crate) struct TrustedDir {
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+    display_path: PathBuf,
+}
+
+/// A regular file read from a trusted directory together with its retained parent handle.
+pub(crate) struct PinnedLoadedFile {
+    pub(crate) parent: Arc<TrustedDir>,
+    pub(crate) file_name: String,
+    pub(crate) display_path: PathBuf,
+    pub(crate) content: String,
+}
+
+/// Result of a single non-recursive root scan: top-level files and pinned child subdirectories.
+#[derive(Debug)]
+pub(crate) struct TopLevelScan {
+    pub(crate) files: Vec<LoadedFile>,
+    pub(crate) subdirs: Vec<(PathBuf, Arc<TrustedDir>)>,
+}
+
+/// Single-open FD-pinned CLI source target (either a directory or a pinned regular file).
+pub(crate) enum PinnedSourceTarget {
+    Directory(TrustedDir),
+    File {
+        parent_dir: TrustedDir,
+        file_name: String,
+        display_path: PathBuf,
+        opened: std::fs::File,
+    },
+}
+
+impl TrustedDir {
+    #[cfg(unix)]
+    pub(crate) const fn from_fd(fd: std::os::fd::OwnedFd, display_path: PathBuf) -> Self {
+        Self { fd, display_path }
     }
-    let path = Path::new(trimmed);
-    if path.is_absolute() {
-        return Err(format!("source path `{raw}` must be relative"));
+
+    #[cfg(unix)]
+    pub(crate) fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+        self.fd.as_fd()
     }
-    let mut clean = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(seg) => clean.push(seg),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("source path `{raw}` must stay inside the project"));
+
+    pub(crate) fn open(dir: &Path) -> Result<Self, String> {
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                fd: open_dir_components_no_follow(dir)?,
+                display_path: dir.to_path_buf(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            verify_no_symlink_ancestors_non_unix(dir)?;
+            let meta = std::fs::symlink_metadata(dir)
+                .map_err(|err| format!("{}: {err}", dir.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("{}: symlinks are refused", dir.display()));
             }
+            if !meta.is_dir() {
+                return Err(format!("{}: not a directory", dir.display()));
+            }
+            Ok(Self {
+                display_path: dir.to_path_buf(),
+            })
         }
     }
-    if clean.as_os_str().is_empty() {
-        return Err(format!("source path `{raw}` must not be empty"));
+
+    pub(crate) fn display_path(&self) -> &Path {
+        &self.display_path
     }
-    Ok(clean)
-}
 
-fn has_pinned_effect(root: &Path) -> bool {
-    root.join("node_modules/effect/package.json").is_file()
-}
-
-fn has_pinned_effect_within(root: &Path, canonical_bound: &Path) -> bool {
-    let Ok(rel_root) = root.strip_prefix(canonical_bound) else {
-        return false;
-    };
-    let mut cursor = canonical_bound.to_path_buf();
-    for component in rel_root.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(seg) => {
-                cursor.push(seg);
-                let Ok(meta) = std::fs::symlink_metadata(&cursor) else {
-                    return false;
-                };
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return false;
+    pub(crate) fn open_subdir_rel(&self, rel: &Path) -> Result<Self, String> {
+        let mut segments: Vec<&std::ffi::OsStr> = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) => segments.push(seg),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!(
+                        "{}: relative path `{}` must stay inside directory",
+                        self.display_path.display(),
+                        rel.display()
+                    ));
                 }
             }
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+        if segments.is_empty() {
+            return Err(format!(
+                "{}: relative subdirectory path must not be empty",
+                self.display_path.display()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, openat};
+            use std::os::fd::AsFd;
+
+            let mut walked = self.display_path.clone();
+            let mut current_opt: Option<std::os::fd::OwnedFd> = None;
+            let last_idx = segments.len().saturating_sub(1);
+            for (idx, seg) in segments.iter().enumerate() {
+                let flags = if idx == last_idx {
+                    final_dir_flags()
+                } else {
+                    ancestor_dir_flags()
+                };
+                walked.push(seg);
+                let parent_ref = current_opt
+                    .as_ref()
+                    .map_or_else(|| self.fd.as_fd(), AsFd::as_fd);
+                current_opt = Some(
+                    openat(parent_ref, *seg, flags, Mode::empty())
+                        .map_err(|err| format_dir_open_error(parent_ref, seg, &walked, err))?,
+                );
+            }
+            let fd = current_opt.ok_or_else(|| {
+                format!(
+                    "{}: failed to open relative subdirectory",
+                    self.display_path.display()
+                )
+            })?;
+            Ok(Self {
+                fd,
+                display_path: walked,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let mut walked = self.display_path.clone();
+            for seg in segments {
+                walked.push(seg);
+                let meta = std::fs::symlink_metadata(&walked)
+                    .map_err(|err| format!("{}: {err}", walked.display()))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("{}: symlinks are refused", walked.display()));
+                }
+                if !meta.is_dir() {
+                    return Err(format!("{}: not a directory", walked.display()));
+                }
+            }
+            Ok(Self {
+                display_path: walked,
+            })
         }
     }
-    for dir_seg in ["node_modules", "effect"] {
-        cursor.push(dir_seg);
-        let Ok(meta) = std::fs::symlink_metadata(&cursor) else {
-            return false;
+
+    pub(crate) fn try_read_regular_file_rel(
+        &self,
+        rel: &Path,
+        budget: &mut InvocationBudget,
+    ) -> Result<Option<String>, String> {
+        let Some((parent_segs, final_seg)) = split_rel_components(rel, false, &self.display_path)?
+        else {
+            return Err(format!(
+                "{}: empty relative file path",
+                self.display_path.display()
+            ));
         };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return false;
-        }
+        self.open_and_read_segments(&parent_segs, final_seg, false, budget)
     }
-    cursor.push("package.json");
-    let Ok(meta) = std::fs::symlink_metadata(&cursor) else {
-        return false;
-    };
-    !meta.file_type().is_symlink() && meta.is_file()
+
+    pub(crate) fn probe_import_file_rel(
+        &self,
+        rel: &Path,
+        budget: &mut InvocationBudget,
+    ) -> Result<Option<String>, String> {
+        let Some((parent_segs, final_seg)) = split_rel_components(rel, true, &self.display_path)?
+        else {
+            return Ok(None);
+        };
+        self.open_and_read_segments(&parent_segs, final_seg, true, budget)
+    }
+
+    pub(crate) fn probe_confined_file_rel(
+        &self,
+        rel: &Path,
+        budget: &mut InvocationBudget,
+    ) -> Result<Option<String>, String> {
+        if cfg!(not(unix)) {
+            return Err(format!(
+                "{}: confined imports need no-follow opens, supported only on Unix",
+                self.display_path.join(rel).display()
+            ));
+        }
+        let Some((parent_segs, final_seg)) = split_rel_components(rel, false, &self.display_path)?
+        else {
+            return Ok(None);
+        };
+        self.open_and_read_segments(&parent_segs, final_seg, true, budget)
+    }
+
+    #[cfg(unix)]
+    fn open_and_read_segments(
+        &self,
+        parent_segs: &[&std::ffi::OsStr],
+        final_seg: &std::ffi::OsStr,
+        ignore_dir_target: bool,
+        budget: &mut InvocationBudget,
+    ) -> Result<Option<String>, String> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+        use rustix::io::Errno;
+        use std::os::fd::AsFd;
+
+        let mut walked = self.display_path.clone();
+        let mut dir_owned: Option<std::os::fd::OwnedFd> = None;
+        for seg in parent_segs {
+            walked.push(seg);
+            let parent_ref = dir_owned
+                .as_ref()
+                .map_or_else(|| self.fd.as_fd(), AsFd::as_fd);
+            match openat(parent_ref, *seg, ancestor_dir_flags(), Mode::empty()) {
+                Ok(opened) => dir_owned = Some(opened),
+                Err(err) if err == Errno::NOENT => return Ok(None),
+                Err(err) if err == Errno::NOTDIR => {
+                    if let Ok(stat) = statat(parent_ref, *seg, AtFlags::SYMLINK_NOFOLLOW)
+                        && FileType::from_raw_mode(stat.st_mode) == FileType::Symlink
+                    {
+                        return Err(format!("{}: symlinks are refused", walked.display()));
+                    }
+                    if ignore_dir_target {
+                        return Ok(None);
+                    }
+                    return Err(format!("{}: not a directory", walked.display()));
+                }
+                Err(err) => return Err(format_dir_open_error(parent_ref, seg, &walked, err)),
+            }
+        }
+        walked.push(final_seg);
+        let parent_ref = dir_owned
+            .as_ref()
+            .map_or_else(|| self.fd.as_fd(), AsFd::as_fd);
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let opened = match openat(parent_ref, final_seg, flags, Mode::empty()) {
+            Ok(fd) => std::fs::File::from(fd),
+            Err(err) if err == Errno::NOENT => return Ok(None),
+            Err(err) if err == Errno::LOOP => {
+                return Err(format!("{}: symlinks are refused", walked.display()));
+            }
+            Err(err) if err == Errno::NXIO || err == Errno::OPNOTSUPP => {
+                return Err(format!("{}: not a regular file", walked.display()));
+            }
+            Err(err) => return Err(format!("{}: {err}", walked.display())),
+        };
+        let meta = opened
+            .metadata()
+            .map_err(|err| format!("{}: {err}", walked.display()))?;
+        if meta.file_type().is_dir() {
+            return if ignore_dir_target {
+                Ok(None)
+            } else {
+                Err(format!("{}: not a regular file", walked.display()))
+            };
+        }
+        if !meta.file_type().is_file() {
+            return Err(format!("{}: not a regular file", walked.display()));
+        }
+        budget.charge_accepted_file(&walked)?;
+        read_opened_file_budgeted(opened, &walked, budget).map(Some)
+    }
+
+    #[cfg(not(unix))]
+    fn open_and_read_segments(
+        &self,
+        parent_segs: &[&std::ffi::OsStr],
+        final_seg: &std::ffi::OsStr,
+        ignore_dir_target: bool,
+        budget: &mut InvocationBudget,
+    ) -> Result<Option<String>, String> {
+        let mut walked = self.display_path.clone();
+        for seg in parent_segs {
+            walked.push(seg);
+            let meta = match std::fs::symlink_metadata(&walked) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(err) => return Err(format!("{}: {err}", walked.display())),
+            };
+            if meta.file_type().is_symlink() {
+                return Err(format!("{}: symlinks are refused", walked.display()));
+            }
+            if !meta.is_dir() {
+                return if ignore_dir_target {
+                    Ok(None)
+                } else {
+                    Err(format!("{}: not a directory", walked.display()))
+                };
+            }
+        }
+        walked.push(final_seg);
+        let meta = match std::fs::symlink_metadata(&walked) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("{}: {err}", walked.display())),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: symlinks are refused", walked.display()));
+        }
+        if meta.is_dir() {
+            return if ignore_dir_target {
+                Ok(None)
+            } else {
+                Err(format!("{}: not a regular file", walked.display()))
+            };
+        }
+        if !meta.is_file() {
+            return Err(format!("{}: not a regular file", walked.display()));
+        }
+        let opened =
+            std::fs::File::open(&walked).map_err(|err| format!("{}: {err}", walked.display()))?;
+        budget.charge_accepted_file(&walked)?;
+        read_opened_file_budgeted(opened, &walked, budget).map(Some)
+    }
+
+    pub(crate) fn scan_top_level(
+        &self,
+        budget: &mut InvocationBudget,
+    ) -> Result<TopLevelScan, String> {
+        let mut files = Vec::new();
+        let mut subdirs = Vec::new();
+        for_each_child_no_follow(
+            self,
+            budget,
+            &mut |name, child, entry, budget| match entry {
+                DirEntryKind::File(opened) => {
+                    budget.charge_accepted_file(&child)?;
+                    let content = read_opened_file_budgeted(opened, &child, budget)?;
+                    files.push(LoadedFile {
+                        display_path: child,
+                        rel_path: PathBuf::from(name),
+                        content,
+                    });
+                    Ok(())
+                }
+                DirEntryKind::Dir(child_dir) => {
+                    if !should_skip_dir(name) {
+                        subdirs.push((PathBuf::from(name), Arc::new(child_dir)));
+                    }
+                    Ok(())
+                }
+            },
+        )?;
+        Ok(TopLevelScan { files, subdirs })
+    }
+
+    pub(crate) fn walk_files_pinned(
+        self: &Arc<Self>,
+        accept: fn(&str, &Path) -> bool,
+        budget: &mut InvocationBudget,
+    ) -> Result<Vec<PinnedLoadedFile>, String> {
+        let mut files = Vec::new();
+        walk_dir_shared(
+            self,
+            Path::new(""),
+            0,
+            accept,
+            budget,
+            &mut |parent, name, display_path, _rel_path, content| {
+                files.push(PinnedLoadedFile {
+                    parent: Arc::clone(parent),
+                    file_name: name.to_owned(),
+                    display_path,
+                    content,
+                });
+            },
+        )?;
+        Ok(files)
+    }
+
+    pub(crate) fn walk_files(
+        self: &Arc<Self>,
+        accept: fn(&str, &Path) -> bool,
+        budget: &mut InvocationBudget,
+    ) -> Result<Vec<LoadedFile>, String> {
+        let mut files = Vec::new();
+        walk_dir_shared(
+            self,
+            Path::new(""),
+            0,
+            accept,
+            budget,
+            &mut |_parent, _name, display_path, rel_path, content| {
+                files.push(LoadedFile {
+                    display_path,
+                    rel_path,
+                    content,
+                });
+            },
+        )?;
+        Ok(files)
+    }
 }
 
-fn discover_tool_root_confined(
-    start: &Path,
-    explicit: Option<&Path>,
-    boundary_root: &Path,
-) -> Result<Option<PathBuf>, String> {
-    let canonical_bound = boundary_root.to_path_buf();
-    if let Some(root) = explicit {
-        let candidate = if root.is_absolute() {
-            root.to_path_buf()
-        } else {
-            canonical_bound.join(root)
-        };
-        let canonical_explicit = std::fs::canonicalize(&candidate)
-            .map_err(|err| format!("{}: {err}", root.display()))?;
-        if !canonical_explicit.starts_with(&canonical_bound) {
-            return Err(format!(
-                "--tool-root `{}` is outside workspace boundary",
-                root.display()
-            ));
+enum DirEntryKind {
+    File(std::fs::File),
+    Dir(TrustedDir),
+}
+
+type OnChildEntry<'a> =
+    dyn FnMut(&str, PathBuf, DirEntryKind, &mut InvocationBudget) -> Result<(), String> + 'a;
+
+fn for_each_child_no_follow(
+    dir: &TrustedDir,
+    budget: &mut InvocationBudget,
+    on_entry: &mut OnChildEntry<'_>,
+) -> Result<(), String> {
+    let dir_display = dir.display_path();
+    #[cfg(unix)]
+    {
+        let mut names = Vec::new();
+        for item in rustix::fs::Dir::read_from(dir.as_fd())
+            .map_err(|err| format!("{}: {err}", dir_display.display()))?
+        {
+            let entry = item.map_err(|err| format!("{}: {err}", dir_display.display()))?;
+            let owned = entry.file_name().to_owned();
+            if owned.as_bytes() == b"." || owned.as_bytes() == b".." {
+                continue;
+            }
+            budget.charge_scanned_entry(dir_display)?;
+            names.push(owned);
         }
-        if !has_pinned_effect_within(&canonical_explicit, &canonical_bound) {
-            return Err(format!(
-                "--tool-root `{}` is missing pinned node_modules/effect/package.json",
-                root.display()
-            ));
+        names.sort();
+        for entry in names {
+            let name = entry
+                .to_str()
+                .map_err(|err| format!("non-UTF-8 name under {}: {err}", dir_display.display()))?;
+            let child = dir_display.join(name);
+            let opened = open_entry_no_follow(dir.as_fd(), entry.as_c_str(), &child)?;
+            let kind = opened
+                .metadata()
+                .map_err(|err| format!("{}: {err}", child.display()))?
+                .file_type();
+            if kind.is_file() {
+                on_entry(name, child, DirEntryKind::File(opened), budget)?;
+            } else if kind.is_dir() {
+                let child_dir =
+                    TrustedDir::from_fd(std::os::fd::OwnedFd::from(opened), child.clone());
+                on_entry(name, child, DirEntryKind::Dir(child_dir), budget)?;
+            } else {
+                return Err(format!("{}: not a regular file", child.display()));
+            }
         }
-        return Ok(Some(canonical_explicit));
+        Ok(())
     }
-    let start_candidate = if start.is_absolute() {
-        start.to_path_buf()
-    } else {
-        canonical_bound.join(start)
-    };
-    let canonical_start = std::fs::canonicalize(&start_candidate)
-        .map_err(|err| format!("{}: {err}", start.display()))?;
-    if !canonical_start.starts_with(&canonical_bound) {
+    #[cfg(not(unix))]
+    {
+        let mut entries = Vec::new();
+        for item in std::fs::read_dir(dir_display)
+            .map_err(|err| format!("{}: {err}", dir_display.display()))?
+        {
+            let entry = item.map_err(|err| format!("{}: {err}", dir_display.display()))?;
+            budget.charge_scanned_entry(dir_display)?;
+            entries.push(entry);
+        }
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let raw_name = entry.file_name();
+            let Some(name) = raw_name.to_str() else {
+                return Err(format!("non-UTF-8 name under {}", dir_display.display()));
+            };
+            let child = entry.path();
+            let kind = std::fs::symlink_metadata(&child)
+                .map_err(|err| format!("{}: {err}", child.display()))?
+                .file_type();
+            if kind.is_symlink() {
+                return Err(format!("{}: symlinks are refused", child.display()));
+            }
+            if kind.is_file() {
+                let opened = std::fs::File::open(&child)
+                    .map_err(|err| format!("{}: {err}", child.display()))?;
+                on_entry(name, child, DirEntryKind::File(opened), budget)?;
+            } else if kind.is_dir() {
+                let child_dir = TrustedDir {
+                    display_path: child.clone(),
+                };
+                on_entry(name, child, DirEntryKind::Dir(child_dir), budget)?;
+            } else {
+                return Err(format!("{}: not a regular file", child.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn read_files_in_pinned_subdirs(
+    subdirs: &[(PathBuf, Arc<TrustedDir>)],
+    accept: fn(&str, &Path) -> bool,
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
+    let mut files = Vec::new();
+    for (rel_dir, child_dir) in subdirs {
+        walk_dir_shared(
+            child_dir,
+            rel_dir,
+            1,
+            accept,
+            budget,
+            &mut |_parent, _fname, display_path, rel_path, content| {
+                files.push(LoadedFile {
+                    display_path,
+                    rel_path,
+                    content,
+                });
+            },
+        )?;
+    }
+    Ok(files)
+}
+
+type OnWalkFile<'a> = dyn FnMut(&Arc<TrustedDir>, &str, PathBuf, PathBuf, String) + 'a;
+
+fn walk_dir_shared(
+    dir: &Arc<TrustedDir>,
+    rel_prefix: &Path,
+    depth: usize,
+    accept: fn(&str, &Path) -> bool,
+    budget: &mut InvocationBudget,
+    on_file: &mut OnWalkFile<'_>,
+) -> Result<(), String> {
+    if depth > MAX_WALK_DEPTH {
         return Err(format!(
-            "{}: path is outside workspace boundary",
-            start.display()
+            "{}: directory nesting exceeds {MAX_WALK_DEPTH}",
+            dir.display_path().display()
         ));
     }
-    let initial = if canonical_start.is_dir() {
-        canonical_start.as_path()
-    } else {
-        canonical_start
+    for_each_child_no_follow(dir, budget, &mut |name, child_display, entry, budget| {
+        let child_rel = rel_prefix.join(name);
+        match entry {
+            DirEntryKind::Dir(child_dir) => {
+                if !should_skip_dir(name) {
+                    walk_dir_shared(
+                        &Arc::new(child_dir),
+                        &child_rel,
+                        depth.saturating_add(1),
+                        accept,
+                        budget,
+                        on_file,
+                    )?;
+                }
+            }
+            DirEntryKind::File(opened) => {
+                if accept(name, &child_display) {
+                    budget.charge_accepted_file(&child_display)?;
+                    let content = read_opened_file_budgeted(opened, &child_display, budget)?;
+                    on_file(dir, name, child_display, child_rel, content);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn split_rel_components<'a>(
+    rel: &'a Path,
+    allow_parent_dir: bool,
+    base_display: &Path,
+) -> Result<Option<(Vec<&'a std::ffi::OsStr>, &'a std::ffi::OsStr)>, String> {
+    let mut segments: Vec<&'a std::ffi::OsStr> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => segments.push(seg),
+            Component::ParentDir => {
+                if !allow_parent_dir {
+                    return Err(format!(
+                        "{}: relative path `{}` must stay inside directory",
+                        base_display.display(),
+                        rel.display()
+                    ));
+                }
+                segments.push(std::ffi::OsStr::new(".."));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "{}: expected relative path, got `{}`",
+                    base_display.display(),
+                    rel.display()
+                ));
+            }
+        }
+    }
+    let Some(final_seg) = segments.pop() else {
+        return Ok(None);
+    };
+    if final_seg == std::ffi::OsStr::new("..") {
+        return Err(format!(
+            "{}: relative file path `{}` cannot end with `..`",
+            base_display.display(),
+            rel.display()
+        ));
+    }
+    Ok(Some((segments, final_seg)))
+}
+
+pub(crate) fn open_child_target_pinned(
+    parent_dir: TrustedDir,
+    final_seg: &std::ffi::OsStr,
+    display_path: PathBuf,
+    must_be_dir: bool,
+) -> Result<PinnedSourceTarget, String> {
+    #[cfg(unix)]
+    {
+        let opened = open_entry_no_follow(parent_dir.as_fd(), final_seg, &display_path)?;
+        let kind = opened
+            .metadata()
+            .map_err(|err| format!("{}: {err}", display_path.display()))?
+            .file_type();
+        if kind.is_dir() {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::from_fd(
+                std::os::fd::OwnedFd::from(opened),
+                display_path,
+            )));
+        }
+        if kind.is_file() {
+            if must_be_dir {
+                return Err(format!("{}: not a directory", display_path.display()));
+            }
+            let file_name = final_seg.to_str().ok_or_else(|| {
+                format!(
+                    "{}: path must end with a UTF-8 file name",
+                    display_path.display()
+                )
+            })?;
+            return Ok(PinnedSourceTarget::File {
+                parent_dir,
+                file_name: file_name.to_owned(),
+                display_path,
+                opened,
+            });
+        }
+        Err(format!(
+            "{}: not a regular file or directory",
+            display_path.display()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = must_be_dir;
+        let meta = std::fs::symlink_metadata(&display_path)
+            .map_err(|err| format!("{}: {err}", display_path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: symlinks are refused", display_path.display()));
+        }
+        if meta.is_dir() {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::open(
+                &display_path,
+            )?));
+        }
+        if meta.is_file() {
+            let file_name = final_seg.to_str().ok_or_else(|| {
+                format!(
+                    "{}: path must end with a UTF-8 file name",
+                    display_path.display()
+                )
+            })?;
+            let opened = std::fs::File::open(&display_path)
+                .map_err(|err| format!("{}: {err}", display_path.display()))?;
+            return Ok(PinnedSourceTarget::File {
+                parent_dir,
+                file_name: file_name.to_owned(),
+                display_path,
+                opened,
+            });
+        }
+        Err(format!(
+            "{}: not a regular file or directory",
+            display_path.display()
+        ))
+    }
+}
+
+pub(crate) fn open_source_target_pinned(path: &Path) -> Result<PinnedSourceTarget, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = path.as_os_str().as_bytes();
+        let must_be_dir = raw.ends_with(b"/") || raw.ends_with(b"/.");
+        let Some(final_name) = path.file_name() else {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::open(path)?));
+        };
+        let parent = path
             .parent()
-            .unwrap_or(canonical_start.as_path())
-    };
-    for ancestor in initial.ancestors() {
-        if !ancestor.starts_with(&canonical_bound) {
-            break;
-        }
-        if has_pinned_effect_within(ancestor, &canonical_bound) {
-            return Ok(Some(ancestor.to_path_buf()));
-        }
-        let repo_tools = ancestor.join("tools/norn-ts");
-        if has_pinned_effect_within(&repo_tools, &canonical_bound) {
-            return Ok(Some(repo_tools));
-        }
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        open_child_target_pinned(
+            TrustedDir::open(parent)?,
+            final_name,
+            path.to_path_buf(),
+            must_be_dir,
+        )
     }
-    Ok(None)
+    #[cfg(not(unix))]
+    {
+        if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            verify_no_symlink_ancestors_non_unix(parent)?;
+        }
+        let meta =
+            std::fs::symlink_metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: symlinks are refused", path.display()));
+        }
+        if meta.is_dir() {
+            return Ok(PinnedSourceTarget::Directory(TrustedDir::open(path)?));
+        }
+        if meta.is_file() {
+            let file_name = path
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .ok_or_else(|| {
+                    format!("{}: path must end with a UTF-8 file name", path.display())
+                })?;
+            let parent = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let opened =
+                std::fs::File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            return Ok(PinnedSourceTarget::File {
+                parent_dir: TrustedDir::open(parent)?,
+                file_name: file_name.to_owned(),
+                display_path: path.to_path_buf(),
+                opened,
+            });
+        }
+        Err(format!(
+            "{}: not a regular file or directory",
+            path.display()
+        ))
+    }
 }
 
-fn find_tool_root_from(seed: &Path) -> Option<PathBuf> {
-    let initial = if seed.is_dir() {
-        seed
-    } else {
-        seed.parent().unwrap_or(seed)
-    };
-    for ancestor in initial.ancestors() {
-        if has_pinned_effect(ancestor) {
-            return Some(ancestor.to_path_buf());
-        }
-        let repo_tools = ancestor.join("tools/norn-ts");
-        if has_pinned_effect(&repo_tools) {
-            return Some(repo_tools);
-        }
+fn validate_single_file_name(name: &str, display_path: &Path) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(format!(
+            "{}: output path must end with a safe regular file name",
+            display_path.display()
+        ));
     }
-    None
+    Ok(())
 }
 
-/// Discovers the directory holding pinned `node_modules/effect`.
-///
-/// When `explicit` is provided, fails closed if `node_modules/effect/package.json` is missing.
-/// When `boundary_root` is `Some(root)`, only `start` and its ancestors up to `root` are
-/// inspected (never `current_dir()`, `current_exe()`, or paths outside `root`).
-pub(crate) fn discover_tool_root(
-    start: &Path,
-    explicit: Option<&Path>,
+#[cfg(unix)]
+fn refuse_unsafe_existing_target(
+    parent_fd: std::os::fd::BorrowedFd<'_>,
+    final_name: &str,
+    display_path: &Path,
+) -> Result<(), String> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    use rustix::io::Errno;
+
+    match statat(parent_fd, final_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => Ok(()),
+            FileType::Symlink => Err(format!(
+                "{}: refusing to overwrite symlink",
+                display_path.display()
+            )),
+            FileType::Directory => Err(format!(
+                "{}: target path is a directory",
+                display_path.display()
+            )),
+            FileType::Fifo
+            | FileType::Socket
+            | FileType::CharacterDevice
+            | FileType::BlockDevice
+            | FileType::Unknown => Err(format!(
+                "{}: target path is not a regular file",
+                display_path.display()
+            )),
+        },
+        Err(err) if err == Errno::NOENT => Ok(()),
+        Err(err) => Err(format!("{}: {err}", display_path.display())),
+    }
+}
+
+#[cfg(unix)]
+fn write_bytes_atomic_in_dir(
+    parent_fd: std::os::fd::BorrowedFd<'_>,
+    final_name: &str,
+    display_path: &Path,
+    content: &[u8],
+) -> Result<(), String> {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+
+    if content.len() > MAX_OUTPUT_BYTES {
+        return Err(format!(
+            "{}: output exceeds {MAX_OUTPUT_BYTES} byte limit",
+            display_path.display()
+        ));
+    }
+    validate_single_file_name(final_name, display_path)?;
+    refuse_unsafe_existing_target(parent_fd, final_name, display_path)?;
+
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{final_name}.norn-tmp-{}-{seq}", std::process::id());
+    let create_flags =
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH;
+    let tmp_fd = openat(parent_fd, tmp_name.as_str(), create_flags, mode)
+        .map_err(|err| format!("{}: {err}", display_path.display()))?;
+    let mut handle = std::fs::File::from(tmp_fd);
+    let write_res = handle
+        .write_all(content)
+        .and_then(|()| handle.flush())
+        .and_then(|()| handle.sync_data());
+    drop(handle);
+    if let Err(err) = write_res {
+        if let Err(_cleanup) = unlinkat(parent_fd, tmp_name.as_str(), AtFlags::empty()) {}
+        return Err(format!("{}: {err}", display_path.display()));
+    }
+    if let Err(err) = refuse_unsafe_existing_target(parent_fd, final_name, display_path) {
+        if let Err(_cleanup) = unlinkat(parent_fd, tmp_name.as_str(), AtFlags::empty()) {}
+        return Err(err);
+    }
+    if let Err(err) = renameat(parent_fd, tmp_name.as_str(), parent_fd, final_name) {
+        if let Err(_cleanup) = unlinkat(parent_fd, tmp_name.as_str(), AtFlags::empty()) {}
+        return Err(format!("{}: {err}", display_path.display()));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_file_atomic_in_trusted_dir(
+    parent: &TrustedDir,
+    final_name: &str,
+    display_path: &Path,
+    content: &str,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        write_bytes_atomic_in_dir(parent.as_fd(), final_name, display_path, content.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        validate_single_file_name(final_name, display_path)?;
+        write_bytes_atomic(&parent.display_path().join(final_name), content.as_bytes())
+    }
+}
+
+pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    if content.len() > MAX_OUTPUT_BYTES {
+        return Err(format!(
+            "{}: output exceeds {MAX_OUTPUT_BYTES} byte limit",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = path.as_os_str().as_bytes();
+        if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            return Err(format!("{}: target path is a directory", path.display()));
+        }
+    }
+    let final_name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| {
+            format!(
+                "{}: output path must have a UTF-8 file name",
+                path.display()
+            )
+        })?;
+    validate_single_file_name(final_name, path)?;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        let parent_fd = open_dir_components_no_follow(parent)?;
+        write_bytes_atomic_in_dir(parent_fd.as_fd(), final_name, path, content)
+    }
+    #[cfg(not(unix))]
+    {
+        verify_no_symlink_ancestors_non_unix(parent)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("{}: refusing to overwrite symlink", path.display()));
+            }
+            Ok(meta) if meta.is_dir() => {
+                return Err(format!("{}: target path is a directory", path.display()));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(format!(
+                    "{}: target path is not a regular file",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        }
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(
+            ".{final_name}.norn-tmp-{}-{seq}",
+            std::process::id()
+        ));
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| format!("{}: {err}", tmp_path.display()))?;
+        let write_res = handle
+            .write_all(content)
+            .and_then(|()| handle.flush())
+            .and_then(|()| handle.sync_data());
+        drop(handle);
+        if let Err(err) = write_res {
+            if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
+            return Err(format!("{}: {err}", path.display()));
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, path) {
+            if let Err(_cleanup) = std::fs::remove_file(&tmp_path) {}
+            return Err(format!("{}: {err}", path.display()));
+        }
+        Ok(())
+    }
+}
+
+/// Result of locating the enclosing Norn app root containing a regular `norn.json`.
+#[derive(Debug)]
+pub(crate) enum AppRootMatch {
+    SameAsStart,
+    Ancestor(TrustedDir),
+}
+
+impl AppRootMatch {
+    pub(crate) fn as_dir<'a>(&'a self, start_dir: &'a TrustedDir) -> &'a TrustedDir {
+        match self {
+            Self::SameAsStart => start_dir,
+            Self::Ancestor(dir) => dir,
+        }
+    }
+}
+
+pub(crate) fn find_norn_app_root_from_dir(
+    start_dir: &TrustedDir,
     boundary_root: Option<&Path>,
-) -> Result<Option<PathBuf>, String> {
-    if let Some(bound) = boundary_root {
-        return discover_tool_root_confined(start, explicit, bound);
+) -> Result<Option<AppRootMatch>, String> {
+    find_norn_app_root_from_dir_with_limit(start_dir, MAX_ANCESTOR_DEPTH, boundary_root)
+}
+
+#[cfg(unix)]
+fn check_norn_json_in_dir_unix(
+    dir_fd: std::os::fd::BorrowedFd<'_>,
+    dir_display: &Path,
+) -> Result<bool, String> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    use rustix::io::Errno;
+
+    let candidate = dir_display.join("norn.json");
+    match statat(dir_fd, "norn.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => Ok(true),
+            FileType::Symlink => Err(format!("{}: symlinks are refused", candidate.display())),
+            FileType::Directory
+            | FileType::Fifo
+            | FileType::Socket
+            | FileType::CharacterDevice
+            | FileType::BlockDevice
+            | FileType::Unknown => Err(format!(
+                "{}: norn.json is not a regular file",
+                candidate.display()
+            )),
+        },
+        Err(err) if err == Errno::NOENT => Ok(false),
+        Err(err) => Err(format!("{}: {err}", candidate.display())),
     }
-    if let Some(root) = explicit {
-        if !has_pinned_effect(root) {
+}
+
+#[cfg(unix)]
+pub(crate) fn find_norn_app_root_from_dir_with_limit(
+    start_dir: &TrustedDir,
+    max_depth: usize,
+    boundary_root: Option<&Path>,
+) -> Result<Option<AppRootMatch>, String> {
+    use rustix::fs::{Mode, fstat, openat};
+    use std::os::fd::AsFd as _;
+
+    let boundary_stat = boundary_root
+        .map(|root| -> Result<rustix::fs::Stat, String> {
+            let canonical_start = std::fs::canonicalize(start_dir.display_path())
+                .map_err(|err| format!("{}: {err}", start_dir.display_path().display()))?;
+            if !canonical_start.starts_with(root) {
+                return Err(format!(
+                    "{}: path is outside workspace boundary {}",
+                    start_dir.display_path().display(),
+                    root.display()
+                ));
+            }
+            let boundary_dir = TrustedDir::open(root)?;
+            fstat(boundary_dir.as_fd()).map_err(|err| format!("{}: {err}", root.display()))
+        })
+        .transpose()?;
+
+    if check_norn_json_in_dir_unix(start_dir.as_fd(), start_dir.display_path())? {
+        return Ok(Some(AppRootMatch::SameAsStart));
+    }
+
+    let mut ancestor: Option<TrustedDir> = None;
+    for _step in 0..max_depth {
+        let current = ancestor.as_ref().unwrap_or(start_dir);
+        let cur_stat = fstat(current.as_fd())
+            .map_err(|err| format!("{}: {err}", current.display_path().display()))?;
+        if let Some(bound) = boundary_stat.as_ref()
+            && cur_stat.st_dev == bound.st_dev
+            && cur_stat.st_ino == bound.st_ino
+        {
+            return Ok(None);
+        }
+        let parent_fd = openat(current.as_fd(), "..", final_dir_flags(), Mode::empty())
+            .map_err(|err| format!("{}: {err}", current.display_path().display()))?;
+        let parent_stat = fstat(parent_fd.as_fd())
+            .map_err(|err| format!("{}: {err}", current.display_path().display()))?;
+        if parent_stat.st_dev == cur_stat.st_dev && parent_stat.st_ino == cur_stat.st_ino {
+            return Ok(None);
+        }
+        let next_display = current
+            .display_path()
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map_or_else(|| current.display_path().join(".."), Path::to_path_buf);
+        let next_dir = TrustedDir::from_fd(parent_fd, next_display);
+        if check_norn_json_in_dir_unix(next_dir.as_fd(), next_dir.display_path())? {
+            return Ok(Some(AppRootMatch::Ancestor(next_dir)));
+        }
+        ancestor = Some(next_dir);
+    }
+
+    Err(format!(
+        "{}: ancestor norn.json search exceeded {max_depth} levels",
+        start_dir.display_path().display()
+    ))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn find_norn_app_root_from_dir_with_limit(
+    start_dir: &TrustedDir,
+    max_depth: usize,
+    boundary_root: Option<&Path>,
+) -> Result<Option<AppRootMatch>, String> {
+    let start_path = start_dir.display_path();
+    let resolved = if start_path.is_absolute() {
+        start_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| format!("{}: {err}", start_path.display()))?
+            .join(start_path)
+    };
+    let search_start = if let Some(bound) = boundary_root {
+        let canonical_start = std::fs::canonicalize(&resolved)
+            .map_err(|err| format!("{}: {err}", start_path.display()))?;
+        if !canonical_start.starts_with(bound) {
             return Err(format!(
-                "--tool-root `{}` is missing pinned node_modules/effect/package.json",
-                root.display()
+                "{}: path is outside workspace boundary {}",
+                start_path.display(),
+                bound.display()
             ));
         }
-        return Ok(Some(root.to_path_buf()));
-    }
-    let cwd = std::env::current_dir().ok();
-    let abs_start = if start.is_absolute() {
-        start.to_path_buf()
-    } else if let Some(cwd) = cwd.as_deref() {
-        cwd.join(start)
+        canonical_start
     } else {
-        start.to_path_buf()
+        resolved
     };
-    if let Some(found) = find_tool_root_from(&abs_start) {
-        return Ok(Some(found));
-    }
-    if let Some(cwd) = cwd.as_deref()
-        && let Some(found) = find_tool_root_from(cwd)
-    {
-        return Ok(Some(found));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-        && let Some(found) = find_tool_root_from(parent)
-    {
-        return Ok(Some(found));
+    for (step, ancestor) in search_start.ancestors().enumerate() {
+        if let Some(bound) = boundary_root
+            && !ancestor.starts_with(bound)
+        {
+            return Ok(None);
+        }
+        if step > max_depth {
+            return Err(format!(
+                "{}: ancestor norn.json search exceeded {max_depth} levels",
+                start_path.display()
+            ));
+        }
+        let candidate = ancestor.join("norn.json");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("{}: symlinks are refused", candidate.display()));
+            }
+            Ok(meta) if meta.is_file() => {
+                return if step == 0 {
+                    Ok(Some(AppRootMatch::SameAsStart))
+                } else {
+                    Ok(Some(AppRootMatch::Ancestor(TrustedDir::open(ancestor)?)))
+                };
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{}: norn.json is not a regular file",
+                    candidate.display()
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", candidate.display())),
+        }
     }
     Ok(None)
 }

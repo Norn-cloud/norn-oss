@@ -87,6 +87,10 @@ const IMPORTED: &str =
 /// holds a line terminator, an object or action name is not dot-separated
 /// ASCII identifiers, or two exports would share a name or take a reserved
 /// one.
+#[allow(
+    clippy::too_many_lines,
+    reason = "existing v2 client renderer preserved intact"
+)]
 pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> {
     if from.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         return Err("client schema: the module name holds a line terminator".to_owned());

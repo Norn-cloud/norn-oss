@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::output::{ArtifactSink, emit_artifact};
-use crate::authoring::atomic_io::write_file_atomic;
 use crate::authoring::compile_scope::compile_with_project_scope;
+use crate::authoring::fs_io::write_file_atomic;
 use crate::authoring::{AuthoringFailure, CompileArgs};
 
 struct ActiveBaseObjects {

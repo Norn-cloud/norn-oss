@@ -18,8 +18,8 @@ use norn_ir::v2::core::{
 };
 use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ParamId, TableId, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable};
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{LinkId, ObjectTypeName, PropertyId};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
+use norn_ir::{LinkId, ObjectTypeName, PropertyId, UnitRef};
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
@@ -133,6 +133,10 @@ impl<'a> Core<'a> {
         Ok((program, ty))
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "existing v2 ANF expression dispatcher preserved intact"
+    )]
     fn lower(&mut self, input: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let unwrapped = Scope::unwrap(input);
         if depth > MAX_DEPTH {
@@ -687,10 +691,8 @@ impl<'a> Core<'a> {
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
-            BinOp::TryMul => super::super::law_core_ty::try_mul_result_type(&lhs_ty, &rhs_ty),
-            BinOp::NearestQuotients => {
-                super::super::law_core_ty::nearest_quotients_result_type(&lhs_ty, &rhs_ty)
-            }
+            BinOp::TryMul => try_mul_result_type(&lhs_ty, &rhs_ty),
+            BinOp::NearestQuotients => nearest_quotients_result_type(&lhs_ty, &rhs_ty),
             BinOp::Eq
             | BinOp::Ne
             | BinOp::Lt
@@ -979,4 +981,61 @@ fn match_error(at: P<Node>, message: &str) -> CompileError {
 
 fn unbounded(at: P<Node>, message: &str) -> CompileError {
     CompileError::new("NORN-V2-UNBOUNDED", message, at)
+}
+
+fn widest_decimal(scale: u8) -> Option<DecimalTy> {
+    (scale <= MAX_DECIMAL_SCALE).then(|| norn_ir::v2::ty::widest_decimal(scale))
+}
+
+fn decimal_info(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
+    match ty {
+        CoreType::Decimal(dec) => Some((dec.scale, None)),
+        CoreType::Quantity(qty) => Some((qty.amount.scale, Some(&qty.unit))),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
+}
+
+fn wide_numeric(scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
+    let amount = widest_decimal(scale)?;
+    Some(match unit {
+        Some(unit) => CoreType::Quantity(Box::new(QuantityTy {
+            amount,
+            unit: unit.clone(),
+        })),
+        None => CoreType::Decimal(Box::new(amount)),
+    })
+}
+
+fn try_mul_result_type(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    let ((ls, lu), (rs, ru)) = (decimal_info(lhs)?, decimal_info(rhs)?);
+    let unit = match (lu, ru) {
+        (Some(_), Some(_)) => return None,
+        (unit, None) | (None, unit) => unit,
+    };
+    let inner = wide_numeric(ls.checked_add(rs)?, unit)?;
+    Some(CoreType::Option {
+        inner: Box::new(inner),
+    })
+}
+
+fn nearest_quotients_result_type(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    let ((ls, lu), (rs, ru)) = (decimal_info(lhs)?, decimal_info(rhs)?);
+    if ls != rs || lu != ru {
+        return None;
+    }
+    Some(CoreType::List {
+        elem: Box::new(CoreType::Decimal(Box::new(widest_decimal(ls)?))),
+        max_len: 2,
+    })
 }
