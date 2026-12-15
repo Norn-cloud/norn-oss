@@ -192,6 +192,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         effect: RouteEffect::Reads,
     },
     RouteMeta {
+        method: "GET",
+        template: "/v1/subscribe",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
         method: "POST",
         template: "/v1/mcp",
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,

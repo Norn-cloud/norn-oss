@@ -676,6 +676,12 @@ impl HostStore<NativeEngine> {
     pub fn checkpoint_wal(&self) -> Result<(), CellError> {
         self.conn.checkpoint_wal()
     }
+    pub fn checkpoint_wal_passive(&self) -> Result<crate::engine::WalCheckpoint, CellError> {
+        self.conn.checkpoint_wal_passive()
+    }
+    pub fn checkpoint_wal_truncate(&self) -> Result<crate::engine::WalCheckpoint, CellError> {
+        self.conn.checkpoint_wal_truncate()
+    }
 }
 
 fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {

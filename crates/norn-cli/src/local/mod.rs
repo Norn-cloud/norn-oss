@@ -18,8 +18,12 @@ mod scenario_schema;
 mod scenario_tests;
 mod serve;
 mod serve_auth;
+mod serve_live;
 mod serve_seal;
+#[cfg(test)]
+mod serve_tests;
 mod serve_units;
+mod serve_wal;
 pub(crate) mod suggest;
 #[cfg(test)]
 mod tests;

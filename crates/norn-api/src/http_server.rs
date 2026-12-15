@@ -39,6 +39,7 @@ const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const JWKS_MAX_BYTES: u64 = 256 * 1024;
 const OIDC_DISCOVERY_MAX_BYTES: u64 = 64 * 1024;
 const MIN_TOKEN_BYTES: usize = 16;
+const MAX_TOKEN_BYTES: usize = 4096;
 
 /// Install `rustls`'s `aws-lc-rs` crypto provider (with `prefer-post-quantum` /
 /// `X25519MLKEM768`, FIPS 203 preferred ahead of classical TLS 1.3 key exchange
@@ -78,14 +79,26 @@ pub fn generate_random_hex_token() -> Result<String, String> {
     Ok(out)
 }
 
-/// Read an owner-only single-line secret token file (`0600` on Unix, >= 16 non-whitespace bytes).
-///
-/// # Errors
-/// Refuses directories, symlinks, group/world-accessible files, or malformed secrets.
-pub fn read_token_file(path: &Path) -> Result<String, String> {
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedTokenFile {
+    org: String,
+    env: String,
+    token: String,
+}
+
+impl Drop for ScopedTokenFile {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
+fn read_raw_token_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    use std::io::Read as _;
+
     let meta = std::fs::symlink_metadata(path)
         .map_err(|err| format!("cannot read token file `{}`: {err}", path.display()))?;
-    if !meta.is_file() {
+    if !meta.file_type().is_file() {
         return Err(format!(
             "token path `{}` is not a regular file",
             path.display()
@@ -103,33 +116,97 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
             ));
         }
     }
-    let raw = Zeroizing::new(
-        std::fs::read_to_string(path)
-            .map_err(|err| format!("failed reading token file `{}`: {err}", path.display()))?,
-    );
-    let stripped = raw.strip_suffix('\n').unwrap_or(&raw);
+    let limit = u64::try_from(MAX_TOKEN_BYTES).map_or(u64::MAX, |max| max.saturating_add(512));
+    let mut raw = Zeroizing::new(String::new());
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit).read_to_string(&mut raw))
+        .map_err(|err| format!("failed reading token file `{}`: {err}", path.display()))?;
+    Ok(raw)
+}
+
+fn parse_token_line(path: &Path, raw: &str) -> Result<String, String> {
+    let stripped = raw.strip_suffix('\n').unwrap_or(raw);
     let line = stripped.strip_suffix('\r').unwrap_or(stripped);
     if line.len() < MIN_TOKEN_BYTES
+        || line.len() > MAX_TOKEN_BYTES
         || line
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
     {
         return Err(format!(
-            "token file `{}` must contain a single-line secret of at least {MIN_TOKEN_BYTES} printable characters",
+            "token file `{}` must contain a single-line secret of {MIN_TOKEN_BYTES} to {MAX_TOKEN_BYTES} printable characters",
             path.display()
         ));
     }
     Ok(line.to_owned())
 }
 
-/// Reloadable owner-only static bearer secret.
+fn looks_like_scoped_token_json(trimmed: &str) -> bool {
+    if !trimmed.starts_with('{') {
+        return false;
+    }
+    if let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed) {
+        return map.contains_key("org") || map.contains_key("env") || map.contains_key("token");
+    }
+    trimmed.contains("\"org\"")
+        || trimmed.contains("\"env\"")
+        || trimmed.contains("\"token\"")
+        || trimmed.contains("\"\\u")
+}
+
+/// Read an owner-only single-line secret token file (`0600` on Unix, >= 16 non-whitespace bytes).
+///
+/// # Errors
+/// Refuses directories, symlinks, group/world-accessible files, or malformed secrets.
+pub fn read_token_file(path: &Path) -> Result<String, String> {
+    let raw = read_raw_token_file(path)?;
+    parse_token_line(path, &raw)
+}
+
+/// Read an operator token file bound to `scope` (`(org, env)`).
+///
+/// Accepts either a plain single-line secret (backwards-compatible with
+/// `openssl rand -hex 32`) or an explicit scope-pinned JSON document
+/// `{"org":"<org>","env":"<env>","token":"<secret>"}`; a scoped file whose
+/// `org` or `env` differs from `scope` is refused fail-closed.
+///
+/// # Errors
+/// Refuses non-regular or group/world-accessible files, malformed JSON, scope
+/// mismatches, or invalid secret lines.
+pub fn read_scoped_token_file(path: &Path, scope: &CellScope) -> Result<String, String> {
+    let raw = read_raw_token_file(path)?;
+    let trimmed = raw.trim();
+    if looks_like_scoped_token_json(trimmed) {
+        let parsed: ScopedTokenFile = serde_json::from_str(trimmed).map_err(|err| {
+            format!(
+                "token file `{}` invalid scoped token JSON (expected {{\"org\",\"env\",\"token\"}}): {err}",
+                path.display()
+            )
+        })?;
+        if parsed.org != scope.org_id || parsed.env != scope.environment_id {
+            return Err(format!(
+                "token file `{}` is scoped to {}/{}, not {}/{}",
+                path.display(),
+                parsed.org,
+                parsed.env,
+                scope.org_id,
+                scope.environment_id
+            ));
+        }
+        return parse_token_line(path, &parsed.token);
+    }
+    parse_token_line(path, &raw)
+}
+
+/// Reloadable owner-only static bearer secret, optionally pinned to one `(org, env)` scope.
 pub struct StaticToken {
     path: PathBuf,
+    scope: Option<CellScope>,
     secret: RwLock<Zeroizing<String>>,
 }
 
 impl StaticToken {
-    /// Load a static token from `path`.
+    /// Load an unscoped plain static token from `path`.
     ///
     /// # Errors
     /// Fails if `path` fails [`read_token_file`].
@@ -137,16 +214,35 @@ impl StaticToken {
         let secret = Zeroizing::new(read_token_file(path)?);
         Ok(Self {
             path: path.to_path_buf(),
+            scope: None,
             secret: RwLock::new(secret),
         })
     }
 
-    /// Reload the token from disk (used on `SIGHUP`).
+    /// Load a static token pinned to `scope` (`(org, env)`), accepting either a
+    /// plain secret or a scope-checked JSON token file.
     ///
     /// # Errors
-    /// Fails if the file cannot be read or fails validation.
+    /// Fails if `path` fails [`read_scoped_token_file`].
+    pub fn load_scoped(path: &Path, scope: CellScope) -> Result<Self, String> {
+        let secret = Zeroizing::new(read_scoped_token_file(path, &scope)?);
+        Ok(Self {
+            path: path.to_path_buf(),
+            scope: Some(scope),
+            secret: RwLock::new(secret),
+        })
+    }
+
+    /// Reload the token from disk (used on `SIGHUP`), enforcing the same scope
+    /// pin when loaded via [`Self::load_scoped`].
+    ///
+    /// # Errors
+    /// Fails if the file cannot be read, violates its scope pin, or fails validation.
     pub fn reload(&self) -> Result<(), String> {
-        let next = Zeroizing::new(read_token_file(&self.path)?);
+        let next = Zeroizing::new(match &self.scope {
+            Some(scope) => read_scoped_token_file(&self.path, scope)?,
+            None => read_token_file(&self.path)?,
+        });
         let mut guard = self
             .secret
             .write()
@@ -161,6 +257,18 @@ impl StaticToken {
         self.secret
             .read()
             .is_ok_and(|secret| constant_time_eq(secret.as_bytes(), candidate.as_bytes()))
+    }
+
+    /// Verify `candidate` in constant time for `scope`, refusing cross-scope
+    /// presentation when this token is pinned via [`Self::load_scoped`].
+    #[must_use]
+    pub fn verify_for_scope(&self, candidate: &str, scope: &CellScope) -> bool {
+        if let Some(pinned) = &self.scope
+            && pinned != scope
+        {
+            return false;
+        }
+        self.verify(candidate)
     }
 }
 
@@ -223,6 +331,7 @@ pub struct JwksVerifier {
     source: JwksSource,
     issuer: String,
     audience: String,
+    require_env: bool,
     cached: RwLock<Option<(Instant, TokenVerifier)>>,
 }
 
@@ -230,7 +339,7 @@ impl JwksVerifier {
     /// Construct a JWKS verifier pinned to `jwks_url`, `issuer`, and `audience`.
     ///
     /// # Errors
-    /// Refuses non-HTTPS URLs (except loopback for local tests) or blank issuer/audience.
+    /// Refuses blank URL, issuer, or audience.
     pub fn new(jwks_url: String, issuer: String, audience: String) -> Result<Self, String> {
         if jwks_url.trim().is_empty() || issuer.trim().is_empty() || audience.trim().is_empty() {
             return Err("jwks_url, issuer, and audience must be non-empty".to_owned());
@@ -240,6 +349,7 @@ impl JwksVerifier {
             source: JwksSource::ExplicitUrl(jwks_url),
             issuer,
             audience,
+            require_env: false,
             cached: RwLock::new(None),
         })
     }
@@ -263,8 +373,16 @@ impl JwksVerifier {
             source: JwksSource::OidcDiscovery { discovery_url },
             issuer,
             audience,
+            require_env: false,
             cached: RwLock::new(None),
         })
+    }
+
+    /// Require every verified JWT to carry a `norn.env` claim matching the cell's environment.
+    #[must_use]
+    pub const fn with_environment_scope(mut self) -> Self {
+        self.require_env = true;
+        self
     }
 
     /// Verify a bearer JWT against the pinned issuer, audience, scope, and current JWKS.
@@ -299,6 +417,13 @@ impl JwksVerifier {
         };
         let body = fetch_http_text(&jwks_url, JWKS_MAX_BYTES).map_err(|_err| unauthenticated())?;
         let verifier = TokenVerifier::from_jwks(&self.issuer, &self.audience, &body, &STUDIO_ROLES)
+            .map(|verifier| {
+                if self.require_env {
+                    verifier.with_environment_scope()
+                } else {
+                    verifier
+                }
+            })
             .map_err(|_err| unauthenticated())?;
         if let Ok(mut guard) = self.cached.write() {
             *guard = Some((Instant::now(), verifier.clone()));
@@ -330,6 +455,15 @@ fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
         return Err(format!("response exceeded {max_bytes}-byte limit"));
     }
     String::from_utf8(buf).map_err(|err| format!("response is not UTF-8: {err}"))
+}
+
+/// Verified authentication outcome distinguishing verified JWT credentials from
+/// static or dev session tokens.
+pub struct ResolvedCaller {
+    /// Resolved local actor, if any.
+    pub actor: Option<LocalActor>,
+    /// Whether the request authenticated via a verified JWKS JWT credential.
+    pub via_jwt: bool,
 }
 
 /// Single unified principal resolver supporting JWT/JWKS, static operator tokens,
@@ -386,14 +520,30 @@ impl PrincipalResolver {
     /// Authenticate `req` and resolve the caller [`LocalActor`] (if any).
     ///
     /// # Errors
-    /// Returns a 400 refusal on duplicate/conflicting authority headers, or 401
-    /// when no valid credential is presented.
+    /// Returns a 400 refusal on duplicate/conflicting authority headers, 401
+    /// when no valid credential is presented, or 403 when a JWT fails verification.
     pub fn resolve(
         &self,
         req: &HttpRequest,
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<Option<LocalActor>, Refusal> {
+        self.resolve_caller(req, scope, now_secs)
+            .map(|caller| caller.actor)
+    }
+
+    /// Authenticate `req` and return both the resolved [`LocalActor`] and
+    /// whether the caller authenticated via a verified JWKS JWT credential.
+    ///
+    /// # Errors
+    /// Returns a 400 refusal on duplicate/conflicting authority headers, 401
+    /// when no valid credential is presented, or 403 when a JWT fails verification.
+    pub fn resolve_caller(
+        &self,
+        req: &HttpRequest,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<ResolvedCaller, Refusal> {
         validate_headers(req)?;
         let bearer = req.header("authorization").and_then(|raw| {
             raw.strip_prefix("Bearer ")
@@ -405,16 +555,22 @@ impl PrincipalResolver {
             if let Some(tok) = presented
                 && constant_time_eq(secret.as_bytes(), tok.as_bytes())
             {
-                return extract_header_actor(req);
+                return Ok(ResolvedCaller {
+                    actor: extract_header_actor(req)?,
+                    via_jwt: false,
+                });
             }
             return Err(unauthenticated());
         }
         if let Some(static_tok) = &self.static_token
             && let Some(tok) = presented
-            && static_tok.verify(tok)
+            && static_tok.verify_for_scope(tok, scope)
         {
-            return extract_header_actor(req).map(|maybe_actor| {
-                maybe_actor.map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD))
+            let actor = extract_header_actor(req)?
+                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
+            return Ok(ResolvedCaller {
+                actor,
+                via_jwt: false,
             });
         }
         if let Some(jwks) = &self.jwks
@@ -430,7 +586,10 @@ impl PrincipalResolver {
                 ));
             }
             let principal = jwks.verify(tok, scope, now_secs)?;
-            return Ok(Some(LocalActor::from_principal(&principal)));
+            return Ok(ResolvedCaller {
+                actor: Some(LocalActor::from_principal(&principal)),
+                via_jwt: true,
+            });
         }
         Err(unauthenticated())
     }

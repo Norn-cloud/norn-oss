@@ -76,6 +76,19 @@ impl HttpRequest {
             .and_then(|values| values.first())
             .map(String::as_str)
     }
+
+    /// Join all values of lowercase header `name` with `", "` (RFC 9110).
+    #[must_use]
+    pub fn joined_header(&self, name: &str) -> Option<String> {
+        let values = self.headers.get(&name.to_ascii_lowercase())?;
+        let joined = values
+            .iter()
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        (!joined.is_empty()).then_some(joined)
+    }
 }
 
 /// Transport-free HTTP response returned by [`CellRuntime::dispatch`].
@@ -90,6 +103,14 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// First value of response header `name` (case-insensitive).
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
     /// Construct a JSON response with `status` and serialized `body`.
     #[must_use]
     pub fn json(status: u16, body: String) -> Self {
@@ -383,6 +404,15 @@ impl<E: SqlEngine> CellRuntime<E> {
     /// Store or lock failure.
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         self.host.active_definitions_version()
+    }
+
+    /// Current committed ledger head sequence number, if readable.
+    #[must_use]
+    pub fn head_commit_seq(&self) -> Option<u64> {
+        self.host
+            .cell()
+            .ok()
+            .and_then(|cell| cell.owner().read().head_commit_seq().ok())
     }
 
     /// Active definitions version once anything beyond boot provisioning is installed.
@@ -987,7 +1017,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         };
         match self.get_labels(&query, actor) {
             Ok(catalog) => {
-                if etag_matches(req.header("if-none-match"), &catalog.etag) {
+                if etag_matches(req.joined_header("if-none-match").as_deref(), &catalog.etag) {
                     HttpResponse {
                         status: 304,
                         headers: vec![("etag".to_owned(), catalog.etag)],
@@ -1320,9 +1350,32 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
     /// # Errors
     /// Returns a host refusal on checkpoint failure.
     pub fn checkpoint_wal(&self) -> Result<(), Refusal> {
+        self.checkpoint_wal_truncate().map(|_stats| ())
+    }
+
+    /// Run a non-blocking `PASSIVE` WAL checkpoint while the server is live,
+    /// holding only a shared definitions-epoch read lock so concurrent readers
+    /// and writers are not stalled by an exclusive epoch barrier.
+    ///
+    /// # Errors
+    /// Returns a host refusal on open transaction or `SQLite` failure.
+    pub fn checkpoint_wal_passive(&self) -> Result<norn_cell::WalCheckpoint, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let cell = self.host.cell()?;
+        cell.owner().checkpoint_wal_passive().map_err(Refusal::host)
+    }
+
+    /// Fold the write-ahead log into the main database file and truncate it,
+    /// returning the post-checkpoint WAL frame counts.
+    ///
+    /// # Errors
+    /// Returns a host refusal on open transaction, blocking reader, or `SQLite` failure.
+    pub fn checkpoint_wal_truncate(&self) -> Result<norn_cell::WalCheckpoint, Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let cell = self.host.cell()?;
-        cell.owner().checkpoint_wal().map_err(Refusal::host)
+        cell.owner()
+            .checkpoint_wal_truncate()
+            .map_err(Refusal::host)
     }
 }
 

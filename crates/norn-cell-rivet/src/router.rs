@@ -122,14 +122,19 @@ impl Router {
         };
         let status = answered.status();
         let out = response_headers(answered.headers());
-        let Ok(bytes) = answered.bytes().await else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the cell response body was interrupted",
-            );
+        let body = if status == StatusCode::NOT_MODIFIED {
+            Body::empty()
+        } else {
+            let Ok(bytes) = answered.bytes().await else {
+                return json_refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "host.unavailable",
+                    "the cell response body was interrupted",
+                );
+            };
+            Body::from(bytes)
         };
-        let mut response = Response::new(Body::from(bytes));
+        let mut response = Response::new(body);
         *response.status_mut() = status;
         *response.headers_mut() = out;
         response

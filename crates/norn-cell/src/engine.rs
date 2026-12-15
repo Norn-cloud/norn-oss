@@ -292,6 +292,17 @@ mod native {
     use super::{ReadIsolation, SqlEngine, SqlValue, validate_bindings, validate_value};
     use crate::CellError;
 
+    /// Outcome of one `SQLite` `PRAGMA wal_checkpoint(...)` call.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WalCheckpoint {
+        /// Whether a busy lock prevented checkpointing every WAL frame.
+        pub busy: bool,
+        /// Total frames remaining in the WAL after the call (`0` after a clean truncate).
+        pub log_frames: u64,
+        /// Number of WAL frames checkpointed into the main database file.
+        pub checkpointed_frames: u64,
+    }
+
     #[derive(Debug)]
     pub struct NativeEngine {
         pub(crate) conn: Connection,
@@ -428,20 +439,44 @@ mod native {
 
         /// Fold the write-ahead log into the main file and truncate it.
         pub fn checkpoint_wal(&self) -> Result<(), CellError> {
+            self.checkpoint_wal_truncate().map(|_stats| ())
+        }
+
+        /// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)`; outside WAL mode
+        /// it changes nothing. Returns `busy = true` rather than failing if a
+        /// reader holds an older snapshot, so periodic maintenance never stalls
+        /// writers.
+        pub fn checkpoint_wal_passive(&self) -> Result<WalCheckpoint, CellError> {
+            self.run_wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)")
+        }
+
+        /// Fold the write-ahead log into the main file and truncate it
+        /// (`PRAGMA wal_checkpoint(TRUNCATE)`), returning the post-checkpoint
+        /// frame counts.
+        pub fn checkpoint_wal_truncate(&self) -> Result<WalCheckpoint, CellError> {
+            let stats = self.run_wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            if stats.busy {
+                return Err(CellError::Engine(
+                    "a reader blocked the WAL checkpoint".to_owned(),
+                ));
+            }
+            Ok(stats)
+        }
+
+        fn run_wal_checkpoint(&self, pragma: &str) -> Result<WalCheckpoint, CellError> {
             if !self.conn.is_autocommit() {
                 return Err(CellError::Engine(
                     "a WAL checkpoint needs committed state; a transaction is open".to_owned(),
                 ));
             }
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy != 0 {
-                return Err(CellError::Engine(
-                    "a reader blocked the WAL checkpoint".to_owned(),
-                ));
-            }
-            Ok(())
+            let (busy, log, checkpointed): (i64, i64, i64) =
+                self.conn
+                    .query_row(pragma, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(WalCheckpoint {
+                busy: busy != 0,
+                log_frames: u64::try_from(log).unwrap_or(0),
+                checkpointed_frames: u64::try_from(checkpointed).unwrap_or(0),
+            })
         }
 
         /// Open an existing file read-only.
@@ -739,7 +774,7 @@ mod native {
 }
 
 #[cfg(feature = "native")]
-pub use native::NativeEngine;
+pub use native::{NativeEngine, WalCheckpoint};
 
 #[cfg(feature = "fault-injection")]
 mod fault;
