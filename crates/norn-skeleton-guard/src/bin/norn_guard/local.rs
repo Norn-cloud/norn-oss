@@ -9,7 +9,10 @@ use std::time::Instant;
 use norn_skeleton_guard::ast_guards::lint_config;
 use norn_skeleton_guard::workspace;
 
-use super::{Parsed, render_human, write_report};
+use super::{
+    Parsed, render_human, render_proofs, run_proof_stage, rustup_toolchain, validate_proof_flags,
+    write_report,
+};
 
 #[expect(
     clippy::disallowed_methods,
@@ -34,7 +37,60 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-fn run_tool(root: &Path, cmd: &mut Command, json: bool) -> Result<bool, String> {
+pub(super) fn changed_paths(root: &Path, base: Option<&str>) -> Result<BTreeSet<PathBuf>, String> {
+    let mut paths: BTreeSet<_> = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?
+        .into_iter()
+        .collect();
+    if super::git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_some() {
+        if let Some(base) = base {
+            let cmp = format!("{base}...HEAD");
+            if cmp.starts_with('-') {
+                return Err("invalid --base revision".to_owned());
+            }
+            paths.extend(git(root, &["diff", "--name-only", "-z", &cmp, "--"])?);
+        }
+        paths.extend(git(root, &["diff", "--name-only", "-z", "HEAD", "--"])?);
+    }
+    paths.retain(|x| {
+        !x.iter()
+            .any(|c| matches!(c.to_str(), Some("node_modules" | "target")))
+            && root.join(x).symlink_metadata().is_ok_and(|m| m.is_file())
+    });
+    Ok(paths)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "invokes rustfmt on changed Rust files"
+)]
+pub(super) fn run_rustfmt_changed(
+    root: &Path,
+    paths: &BTreeSet<PathBuf>,
+    json: bool,
+) -> Result<bool, String> {
+    let rust: Vec<_> = paths
+        .iter()
+        .filter(|x| x.extension().is_some_and(|e| e == "rs"))
+        .collect();
+    let mut ok = true;
+    for chunk in rust.chunks(128) {
+        let mut cmd = Command::new("rustfmt");
+        cmd.env("RUSTUP_TOOLCHAIN", rustup_toolchain())
+            .args([
+                "--edition",
+                "2024",
+                "--check",
+                "--config",
+                "skip_children=true",
+                "--",
+            ])
+            .args(chunk);
+        ok &= run_tool(root, &mut cmd, json)?;
+    }
+    Ok(ok)
+}
+
+pub(super) fn run_tool(root: &Path, cmd: &mut Command, json: bool) -> Result<bool, String> {
     cmd.current_dir(root);
     if json {
         cmd.stdout(Stdio::from(io::stderr()));
@@ -55,6 +111,7 @@ pub(super) fn run(
     base: Option<&str>,
     cache: Option<&Path>,
 ) -> Result<bool, String> {
+    validate_proof_flags(p)?;
     let (is_local, is_fast, is_merge, is_ci) = (
         p.cmd == "local",
         p.has("--fast") || p.has("--no-cargo"),
@@ -108,22 +165,7 @@ pub(super) fn run(
         return Ok(ok);
     }
     let (start, jobs, json, top) = (Instant::now(), p.jobs()?, p.has("--json"), p.top()?);
-    let mut paths: BTreeSet<_> = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?
-        .into_iter()
-        .collect();
-    if let Some(base) = base {
-        let cmp = format!("{base}...HEAD");
-        if cmp.starts_with('-') {
-            return Err("invalid --base revision".to_owned());
-        }
-        paths.extend(git(root, &["diff", "--name-only", "-z", &cmp, "--"])?);
-    }
-    paths.extend(git(root, &["diff", "--name-only", "-z", "HEAD", "--"])?);
-    paths.retain(|x| {
-        !x.iter()
-            .any(|c| matches!(c.to_str(), Some("node_modules" | "target")))
-            && root.join(x).symlink_metadata().is_ok_and(|m| m.is_file())
-    });
+    let paths = changed_paths(root, base)?;
     let only: &[&str] = if is_local { &[] } else { &["production-ast"] };
     let guards = workspace::run(
         root,
@@ -148,29 +190,26 @@ pub(super) fn run(
         .collect();
     let violations = lint_config(root, &config)?;
     let mut ok = guards.ok && violations.is_empty();
-    let rust: Vec<_> = paths
-        .into_iter()
-        .filter(|x| x.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    if (p.has("--fmt") || (!p.has("--no-fmt") && is_local)) && !rust.is_empty() {
-        for chunk in rust.chunks(128) {
-            let mut cmd = Command::new("rustfmt");
-            cmd.args([
-                "--edition",
-                "2024",
-                "--check",
-                "--config",
-                "skip_children=true",
-                "--",
-            ])
-            .args(chunk);
-            ok &= run_tool(root, &mut cmd, json)?;
-        }
+    if p.has("--fmt") || (!p.has("--no-fmt") && is_local) {
+        ok &= run_rustfmt_changed(root, &paths, json)?;
     }
+    let run_proofs = is_local
+        && !p.has("--no-proofs")
+        && (p.has("--proofs") || p.has("--verus") || p.has("--spock"));
+    let proofs_report = if run_proofs {
+        let rep = run_proof_stage(root, p, cache)?;
+        ok &= rep.ok;
+        Some(rep)
+    } else {
+        None
+    };
     if is_local && !is_fast && ok {
         for sub in cargo_cmds {
             let mut cargo = Command::new("cargo");
-            cargo.arg(sub).arg("--workspace");
+            cargo
+                .env("RUSTUP_TOOLCHAIN", rustup_toolchain())
+                .arg(sub)
+                .arg("--workspace");
             if let Some(j) = jobs {
                 cargo.args(["--jobs", &j.to_string()]);
             }
@@ -182,9 +221,23 @@ pub(super) fn run(
             ok &= run_tool(root, &mut cargo, json)?;
         }
     }
-    let payload = serde_json::json!({ "ok": ok, "guards": &guards, "violations": &violations, "elapsed_ms": start.elapsed().as_millis() });
+    let mut payload = serde_json::json!({
+        "ok": ok,
+        "guards": &guards,
+        "violations": &violations,
+        "elapsed_ms": start.elapsed().as_millis(),
+    });
+    if let (Some(rep), Some(obj)) = (&proofs_report, payload.as_object_mut()) {
+        obj.insert(
+            "proofs".to_owned(),
+            serde_json::to_value(rep).map_err(|e| e.to_string())?,
+        );
+    }
     write_report(&payload, json, |_, out| {
         render_human(&guards, false, top, out)?;
+        if let Some(rep) = &proofs_report {
+            render_proofs(rep, out)?;
+        }
         for f in violations
             .iter()
             .take(if top == 0 { usize::MAX } else { top })

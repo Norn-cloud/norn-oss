@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Instant;
 
 use norn_skeleton_guard::ci::cache::{
     repository, resolve_cache_dir, resolve_cache_dir_from_common,
@@ -18,8 +19,9 @@ mod local;
 mod runnable_status;
 
 const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
-  check [PATHS...]       Run workspace guards (default)
-  lint | local           Run guards/lints and rustfmt (aliases: pre-push, preflight)
+  check [PATHS...]       Full CI-confidence check (default): guards + rustfmt/locks/name-gate + Verus/Spock proofs + cargo
+                         Opt out: --no-proofs, --no-locks, --no-fmt, --no-cargo; narrow: --verus, --spock, --only; lint: --clippy
+  lint | local           Run guards/lints, rustfmt, optional --proofs/--check/--clippy/--test (aliases: pre-push, preflight)
   prove                  Verify Verus modules and Spock models
   runnable-status        Check registered release evidence (--junit PATH)
   rivetkit-channel       Verify RivetKit lockfile/channel (--base REF --require-lock)
@@ -33,8 +35,8 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
 const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "check",
-        "--json --no-cache --no-cargo --verbose",
-        "--root --top --base --only --cache-dir --jobs",
+        "--json --no-cache --no-cargo --verbose --proofs --no-proofs --verus --spock --cold --cached-only --no-locks --no-fmt --clippy",
+        "--root --top --base --only --cache-dir --jobs --spock-bin",
     ),
     (
         "lint",
@@ -43,8 +45,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "local",
-        "--json --no-cache --fmt --no-fmt --fast --no-cargo --check --clippy --test --ci --merge --all",
-        "--root --top --base --cache-dir --jobs --with",
+        "--json --no-cache --fmt --no-fmt --fast --no-cargo --check --clippy --test --ci --merge --all --proofs --no-proofs --verus --spock --cold --cached-only --no-locks",
+        "--root --top --base --cache-dir --jobs --with --spock-bin",
     ),
     (
         "prove",
@@ -289,6 +291,269 @@ pub(crate) fn write_report<T: Serialize>(
     res.map_err(|e| format!("output: {e}"))
 }
 
+fn is_github_actions() -> bool {
+    std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true")
+}
+
+pub(crate) fn rustup_toolchain() -> String {
+    std::env::var("RUSTUP_TOOLCHAIN")
+        .unwrap_or_else(|_err| norn_skeleton_guard::TOOLCHAIN.to_owned())
+}
+
+pub(crate) fn validate_proof_flags(p: &Parsed) -> Result<(), String> {
+    if p.has("--no-proofs") && (p.has("--proofs") || p.has("--verus") || p.has("--spock")) {
+        return Err("--no-proofs cannot be combined with --proofs, --verus, or --spock".into());
+    }
+    Ok(())
+}
+
+fn proof_stages(p: &Parsed) -> Stages {
+    match (p.has("--verus"), p.has("--spock")) {
+        (true, false) => Stages::VERUS,
+        (false, true) => Stages::SPOCK,
+        (true, true) | (false, false) => Stages::BOTH,
+    }
+}
+
+pub(crate) fn run_proof_stage(
+    root: &Path,
+    p: &Parsed,
+    cache: Option<&Path>,
+) -> Result<proofs::Report, String> {
+    let mode = if p.has("--cached-only") {
+        proofs::Mode::CachedOnly
+    } else {
+        proofs::Mode::Run
+    };
+    let opts = proofs::Options {
+        cache,
+        cold: p.has("--cold"),
+        stages: proof_stages(p),
+        mode,
+        jobs: p.jobs()?,
+        spock: p.path("--spock-bin"),
+    };
+    proofs::run(root, &opts)
+}
+
+pub(crate) fn render_proofs(report: &proofs::Report, out: &mut impl Write) -> io::Result<()> {
+    for u in &report.units {
+        match u.outcome {
+            Outcome::Missing => writeln!(out, "MISS  {}", u.id)?,
+            Outcome::Failed => {
+                let detail = u.failure.as_deref().unwrap_or("failed");
+                writeln!(out, "FAIL  {}: {detail}", u.id)?;
+            }
+            Outcome::Cached | Outcome::Proved => {}
+        }
+    }
+    writeln!(
+        out,
+        "proofs: {} units, {} cached, {} proved, {} failed, {} missing ({}ms) key {}",
+        report.units.len(),
+        report.count(Outcome::Cached),
+        report.count(Outcome::Proved),
+        report.count(Outcome::Failed),
+        report.count(Outcome::Missing),
+        report.elapsed_ms,
+        report.key
+    )
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "invokes bun lockfile and name-gate scripts for Stage 2 of norn-gate check"
+)]
+fn run_locks_stage(
+    root: &Path,
+    p: &Parsed,
+    base: Option<&str>,
+    json: bool,
+) -> Result<Vec<&'static str>, String> {
+    let mut failed = Vec::new();
+    if !p.has("--no-fmt") && git(root, &["rev-parse", "--git-dir"]).is_some() {
+        let changed = local::changed_paths(root, base)?;
+        if !local::run_rustfmt_changed(root, &changed, json)? {
+            failed.push("rustfmt");
+        }
+    }
+    let mut moon = Command::new("bun");
+    moon.args(["scripts/ci/moon-crates.ts", "--check", "--check-locks"]);
+    if !local::run_tool(root, &mut moon, json)? {
+        failed.push("moon-crates");
+    }
+    let mut name_gate = Command::new("bun");
+    if let Some(b) = base {
+        if b.starts_with('-') {
+            return Err("invalid --base revision".to_owned());
+        }
+        name_gate.args(["scripts/ci/name-gate.ts", "changed", "--base", b]);
+    } else {
+        name_gate.args(["scripts/ci/name-gate.ts", "tree"]);
+    }
+    if !local::run_tool(root, &mut name_gate, json)? {
+        failed.push("name-gate");
+    }
+    Ok(failed)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "invokes cargo check or clippy for Stage 4 of norn-gate check"
+)]
+fn run_cargo_stage(root: &Path, clippy: bool, json: bool) -> Result<bool, String> {
+    let mut cmd = Command::new("cargo");
+    cmd.env("RUSTUP_TOOLCHAIN", rustup_toolchain());
+    if clippy {
+        cmd.args(["clippy", "--workspace", "--", "-D", "warnings"]);
+    } else {
+        cmd.args(["check", "--workspace"]);
+    }
+    local::run_tool(root, &mut cmd, json)
+}
+
+#[derive(Serialize)]
+struct CheckReport<'a> {
+    ok: bool,
+    elapsed_ms: u128,
+    guards: &'a GuardReport,
+    locks_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proofs: Option<&'a proofs::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cargo_ok: Option<bool>,
+}
+
+fn normalize_paths(
+    root: &Path,
+    base_dir: &Path,
+    raw_paths: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let mut norm = PathBuf::new();
+        for part in base_dir.join(raw).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    norm.pop();
+                }
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::Normal(_) => {
+                    norm.push(part.as_os_str());
+                }
+            }
+        }
+        if !norm.starts_with(root) {
+            return Err(format!("path outside workspace: {}", norm.display()));
+        }
+        paths.push(norm);
+    }
+    Ok(paths)
+}
+
+fn run_check(
+    root: &Path,
+    cwd: &Path,
+    p: &Parsed,
+    base: Option<&str>,
+    cache: Option<&Path>,
+) -> Result<bool, String> {
+    validate_proof_flags(p)?;
+    if p.has("--no-cargo") && p.has("--clippy") {
+        return Err("--no-cargo cannot be combined with --clippy".into());
+    }
+    let started = Instant::now();
+    let json = p.has("--json");
+    let in_gha = is_github_actions();
+    let only: Vec<_> = p
+        .opt("--only")
+        .map_or_else(Vec::new, |s| s.split(',').map(str::trim).collect());
+    let has_only = !only.is_empty();
+    let explicit_proofs = p.has("--proofs") || p.has("--verus") || p.has("--spock");
+    let base_dir = if p.path("--root").is_some() {
+        root
+    } else {
+        cwd
+    };
+    let paths = normalize_paths(root, base_dir, &p.paths)?;
+    let opts = workspace::Options {
+        base,
+        cache,
+        no_cargo: p.has("--no-cargo"),
+        only: &only,
+        paths: &paths,
+        jobs: p.jobs()?,
+    };
+    let guards = workspace::run(root, &opts)?;
+    let run_locks = !has_only && !p.has("--no-locks") && !in_gha;
+    let failed_locks = if run_locks {
+        run_locks_stage(root, p, base, json)?
+    } else {
+        Vec::new()
+    };
+    let locks_ok = failed_locks.is_empty();
+    let run_proofs = !p.has("--no-proofs") && (explicit_proofs || (!has_only && !in_gha));
+    let proofs_report = if run_proofs {
+        Some(run_proof_stage(root, p, cache)?)
+    } else {
+        None
+    };
+    let run_cargo = !p.has("--no-cargo") && !has_only && !in_gha;
+    let cargo_ok = if run_cargo {
+        Some(run_cargo_stage(root, p.has("--clippy"), json)?)
+    } else {
+        None
+    };
+    let ok = guards.ok
+        && locks_ok
+        && proofs_report.as_ref().is_none_or(|r| r.ok)
+        && cargo_ok.unwrap_or(true);
+    let report = CheckReport {
+        ok,
+        elapsed_ms: started.elapsed().as_millis(),
+        guards: &guards,
+        locks_ok,
+        proofs: proofs_report.as_ref(),
+        cargo_ok,
+    };
+    let top = p.top()?;
+    let verbose = p.has("--verbose");
+    let clippy = p.has("--clippy");
+    write_report(&report, json, |rep, out| {
+        render_human(rep.guards, verbose, top, out)?;
+        if run_locks {
+            if rep.locks_ok {
+                writeln!(out, "PASS  locks (fmt/moon-crates/name-gate)")?;
+            } else {
+                writeln!(out, "FAIL  locks ({})", failed_locks.join(", "))?;
+            }
+        }
+        if let Some(pr) = rep.proofs {
+            render_proofs(pr, out)?;
+        }
+        if let Some(c_ok) = rep.cargo_ok {
+            let label = if clippy {
+                "cargo clippy --workspace -- -D warnings"
+            } else {
+                "cargo check --workspace"
+            };
+            writeln!(out, "{}  {label}", if c_ok { "PASS" } else { "FAIL" })?;
+        }
+        if run_locks || rep.proofs.is_some() || rep.cargo_ok.is_some() {
+            writeln!(
+                out,
+                "{} check ({}ms)",
+                if rep.ok { "OK" } else { "FAIL" },
+                rep.elapsed_ms
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(ok)
+}
+
 fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     let mode = if p.has("--print-key") {
         proofs::Mode::PrintKey
@@ -309,50 +574,25 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
             return Ok(false);
         }
     }
-    let (v, s) = (p.has("--verus"), p.has("--spock"));
-    let stages = if v || s {
-        Stages { verus: v, spock: s }
-    } else {
-        Stages {
-            verus: true,
-            spock: true,
-        }
-    };
     let cache = resolve_cache_dir(root, p.path("--cache-dir"), p.has("--no-cache"));
     let opts = proofs::Options {
         cache: cache.as_deref(),
         cold: p.has("--cold"),
-        stages,
+        stages: proof_stages(p),
         mode,
         jobs: p.jobs()?,
         spock: p.path("--spock-bin"),
     };
     let report = proofs::run(root, &opts)?;
     let mut out = io::stdout().lock();
-    let line = if p.has("--json") {
-        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    if p.has("--json") {
+        let line = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
     } else if matches!(mode, proofs::Mode::PrintKey) {
-        report.key.clone()
+        writeln!(out, "{}", report.key).map_err(|e| e.to_string())?;
     } else {
-        for u in report
-            .units
-            .iter()
-            .filter(|u| matches!(u.outcome, Outcome::Missing))
-        {
-            writeln!(out, "MISS  {}", u.id).map_err(|e| e.to_string())?;
-        }
-        format!(
-            "proofs: {} units, {} cached, {} proved, {} failed, {} missing ({}ms) key {}",
-            report.units.len(),
-            report.count(Outcome::Cached),
-            report.count(Outcome::Proved),
-            report.count(Outcome::Failed),
-            report.count(Outcome::Missing),
-            report.elapsed_ms,
-            report.key
-        )
-    };
-    writeln!(out, "{line}").map_err(|e| e.to_string())?;
+        render_proofs(&report, &mut out).map_err(|e| e.to_string())?;
+    }
     let failures = report.failures();
     if !failures.is_empty() {
         return Err(failures.join("; "));
@@ -360,10 +600,6 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     Ok(report.ok)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatches all norn-gate CLI subcommands"
-)]
 fn run(p: &Parsed) -> Result<bool, String> {
     if p.cmd == "registry" {
         let name = p
@@ -422,49 +658,7 @@ fn run(p: &Parsed) -> Result<bool, String> {
         "check" => {
             norn_skeleton_guard::load_crates(&root)?;
             let (base, cache) = (resolve_base(), resolve_cache());
-            let only: Vec<_> = p
-                .opt("--only")
-                .map_or_else(Vec::new, |s| s.split(',').map(str::trim).collect());
-            let base_dir = if p.path("--root").is_some() {
-                &root
-            } else {
-                &cwd
-            };
-            let mut paths = Vec::new();
-            for raw in &p.paths {
-                let mut norm = PathBuf::new();
-                for part in base_dir.join(raw).components() {
-                    match part {
-                        std::path::Component::CurDir => {}
-                        std::path::Component::ParentDir => {
-                            norm.pop();
-                        }
-                        std::path::Component::Prefix(_)
-                        | std::path::Component::RootDir
-                        | std::path::Component::Normal(_) => {
-                            norm.push(part.as_os_str());
-                        }
-                    }
-                }
-                if !norm.starts_with(&root) {
-                    return Err(format!("path outside workspace: {}", norm.display()));
-                }
-                paths.push(norm);
-            }
-            let opts = workspace::Options {
-                base: base.as_deref(),
-                cache: cache.as_deref(),
-                no_cargo: p.has("--no-cargo"),
-                only: &only,
-                paths: &paths,
-                jobs: p.jobs()?,
-            };
-            let report = workspace::run(&root, &opts)?;
-            let top = p.top()?;
-            write_report(&report, p.has("--json"), |v, out| {
-                render_human(v, p.has("--verbose"), top, out)
-            })?;
-            Ok(report.ok)
+            run_check(&root, &cwd, p, base.as_deref(), cache.as_deref())
         }
         "lint" | "local" => {
             norn_skeleton_guard::load_crates(&root)?;
