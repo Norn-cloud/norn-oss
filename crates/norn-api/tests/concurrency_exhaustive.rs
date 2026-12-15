@@ -1,10 +1,5 @@
 //! Boundary schedules for the live authority cache and definition epoch.
 //! Every schedule has explicit synchronization and a bounded progress check.
-
-use std::collections::BTreeMap;
-use std::sync::{Arc, Barrier, mpsc};
-use std::time::Duration;
-
 use crate::cell_fixture::{physical_scope, query_scope};
 use norn_api::{
     authz::{AccessRequest, Authorizer, Operation, read_denied},
@@ -14,9 +9,10 @@ use norn_api::{
     refusal::Refusal,
 };
 use serde_json::json;
-
+use std::collections::BTreeMap;
+use std::sync::{Arc, Barrier, mpsc};
+use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(5);
-
 fn authority(marked: bool, policy: u64) -> LiveAuthority {
     LiveAuthority {
         scope: "protocol/test".into(),
@@ -32,14 +28,12 @@ fn authority(marked: bool, policy: u64) -> LiveAuthority {
         subject: None,
     }
 }
-
 fn live_reply(body: &str) -> LiveReply {
     LiveReply {
         status: 200,
         body: body.to_owned(),
     }
 }
-
 #[allow(clippy::expect_used, reason = "bounded schedule fixtures")]
 fn read_live(batch: &LiveBatch, actor: usize, before_evaluate: impl FnOnce()) -> Arc<LiveReply> {
     let marked = actor == 1;
@@ -55,7 +49,6 @@ fn read_live(batch: &LiveBatch, actor: usize, before_evaluate: impl FnOnce()) ->
         )
         .expect("authorized GET")
 }
-
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -104,7 +97,6 @@ fn live_order(batch: &LiveBatch, order: [usize; 3]) {
         assert_eq!(replies[&1].body, "internal");
     });
 }
-
 fn schedule(tc: &hegel::TestCase) -> [usize; 3] {
     let order = tc.draw(hegel::generators::permutations(vec![0_usize, 1, 2]));
     match order.as_slice() {
@@ -112,7 +104,6 @@ fn schedule(tc: &hegel::TestCase) -> [usize; 3] {
         _ => unreachable!("three operations"),
     }
 }
-
 #[hegel::test(crate::hegel_cases(12))]
 #[allow(
     clippy::expect_used,
@@ -140,9 +131,7 @@ fn live_cache_coalesces_only_same_epoch_and_authority_under_contention(tc: hegel
     });
     assert!(invalid.is_none(), "{order:?}");
 }
-
 struct DefinitionWriter;
-
 impl Authorizer for DefinitionWriter {
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         if request.actor == Some("writer")
@@ -154,11 +143,9 @@ impl Authorizer for DefinitionWriter {
         }
     }
 }
-
 fn object_artifact(name: &str) -> serde_json::Value {
     json!({"irVersion": "0.1", "artifactId": format!("schedule.{name}.entity"), "kind": "entity", "namespace": "schedule", "name": name, "version": "0.1.0", "scope": {"orgId": "protocol", "environmentId": "test"}, "lifecycle": "draft", "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": format!("schedule.{name}"), "properties": [{"id": "label", "type": {"kind": "text"}}]}}})
 }
-
 #[hegel::test(crate::hegel_cases(12))]
 #[allow(
     clippy::expect_used,

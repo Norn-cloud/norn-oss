@@ -8,12 +8,11 @@
     missing_docs,
     reason = "object read correspondence"
 )]
-use super::query_support;
-use hegel::generators as gs;
-
 use super::hosted_read::{Mapping, ReadPolicy};
+use super::query_support;
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
+use hegel::generators as gs;
 use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
@@ -25,12 +24,9 @@ use norn_cell::{HostStore, Model, ObjectRecord, StoreOptions};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::SeqCst;
-
 const HIDDEN: &str = "SYN-MELT-15-0";
 const QUARANTINED: &str = "SYN-MELT-15-1";
-
 use crate::cell_fixture::{demo_query as scope, demo_scope as physical, dev_host};
-
 /// The conversions' model with the recovery-bound law, and its object type.
 fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
     let (base, _, _) = fixture();
@@ -43,7 +39,6 @@ fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
         object,
     )
 }
-
 /// The scrap-yield conversions with a recovery-bound law; one record arrives
 /// from a source that breaks it and is quarantined by a real finding.
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
@@ -72,7 +67,6 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     });
     (dev_host(store, physical(), auth).expect("host"), dir)
 }
-
 fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<DisclosedObjectPage> {
     let (mut pages, mut after) = (Vec::new(), None::<String>);
     loop {
@@ -93,7 +87,6 @@ fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<Dis
         }
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn an_unreadable_row_is_absent_from_records_counts_and_cursors(tc: hegel::TestCase) {
     let generated = tc.draw(crate::ints::<usize>(1, 100));
@@ -114,7 +107,6 @@ fn an_unreadable_row_is_absent_from_records_counts_and_cursors(tc: hegel::TestCa
         );
     }
 }
-
 #[hegel::test(crate::hegel_cases(8))]
 fn object_reads_disclose_only_readable_rows_and_refuse_indistinguishably(tc: hegel::TestCase) {
     let actor = [None, Some("reader"), Some("partial"), Some("stranger")]
@@ -153,7 +145,6 @@ fn object_reads_disclose_only_readable_rows_and_refuse_indistinguishably(tc: heg
         Err(r) => assert_eq!(wire(r), denied),
     }
 }
-
 /// Writes through a second connection between or inside read sections.
 /// Exercise both ledger commits and receipt-less evidence intake.
 struct SnapshotWrite {
@@ -164,13 +155,11 @@ struct SnapshotWrite {
     effect: WriteEffect,
     heads: std::sync::Mutex<Option<(u64, u64)>>,
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteEffect {
     Commit,
     Intake,
 }
-
 impl ObjectAccess for SnapshotWrite {
     fn access(
         &self,
@@ -185,7 +174,6 @@ impl ObjectAccess for SnapshotWrite {
         }
         Mapping.access(scope, actor, capability, object_type, row)
     }
-
     fn within_snapshot(&self) {
         if let Some(inside) = self.inside
             && self.sections.fetch_add(1, SeqCst) == inside
@@ -194,7 +182,6 @@ impl ObjectAccess for SnapshotWrite {
         }
     }
 }
-
 impl SnapshotWrite {
     fn inject(&self) {
         let mut store = HostStore::open(&self.path, self.model.clone(), StoreOptions::default())
@@ -216,7 +203,6 @@ impl SnapshotWrite {
         *self.heads.lock().expect("heads") = Some((before, after));
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn writes_between_or_inside_snapshot_reads_refuse_the_page(tc: hegel::TestCase) {
     let inside = [None, Some(0), Some(1)][tc.draw(crate::ints::<usize>(0, 2))];

@@ -11,7 +11,7 @@
 //!    transfers) is protected at `>= L_out`, and no external command, timer, receipt
 //!    consumption, or naming-series counter depends on the marked branch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
@@ -124,7 +124,14 @@ pub(super) fn resolve(
         return Err(());
     };
     if items.is_empty() {
-        return Ok(None);
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!(
+                "{action_id}: confidentialOutcome must carry at least one non-public marking; omit it for a public outcome"
+            ),
+        );
+        return Err(());
     }
     if items
         .iter()
@@ -213,7 +220,7 @@ pub(super) fn check_action(world: &World, site: &mut Site<'_>, decision: CommitD
     }
     check_egress(site, action_id, ext, action);
     check_writes(world, site, action_id, action, l_out);
-    check_bindings(world, site, action_id, action, l_out);
+    check_bindings(world, site, action_id, action);
     check_relations(world, site, action_id, action, aliases, l_out);
 }
 
@@ -266,6 +273,7 @@ fn check_writes(
     action: &Value,
     l_out: &LabelSet,
 ) {
+    let mut checked_laws = BTreeSet::new();
     for (index, write) in array(at(action, "/writes")).iter().enumerate() {
         let object_type = at(write, "/objectType").as_str().unwrap_or_default();
         let property = at(write, "/property").as_str().unwrap_or_default();
@@ -294,35 +302,40 @@ fn check_writes(
                 ),
             );
         }
-    }
-}
-
-fn check_bindings(
-    world: &World,
-    site: &mut Site<'_>,
-    action_id: &str,
-    action: &Value,
-    l_out: &LabelSet,
-) {
-    for (index, binding) in array(at(action, "/contract/bindings")).iter().enumerate() {
-        let mode = at(binding, "/mode").as_str().unwrap_or_default();
-        if mode != "consume" && mode != "produce" {
-            continue;
-        }
-        let object_type = at(binding, "/objectType").as_str().unwrap_or_default();
-        let pointer = format!("{SLOT}/action/contract/bindings/{index}");
-        if !world
-            .row(object_type)
-            .is_ok_and(|row| world.catalog.flows_to(l_out, &row))
+        if checked_laws.insert(object_type)
+            && world
+                .governed
+                .get(object_type)
+                .into_iter()
+                .flatten()
+                .any(|law| at(law, "/onUnknown").as_str() == Some("require_approval"))
         {
             site.push(
                 codes::IFC_FLOW,
                 &pointer,
                 format!(
-                    "{action_id}: confidential outcome cannot {mode} {object_type} whose object markings do not cover confidentialOutcome"
+                    "{action_id}: confidentialOutcome cannot write {object_type} while a governing law declares onUnknown: require_approval"
                 ),
             );
         }
+    }
+}
+
+fn check_bindings(world: &World, site: &mut Site<'_>, action_id: &str, action: &Value) {
+    for (index, binding) in array(at(action, "/contract/bindings")).iter().enumerate() {
+        let mode = at(binding, "/mode").as_str().unwrap_or_default();
+        if mode == "pin" {
+            continue;
+        }
+        let object_type = at(binding, "/objectType").as_str().unwrap_or_default();
+        let pointer = format!("{SLOT}/action/contract/bindings/{index}");
+        site.push(
+            codes::IFC_FLOW,
+            &pointer,
+            format!(
+                "{action_id}: confidentialOutcome only permits pin bindings on existing rows; {mode} binding on {object_type} exposes a claim or existence oracle across commit and refusal"
+            ),
+        );
         if mode == "produce" && has_naming_series(world, object_type) {
             site.push(
                 codes::IFC_FLOW,
@@ -343,23 +356,16 @@ fn check_relations(
     aliases: &BTreeMap<String, String>,
     l_out: &LabelSet,
 ) {
-    let row_covers = |ty: &str| {
-        world
-            .row(ty)
-            .is_ok_and(|row| world.catalog.flows_to(l_out, &row))
-    };
     for (index, link) in array(at(action, "/linkWrites")).iter().enumerate() {
         let source = at(link, "/objectType").as_str().unwrap_or_default();
         let target = at(link, "/targetType").as_str().unwrap_or_default();
-        if !row_covers(source) || !row_covers(target) {
-            site.push(
-                codes::IFC_FLOW,
-                &format!("{SLOT}/action/linkWrites/{index}"),
-                format!(
-                    "{action_id}: confidential outcome cannot write link between {source} and {target} unless both object types carry confidentialOutcome markings"
-                ),
-            );
-        }
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/linkWrites/{index}"),
+            format!(
+                "{action_id}: confidentialOutcome cannot write link between {source} and {target} because commit and refusal link footprints would diverge"
+            ),
+        );
     }
     for (index, owned) in array(at(action, "/ownedRows")).iter().enumerate() {
         let parent = at(owned, "/binding")
@@ -367,15 +373,13 @@ fn check_relations(
             .and_then(|name| aliases.get(name))
             .map_or("", String::as_str);
         let child = at(owned, "/childType").as_str().unwrap_or_default();
-        if !row_covers(parent) || !row_covers(child) {
-            site.push(
-                codes::IFC_FLOW,
-                &format!("{SLOT}/action/ownedRows/{index}"),
-                format!(
-                    "{action_id}: confidential outcome cannot mutate ownedRows ({parent} -> {child}) unless both object types carry confidentialOutcome markings"
-                ),
-            );
-        }
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/ownedRows/{index}"),
+            format!(
+                "{action_id}: confidentialOutcome cannot mutate ownedRows ({parent} -> {child}) because commit and refusal row footprints would diverge"
+            ),
+        );
     }
     for (index, transfer) in array(at(action, "/transfers")).iter().enumerate() {
         let prop = at(transfer, "/property").as_str().unwrap_or_default();
@@ -413,8 +417,10 @@ fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bo
 }
 
 fn has_naming_series(world: &World, object_type: &str) -> bool {
-    world
-        .objects
-        .get(object_type)
-        .is_some_and(|object| !at(object, "/namingSeries").is_null())
+    world.objects.get(object_type).is_some_and(|object| {
+        !at(object, "/namingSeries").is_null()
+            || array(at(object, "/identity"))
+                .iter()
+                .any(|spec| !at(spec, "/namingSeries").is_null())
+    })
 }

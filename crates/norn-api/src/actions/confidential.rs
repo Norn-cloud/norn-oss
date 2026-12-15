@@ -92,7 +92,7 @@ fn confidential_outcome_markings(action: &ActionRoot) -> Option<Vec<MarkingId>> 
         return Some(vec![MarkingId(String::new())]);
     };
     if items.is_empty() {
-        return None;
+        return Some(vec![MarkingId(String::new())]);
     }
     let mut out = Vec::with_capacity(items.len());
     for item in items {

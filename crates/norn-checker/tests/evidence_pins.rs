@@ -97,58 +97,21 @@ fn mapping_pool() -> Vec<Value> {
     let digest = norn_checker::ArtifactRef::of(&typed)
         .expect("actual source digest")
         .sha256;
-    let id_prop = json!({ "id": "id", "type": { "kind": "text" } });
-    let scope = json!({ "orgId": "org_demo", "environmentId": "dev" });
-    let prov = json!({ "source": "authoring_sdk", "sourcePath": "tools/norn-ts/fixtures/core/mapping.source.ts" });
-    let identified = json!({
-        "irVersion": "0.1", "artifactId": "toy.Identified.interface", "kind": "entity",
-        "namespace": "toy", "name": "Identified", "version": "1.0.0", "lifecycle": "draft",
-        "scope": scope, "dependencies": [], "provenance": prov,
-        "payload": { "entityVersion": "2.0", "interface": { "name": "toy.Identified", "properties": [id_prop] } }
-    });
-    let row = json!({
-        "irVersion": "0.1", "artifactId": "toy.Row.entity", "kind": "entity",
-        "namespace": "toy", "name": "Row", "version": "1.0.0", "lifecycle": "draft",
-        "scope": scope, "provenance": prov,
-        "dependencies": [{ "artifactId": "toy.Identified.interface", "kind": "entity", "version": "1.0.0", "required": true }],
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "toy.Row", "properties": [id_prop], "implements": ["toy.Identified"],
-                "identity": [{ "name": "primary", "properties": ["id"] }]
-            }
-        }
-    });
+    let mut artifacts: Vec<Value> = serde_json::from_str(r#"[
+        {"irVersion":"0.1","artifactId":"toy.Identified.interface","kind":"entity","namespace":"toy","name":"Identified","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"tools/norn-ts/fixtures/core/mapping.source.ts"},"payload":{"entityVersion":"2.0","interface":{"name":"toy.Identified","properties":[{"id":"id","type":{"kind":"text"}}]}}},
+        {"irVersion":"0.1","artifactId":"toy.Row.entity","kind":"entity","namespace":"toy","name":"Row","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"toy.Identified.interface","kind":"entity","version":"1.0.0","required":true}],"provenance":{"source":"authoring_sdk","sourcePath":"tools/norn-ts/fixtures/core/mapping.source.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"toy.Row","properties":[{"id":"id","type":{"kind":"text"}}],"implements":["toy.Identified"],"identity":[{"name":"primary","properties":["id"]}]}}}
+    ]"#).expect("toy artifacts");
     let mut mapping: Value = serde_json::from_str(include_str!(
         "../../../fixtures/ir/synthetic-rows.mapping.json"
     ))
     .expect("checked-in mapping");
     mapping["payload"]["source"]["sha256"] = json!(digest);
-    mapping["payload"]["maps"][0]["properties"] =
-        serde_json::to_value(vec![norn_ir::mapping::PropertyMap {
-            property: norn_ir::PropertyId("id".into()),
-            value: norn_ir::v2::core::CoreProgram {
-                params: norn_ir::v2::idx::IdxVec::new(),
-                tables: norn_ir::v2::idx::IdxVec::new(),
-                body: norn_ir::v2::core::Block {
-                    lets: vec![norn_ir::v2::core::Let {
-                        id: <norn_ir::v2::idx::ValueId as norn_ir::v2::idx::Idx>::from_raw(0),
-                        ty: norn_ir::v2::ty::CoreType::Text { max_bytes: 256 },
-                        op: norn_ir::v2::core::Op::Read {
-                            path: norn_ir::v2::core::ReadPath {
-                                alias: "input".into(),
-                                hops: Vec::new(),
-                                property: norn_ir::PropertyId("id".into()),
-                            },
-                        },
-                    }],
-                    result: <norn_ir::v2::idx::ValueId as norn_ir::v2::idx::Idx>::from_raw(0),
-                },
-            },
-            nested: None,
-        }])
-        .expect("Rust-authored property map");
-    pool.extend([identified, row, mapping, source]);
+    mapping["payload"]["maps"][0]["properties"] = serde_json::from_str(
+        r#"[{"property":"id","value":{"params":[],"tables":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"id"}}}],"result":0}}}]"#,
+    )
+    .expect("property map");
+    artifacts.extend([mapping, source]);
+    pool.extend(artifacts);
     pool
 }
 #[test]

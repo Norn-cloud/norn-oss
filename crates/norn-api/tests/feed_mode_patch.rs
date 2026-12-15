@@ -8,11 +8,9 @@
     reason = "FEED-MODE-1 integration regressions"
 )]
 mod tests {
-    use hegel::generators as gs;
-    use std::{collections::BTreeMap, sync::OnceLock};
-
     use super::super::hosted_read::{Mapping, ReadPolicy};
     use super::super::rest::{self, T0, admit_and_model, mapping_input, rest_catalog, root};
+    use hegel::generators as gs;
     use norn_api::cell_definitions::plan_definitions;
     use norn_api::definition_routes::DefinitionKinds;
     use norn_api::host::DevHost;
@@ -32,12 +30,10 @@ mod tests {
     };
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use serde_json::{Value, json};
-
+    use std::{collections::BTreeMap, sync::OnceLock};
     type Host = DevHost<NativeEngine>;
-
     const WLB: &str = "Warehouse Lot Balance";
     const SOURCES_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
-
     use crate::cell_fixture::demo_query as scope_query;
     fn holding_links(host: &Host, key: &str, role: &str) -> Vec<String> {
         let mut params = ObjectLinkParams::default();
@@ -155,13 +151,11 @@ mod tests {
             .outcome
             .clone()
     }
-
     #[derive(Clone, Copy, Debug)]
     enum HoldingPatch {
         Quantity(i64),
         ClearValuationAndOwner,
     }
-
     fn assert_holding_patch_sequence(patches: &[HoldingPatch]) {
         static CATALOG: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
         let (model, input) = CATALOG
@@ -228,7 +222,6 @@ mod tests {
             }
         }
     }
-
     #[hegel::test(crate::hegel_cases(12))]
     fn holding_patch_sequences_preserve_omitted_values_and_links(tc: hegel::TestCase) {
         use HoldingPatch::{ClearValuationAndOwner as Clear, Quantity};
@@ -243,7 +236,6 @@ mod tests {
         ]);
         assert_holding_patch_sequence(&program);
     }
-
     #[hegel::test(crate::hegel_cases(16))]
     fn a_mapping_feed_declaration_binds_unless_the_profile_contradicts_it(tc: hegel::TestCase) {
         let pick = |patch, uint| {
@@ -272,7 +264,6 @@ mod tests {
             );
         }
     }
-
     #[hegel::test(crate::hegel_cases(4))]
     fn keyset_decimal_id_survives_watermark_and_next_request(tc: hegel::TestCase) {
         let generated = tc.draw(gs::from_regex("9007199254741[0-9]{3}"));
@@ -300,7 +291,6 @@ mod tests {
         let id = RuntimeValue::from_json_text(format!("{generated}.2")).expect("exact");
         assert_eq!(exact.watermarks()[WLB].id, id);
     }
-
     fn erpnext_with_sources_raw_json(connector_raw: &str) -> (Vec<String>, Vec<String>) {
         let mut set = erpnext_artifacts();
         for name in [
@@ -328,14 +318,12 @@ mod tests {
         }
         (base_json, tenant_json)
     }
-
     fn install_admitted(admitted: AdmittedSet, scope: &CellScope) -> Host {
         let input = install_input(&admitted, 1);
         rest::installed_host(admitted.model, input, scope.clone())
             .expect("host")
             .with_authorizer(ReadPolicy(|_| true))
     }
-
     fn assert_first_pull_url_contains(host: &Host, scope: &CellScope, needle: &str) {
         let secrets =
             BTreeMap::from([("NORN_SECRET_ERPNEXT_REST_TOKEN".into(), "key:secret".into())]);
@@ -351,7 +339,6 @@ mod tests {
         let url = first_req.url;
         assert!(url.contains(needle), "missing {needle}: {url}");
     }
-
     #[hegel::test(crate::hegel_cases(4))]
     fn installed_connector_preserves_exact_decimal_initial_id_in_first_request(
         tc: hegel::TestCase,

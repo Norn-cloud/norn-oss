@@ -33,11 +33,9 @@ use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
-
 const HOSTS: &str = "erpnext.example,odoo.example";
 pub(super) const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}},{"id":"odoo.rest","system":"odoo","label":"Odoo REST","connector":"odoo.rest.connector","mapping":"odoo.rest.mapping","instance":"sandbox","baseUrl":"http://odoo.example:8069","orgId":"org_demo","environmentId":"dev","secretRefs":["odoo_rest_api_key"]}]"#;
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
-
 fn arts() -> Vec<ArtifactEnvelope> {
     rest::artifacts().expect("artifacts")
 }
@@ -60,31 +58,26 @@ fn host_in(a: &[ArtifactEnvelope], sc: CellScope) -> DevHost<NativeEngine> {
     let (m, i) = admit_and_model(a).expect("catalog");
     rest::installed_host(m, i, sc).expect("host")
 }
-
 pub(super) fn done(step: Step) -> RunSummary {
     let Step::Done(summary) = step else {
         panic!("expected completion: {step:?}");
     };
     summary
 }
-
 pub(super) fn request(step: Step) -> HttpRequest {
     let Step::Request(request) = step else {
         panic!("expected request: {step:?}");
     };
     request
 }
-
 pub(super) fn record<E: SqlEngine>(host: &DevHost<E>, kind: &str, id: &str) -> RuntimeObject {
     host.host_object(kind, id).expect("read").expect("record")
 }
-
 pub(super) fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(summary.outcome, "failed");
     let error = summary.error.as_ref().expect("failed run");
     assert_eq!(error.0, code);
 }
-
 #[hegel::test(crate::hegel_cases(4))]
 fn a_connection_runs_only_on_a_host_of_its_own_scope(tc: hegel::TestCase) {
     let (org_differs, env_differs) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
@@ -105,7 +98,6 @@ fn a_connection_runs_only_on_a_host_of_its_own_scope(tc: hegel::TestCase) {
         request(step);
     }
 }
-
 #[hegel::test(crate::hegel_cases(16))]
 fn a_base_url_is_accepted_only_as_https_to_a_public_host_or_an_allowlisted_one(
     tc: hegel::TestCase,
@@ -137,7 +129,6 @@ fn a_base_url_is_accepted_only_as_https_to_a_public_host_or_an_allowlisted_one(
         }
     }
 }
-
 #[hegel::test(crate::hegel_cases(8))]
 fn a_page_size_is_accepted_only_within_bounds_and_reaches_the_request(tc: hegel::TestCase) {
     let bound = u32::try_from(Limits::default().max_items).expect("bound");
@@ -160,7 +151,6 @@ fn a_page_size_is_accepted_only_within_bounds_and_reaches_the_request(tc: hegel:
         assert_eq!(sent.map(|(_, v)| v.into_owned()), Some(size.to_string()));
     }
 }
-
 struct UploadsOnly;
 impl Authorizer for UploadsOnly {
     fn authorize(&self, r: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -171,7 +161,6 @@ impl Authorizer for UploadsOnly {
         }
     }
 }
-
 #[derive(Default)]
 struct MockUploads {
     issued: bool,
@@ -211,7 +200,6 @@ impl Uploads for MockUploads {
         ))
     }
 }
-
 #[derive(Default)]
 struct ThreeAndOne {
     landed: Mutex<Vec<LandRequest>>,
@@ -263,7 +251,6 @@ impl Transport for ThreeAndOne {
         })
     }
 }
-
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn install_items(h: DevHost<NativeEngine>, marked: bool) -> DevHost<NativeEngine> {
     let h = h.with_authorizer(UploadsOnly);
@@ -325,13 +312,11 @@ fn items_mapping(h: &DevHost<NativeEngine>) -> Value {
         .expect("definitions")
         .expect("items mapping")
 }
-
 fn rename_map(h: &DevHost<NativeEngine>, rev: u64) -> ArtifactEnvelope {
     let mut m = items_mapping(h);
     m["name"] = json!(format!("Items rows, revision {rev}"));
     serde_json::from_value(m).expect("updated mapping")
 }
-
 fn map_pin(h: &DevHost<NativeEngine>) -> (u64, String) {
     let version = h
         .active_definitions_version()
@@ -340,14 +325,12 @@ fn map_pin(h: &DevHost<NativeEngine>) -> (u64, String) {
     let pin = dataset_mapping_pin("upload.items.mapping", &items_mapping(h)).expect("mapping pin");
     (version, pin)
 }
-
 #[derive(Clone, Copy, Debug)]
 enum LoadStep {
     Load(&'static str, Option<&'static str>),
     Edit,
     RacedEdit,
 }
-
 fn dataset_upload(id: &str, uri: String, sha256: String, size: u64) -> KeptUpload {
     KeptUpload {
         upload_id: id.to_owned(),
@@ -363,7 +346,6 @@ fn dataset_upload(id: &str, uri: String, sha256: String, size: u64) -> KeptUploa
         completed_at: REC_AT.to_owned(),
     }
 }
-
 #[hegel::test(crate::hegel_cases(8))]
 fn a_dataset_load_lands_only_an_authorized_loaders_issued_unmarked_upload(tc: hegel::TestCase) {
     let actors = [None, Some("viewer"), Some("uploader"), Some("loader")];
@@ -404,7 +386,6 @@ fn a_dataset_load_lands_only_an_authorized_loaders_issued_unmarked_upload(tc: he
         assert_eq!(*uploads.signed.lock().expect("signed"), 0);
     }
 }
-
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn assert_load_seq(steps: &[LoadStep]) {
     let (h, eng) = (Arc::new(items_rev_host()), ThreeAndOne::default());
@@ -463,7 +444,6 @@ fn assert_load_seq(steps: &[LoadStep]) {
         assert_eq!(eng.landed.lock().unwrap().len(), commits);
     }
 }
-
 #[test]
 fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
     let (k1, un, conf) = (

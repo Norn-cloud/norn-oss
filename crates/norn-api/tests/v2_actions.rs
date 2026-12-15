@@ -1,26 +1,22 @@
 #![cfg(not(target_arch = "wasm32"))]
-
+pub(super) use crate::cell_fixture::demo_scope;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, read_denied};
 use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_api::refusal::Refusal;
-use norn_api::scope::CellScope;
-use norn_cell::engine::SqlEngine;
-use norn_cell::flow_run::RunStarter;
-use norn_cell::{HostStore, ObjectRecord};
+use norn_api::{refusal::Refusal, scope::CellScope};
+use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine, flow_run::RunStarter};
 use norn_checker::metric::compute::QuestionPlan;
-use norn_kernel::ActionReadTypeAuthzRequest as ReadType;
-use norn_kernel::{ActionAuthzRequest as Act, ActionDenial, ActionReadAuthzRequest as Read};
-
-pub(super) use crate::cell_fixture::demo_scope;
+use norn_kernel::{
+    ActionAuthzRequest as Act, ActionDenial, ActionReadAuthzRequest as Read,
+    ActionReadTypeAuthzRequest as ReadType,
+};
 pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
     format!("{code}: {message}").into()
 }
-
 /// Every caller is a verified, accountable picker; no question is disclosed.
 pub(super) struct Floor;
 impl Authorizer for Floor {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        request.actor.map(|_| ()).ok_or_else(read_denied)
+    fn authorize(&self, r: &AccessRequest<'_>) -> Result<(), Refusal> {
+        r.actor.map(|_| ()).ok_or_else(read_denied)
     }
     fn action(&self, _: &Act<'_>) -> Result<(), ActionDenial> {
         Ok(())
@@ -32,13 +28,12 @@ impl Authorizer for Floor {
         Ok(())
     }
     fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
-        let (subject, kind, table) = (actor.to_owned(), "user".into(), "stock.floor".into());
         Some(RunStarter {
-            accountable_person: Some(subject.clone()),
-            subject,
-            actor_kind: kind,
-            roles: vec!["picker".to_owned()],
-            role_table: table,
+            accountable_person: Some(actor.to_owned()),
+            subject: actor.to_owned(),
+            actor_kind: "user".into(),
+            roles: vec!["picker".into()],
+            role_table: "stock.floor".into(),
         })
     }
 }
@@ -71,27 +66,25 @@ impl<E: SqlEngine> QuestionRuntime<E> for Floor {
         &[7; 32]
     }
 }
-
 #[cfg(feature = "datafusion")]
 mod declassify {
-    use hegel::generators as gs;
-    use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
-    use norn_api::refusal::Refusal;
-    use norn_cell::engine::NativeEngine;
-    use norn_ir::ArtifactEnvelope;
-    use serde_json::{Value, json};
-
+    use super::super::cell_fixture::{demo_query, dev_host, put_row, retained, writes};
     use super::super::query_support::governed::GovernedCommit as _;
     use super::demo_scope;
-
+    use hegel::generators as gs;
+    use norn_api::{
+        authz::{AccessRequest, Authorizer, ReadRequest},
+        refusal::Refusal,
+    };
+    use norn_cell::{HostStore, engine::NativeEngine};
+    use norn_ir::ArtifactEnvelope;
+    use serde_json::{Value, json};
     const SCOPE: &str = "org_demo/dev";
-
     #[derive(Clone, Copy)]
     struct Grants([[bool; 3]; 2]);
     impl Grants {
-        fn of(self, actor: &str) -> [bool; 3] {
-            let [a, b] = self.0;
-            if actor == "b" { b } else { a }
+        fn of(self, a: &str) -> [bool; 3] {
+            self.0[usize::from(a == "b")]
         }
     }
     impl Authorizer for Grants {
@@ -101,115 +94,93 @@ mod declassify {
         fn read(&self, _: &ReadRequest<'_>) -> Result<(), Refusal> {
             Ok(())
         }
-        fn reveal(&self, actor: &str, marking: &str) -> bool {
-            self.of(actor)[0] && marking == "pii.salary"
+        fn reveal(&self, a: &str, m: &str) -> bool {
+            self.of(a)[0] && m == "pii.salary"
         }
-        fn declassify(&self, actor: &str, marking: &str) -> bool {
-            let [_, band, whole] = self.of(actor);
-            (band && marking == "pii.salary/band") || (whole && marking == "pii.salary")
+        fn declassify(&self, a: &str, m: &str) -> bool {
+            let [_, band, whole] = self.of(a);
+            (band && m == "pii.salary/band") || (whole && m == "pii.salary")
         }
     }
-
     fn hr_docs(purpose: &str, raw_use: u8) -> Vec<Value> {
-        let ext = "norn.v2/1.0.0";
-        let txt = json!({"kind": "text", "maxBytes": 64});
-        let int_ty = json!({"kind": "int", "lo": 0, "hi": 1_000_000});
-        let slice = json!([{"key": "triggerObject", "name": "emp", "objectType": "hr.Employee"}]);
-        let ge = vec![
-            json!({"id": 0, "ty": int_ty, "op": {"kind": "read", "path": {"alias": "emp", "property": "salary"}}}),
-            json!({"id": 1, "ty": {"kind": "int", "lo": 100_000, "hi": 100_000}, "op": {"kind": "const", "value": {"kind": "int", "value": 100_000}}}),
-            json!({"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}),
-        ];
-        let raw_filter = json!({"ruleId": "hr.raw_filter", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"}, "slice": slice, "program": {"params": [], "body": {"lets": ge, "result": 2}}});
-        let mut lets = ge;
-        lets.push(json!({"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "declassify", "value": 2, "rule": format!("pii.salary/{purpose}")}}));
-        let band = json!({"ruleId": format!("hr.{purpose}"), "ruleVersion": "3", "params": {}, "output": {"kind": "bool"}, "slice": slice, "program": {"params": [], "body": {"lets": lets, "result": 3}}});
-        let mut select = vec![
-            json!({"name": "dept", "ty": txt, "value": {"kind": "field", "path": {"property": "dept"}}}),
-            json!({"name": "high", "ty": {"kind": "bool"}, "value": {"kind": "computed", "rule": band}}),
-        ];
+        let mut docs: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/v2_hr_declassify.json")).expect("hr");
+        let v = docs[1]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0")
+            .expect("v");
+        let rule = &mut v["select"][1]["value"]["rule"];
+        rule["ruleId"] = json!(format!("hr.{purpose}"));
+        rule["program"]["body"]["lets"][3]["op"]["rule"] = json!(format!("pii.salary/{purpose}"));
         if raw_use == 1 {
-            select.push(json!({"name": "salary", "ty": int_ty, "value": {"kind": "field", "path": {"property": "salary"}}}));
+            let sal = json!({"name": "salary", "ty": {"kind": "int", "lo": 0, "hi": 1_000_000}, "value": {"kind": "field", "path": {"property": "salary"}}});
+            v["select"].as_array_mut().expect("s").push(sal);
+        } else if raw_use == 2 {
+            let mut rf = v["select"][1]["value"]["rule"].clone();
+            rf["ruleId"] = json!("hr.raw_filter");
+            rf["program"]["body"]["lets"]
+                .as_array_mut()
+                .expect("l")
+                .pop();
+            rf["program"]["body"]["result"] = json!(2);
+            v["filter"] = rf;
+        } else if raw_use == 3 {
+            v["groupBy"] = json!(["salary"]);
         }
-        let filter = if raw_use == 2 {
-            raw_filter
-        } else {
-            Value::Null
-        };
-        let group_by = if raw_use == 3 {
-            json!(["salary"])
-        } else {
-            json!([])
-        };
-        let view = json!({"viewId": "hr.v", "from": "hr.Employee", "filter": filter, "groupBy": group_by, "select": select, "orderBy": [{"column": "dept", "direction": "asc"}], "defaultLimit": 10, "maxLimit": 100});
-        let markings = json!({"artifactId": "hr.markings.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "markings", "namespace": "hr", "payload": {"entityVersion": "2.0", "markings": [{"id": "pii.salary", "label": "Salary", "severity": "high", "category": "pii", "mask": {"kind": "null"}}]}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
-        let entity = json!({"artifactId": "hr.Employee.entity", "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "draft", "name": "Employee", "namespace": "hr", "payload": {"entityVersion": "2.0", "objectType": {"name": "hr.Employee", "properties": [{"id": "dept", "type": {"kind": "text"}}, {"id": "salary", "type": {"kind": "integer"}, "markings": ["pii.salary"]}]}, "extensions": {ext: {"object": {"name": "hr.Employee", "version": "1.0.0", "properties": {"dept": {"type": txt}, "salary": {"type": int_ty, "markings": ["pii.salary"]}}}, "views": [view]}}}, "provenance": {"source": "authoring_sdk"}, "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0"});
-        vec![markings, entity]
+        docs
     }
-
     #[hegel::test(crate::hegel_cases(8))]
     fn a_view_answers_iff_reveal_or_a_granted_declassify_covers_every_salary_read(
         tc: hegel::TestCase,
     ) {
-        let grants = Grants(std::array::from_fn(|_| {
+        let g = Grants(std::array::from_fn(|_| {
             std::array::from_fn(|_| tc.draw(gs::booleans()))
         }));
-        let (export, raw_use) = (tc.draw(gs::booleans()), tc.draw(crate::ints::<u8>(0, 3)));
-        let salaries: [i64; 2] = std::array::from_fn(|_| tc.draw(crate::ints(0, 1_000_000)));
+        let (export, raw) = (tc.draw(gs::booleans()), tc.draw(crate::ints::<u8>(0, 3)));
+        let sal: [i64; 2] = std::array::from_fn(|_| tc.draw(crate::ints(0, 1_000_000)));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
-            let docs = hr_docs(if export { "export" } else { "band" }, raw_use);
-            let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
-            let model =
-                norn_api::kernel_set::kernel_model(&artifacts).map_err(|e| format!("{e:?}"))?;
-            let installed =
-                super::super::cell_fixture::retained(serde_json::to_string(&docs)?, "hr-v1", 1);
-            let engine = NativeEngine::open_in_memory()?;
-            let mut store = HostStore::provision_definitions(engine, model, &installed, SCOPE)?;
-            let people = [("e1", "eng", salaries[0]), ("e2", "sales", salaries[1])];
-            let rows: Vec<_> = people
+            let docs = hr_docs(if export { "export" } else { "band" }, raw);
+            let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+            let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
+            let inst = retained(serde_json::to_string(&docs)?, "hr-v1", 1);
+            let eng = NativeEngine::open_in_memory()?;
+            let mut st = HostStore::provision_definitions(eng, model, &inst, SCOPE)?;
+            let ppl = [("e1", "eng", sal[0]), ("e2", "sales", sal[1])];
+            let rows = ppl
                 .map(|(k, d, s)| {
-                    super::super::cell_fixture::put_row(
-                        "hr.Employee",
-                        k,
-                        [("dept", d.into()), ("salary", s.into())],
-                    )
+                    put_row("hr.Employee", k, [("dept", d.into()), ("salary", s.into())])
                 })
                 .into();
-            store.commit(&super::super::cell_fixture::writes(SCOPE.into(), 2, rows))?;
-            let host = super::super::cell_fixture::dev_host(store, demo_scope(), grants)?;
-            let query = super::super::cell_fixture::demo_query();
+            st.commit(&writes(SCOPE.into(), 2, rows))?;
+            let (host, q, m) = (
+                dev_host(st, demo_scope(), g)?,
+                demo_query(),
+                &super::super::hosted_read::Mapping,
+            );
             for actor in ["a", "b", "a"] {
-                let [reveal, band, whole] = grants.of(actor);
-                let answers = reveal || (raw_use == 0 && (whole || (band && !export)));
-                let mapping = &super::super::hosted_read::Mapping;
-                let res = norn_api::view_routes::query_view(
-                    &host,
-                    (&query, Some(actor)),
-                    "hr.v",
-                    None,
-                    mapping,
-                );
-                match res {
-                    Err(err) if !answers => {
-                        let got = (err.status, err.code.as_str());
-                        assert_eq!(got, (403, "view.withheld"), "{actor}: {err:?}");
+                let [rev, band, whole] = g.of(actor);
+                let ok = rev || (raw == 0 && (whole || (band && !export)));
+                match norn_api::view_routes::query_view(&host, (&q, Some(actor)), "hr.v", None, m) {
+                    Err(e) if !ok => {
+                        assert_eq!((e.status, e.code.as_str()), (403, "view.withheld"))
                     }
-                    Err(err) => assert!(raw_use == 3 && err.code != "view.withheld", "{err:?}"),
-                    Ok(answered) => {
-                        assert!(answers, "{actor} read a withheld view");
-                        if raw_use == 3 {
+                    Err(e) => assert!(raw == 3 && e.code != "view.withheld", "{e:?}"),
+                    Ok(ans) => {
+                        assert!(ok, "{actor} read a withheld view");
+                        if raw == 3 {
                             continue;
                         }
-                        let kept = people
+                        let want: Vec<_> = ppl
                             .into_iter()
-                            .filter(|p| raw_use != 2 || p.2 >= 100_000);
-                        let want: Vec<_> = kept.map(|(_, dept, salary)| (dept, salary)).collect();
-                        assert_eq!(answered.rows.len(), want.len(), "{actor}");
-                        for (row, (dept, salary)) in answered.rows.iter().zip(want) {
-                            let shown = row.get("salary").and_then(Value::as_i64);
-                            let got = (row["dept"].as_str(), row["high"].as_bool(), shown);
-                            let high = Some(salary >= 100_000);
-                            assert_eq!(got, (Some(dept), high, (raw_use == 1).then_some(salary)));
+                            .filter(|p| raw != 2 || p.2 >= 100_000)
+                            .collect();
+                        assert_eq!(ans.rows.len(), want.len(), "{actor}");
+                        for (row, (_, d, s)) in ans.rows.iter().zip(want) {
+                            let got = (
+                                row["dept"].as_str(),
+                                row["high"].as_bool(),
+                                row.get("salary").and_then(Value::as_i64),
+                            );
+                            assert_eq!(got, (Some(d), Some(s >= 100_000), (raw == 1).then_some(s)));
                         }
                     }
                 }
@@ -219,28 +190,35 @@ mod declassify {
         check().expect("view clearance");
     }
 }
-
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "v2 confidential outcome fixtures and assertions"
+)]
 mod confidential_outcome {
+    use super::super::cell_fixture::{demo_query, dev_host, put_row, writes};
+    use super::super::{hosted_read::Mapping, query_support::governed::GovernedCommit as _};
+    use super::{Floor, demo_scope};
     use norn_api::actions::{
-        ActionAnswer, ActionCallOutcome, ActionQuery, ActionReceipt, ActionRequest, call_action,
+        ActionAnswer, ActionCallOutcome as O, ActionQuery, ActionReceipt, ActionRequest,
+        call_action,
     };
-    use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
-    use norn_api::host::DevHost;
-    use norn_api::object_routes::get_queried_object;
-    use norn_api::refusal::Refusal;
+    use norn_api::{
+        authz::{AccessRequest, Authorizer, ReadRequest},
+        host::DevHost,
+        object_routes::{get_object, get_queried_object},
+        refusal::Refusal,
+    };
     use norn_cell::engine::NativeEngine;
-    use norn_ir::ArtifactEnvelope;
+    use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use norn_kernel::{
         ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
         LogicalTime,
     };
     use serde_json::{Value, json};
-
-    use super::super::query_support::governed::GovernedCommit as _;
-    use super::{Floor, demo_scope};
-
-    const SCOPE: &str = "org_demo/dev";
-
+    type H = DevHost<NativeEngine>;
     struct TreasuryAuthz;
     impl Authorizer for TreasuryAuthz {
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -249,8 +227,18 @@ mod confidential_outcome {
         fn read(&self, _: &ReadRequest<'_>) -> Result<(), Refusal> {
             Ok(())
         }
-        fn action(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
+        fn action(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            let bal = r
+                .target_values
+                .and_then(|v| v.get("balance"))
+                .and_then(RuntimeValue::as_i64);
+            if r.target.object_type.as_str() == "treasury.Vault" && bal == Some(0) {
+                Err(ActionDenial::Forbidden {
+                    reason: "zero_post_state".into(),
+                })
+            } else {
+                Ok(())
+            }
         }
         fn action_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
             Ok(())
@@ -258,179 +246,58 @@ mod confidential_outcome {
         fn action_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
             Ok(())
         }
-        fn reveal(&self, actor: &str, marking: &str) -> bool {
-            actor == "auditor" && marking == "treasury.balance"
+        fn reveal(&self, a: &str, m: &str) -> bool {
+            a == "auditor" && m == "treasury.balance"
         }
     }
-
-    fn treasury_rules(bal_ty: &Value, amt_ty: &Value, slice: &Value) -> (Value, Value) {
-        let bin = |id: &str, fun: &str, out: Value, rty: Value, swap: bool| {
-            let (lhs, rhs) = if swap { (1, 0) } else { (0, 1) };
-            json!({"ruleId": id, "ruleVersion": "3", "params": {"amount": amt_ty}, "output": out,
-                "slice": slice, "program": {"params": [{"name": "amount", "ty": amt_ty}],
-                "body": {"lets": [
-                    {"id": 0, "ty": bal_ty, "op": {"kind": "read", "path": {"alias": "vault", "property": "balance"}}},
-                    {"id": 1, "ty": amt_ty, "op": {"kind": "param", "param": 0}},
-                    {"id": 2, "ty": rty, "op": {"kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs}}
-                ], "result": 2}}})
-        };
-        let sub_rule = bin(
-            "treasury.disburse.write.vault.balance",
-            "sub",
-            bal_ty.clone(),
-            json!({"kind": "int", "lo": -1000, "hi": 1000}),
-            false,
-        );
-        let guard_rule = bin(
-            "treasury.disburse.refuse.0",
-            "gt",
-            json!({"kind": "bool"}),
-            json!({"kind": "bool"}),
-            true,
-        );
-        (sub_rule, guard_rule)
-    }
-
-    fn treasury_docs(implicit_range: bool) -> Vec<Value> {
-        let ext = "norn.v2/1.0.0";
-        let (bal_ty, amt_ty) = (
-            json!({"kind": "int", "lo": 0, "hi": 1000}),
-            json!({"kind": "int", "lo": 1, "hi": 1000}),
-        );
-        let slice =
-            json!([{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}]);
-        let (sub_rule, guard_rule) = treasury_rules(&bal_ty, &amt_ty, &slice);
-        let (pre, ref_codes) = if implicit_range {
-            (json!([]), json!([]))
-        } else {
+    fn host_with(bal: i64, implicit: bool) -> H {
+        let mut docs: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))
+                .expect("t");
+        if implicit {
+            let e = docs[3]
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0")
+                .expect("e");
             (
-                json!([{"refusal": "treasury.insufficient_funds", "rule": guard_rule, "payload": {}}]),
-                json!(["treasury.insufficient_funds"]),
-            )
-        };
-        let meta = |kind: &str, name: &str, payload: Value| {
-            json!({"irVersion": "0.1", "artifactId": format!("treasury.{name}.{kind}"), "kind": kind,
-                "namespace": "treasury", "name": name, "version": "1.0.0", "lifecycle": "draft",
-                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk"}, "payload": payload})
-        };
-        vec![
-            meta(
-                "entity",
-                "markings",
-                json!({"entityVersion": "2.0", "markings": [
-                    {"id": "treasury.balance", "label": "Balance", "severity": "high", "category": "treasury", "mask": {"kind": "null"}}
-                ]}),
-            ),
-            meta(
-                "entity",
-                "Vault",
-                json!({"entityVersion": "2.0",
-                "objectType": {"name": "treasury.Vault", "implements": ["finance.CashContainer"], "properties": [
-                    {"id": "label", "type": {"kind": "text"}},
-                    {"id": "balance", "type": {"kind": "integer"}, "markings": ["treasury.balance"]}
-                ]},
-                "extensions": {ext: {"object": {"name": "treasury.Vault", "implements": ["finance.CashContainer"],
-                    "scope": ["org", "environment"], "version": "1.0.0", "properties": {
-                        "label": {"type": {"kind": "text", "maxBytes": 32}},
-                        "balance": {"type": bal_ty, "markings": ["treasury.balance"]}
-                    }}}}}),
-            ),
-            meta(
-                "action",
-                "disburse",
-                json!({"actionId": "treasury.disburse", "scopeRequired": ["orgId", "environmentId"],
-                "idempotent": false, "ledgered": true,
-                "writes": [{"entityKind": "treasury.Vault", "change": "modified"}],
-                "inputSchema": {"type": "object", "properties": {
-                    "ids": {"type": "object", "properties": {"vault": {"type": "string"}}, "required": ["vault"], "additionalProperties": false},
-                    "input": {"type": "object", "properties": {"amount": {"type": "integer"}}, "required": ["amount"], "additionalProperties": false}
-                }, "required": ["ids", "input"], "additionalProperties": false},
-                "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-                "access": {"artifactId": "treasury.policy.policy", "version": "1.0.0"},
-                "extensions": {ext: {
-                    "action": {
-                        "contract": {"actionId": "treasury.disburse", "actionVersion": "2", "bindings": [{"name": "vault", "objectType": "treasury.Vault", "mode": "pin"}]},
-                        "inputSchema": {"amount": amt_ty}, "slice": slice,
-                        "writes": [{"binding": "vault", "objectType": "treasury.Vault", "property": "balance", "rule": sub_rule}],
-                        "preconditions": pre, "refusals": ref_codes,
-                        "access": "treasury.policy", "scope": ["org", "environment"],
-                        "confidentialOutcome": ["treasury.balance"]
-                    },
-                    "refusals": if implicit_range { json!([]) } else { json!([{"code": "treasury.insufficient_funds", "category": "precondition"}]) }
-                }}}),
-            ),
-            meta(
-                "policy",
-                "policy",
-                json!({"accessVersion": "0.1", "policyId": "treasury.policy",
-                    "rules": [
-                        {"ruleId": "disburse", "actions": ["treasury.disburse"], "resourceType": "treasury.Vault",
-                            "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
-                        {"ruleId": "read_Vault", "actions": ["norn.read"], "resourceType": "treasury.Vault",
-                            "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
-                        {"ruleId": "reveal_auditor", "actions": ["norn.reveal"], "resourceType": "norn.Marking",
-                            "scope": {"dimensions": ["org", "environment"]},
-                            "allOf": [{"role": {"anyOf": ["auditor"]}}, {"marking": {"anyOf": ["treasury.balance"]}}]}
-                    ],
-                    "extensions": {ext: {"declared": true,
-                        "domain": {"namespace": "treasury", "access": "treasury.policy", "scope": ["org", "environment"], "version": "1.0.0"},
-                        "access": {"policyId": "treasury.policy",
-                        "roles": ["operator", "auditor"], "reveal": {"auditor": ["treasury.balance"]}, "version": "1.0.0"}}}}),
-            ),
-            json!({"irVersion": "0.1", "artifactId": "finance.CashContainer.entity", "kind": "entity",
-                "namespace": "finance", "name": "CashContainer", "version": "0.1.0", "lifecycle": "draft",
-                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk"},
-                "payload": {"entityVersion": "2.0", "interface": {"name": "finance.CashContainer"},
-                    "extensions": {ext: {"synthesizedStub": true}}}}),
-        ]
-    }
-
-    fn host_with_balance(balance: i64, implicit_range: bool) -> DevHost<NativeEngine> {
-        let docs = treasury_docs(implicit_range);
-        let artifacts: Vec<ArtifactEnvelope> =
-            serde_json::from_value(docs.clone().into()).expect("artifacts");
-        let mut store = super::super::action_cell::admitted_store(&docs, |model| {
-            norn_api::action_admission::prepare_action_model_for(model, &artifacts)
+                e["action"]["preconditions"],
+                e["action"]["refusals"],
+                e["refusals"],
+            ) = (json!([]), json!([]), json!([]));
+        }
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into()).expect("a");
+        let mut s = super::super::action_cell::admitted_store(&docs, |m| {
+            norn_api::action_admission::prepare_action_model_for(m, &arts)
         });
-        let row = super::super::cell_fixture::put_row(
-            "treasury.Vault",
-            "v1",
-            [("label", "main".into()), ("balance", balance.into())],
-        );
-        store
-            .commit(&super::super::cell_fixture::writes(
-                SCOPE.into(),
-                2,
-                vec![row],
-            ))
+        let rows = vec![
+            put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
+            put_row(
+                "treasury.Vault",
+                "v1",
+                [("label", "main".into()), ("balance", bal.into())],
+            ),
+        ];
+        s.commit(&writes("org_demo/dev".into(), 2, rows))
             .expect("seed");
-        super::super::cell_fixture::dev_host(store, demo_scope(), TreasuryAuthz).expect("host")
+        dev_host(s, demo_scope(), TreasuryAuthz).expect("host")
     }
-
-    fn disburse(
-        host: &DevHost<NativeEngine>,
-        actor: &str,
-        key: &str,
-        amount: i64,
-    ) -> Result<ActionReceipt, Refusal> {
-        let query = ActionQuery {
+    fn disburse(h: &H, actor: &str, key: &str, amount: i64) -> Result<ActionReceipt, Refusal> {
+        let q = ActionQuery {
             org_id: Some("org_demo".into()),
             environment_id: Some("dev".into()),
             version: None,
         };
+        let input = serde_json::from_value(
+            json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}}),
+        )
+        .expect("i");
         let req = ActionRequest {
-            input: serde_json::from_value(
-                json!({"ids": {"vault": "v1"}, "input": {"amount": amount}}),
-            )
-            .expect("input"),
-            idempotency_key: key.to_owned(),
+            input,
+            idempotency_key: key.into(),
             trace: None,
         };
         match call_action(
-            host,
-            &query,
+            h,
+            &q,
             Some(actor),
             "treasury.disburse",
             &req,
@@ -441,38 +308,50 @@ mod confidential_outcome {
             ActionAnswer::Pending(_) => panic!("unexpected pending"),
         }
     }
-
-    fn read_vault(host: &DevHost<NativeEngine>, actor: &str) -> Value {
-        let scope = super::super::cell_fixture::demo_query();
-        let doc = get_queried_object(
-            host,
-            &scope,
-            Some(actor),
-            "treasury.Vault",
-            "v1",
-            &super::super::hosted_read::Mapping,
-        )
-        .expect("vault read");
-        serde_json::to_value(doc).expect("json")
+    fn vault(h: &H, a: &str) -> Value {
+        let r = get_queried_object(h, &demo_query(), Some(a), "treasury.Vault", "v1", &Mapping)
+            .expect("v");
+        serde_json::to_value(r).expect("j")
     }
-
+    fn call_row(h: &H, a: &str) -> Result<norn_api::privacy::DisclosedObject, Refusal> {
+        get_object(
+            h,
+            &demo_query(),
+            Some(a),
+            "norn.ActionCall",
+            "treasury.disburse/k1",
+            &Mapping,
+        )
+    }
+    fn jstr(v: &impl serde::Serialize) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+    fn err_pair(r: Result<ActionReceipt, Refusal>) -> (u16, String) {
+        let e = r.unwrap_err();
+        (e.status, e.code)
+    }
     #[hegel::test(crate::hegel_cases(8))]
     fn uncleared_caller_sees_identical_opaque_outcome_while_cleared_principals_observe_exact_state(
         tc: hegel::TestCase,
     ) {
-        let implicit_range = tc.draw(hegel::generators::booleans());
-        let amt = tc.draw(crate::ints::<i64>(20, 400));
-        let hi_bal = amt.saturating_add(tc.draw(crate::ints::<i64>(10, 500)));
-        let lo_bal = tc.draw(crate::ints::<i64>(0, amt.saturating_sub(1)));
-        let want_code = if implicit_range {
+        let (imp, amt) = (
+            tc.draw(hegel::generators::booleans()),
+            tc.draw(crate::ints::<i64>(20, 350)),
+        );
+        let hi = amt
+            .saturating_mul(2)
+            .saturating_add(tc.draw(crate::ints::<i64>(20, 200)));
+        let lo = tc.draw(crate::ints::<i64>(1, amt.saturating_sub(1)));
+        let want = if imp {
             "core.out_of_range"
         } else {
             "treasury.insufficient_funds"
         };
-        let commit_host = host_with_balance(hi_bal, implicit_range);
-        let refuse_host = host_with_balance(lo_bal, implicit_range);
-        let c1 = disburse(&commit_host, "operator", "k1", amt).expect("commit opaque");
-        let r1 = disburse(&refuse_host, "operator", "k1", amt).expect("refuse opaque");
+        let (ch, rh) = (host_with(hi, imp), host_with(lo, imp));
+        let (c1, r1) = (
+            disburse(&ch, "operator", "k1", amt).unwrap(),
+            disburse(&rh, "operator", "k1", amt).unwrap(),
+        );
         assert_eq!(
             (
                 c1.outcome,
@@ -480,39 +359,46 @@ mod confidential_outcome {
                 c1.receipt.commit_seq,
                 c1.receipt.recorded_at_ms
             ),
-            (ActionCallOutcome::Accepted, 0, 0, 0)
+            (O::Accepted, 0, 0, 0)
         );
-        let (c1_json, r1_json) = (
-            serde_json::to_string(&c1).unwrap(),
-            serde_json::to_string(&r1).unwrap(),
-        );
-        assert_eq!(c1_json, r1_json);
-        let c_rep = disburse(&commit_host, "operator", "k1", amt).expect("commit replay");
-        let r_rep = disburse(&refuse_host, "operator", "k1", amt).expect("refuse replay");
-        assert_eq!(serde_json::to_string(&c_rep).unwrap(), c1_json);
-        assert_eq!(serde_json::to_string(&r_rep).unwrap(), r1_json);
-        let c_conf = disburse(&commit_host, "operator", "k1", amt.saturating_add(1)).unwrap_err();
-        let r_conf = disburse(&refuse_host, "operator", "k1", amt.saturating_add(1)).unwrap_err();
+        let j1 = jstr(&c1);
+        assert_eq!(j1, jstr(&r1));
+        assert_eq!(jstr(&disburse(&ch, "operator", "k1", amt).unwrap()), j1);
+        assert_eq!(jstr(&disburse(&rh, "operator", "k1", amt).unwrap()), j1);
+        let alt = amt.saturating_add(1);
         assert_eq!(
-            (c_conf.status, c_conf.code.as_str()),
-            (r_conf.status, r_conf.code.as_str())
+            err_pair(disburse(&ch, "operator", "k1", alt)),
+            err_pair(disburse(&rh, "operator", "k1", alt))
         );
+        assert_eq!(vault(&ch, "operator"), vault(&rh, "operator"));
         assert_eq!(
-            read_vault(&commit_host, "operator"),
-            read_vault(&refuse_host, "operator")
+            vault(&ch, "auditor")["values"]["balance"],
+            json!(hi.saturating_sub(amt))
         );
+        assert_eq!(vault(&rh, "auditor")["values"]["balance"], json!(lo));
+        for h in [&ch, &rh] {
+            assert_eq!(call_row(h, "operator").unwrap_err().status, 404);
+            assert!(call_row(h, "auditor").is_ok());
+        }
+        let ok = disburse(&ch, "auditor", "k2", amt).unwrap();
+        assert!(ok.outcome == O::Committed && ok.version > 0 && ok.receipt.commit_seq > 0);
         assert_eq!(
-            read_vault(&commit_host, "auditor")["values"]["balance"],
-            json!(hi_bal.saturating_sub(amt))
+            err_pair(disburse(&rh, "auditor", "k2", amt)),
+            (422, want.into())
         );
+        assert_eq!(vault(&ch, "operator"), vault(&rh, "operator"));
         assert_eq!(
-            read_vault(&refuse_host, "auditor")["values"]["balance"],
-            json!(lo_bal)
+            err_pair(disburse(&rh, "auditor", "k2", amt)),
+            (422, want.into())
         );
-        let aud_ok = disburse(&commit_host, "auditor", "k2", 10).expect("auditor commit");
-        assert_eq!(aud_ok.outcome, ActionCallOutcome::Committed);
-        assert!(aud_ok.version > 0 && aud_ok.receipt.commit_seq > 0);
-        let aud_err = disburse(&refuse_host, "auditor", "k2", amt).unwrap_err();
-        assert_eq!((aud_err.status, aud_err.code.as_str()), (422, want_code));
+        let k2_op = err_pair(disburse(&ch, "operator", "k2", amt));
+        assert_eq!(k2_op, (409, "action.idempotency_conflict".into()));
+        assert_eq!(k2_op, err_pair(disburse(&rh, "operator", "k2", amt)));
+        let rem = hi.saturating_sub(amt.saturating_mul(2));
+        assert_eq!(
+            jstr(&disburse(&ch, "operator", "k3", rem).unwrap()),
+            jstr(&disburse(&rh, "operator", "k3", rem).unwrap())
+        );
+        assert_eq!(vault(&ch, "auditor")["values"]["balance"], json!(rem));
     }
 }

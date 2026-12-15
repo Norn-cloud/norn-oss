@@ -7,13 +7,7 @@
     reason = "compartmented disclosure benchmark fixtures and assertions"
 )]
 mod tests {
-
     use hegel::generators as gs;
-    use std::collections::BTreeMap;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
     use norn_api::action_admission::prepare_action_model;
     use norn_api::authz::{
         AccessRequest as HostAccessRequest, Authorizer, ReadCapability, ReadRequest, read_denied,
@@ -47,8 +41,11 @@ mod tests {
         transition_guards,
     };
     use serde_json::{Value as Json, json};
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use tempfile::TempDir;
-
     const ORG: &str = "org_bench";
     const OTHER_ORG: &str = "org_other";
     const ENV: &str = "dev";
@@ -66,9 +63,7 @@ mod tests {
         ("principal_b", false, true),
         ("principal_ab", true, true),
     ];
-
     type ActionCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
-
     fn physical(org: &str) -> CellScope {
         crate::cell_fixture::physical_scope(org, ENV)
     }
@@ -140,7 +135,6 @@ mod tests {
             Binding::Unbound(profile),
         )
     }
-
     struct PackFixture {
         actions: BTreeMap<String, ActionRoot>,
         guards: Vec<TransitionGuard>,
@@ -148,7 +142,6 @@ mod tests {
         input: InstalledDefinitionInput,
         pdp: Arc<Pdp>,
     }
-
     fn build_fixture_pdp(
         object_types: &[ObjectTypeDef],
         action_roots: &[ActionRoot],
@@ -184,7 +177,6 @@ mod tests {
         .into();
         Arc::new(Pdp::new(policy_set, &grants).expect("build Cedar PDP"))
     }
-
     fn load_pack_fixture() -> PackFixture {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/packs/compartmented-ifc/artifacts");
@@ -229,7 +221,6 @@ mod tests {
             pdp,
         }
     }
-
     struct CompartmentedAccess;
     impl ObjectAccess for CompartmentedAccess {
         fn access(
@@ -252,7 +243,6 @@ mod tests {
             Ok(pdp_req(actor, roles, READ_ACTION, res, HostedRead))
         }
     }
-
     struct CompartmentedPolicy {
         pdp: Arc<Pdp>,
     }
@@ -346,7 +336,6 @@ mod tests {
             Authorizer::reveal(self, actor, marking_id)
         }
     }
-
     fn open_store(path: &Path, model: &Model) -> HostStore<NativeEngine> {
         HostStore::open(path, model.clone(), StoreOptions::default()).expect("store")
     }
@@ -376,13 +365,11 @@ mod tests {
             .expect("host")
             .with_pseudonym_secret(Some(&SECRET))
     }
-
     struct ActionEnv<'a> {
         model: &'a Model,
         fixture: &'a PackFixture,
         policy: &'a CompartmentedPolicy,
     }
-
     fn run_action_in_org(
         cell: &mut ActionCell,
         env: &ActionEnv<'_>,
@@ -469,7 +456,6 @@ mod tests {
             })
             .collect()
     }
-
     fn assert_reveal(
         host: &DevHost<NativeEngine>,
         actor: &str,
@@ -507,7 +493,6 @@ mod tests {
             assert_eq!(next, head, "no entry for a denied reveal");
         }
     }
-
     fn assert_matrix_point_reads_and_reveals(host: &DevHost<NativeEngine>) {
         let (sq, access) = (scope_query(ORG), &CompartmentedAccess);
         for (actor, alpha, beta) in ROLE_GRANTS {
@@ -531,7 +516,6 @@ mod tests {
             }
         }
     }
-
     fn assert_host_scope_and_indistinguishability(host: &DevHost<NativeEngine>) {
         let (other, home, access) = (
             scope_query(OTHER_ORG),
@@ -551,7 +535,6 @@ mod tests {
             (invisible.status, invisible.code, invisible.message)
         );
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference(
         tc: hegel::TestCase,
@@ -597,7 +580,6 @@ mod tests {
             ]
         );
     }
-
     fn assert_dispatch_reveal_conjunction(
         public_id: &str,
         host: &DevHost<NativeEngine>,
@@ -621,7 +603,6 @@ mod tests {
             vec![("principal_ab".into(), "DISP-JOINT".into(), "summary".into())]
         );
     }
-
     fn assert_action_ref_refusals(cell: &mut ActionCell, env: &ActionEnv<'_>) {
         let before = cell.owner().read().dump().expect("dump before");
         let (unmarked, alpha) = (UNMARKED, "intel.dispatch.create_alpha_influenced");
@@ -675,7 +656,6 @@ mod tests {
         );
         assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
-
     #[hegel::test(crate::hegel_cases(6))]
     fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal(
         tc: hegel::TestCase,

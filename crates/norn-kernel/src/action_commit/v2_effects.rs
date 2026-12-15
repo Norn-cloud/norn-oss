@@ -251,15 +251,16 @@ impl Clauses {
             || !self.action.commands.is_empty()
             || !self.action.timers.is_empty()
             || self.action.accept_receipt.is_some()
+            || !self.action.link_writes.is_empty()
             || self.quantity_effects.iter().any(|q| q.template.is_some())
     }
 
-    pub(super) fn link_write_pairs(&self) -> Vec<(&str, &str)> {
-        self.action
-            .link_writes
-            .iter()
-            .map(|decl| (decl.from.as_str(), decl.link.as_str()))
-            .collect()
+    pub(super) fn transfer_sides(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.action.transfers.iter().flat_map(|t| {
+            t.sides()
+                .into_iter()
+                .map(|(binding, prop)| (binding.as_str(), prop.as_str()))
+        })
     }
 
     /// Refuse caller input that names a system parameter.

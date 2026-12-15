@@ -410,7 +410,7 @@ pub(super) struct ActionDecl {
     #[serde(default)]
     pub(super) scope: Vec<String>,
     #[serde(default)]
-    pub(super) confidential_outcome: Vec<MarkingId>,
+    pub(super) confidential_outcome: Option<Vec<MarkingId>>,
 }
 
 #[derive(Deserialize)]

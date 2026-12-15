@@ -106,7 +106,7 @@ struct V2AttemptContext<'a> {
     clearance: &'a LabelSet,
     declassify_clearance: &'a LabelSet,
     outcome_label: Option<LabelSet>,
-    caller_cleared_for_outcome: bool,
+    outcome_clearance: confidential::OutcomeClearance,
     record_key: &'a FactKey,
     today: Date,
 }
@@ -161,10 +161,16 @@ where
     let labels = LabelCatalog::new(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
-    let outcome_label = confidential::resolve_outcome_label(&labels, &decl.confidential_outcome)?;
-    let caller_cleared_for_outcome = outcome_label
+    let outcome_label =
+        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_deref())?;
+    let outcome_clearance = if outcome_label
         .as_ref()
-        .is_none_or(|l_out| labels.flows_to(l_out, &clearance));
+        .is_none_or(|l_out| labels.flows_to(l_out, &clearance))
+    {
+        confidential::OutcomeClearance::Cleared
+    } else {
+        confidential::OutcomeClearance::Uncleared
+    };
     let record_key = FactKey::new(
         ACTION_CALL_TYPE,
         format!("{}/{}", call.action.action_id, call.idempotency_key),
@@ -184,7 +190,7 @@ where
         clearance: &clearance,
         declassify_clearance: &declassify_clearance,
         outcome_label,
-        caller_cleared_for_outcome,
+        outcome_clearance,
         record_key: &record_key,
         today,
     };
@@ -238,7 +244,7 @@ where
         clearance,
         declassify_clearance,
         ref outcome_label,
-        caller_cleared_for_outcome,
+        outcome_clearance,
         record_key,
         today,
     } = *ctx;
@@ -325,7 +331,8 @@ where
             authorize(&record).map_err(denied)?;
             return Ok(Some(confidential::replay_for_caller(
                 outcome,
-                caller_cleared_for_outcome,
+                outcome_clearance,
+                &ext.refusals,
             )?));
         }
         recorded
@@ -441,13 +448,14 @@ where
     }
     if let Some(l_out) = outcome_label {
         confidential::check_runtime_effects(
-            decl,
+            (decl, raw),
             clauses,
             policy,
             labels,
             l_out,
             (has_series, &view.types, &owned.rows),
         )?;
+        confidential::check_alias_write_conflicts(decl, &written)?;
     }
     let contradicted = contradicted.or(deferred);
     let mut summaries = summarize(
@@ -626,7 +634,8 @@ where
             gate,
             clearance: (policy, labels, clearance),
         };
-        let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
+        let mut staged =
+            admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
         let replaced: BTreeSet<(&FactKey, &str)> = staged
             .links
             .iter()
@@ -635,7 +644,7 @@ where
         link_writes.retain(|implicit| {
             !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str()))
         });
-        link_writes.extend(staged.links);
+        link_writes.extend(std::mem::take(&mut staged.links));
         owned.stage(
             (policy, call, gate),
             &mut pending,
@@ -690,9 +699,7 @@ where
         match staged_turn {
             Ok(ready) => ready,
             Err(error) => {
-                if !caller_cleared_for_outcome
-                    && let Some(code) = confidential::confidential_refusal_code(&error)
-                {
+                if outcome_label.is_some() {
                     let refusal_ctx = confidential::RefusalCommit {
                         decl,
                         bound: &bound,
@@ -704,16 +711,13 @@ where
                         snapshot: &snapshot,
                         log: &log,
                         summary: &summaries.main,
-                        pre_admitted,
                     };
-                    return confidential::commit_confidential_refusal(
-                        host,
-                        catalog,
-                        call,
-                        authorizer,
+                    return confidential::handle_staged_refusal(
+                        (host, catalog, call, authorizer),
+                        &refusal_ctx,
+                        (pre_admitted, outcome_clearance, &ext.refusals),
                         capture,
-                        refusal_ctx,
-                        code,
+                        error,
                     );
                 }
                 return Err(error);
@@ -806,6 +810,7 @@ where
     } else {
         lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
     };
+    let proof = confidential::attach_outcome_markings(decl, outcome_label, proof)?;
     let target = trigger_row.key.clone();
     match owned.commit(host, catalog, commit, &admitted, (proof, quantity))? {
         Ok(receipt) => {
@@ -836,7 +841,8 @@ where
             super::series::V2CommitRetry::Replayed(record) => {
                 Ok(Some(confidential::replay_for_caller(
                     ActionOutcome::Replayed { record: *record },
-                    caller_cleared_for_outcome,
+                    outcome_clearance,
+                    &ext.refusals,
                 )?))
             }
             super::series::V2CommitRetry::Retry => Ok(None),

@@ -168,7 +168,17 @@ pub(super) fn action(
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let confidential_outcome = match record.get("confidentialOutcome") {
-        Some(node) => super::dx::marking_ids(scope, node)?,
+        Some(node) => {
+            let ids = super::dx::marking_ids(scope, node)?;
+            if ids.is_empty() {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "confidentialOutcome must list at least one non-public marking; omit confidentialOutcome for a public outcome",
+                    node,
+                ));
+            }
+            ids
+        }
         None => Vec::new(),
     };
     let decl = ActionDecl {

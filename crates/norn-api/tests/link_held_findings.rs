@@ -12,10 +12,8 @@
     missing_docs,
     reason = "held-link disclosure correspondence"
 )]
-
 #[path = "../../norn-cell/tests/support/mapped_cell.rs"]
 mod mapped_cell;
-
 use super::hosted_read::{Mapping, ReadPolicy};
 use crate::cell_fixture::{demo_scope, dev_host};
 use norn_api::authz::ReadCapability;
@@ -32,11 +30,9 @@ use norn_kernel::authz::AccessRequest as PdpRequest;
 use norn_kernel::{ObservationEvent, ObservationId, Observed};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
 const HOLDING: &str = "canon.Holding";
 const SOUTH: &str = "demo/holding/owner/south/gold";
 const OWNER: &str = "demo/party/owner";
-
 /// An erpnext snapshot row as its connector delivers it, as event `event`.
 fn raw(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
     let record = &row["record"];
@@ -68,7 +64,6 @@ fn raw(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
     };
     (raw, input)
 }
-
 /// Deliver `row` as event `event`, one by one.
 fn deliver(
     cell: &mut SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>,
@@ -79,7 +74,6 @@ fn deliver(
     let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
     cell.process_mapping_outcome(&id).expect("process");
 }
-
 /// The erpnext fixture's snapshot rows.
 fn rows() -> Vec<Value> {
     let path = mapped_cell::root().join("registry/packs/erpnext/synthetic.json");
@@ -87,7 +81,6 @@ fn rows() -> Vec<Value> {
     let doc: Value = serde_json::from_str(&text).expect("json");
     doc["snapshot"].as_array().expect("rows").clone()
 }
-
 fn wrap(store: norn_cell::HostStore<NativeEngine>) -> DevHost<NativeEngine> {
     let auth = ReadPolicy(|r| match r.access.principal().subject_id.as_str() {
         "full" => true,
@@ -97,7 +90,6 @@ fn wrap(store: norn_cell::HostStore<NativeEngine>) -> DevHost<NativeEngine> {
     });
     dev_host(store, demo_scope(), auth).expect("host")
 }
-
 fn inbox_for(
     host: &DevHost<NativeEngine>,
     actor: &str,
@@ -110,7 +102,6 @@ fn inbox_for(
     let now = norn_kernel::LogicalTime::from_millis(1_793_702_400_000);
     get_inbox(host, &q, Some(actor), access, (false, now))
 }
-
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("directory");
     let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
@@ -130,11 +121,9 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     assert_eq!(findings.iter().filter(|f| is_held(f)).count(), 1);
     (wrap(cell.into_store()), directory)
 }
-
 fn is_held(finding: &norn_ir::DataQualityFinding) -> bool {
     matches!(&finding.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == LINK_HELD_RULE)
 }
-
 struct Racing<'h> {
     host: &'h DevHost<NativeEngine>,
     change: std::sync::Mutex<Option<(Observed<RuntimeValue>, MappingInput)>>,
@@ -161,7 +150,6 @@ impl ObjectAccess for Racing<'_> {
         Mapping.access(scope, actor, capability, object_type, row)
     }
 }
-
 #[hegel::test(crate::hegel_cases(6))]
 fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record(
     tc: hegel::TestCase,

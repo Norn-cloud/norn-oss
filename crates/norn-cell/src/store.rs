@@ -1362,6 +1362,10 @@ pub struct CommitBatch {
     /// optimistic reads. Zero denotes unresolved event attribution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marking_events: Vec<u64>,
+    /// Extra markings stamped onto every `norn.ActionCall` record written by
+    /// this batch (for example `confidentialOutcome` markings `L_out`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub marking_action_call_labels: BTreeSet<String>,
     /// Canonical fact changes, in order.
     #[serde(default)]
     pub facts: Vec<FactChange>,

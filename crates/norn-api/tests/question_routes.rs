@@ -31,13 +31,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
 const Q: &str = "yield";
 const WEEK: &str = "\"2026-10-19\"";
 const KEY: [u8; 32] = [7; 32];
 const K1_T: &str = "2026-10-26T00:00:00Z";
 const E_ID: &str = "SYN-MELT-15-1";
-
 #[derive(Clone, Copy)]
 enum Mode {
     Live,
@@ -48,7 +46,6 @@ enum Mode {
     MissingCut,
     WrongCut,
 }
-
 struct Rt {
     bad_row: bool,
     plan: QuestionPlan,
@@ -73,7 +70,6 @@ impl Rt {
         self
     }
 }
-
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -99,7 +95,6 @@ impl Authorizer for Policy {
         self.read(r).is_ok() && r.access.principal().subject_id == "auditor"
     }
 }
-
 impl<E: SqlEngine> QuestionRuntime<E> for Rt {
     fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> {
         self.resolved.fetch_add(1, Ordering::SeqCst);
@@ -165,7 +160,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         Ok(acc)
     }
 }
-
 struct Fx<E: SqlEngine = NativeEngine>(DevHost<E>, Rt);
 impl<E: SqlEngine> Fx<E> {
     fn ans(&self, a: Option<&str>) -> Result<DisclosedAnswer, Refusal> {
@@ -187,7 +181,6 @@ impl<E: SqlEngine> Fx<E> {
         self.tr(Some(a), &tq(lin, bkt)).unwrap()
     }
 }
-
 use crate::cell_fixture::{demo_query as dsq, demo_scope as phys, query_scope as sq};
 fn trace_in_scope(org: Option<&str>, env: Option<&str>) -> TraceQuery {
     let mut trace = TraceQuery::default();
@@ -220,11 +213,9 @@ fn h_commit(h: &HistoricalQuestionResult) -> &str {
         World::Main | World::Fork { .. } => panic!("hist"),
     }
 }
-
 fn disclosed_hash<'a>(actor: &str, raw: &'a str, keyed: &'a str) -> &'a str {
     if actor == "auditor" { raw } else { keyed }
 }
-
 fn assert_refusal(refusal: &Refusal, status: u16, code: &str) {
     assert_eq!(
         (refusal.status, refusal.code.as_str()),
@@ -232,7 +223,6 @@ fn assert_refusal(refusal: &Refusal, status: u16, code: &str) {
         "{refusal:?}"
     );
 }
-
 fn base_fix() -> (HostStore, QuestionPlan, QueryContext) {
     let (s, p, mut c) = fixture();
     (c.scope, c.world) = (phys().key(), MAIN_WORLD.into());
@@ -252,7 +242,6 @@ fn cev(s: &mut HostStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<Runtime
 fn correction() -> FactWriteRow {
     put(E_ID, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold")
 }
-
 fn cfg(mode: Mode) -> Fx {
     cfg_with_skew(mode, 1)
 }
@@ -286,7 +275,6 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
     }
     Fx(qhost(store), Rt::new(plan, context).cut(cutoff))
 }
-
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 #[hegel::test(crate::hegel_cases(12))]
 fn scope_and_principal_denials_are_opaque_before_resolution(tc: hegel::TestCase) {
@@ -315,7 +303,6 @@ fn scope_and_principal_denials_are_opaque_before_resolution(tc: hegel::TestCase)
     assert_eq!(refused(trace.err()), !admitted);
     assert_eq!(runtime.resolved.load(Ordering::SeqCst) == 0, !admitted);
 }
-
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 #[hegel::test(crate::hegel_cases(6))]
 fn freshness_and_cutoffs_refuse_inexact_traces(tc: hegel::TestCase) {
@@ -353,7 +340,6 @@ fn freshness_and_cutoffs_refuse_inexact_traces(tc: hegel::TestCase) {
         assert_refusal(&fixture.ans(Some("reader")).unwrap_err(), 422, expected);
     }
 }
-
 #[hegel::test(crate::hegel_cases(16))]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn live_route_documents_conform_to_the_openapi_contract(tc: hegel::TestCase) {
@@ -406,7 +392,6 @@ fn live_route_documents_conform_to_the_openapi_contract(tc: hegel::TestCase) {
         }
     }
 }
-
 #[hegel::test(crate::hegel_cases(3))]
 fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(tc: hegel::TestCase) {
     let seconds = tc.draw(crate::ints::<u64>(1, 59));
@@ -429,7 +414,6 @@ fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(tc: h
         assert!(hidden, "{actor}");
     }
 }
-
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 #[hegel::test(crate::hegel_cases(6))]
 fn lineage_handles_are_keyed_and_short_keys_refuse(tc: hegel::TestCase) {

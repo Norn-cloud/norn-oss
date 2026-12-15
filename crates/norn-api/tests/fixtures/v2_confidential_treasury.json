@@ -1,0 +1,243 @@
+[
+  {
+    "irVersion": "0.1",
+    "artifactId": "treasury.markings.entity",
+    "kind": "entity",
+    "namespace": "treasury",
+    "name": "markings",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "entityVersion": "2.0",
+      "markings": [
+        {"id": "treasury.balance", "label": "Balance", "severity": "high", "category": "treasury", "mask": {"kind": "null"}}
+      ]
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "treasury.Ledger.entity",
+    "kind": "entity",
+    "namespace": "treasury",
+    "name": "Ledger",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "name": "treasury.Ledger",
+        "implements": ["finance.CashContainer"],
+        "properties": [{"id": "note", "type": {"kind": "text"}}]
+      },
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "name": "treasury.Ledger",
+            "implements": ["finance.CashContainer"],
+            "scope": ["org", "environment"],
+            "version": "1.0.0",
+            "properties": {"note": {"type": {"kind": "text", "maxBytes": 32}}}
+          }
+        }
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "treasury.Vault.entity",
+    "kind": "entity",
+    "namespace": "treasury",
+    "name": "Vault",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "name": "treasury.Vault",
+        "implements": ["finance.CashContainer"],
+        "properties": [
+          {"id": "label", "type": {"kind": "text"}},
+          {"id": "balance", "type": {"kind": "integer"}, "markings": ["treasury.balance"]}
+        ]
+      },
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "name": "treasury.Vault",
+            "implements": ["finance.CashContainer"],
+            "scope": ["org", "environment"],
+            "version": "1.0.0",
+            "properties": {
+              "label": {"type": {"kind": "text", "maxBytes": 32}},
+              "balance": {"type": {"kind": "int", "lo": 0, "hi": 1000}, "markings": ["treasury.balance"]}
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "treasury.disburse.action",
+    "kind": "action",
+    "namespace": "treasury",
+    "name": "disburse",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "actionId": "treasury.disburse",
+      "scopeRequired": ["orgId", "environmentId"],
+      "idempotent": false,
+      "ledgered": true,
+      "writes": [{"entityKind": "treasury.Vault", "change": "modified"}],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "object",
+            "properties": {"ledger": {"type": "string"}, "vault": {"type": "string"}},
+            "required": ["ledger", "vault"],
+            "additionalProperties": false
+          },
+          "input": {
+            "type": "object",
+            "properties": {"amount": {"type": "integer"}},
+            "required": ["amount"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["ids", "input"],
+        "additionalProperties": false
+      },
+      "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "access": {"artifactId": "treasury.policy.policy", "version": "1.0.0"},
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "action": {
+            "contract": {
+              "actionId": "treasury.disburse",
+              "actionVersion": "2",
+              "bindings": [
+                {"name": "ledger", "objectType": "treasury.Ledger", "mode": "pin"},
+                {"name": "vault", "objectType": "treasury.Vault", "mode": "pin"}
+              ]
+            },
+            "inputSchema": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+            "slice": [
+              {"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}
+            ],
+            "writes": [{
+              "binding": "vault",
+              "objectType": "treasury.Vault",
+              "property": "balance",
+              "rule": {
+                "ruleId": "treasury.disburse.write.vault.balance",
+                "ruleVersion": "3",
+                "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+                "output": {"kind": "int", "lo": 0, "hi": 1000},
+                "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}],
+                "program": {
+                  "params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}],
+                  "body": {
+                    "lets": [
+                      {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000}, "op": {"kind": "read", "path": {"alias": "vault", "property": "balance"}}},
+                      {"id": 1, "ty": {"kind": "int", "lo": 1, "hi": 1000}, "op": {"kind": "param", "param": 0}},
+                      {"id": 2, "ty": {"kind": "int", "lo": -1000, "hi": 1000}, "op": {"kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1}}
+                    ],
+                    "result": 2
+                  }
+                }
+              }
+            }],
+            "preconditions": [{
+              "refusal": "treasury.insufficient_funds",
+              "rule": {
+                "ruleId": "treasury.disburse.refuse.0",
+                "ruleVersion": "3",
+                "params": {"amount": {"kind": "int", "lo": 1, "hi": 1000}},
+                "output": {"kind": "bool"},
+                "slice": [{"key": "triggerObject", "name": "vault", "objectType": "treasury.Vault"}],
+                "program": {
+                  "params": [{"name": "amount", "ty": {"kind": "int", "lo": 1, "hi": 1000}}],
+                  "body": {
+                    "lets": [
+                      {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000}, "op": {"kind": "read", "path": {"alias": "vault", "property": "balance"}}},
+                      {"id": 1, "ty": {"kind": "int", "lo": 1, "hi": 1000}, "op": {"kind": "param", "param": 0}},
+                      {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 1, "rhs": 0}}
+                    ],
+                    "result": 2
+                  }
+                }
+              },
+              "payload": {}
+            }],
+            "refusals": ["treasury.insufficient_funds"],
+            "access": "treasury.policy",
+            "scope": ["org", "environment"],
+            "confidentialOutcome": ["treasury.balance"]
+          },
+          "refusals": [{"code": "treasury.insufficient_funds", "category": "precondition"}]
+        }
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "treasury.policy.policy",
+    "kind": "policy",
+    "namespace": "treasury",
+    "name": "policy",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "accessVersion": "0.1",
+      "policyId": "treasury.policy",
+      "rules": [
+        {"ruleId": "disburse_ledger", "actions": ["treasury.disburse"], "resourceType": "treasury.Ledger", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
+        {"ruleId": "disburse_vault", "actions": ["treasury.disburse"], "resourceType": "treasury.Vault", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
+        {"ruleId": "read_Ledger", "actions": ["norn.read"], "resourceType": "treasury.Ledger", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
+        {"ruleId": "read_Vault", "actions": ["norn.read"], "resourceType": "treasury.Vault", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["operator", "auditor"]}}]},
+        {"ruleId": "reveal_auditor", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["auditor"]}}, {"marking": {"anyOf": ["treasury.balance"]}}]}
+      ],
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "declared": true,
+          "domain": {"namespace": "treasury", "access": "treasury.policy", "scope": ["org", "environment"], "version": "1.0.0"},
+          "access": {"policyId": "treasury.policy", "roles": ["operator", "auditor"], "reveal": {"auditor": ["treasury.balance"]}, "version": "1.0.0"}
+        }
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "finance.CashContainer.entity",
+    "kind": "entity",
+    "namespace": "finance",
+    "name": "CashContainer",
+    "version": "0.1.0",
+    "lifecycle": "draft",
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "dependencies": [],
+    "provenance": {"source": "authoring_sdk"},
+    "payload": {
+      "entityVersion": "2.0",
+      "interface": {"name": "finance.CashContainer"},
+      "extensions": {"norn.v2/1.0.0": {"synthesizedStub": true}}
+    }
+  }
+]

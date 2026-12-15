@@ -9,8 +9,7 @@ fn metrics() -> Vec<MetricDefinition> {
     serde_json::from_value(read_json(&path)).expect("metric declarations")
 }
 mod semantic {
-    use norn_testkit::hegel::TestCase;
-    use norn_testkit::hegel::generators as gs;
+    use norn_testkit::hegel::{TestCase, generators as gs};
     use serde_json::{Value, json};
     pub(super) const FIELDS: [&str; 9] = [
         "name",
@@ -35,47 +34,39 @@ mod semantic {
         tc.draw(gs::sampled_from(values))
     }
     fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
-        let len = tc.draw(crate::checker_fixture::ints::<usize>(min, max));
-        (0..len).map(|_| item()).collect()
+        (0..tc.draw(crate::checker_fixture::ints::<usize>(min, max)))
+            .map(|_| item())
+            .collect()
     }
     fn maybe<T>(tc: &TestCase, item: impl FnOnce() -> T) -> Option<T> {
         tc.draw(gs::booleans()).then(item)
     }
     fn path(tc: &TestCase) -> Value {
         let links = many(tc, 0, 2, || pick(tc, vec!["lot", "supplier"]));
-        let property = pick(tc, vec!["occurred_at", "metal", "input"]);
-        json!({ "links": links, "property": property })
+        json!({ "links": links, "property": pick(tc, vec!["occurred_at", "metal", "input"]) })
     }
     fn selection(tc: &TestCase) -> Value {
         let metric = pick(tc, vec!["demo.yield", "demo.input", "demo.recovered"]);
         match maybe(tc, || {
-            let aggregate = pick(tc, vec!["sum", "first", "last", "min", "max"]);
+            let agg = pick(tc, vec!["sum", "first", "last", "min", "max"]);
             let across = many(tc, 0, 2, || path(tc));
-            let over_time = tc.draw(gs::booleans());
-            json!({ "aggregate": aggregate, "across": across, "overTime": over_time })
+            json!({ "aggregate": agg, "across": across, "overTime": tc.draw(gs::booleans()) })
         }) {
             None => json!({ "metric": metric }),
             Some(rollup) => json!({ "metric": metric, "reaggregate": rollup }),
         }
     }
     fn filter(tc: &TestCase) -> Value {
-        let values = vec![
-            json!(null),
-            json!(true),
-            json!(false),
-            json!(5),
-            json!(50),
-            json!("5"),
-            json!("gold"),
-            json!("no value"),
-            json!(["gold"]),
-            json!({ "a": 1 }),
-            json!({ "a": "1" }),
-        ];
-        let path = path(tc);
-        let operator = pick(tc, vec!["eq", "ne", "lt", "le", "gt", "ge"]);
-        let value = pick(tc, values);
-        json!({ "path": path, "operator": operator, "value": value })
+        let values: Vec<Value> = serde_json::from_str(
+            r#"[null,true,false,5,50,"5","gold","no value",["gold"],{"a":1},{"a":"1"}]"#,
+        )
+        .expect("v");
+        let (path, op, val) = (
+            path(tc),
+            pick(tc, vec!["eq", "ne", "lt", "le", "gt", "ge"]),
+            pick(tc, values),
+        );
+        json!({ "path": path, "operator": op, "value": val })
     }
     fn freshness(tc: &TestCase) -> Value {
         match tc.draw(gs::integers::<u8>().max_value(2)) {
@@ -85,54 +76,36 @@ mod semantic {
         }
     }
     fn comparison(tc: &TestCase) -> Option<Value> {
-        maybe(tc, || {
-            pick(
-                tc,
-                vec![
-                    json!({ "kind": "previous_period" }),
-                    json!({ "kind": "plan", "question": "demo.plan_a" }),
-                    json!({ "kind": "plan", "question": "demo.plan_b" }),
-                    json!({ "kind": "forecast", "question": "demo.plan_a" }),
-                    json!({ "kind": "plan", "question": "demo.plan_a",
-                            "mapping": [{ "metric": "demo.yield", "referenceMetric": "demo.input" }] }),
-                ],
-            )
-        })
+        let opts: Vec<Value> = serde_json::from_str(
+            r#"[{"kind":"previous_period"},{"kind":"plan","question":"demo.plan_a"},{"kind":"plan","question":"demo.plan_b"},{"kind":"forecast","question":"demo.plan_a"},{"kind":"plan","question":"demo.plan_a","mapping":[{"metric":"demo.yield","referenceMetric":"demo.input"}]}]"#,
+        )
+        .expect("c");
+        maybe(tc, || pick(tc, opts))
     }
     pub(super) fn question(tc: &TestCase) -> Value {
-        let name = pick(tc, vec!["demo.a", "demo.b"]);
-        let object_set = pick(tc, vec!["demo.Conversion", "demo.Lot", "plant.Conversion"]);
-        let search_around = many(tc, 0, 2, || pick(tc, vec!["lot", "supplier"]));
-        let aggregate = many(tc, 1, 2, || selection(tc));
-        let group_by: Vec<Value> = many(tc, 0, 2, || {
-            let path = path(tc);
+        let (name, obj) = (
+            pick(tc, vec!["demo.a", "demo.b"]),
+            pick(tc, vec!["demo.Conversion", "demo.Lot", "plant.Conversion"]),
+        );
+        let sa = many(tc, 0, 2, || pick(tc, vec!["lot", "supplier"]));
+        let agg = many(tc, 1, 2, || selection(tc));
+        let gb: Vec<Value> = many(tc, 0, 2, || {
+            let p = path(tc);
             match maybe(tc, || {
                 pick(tc, vec!["day", "week", "month", "quarter", "year"])
             }) {
-                None => json!({ "path": path }),
-                Some(grain) => json!({ "path": path, "grain": grain }),
+                None => json!({ "path": p }),
+                Some(g) => json!({ "path": p, "grain": g }),
             }
         });
-        let filters = many(tc, 0, 2, || filter(tc));
-        let (start, end) = (pick(tc, TIMESTAMPS.to_vec()), pick(tc, TIMESTAMPS.to_vec()));
-        let freshness = freshness(tc);
-        let comparison = comparison(tc);
-        let mut question = json!({
-            "irVersion": "0.1",
-            "name": name,
-            "objectSet": object_set,
-            "searchAround": search_around,
-            "aggregate": aggregate,
-            "groupBy": group_by,
-            "filter": filters,
-            "window": { "start": start, "end": end },
-            "calendar": "iso_utc",
-            "freshness": freshness,
-        });
-        if let (Some(comparison), Some(fields)) = (comparison, question.as_object_mut()) {
-            fields.insert("compare".to_owned(), comparison);
+        let flt = many(tc, 0, 2, || filter(tc));
+        let (s, e) = (pick(tc, TIMESTAMPS.to_vec()), pick(tc, TIMESTAMPS.to_vec()));
+        let (fr, cmp) = (freshness(tc), comparison(tc));
+        let mut q = json!({"irVersion":"0.1","name":name,"objectSet":obj,"searchAround":sa,"aggregate":agg,"groupBy":gb,"filter":flt,"window":{"start":s,"end":e},"calendar":"iso_utc","freshness":fr});
+        if let (Some(c), Some(m)) = (cmp, q.as_object_mut()) {
+            m.insert("compare".to_owned(), c);
         }
-        question
+        q
     }
 }
 fn meaning(question: &QuestionIR) -> QuestionIR {
@@ -144,36 +117,25 @@ fn meaning(question: &QuestionIR) -> QuestionIR {
 fn a_change_in_meaning_changes_the_words_and_the_hash() {
     let metrics = metrics();
     crate::checker_fixture::hegel(1024, |tc| {
-        let base = semantic::question(&tc);
-        let other = semantic::question(&tc);
+        let (base, other) = (semantic::question(&tc), semantic::question(&tc));
         let field = tc.draw(gs::sampled_from(semantic::FIELDS.to_vec()));
         let mut changed = base.clone();
         match other.get(field) {
-            Some(value) => {
-                changed[field] = value.clone();
-            }
+            Some(v) => changed[field] = v.clone(),
             None => {
                 changed.as_object_mut().expect("object").remove(field);
             }
         }
-        let read = |value: &Value| -> (QuestionIR, String) {
-            let question: QuestionIR = serde_json::from_value(value.clone()).expect("QuestionIR");
-            let text = restate_question(&question, &metrics).expect("restates");
-            (question, text)
+        let read = |v: &Value| -> (QuestionIR, String) {
+            let q: QuestionIR = serde_json::from_value(v.clone()).expect("QuestionIR");
+            let text = restate_question(&q, &metrics).expect("restates");
+            (q, text)
         };
-        for (left, right) in [(&base, &changed), (&base, &other)] {
-            let (left_question, left_text) = read(left);
-            let (right_question, right_text) = read(right);
-            let same_meaning = meaning(&left_question) == meaning(&right_question);
-            assert_eq!(
-                same_meaning,
-                left_text == right_text,
-                "field {field}:\n{left_text}\n{right_text}"
-            );
-            assert_eq!(
-                same_meaning,
-                restatement_sha256(&left_text) == restatement_sha256(&right_text)
-            );
+        for (l, r) in [(&base, &changed), (&base, &other)] {
+            let ((lq, lt), (rq, rt)) = (read(l), read(r));
+            let same = meaning(&lq) == meaning(&rq);
+            assert_eq!(same, lt == rt, "field {field}:\n{lt}\n{rt}");
+            assert_eq!(same, restatement_sha256(&lt) == restatement_sha256(&rt));
         }
     });
 }

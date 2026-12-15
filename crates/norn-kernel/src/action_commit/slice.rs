@@ -106,6 +106,7 @@ pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
         effect_count: commit.effects.len(),
         laws_digest,
         cleared_link_markings,
+        action_call_markings: BTreeSet::new(),
     })
 }
 
