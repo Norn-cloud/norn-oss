@@ -13,8 +13,8 @@ use norn_ir::{
 use super::pool::OntologyPool;
 use super::{APPROVAL_ANCESTORS, CheckCtx, PROVENANCE_ANCESTORS, codes};
 
-const RAW_PAYLOAD_TOKENS: &[&str] = &["rawPayload", "raw_payload", "$raw"];
-const COLLECTION_TOKENS: &[&str] = &[
+const RAW_TOKENS: &[&str] = &["rawPayload", "raw_payload", "$raw"];
+const COLL_TOKENS: &[&str] = &[
     "selection",
     "records",
     "rows",
@@ -24,127 +24,88 @@ const COLLECTION_TOKENS: &[&str] = &[
     "collection",
 ];
 
-/// Aggregate ontology-trait binding counts for one widget.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TraitCoverage {
-    /// Number of required ontology traits across referenced types and actions.
     pub(crate) required_traits: usize,
-    /// Number of required ontology traits satisfied by a matching `UiSemanticAnchor`.
     pub(crate) bound_traits: usize,
 }
 
 impl CheckCtx<'_> {
-    /// Enforce reverse trait coverage on every ontology type and action referenced
-    /// by this widget, returning trait counts for telemetry.
     pub(super) fn check_reverse_trait_coverage(&mut self) -> TraitCoverage {
         let referenced = collect_referenced_objects(self.ux, self.ontology);
-        let mut coverage = TraitCoverage::default();
-        let mut findings = Vec::new();
-        for (object_name, pointer) in &referenced {
-            self.check_object_reverse_traits(object_name, pointer, &mut coverage, &mut findings);
+        let (mut coverage, mut findings) = (TraitCoverage::default(), Vec::new());
+        for (obj, ptr) in &referenced {
+            self.check_object_reverse_traits(obj, ptr, &mut coverage, &mut findings);
         }
         self.check_action_binding_reverse_traits(&mut coverage, &mut findings);
-        for (pointer, message) in findings {
-            self.push(codes::UNBOUND_TRAIT, &pointer, message);
+        for (ptr, msg) in findings {
+            self.push(codes::UNBOUND_TRAIT, &ptr, msg);
         }
         coverage
     }
 
     fn check_object_reverse_traits(
         &self,
-        object_name: &str,
-        pointer: &str,
+        obj: &str,
+        ptr: &str,
         coverage: &mut TraitCoverage,
         findings: &mut Vec<(String, String)>,
     ) {
         let mut missing = Vec::new();
-        if self
-            .ontology
-            .implements_or_extends(object_name, APPROVAL_ANCESTORS)
-        {
+        let mut require = |covered: bool, label: String| {
             coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_approval_anchor(object_name) {
+            if covered {
                 coverage.bound_traits = coverage.bound_traits.saturating_add(1);
             } else {
-                missing.push("ApprovalGate".to_owned());
+                missing.push(label);
             }
+        };
+        if self.ontology.implements_or_extends(obj, APPROVAL_ANCESTORS) {
+            let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::ApprovalGate { object_type, .. } if self.matches_object(object_type, obj)));
+            require(ok, "ApprovalGate".to_owned());
         }
         let measure_props = self
             .ontology
-            .object_measure_properties(object_name, &self.owner.scope);
+            .object_measure_properties(obj, &self.owner.scope);
         if !measure_props.is_empty() {
             for prop in &measure_props {
-                coverage.required_traits = coverage.required_traits.saturating_add(1);
-                if self.has_measure_anchor(object_name, Some(prop)) {
-                    coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-                } else {
-                    missing.push(format!("MeasureDisplay({prop})"));
-                }
+                let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::MeasureDisplay { object_type, property, .. } if self.matches_object(object_type, obj) && property == prop));
+                require(ok, format!("MeasureDisplay({prop})"));
             }
-        } else if self
-            .ontology
-            .is_measure_object(object_name, &self.owner.scope)
-        {
-            coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_measure_anchor(object_name, None) {
-                coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-            } else {
-                missing.push("MeasureDisplay".to_owned());
-            }
+        } else if self.ontology.is_measure_object(obj, &self.owner.scope) {
+            let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::MeasureDisplay { object_type, .. } if self.matches_object(object_type, obj)));
+            require(ok, "MeasureDisplay".to_owned());
+        }
+        if self.ontology.is_interval_object(obj, &self.owner.scope) {
+            let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::IntervalView { object_type, .. } if self.matches_object(object_type, obj)));
+            require(ok, "IntervalView".to_owned());
         }
         if self
             .ontology
-            .is_interval_object(object_name, &self.owner.scope)
+            .implements_or_extends(obj, PROVENANCE_ANCESTORS)
         {
-            coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_interval_anchor(object_name) {
-                coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-            } else {
-                missing.push("IntervalView".to_owned());
-            }
-        }
-        if self
-            .ontology
-            .implements_or_extends(object_name, PROVENANCE_ANCESTORS)
-        {
-            coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_provenance_anchor(object_name) {
-                coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-            } else {
-                missing.push("ProvenanceTrigger".to_owned());
-            }
+            let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::ProvenanceTrigger { object_type, .. } if self.matches_object(object_type, obj)));
+            require(ok, "ProvenanceTrigger".to_owned());
         }
         for (prop_id, _) in self
             .ontology
             .consumption
-            .effective_lifecycles(object_name, &self.owner.scope)
+            .effective_lifecycles(obj, &self.owner.scope)
         {
-            coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_lifecycle_anchor(object_name, prop_id.as_str()) {
-                coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-            } else {
-                missing.push(format!("LifecycleBadge({})", prop_id.as_str()));
-            }
+            let ok = self.any_anchor(|a| matches!(a, UiSemanticAnchor::LifecycleBadge { object_type, lifecycle_property, .. } if self.matches_object(object_type, obj) && lifecycle_property == prop_id.as_str()));
+            require(ok, format!("LifecycleBadge({})", prop_id.as_str()));
         }
-        let consumption = self
-            .ontology
-            .consumption
-            .effective_object_consumption(object_name);
-        if consumption >= ConsumptionMode::Affine {
-            coverage.required_traits = coverage.required_traits.saturating_add(1);
-            if self.has_action_trigger_for_object(object_name) {
-                coverage.bound_traits = coverage.bound_traits.saturating_add(1);
-            } else {
-                missing.push(format!("ActionTrigger({})", consumption.as_str()));
-            }
+        let cons = self.ontology.consumption.effective_object_consumption(obj);
+        if cons >= ConsumptionMode::Affine {
+            require(
+                self.has_action_trigger_for_object(obj),
+                format!("ActionTrigger({})", cons.as_str()),
+            );
         }
         if !missing.is_empty() {
             findings.push((
-                pointer.to_owned(),
-                format!(
-                    "widget references ontology type {object_name:?} without required UiSemanticAnchor(s): {}",
-                    missing.join(", ")
-                ),
+                ptr.to_owned(),
+                format!("widget references ontology type {obj:?} without required UiSemanticAnchor(s): {}", missing.join(", ")),
             ));
         }
     }
@@ -154,135 +115,125 @@ impl CheckCtx<'_> {
         coverage: &mut TraitCoverage,
         findings: &mut Vec<(String, String)>,
     ) {
-        for (index, binding) in self.ux.action_bindings.iter().enumerate() {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for bnd in &self.ux.action_bindings {
+            let ent = counts.entry(bnd.action.id.as_str()).or_insert(0);
+            *ent = ent.saturating_add(1);
+        }
+        let triggers: BTreeSet<&str> = self
+            .ux
+            .semantic_anchors
+            .iter()
+            .filter_map(|anc| {
+                if let UiSemanticAnchor::ActionTrigger { action_id, .. } = anc {
+                    Some(action_id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (ix, bnd) in self.ux.action_bindings.iter().enumerate() {
             let Some(root) = self
                 .ontology
-                .resolve_action_by_ref(&binding.action.id, &binding.action.version)
+                .resolve_action_by_ref(&bnd.action.id, &bnd.action.version)
             else {
                 continue;
             };
             let Some(target) = self.ontology.action_root_target_object(root) else {
                 continue;
             };
-            let consumption = self
+            let cons = self
                 .ontology
                 .consumption
                 .effective_object_consumption(&target);
-            if consumption >= ConsumptionMode::Affine {
-                let action_id_unique = self
-                    .ux
-                    .action_bindings
-                    .iter()
-                    .filter(|other| other.action.id == binding.action.id)
-                    .count()
-                    == 1;
-                let covered = self.ux.semantic_anchors.iter().any(|anchor| {
-                    matches!(
-                        anchor,
-                        UiSemanticAnchor::ActionTrigger { action_id, .. }
-                            if action_id == &binding.binding_id
-                                || (action_id_unique && action_id == &binding.action.id)
-                    )
-                });
+            if cons >= ConsumptionMode::Affine {
+                let unique = counts.get(bnd.action.id.as_str()).copied() == Some(1);
+                let covered = BTreeSet::contains(&triggers, bnd.binding_id.as_str())
+                    || (unique && BTreeSet::contains(&triggers, bnd.action.id.as_str()));
                 if !covered {
                     coverage.required_traits = coverage.required_traits.saturating_add(1);
-                    findings.push((
-                        format!("/payload/ux/actionBindings/{index}"),
-                        format!(
-                            "widget binds action {:?} targeting {:?} object type {target:?} without a matching ActionTrigger UiSemanticAnchor",
-                            binding.binding_id,
-                            consumption.as_str()
-                        ),
-                    ));
+                    let msg = format!(
+                        "widget binds action {:?} targeting {:?} object type {target:?} without a matching ActionTrigger UiSemanticAnchor",
+                        bnd.binding_id,
+                        cons.as_str()
+                    );
+                    findings.push((format!("/payload/ux/actionBindings/{ix}"), msg));
                 }
             }
         }
     }
 
-    /// Detect unsealed raw payload/property access and client-side collection
-    /// aggregation across widget expressions and custom catalog props.
     pub(super) fn check_raw_value_escapes(&mut self) {
         let referenced = collect_referenced_objects(self.ux, self.ontology);
-        let mut anchored_props: BTreeSet<String> = BTreeSet::new();
-        for object_name in referenced.keys() {
+        let mut unsealed = BTreeSet::new();
+        for obj in referenced.keys() {
             for prop in self
                 .ontology
-                .object_measure_properties(object_name, &self.owner.scope)
+                .object_measure_properties(obj, &self.owner.scope)
             {
-                if !self.has_sealed_measure_anchor(object_name, &prop) {
-                    anchored_props.insert(prop);
+                let sealed = self.any_anchor(|a| matches!(a, UiSemanticAnchor::MeasureDisplay { object_type, property, binds_unit_or_currency: true, .. } if self.matches_object(object_type, obj) && property == &prop));
+                if !sealed {
+                    unsealed.insert(prop);
                 }
             }
         }
-        let catalog_by_id: BTreeMap<&str, &WidgetCatalogEntry> = self
+        let cat_map: BTreeMap<&str, &WidgetCatalogEntry> = self
             .ux
             .catalog
             .iter()
-            .map(|entry| (entry.entry_id.as_str(), entry))
+            .map(|en| (en.entry_id.as_str(), en))
             .collect();
         let mut findings = Vec::new();
-
-        for (page_idx, page) in self.ux.pages.iter().enumerate() {
-            let base = format!("/payload/ux/pages/{page_idx}");
+        for (ix, page) in self.ux.pages.iter().enumerate() {
+            let base = format!("/payload/ux/pages/{ix}");
             scan_node_escapes(
                 &page.root,
                 &format!("{base}/root"),
-                &catalog_by_id,
-                &anchored_props,
+                &cat_map,
+                &unsealed,
                 &mut findings,
             );
-            if let Some(machine) = &page.machine {
-                for (tr_idx, tr) in machine.transitions.iter().enumerate() {
-                    if let Some(guard) = &tr.guard {
-                        scan_program_escape(
-                            guard,
-                            &format!("{base}/machine/transitions/{tr_idx}/guard"),
-                            &mut findings,
-                        );
+            if let Some(mach) = &page.machine {
+                for (ti, tr) in mach.transitions.iter().enumerate() {
+                    let tp = format!("{base}/machine/transitions/{ti}");
+                    if let Some(gd) = &tr.guard {
+                        scan_program_escape(gd, &format!("{tp}/guard"), &mut findings);
                     }
-                    for (field, expr) in &tr.assign {
-                        scan_program_escape(
-                            expr,
-                            &format!("{base}/machine/transitions/{tr_idx}/assign/{field}"),
-                            &mut findings,
-                        );
+                    for (fld, expr) in &tr.assign {
+                        scan_program_escape(expr, &format!("{tp}/assign/{fld}"), &mut findings);
                     }
                 }
             }
         }
-
-        for (idx, binding) in self.ux.action_bindings.iter().enumerate() {
-            for (input_name, expr) in &binding.input_mapping {
+        for (ix, bnd) in self.ux.action_bindings.iter().enumerate() {
+            for (nm, expr) in &bnd.input_mapping {
                 scan_program_escape(
                     expr,
-                    &format!("/payload/ux/actionBindings/{idx}/inputMapping/{input_name}"),
+                    &format!("/payload/ux/actionBindings/{ix}/inputMapping/{nm}"),
                     &mut findings,
                 );
             }
         }
-
-        for (idx, placement) in self.ux.action_placements.iter().enumerate() {
-            if let Some(cond) = &placement.enabled_when {
+        for (ix, pl) in self.ux.action_placements.iter().enumerate() {
+            if let Some(cond) = &pl.enabled_when {
                 scan_program_escape(
                     &cond.expression,
-                    &format!("/payload/ux/actionPlacements/{idx}/enabledWhen/expression"),
+                    &format!("/payload/ux/actionPlacements/{ix}/enabledWhen/expression"),
                     &mut findings,
                 );
             }
         }
-
-        for (idx, ov) in self.ux.overrides.iter().enumerate() {
+        for (ix, ov) in self.ux.overrides.iter().enumerate() {
             if let WidgetOverrideValue::Visibility { condition } = &ov.value {
                 scan_program_escape(
                     &condition.expression,
-                    &format!("/payload/ux/overrides/{idx}/value/condition/expression"),
+                    &format!("/payload/ux/overrides/{ix}/value/condition/expression"),
                     &mut findings,
                 );
             }
         }
-
-        for (pointer, message) in findings {
-            self.push(codes::RAW_VALUE_ESCAPE, &pointer, message);
+        for (ptr, msg) in findings {
+            self.push(codes::RAW_VALUE_ESCAPE, &ptr, msg);
         }
     }
 
@@ -291,79 +242,12 @@ impl CheckCtx<'_> {
         resolved == target || self.ontology.is_subtype_of(target, &resolved)
     }
 
-    fn has_approval_anchor(&self, target: &str) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::ApprovalGate { object_type, .. }
-                    if self.matches_object(object_type, target)
-            )
-        })
-    }
-
-    fn has_measure_anchor(&self, target: &str, property_id: Option<&str>) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::MeasureDisplay {
-                    object_type,
-                    property,
-                    ..
-                } if self.matches_object(object_type, target)
-                    && property_id.is_none_or(|expected| property == expected)
-            )
-        })
-    }
-
-    fn has_sealed_measure_anchor(&self, target: &str, property_id: &str) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::MeasureDisplay {
-                    object_type,
-                    property,
-                    binds_unit_or_currency: true,
-                    ..
-                } if self.matches_object(object_type, target) && property == property_id
-            )
-        })
-    }
-
-    fn has_interval_anchor(&self, target: &str) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::IntervalView { object_type, .. }
-                    if self.matches_object(object_type, target)
-            )
-        })
-    }
-
-    fn has_provenance_anchor(&self, target: &str) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::ProvenanceTrigger { object_type, .. }
-                    if self.matches_object(object_type, target)
-            )
-        })
-    }
-
-    fn has_lifecycle_anchor(&self, target: &str, property_id: &str) -> bool {
-        self.ux.semantic_anchors.iter().any(|anchor| {
-            matches!(
-                anchor,
-                UiSemanticAnchor::LifecycleBadge {
-                    object_type,
-                    lifecycle_property,
-                    ..
-                } if self.matches_object(object_type, target) && lifecycle_property == property_id
-            )
-        })
+    fn any_anchor(&self, pred: impl Fn(&UiSemanticAnchor) -> bool) -> bool {
+        self.ux.semantic_anchors.iter().any(pred)
     }
 
     fn has_action_trigger_for_object(&self, target: &str) -> bool {
-        let direct = self.ux.semantic_anchors.iter().any(|anchor| {
+        let direct = self.any_anchor(|anchor| {
             let UiSemanticAnchor::ActionTrigger {
                 action_id,
                 object_type,
@@ -372,20 +256,19 @@ impl CheckCtx<'_> {
             else {
                 return false;
             };
-            if let Some(decl) = object_type.as_deref()
-                && self.matches_object(decl, target)
-            {
-                return true;
-            }
-            self.ontology
-                .resolve_action(self.owner, self.ux, action_id)
-                .and_then(|root| self.ontology.action_root_target_object(root))
-                .is_some_and(|resolved| self.matches_object(&resolved, target))
+            object_type
+                .as_deref()
+                .is_some_and(|decl| self.matches_object(decl, target))
+                || self
+                    .ontology
+                    .resolve_action(self.owner, self.ux, action_id)
+                    .and_then(|rt| self.ontology.action_root_target_object(rt))
+                    .is_some_and(|res| self.matches_object(&res, target))
         });
         if direct {
             return true;
         }
-        let target_lineage: BTreeSet<String> = self
+        let lineage: BTreeSet<String> = self
             .ontology
             .consumption
             .object_lineage_names(target)
@@ -395,7 +278,7 @@ impl CheckCtx<'_> {
             self.owner,
             self.ux,
             self.ontology,
-            &target_lineage,
+            &lineage,
         )
     }
 }
@@ -413,52 +296,39 @@ pub(super) fn collect_referenced_objects(
             out.entry(resolved).or_insert(pointer);
         }
     };
-
-    for (idx, binding) in ux.data_bindings.iter().enumerate() {
-        record(
-            &binding.object.id,
-            format!("/payload/ux/dataBindings/{idx}"),
-        );
+    for (ix, bnd) in ux.data_bindings.iter().enumerate() {
+        record(&bnd.object.id, format!("/payload/ux/dataBindings/{ix}"));
     }
-    for (idx, page) in ux.pages.iter().enumerate() {
-        if let Some(view) = &page.view {
-            match &view.subject {
-                WidgetViewSubject::ObjectType { object } => {
-                    record(&object.id, format!("/payload/ux/pages/{idx}/view/subject"));
-                }
-                WidgetViewSubject::Action { action } => {
-                    if let Some(root) = ontology.resolve_action_by_ref(&action.id, &action.version)
-                        && let Some(target) = ontology.action_root_target_object(root)
-                    {
-                        record(&target, format!("/payload/ux/pages/{idx}/view/subject"));
-                    }
-                }
-                WidgetViewSubject::Question { .. }
-                | WidgetViewSubject::Transform { .. }
-                | WidgetViewSubject::Dashboard { .. }
-                | WidgetViewSubject::Flow { .. }
-                | WidgetViewSubject::Decisions => {}
+    for (ix, pg) in ux.pages.iter().enumerate() {
+        if let Some(vw) = &pg.view {
+            let sp = format!("/payload/ux/pages/{ix}/view/subject");
+            if let WidgetViewSubject::ObjectType { object } = &vw.subject {
+                record(&object.id, sp);
+            } else if let WidgetViewSubject::Action { action } = &vw.subject
+                && let Some(rt) = ontology.resolve_action_by_ref(&action.id, &action.version)
+                && let Some(tg) = ontology.action_root_target_object(rt)
+            {
+                record(&tg, sp);
             }
         }
-        if let Some(machine) = &page.machine
-            && let Some(lifecycle) = &machine.lifecycle
+        if let Some(mach) = &pg.machine
+            && let Some(lc) = &mach.lifecycle
         {
             record(
-                &lifecycle.object_type,
-                format!("/payload/ux/pages/{idx}/machine/lifecycle"),
+                &lc.object_type,
+                format!("/payload/ux/pages/{ix}/machine/lifecycle"),
             );
         }
     }
-    for (idx, binding) in ux.action_bindings.iter().enumerate() {
-        if let Some(root) =
-            ontology.resolve_action_by_ref(&binding.action.id, &binding.action.version)
-            && let Some(target) = ontology.action_root_target_object(root)
+    for (ix, bnd) in ux.action_bindings.iter().enumerate() {
+        if let Some(rt) = ontology.resolve_action_by_ref(&bnd.action.id, &bnd.action.version)
+            && let Some(tg) = ontology.action_root_target_object(rt)
         {
-            record(&target, format!("/payload/ux/actionBindings/{idx}"));
+            record(&tg, format!("/payload/ux/actionBindings/{ix}"));
         }
     }
-    for (idx, anchor) in ux.semantic_anchors.iter().enumerate() {
-        let raw = match anchor {
+    for (ix, anc) in ux.semantic_anchors.iter().enumerate() {
+        let raw = match anc {
             UiSemanticAnchor::MeasureDisplay { object_type, .. }
             | UiSemanticAnchor::IntervalView { object_type, .. }
             | UiSemanticAnchor::ApprovalGate { object_type, .. }
@@ -466,8 +336,8 @@ pub(super) fn collect_referenced_objects(
             | UiSemanticAnchor::ProvenanceTrigger { object_type, .. } => Some(object_type.as_str()),
             UiSemanticAnchor::ActionTrigger { object_type, .. } => object_type.as_deref(),
         };
-        if let Some(name) = raw {
-            record(name, format!("/payload/ux/semanticAnchors/{idx}"));
+        if let Some(nm) = raw {
+            record(nm, format!("/payload/ux/semanticAnchors/{ix}"));
         }
     }
     out
@@ -477,147 +347,121 @@ fn scan_node_escapes(
     node: &WidgetNode,
     pointer: &str,
     catalog_by_id: &BTreeMap<&str, &WidgetCatalogEntry>,
-    unsealed_measure_props: &BTreeSet<String>,
+    unsealed: &BTreeSet<String>,
     out: &mut Vec<(String, String)>,
 ) {
     if let WidgetComponent::Catalog { entry, props, .. } = &node.component {
-        let is_custom_or_opaque =
-            catalog_by_id
-                .get(entry.entry_id.as_str())
-                .is_some_and(|declared| {
-                    matches!(
-                        declared.trust,
-                        WidgetTrust::ContractChecked | WidgetTrust::OpaqueIsland
-                    )
-                });
+        let custom = catalog_by_id
+            .get(entry.entry_id.as_str())
+            .is_some_and(|en| {
+                matches!(
+                    en.trust,
+                    WidgetTrust::ContractChecked | WidgetTrust::OpaqueIsland
+                )
+            });
         for (prop_name, expr) in props {
             let prop_ptr = format!("{pointer}/component/props/{prop_name}");
             scan_program_escape(expr, &prop_ptr, out);
-            if is_custom_or_opaque && !unsealed_measure_props.is_empty() {
-                for field in unsealed_measure_props {
+            if custom && !unsealed.is_empty() {
+                for field in unsealed {
                     if program_accesses_member(expr, field) {
-                        out.push((
-                            prop_ptr.clone(),
-                            format!(
-                                "custom catalog component {:?} reads unsealed domain measure/money property {field:?} in prop {prop_name:?} without a sealed MeasureDisplay UiSemanticAnchor",
-                                entry.entry_id
-                            ),
-                        ));
+                        let msg = format!(
+                            "custom catalog component {:?} reads unsealed measure property {field:?} in prop {prop_name:?}",
+                            entry.entry_id
+                        );
+                        out.push((prop_ptr.clone(), msg));
                     }
                 }
             }
         }
     }
-    for (idx, child) in node.children.iter().enumerate() {
+    for (ix, child) in node.children.iter().enumerate() {
         scan_node_escapes(
             child,
-            &format!("{pointer}/children/{idx}"),
+            &format!("{pointer}/children/{ix}"),
             catalog_by_id,
-            unsealed_measure_props,
+            unsealed,
             out,
         );
     }
 }
 
 fn scan_program_escape(program: &CoreProgram, pointer: &str, out: &mut Vec<(String, String)>) {
-    if has_raw_payload_access(program) {
-        out.push((
-            pointer.to_owned(),
-            "expression accesses unsealed raw payload data instead of a typed semantic anchor or projection"
-                .to_owned(),
-        ));
-    }
-    if client_side_aggregation(program) {
-        out.push((
-            pointer.to_owned(),
-            "expression performs client-side aggregation `fold(...)` over a domain collection instead of binding a declarative View/Transform/Question projection"
-                .to_owned(),
-        ));
-    }
-}
-
-fn has_raw_payload_access(program: &CoreProgram) -> bool {
-    let mut found = false;
-    crate::ui_core::each_binding(program, &mut |binding| {
-        if found {
-            return;
-        }
-        if let Op::Read { path } | Op::Exists { path } = &binding.op {
-            let raw_token = RAW_PAYLOAD_TOKENS.contains(&path.alias.as_str())
-                || RAW_PAYLOAD_TOKENS.contains(&path.property.as_str())
-                || path
-                    .hops
-                    .iter()
-                    .any(|hop| RAW_PAYLOAD_TOKENS.contains(&hop.as_str()));
-            let input_payload = path.alias == "input"
-                && (path.property.as_str() == "payload"
+    let (mut raw_found, mut agg_found) = (false, false);
+    let mut collections: BTreeSet<ValueId> = BTreeSet::new();
+    crate::widget_ux::each_binding(program, &mut |lt| {
+        if let Op::Read { path } | Op::Exists { path } = &lt.op {
+            if RAW_TOKENS.contains(&path.alias.as_str())
+                || RAW_TOKENS.contains(&path.property.as_str())
+                || path.hops.iter().any(|hp| RAW_TOKENS.contains(&hp.as_str()))
+                || (path.alias == "input"
+                    && (path.property.as_str() == "payload"
+                        || path.hops.first().is_some_and(|hp| hp.as_str() == "payload")))
+            {
+                raw_found = true;
+            }
+            if matches!(&lt.op, Op::Read { .. })
+                && (COLL_TOKENS.contains(&path.property.as_str())
                     || path
                         .hops
-                        .first()
-                        .is_some_and(|hop| hop.as_str() == "payload"));
-            if raw_token || input_payload {
-                found = true;
+                        .iter()
+                        .any(|hp| COLL_TOKENS.contains(&hp.as_str())))
+            {
+                collections.insert(lt.id);
             }
-        } else if let Op::Field { field, .. } = &binding.op
-            && RAW_PAYLOAD_TOKENS.contains(&field.as_str())
+        } else if let Op::Field { field, .. } = &lt.op {
+            if RAW_TOKENS.contains(&field.as_str()) {
+                raw_found = true;
+            }
+            if COLL_TOKENS.contains(&field.as_str()) {
+                collections.insert(lt.id);
+            }
+        } else if let Op::Unwrap { value } = &lt.op
+            && BTreeSet::contains(&collections, value)
         {
-            found = true;
+            collections.insert(lt.id);
+        } else if let Op::ListConcat { lhs, rhs } = &lt.op
+            && (BTreeSet::contains(&collections, lhs) || BTreeSet::contains(&collections, rhs))
+        {
+            collections.insert(lt.id);
+        } else if let Op::Fold { list, .. } = &lt.op
+            && BTreeSet::contains(&collections, list)
+        {
+            agg_found = true;
         }
     });
-    found
+    if raw_found {
+        out.push((
+            pointer.to_owned(),
+            "expression accesses unsealed raw payload data instead of a typed semantic anchor"
+                .to_owned(),
+        ));
+    }
+    if agg_found {
+        out.push((
+            pointer.to_owned(),
+            "expression performs client-side aggregation `fold(...)` over a domain collection"
+                .to_owned(),
+        ));
+    }
 }
 
 fn program_accesses_member(program: &CoreProgram, member: &str) -> bool {
     let mut found = false;
-    crate::ui_core::each_binding(program, &mut |binding| {
+    crate::widget_ux::each_binding(program, &mut |lt| {
         if found {
             return;
         }
-        if let Op::Read { path } | Op::Exists { path } = &binding.op {
-            if path.property.as_str() == member
-                || path.hops.iter().any(|hop| hop.as_str() == member)
-            {
-                found = true;
-            }
-        } else if let Op::Field { field, .. } = &binding.op
+        if let Op::Read { path } | Op::Exists { path } = &lt.op
+            && (path.property.as_str() == member
+                || path.hops.iter().any(|hp| hp.as_str() == member))
+        {
+            found = true;
+        } else if let Op::Field { field, .. } = &lt.op
             && field == member
         {
             found = true;
         }
     });
     found
-}
-
-fn client_side_aggregation(program: &CoreProgram) -> bool {
-    let mut collections: BTreeSet<ValueId> = BTreeSet::new();
-    let mut aggregated = false;
-    crate::ui_core::each_binding(program, &mut |binding| {
-        if let Op::Read { path } = &binding.op {
-            let is_collection = COLLECTION_TOKENS.contains(&path.property.as_str())
-                || path
-                    .hops
-                    .iter()
-                    .any(|hop| COLLECTION_TOKENS.contains(&hop.as_str()));
-            if is_collection {
-                collections.insert(binding.id);
-            }
-        } else if let Op::Field { field, .. } = &binding.op {
-            if COLLECTION_TOKENS.contains(&field.as_str()) {
-                collections.insert(binding.id);
-            }
-        } else if let Op::Unwrap { value } = &binding.op {
-            if collections.contains(value) {
-                collections.insert(binding.id);
-            }
-        } else if let Op::ListConcat { lhs, rhs } = &binding.op {
-            if collections.contains(lhs) || collections.contains(rhs) {
-                collections.insert(binding.id);
-            }
-        } else if let Op::Fold { list, .. } = &binding.op
-            && collections.contains(list)
-        {
-            aggregated = true;
-        }
-    });
-    aggregated
 }
