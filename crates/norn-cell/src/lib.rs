@@ -35,6 +35,7 @@ pub mod host;
 mod identity;
 pub mod install_backfill;
 pub mod invariant;
+pub mod lake_store;
 mod link_guard;
 mod link_lineage;
 pub mod mapping_bundle;
