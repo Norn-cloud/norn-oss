@@ -4,6 +4,7 @@
 
 pub mod admission_analysis;
 pub mod agent;
+pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
 pub mod codes;
@@ -32,6 +33,7 @@ pub mod jdm_profile;
 pub mod join_graph;
 pub mod labels;
 pub mod law_honesty;
+pub mod lcwa;
 pub mod lifecycle_guard;
 pub mod lifecycle_soundness;
 pub mod lifecycle_writes;
@@ -62,6 +64,10 @@ mod v2_mc;
 mod webhook_binding;
 
 pub use agent::{AgentContext, check_agent};
+pub use answerable::{
+    ANSWERABLE_FORMAT, AnswerabilityBlocker, AnswerabilityContext, AnswerabilityReport,
+    AnswerabilityRequest, ResolvedItem, ResolvedItemKind, check_answerable,
+};
 pub use artifact_set::{
     CheckObserver, CheckPhase, CheckPhaseEvent, ResolvedArtifactSet, Ring0ArtifactSetPhases,
     check_artifact_set, check_artifact_set_observed, check_artifact_set_ring0_phases,

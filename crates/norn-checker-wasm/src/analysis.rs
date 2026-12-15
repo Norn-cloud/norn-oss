@@ -1,6 +1,6 @@
 //! JSON ABI entry points for `LAW-HONESTY-1` and `RED-TEAM-1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
@@ -283,4 +283,357 @@ pub fn explain_code_json(code: &str) -> String {
         }),
     };
     crate::abi_json(document)
+}
+
+const fn default_require_closed_world() -> bool {
+    true
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AnswerableWireRequest {
+    #[serde(default)]
+    object_types: Vec<String>,
+    #[serde(default)]
+    metrics: Vec<String>,
+    #[serde(default)]
+    dimensions: Vec<String>,
+    #[serde(default)]
+    equality_filters: Vec<String>,
+    #[serde(default)]
+    filter_dimensions: Vec<String>,
+    #[serde(default = "default_require_closed_world")]
+    require_closed_world: bool,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AnswerableContextInput {
+    #[serde(default)]
+    base: Vec<serde_json::Value>,
+    #[serde(default)]
+    registry: BTreeSet<PropertyTypeName>,
+    #[serde(default)]
+    scope: Option<norn_ir::ScopeRef>,
+    #[serde(default)]
+    tenant: Option<TenantInput>,
+    #[serde(default)]
+    metrics: Vec<norn_ir::MetricDefinition>,
+    #[serde(default)]
+    lcwa: norn_ir::v2::closure::LcwaPolicySpec,
+    #[serde(default)]
+    owa: Option<norn_ir::v2::owa::OwaClaimGraph>,
+    /// Server-filled `PRIVACY-4` marking clearance from the authenticated
+    /// session principal (never accepted from untrusted caller request input).
+    #[serde(default)]
+    caller_clearance: BTreeSet<String>,
+    /// Optional server-supplied evaluation timestamp (epoch milliseconds) for
+    /// connector watermark freshness checks.
+    #[serde(default)]
+    now_ms: Option<u64>,
+    /// Optional observed connector/slice watermarks (epoch milliseconds), keyed
+    /// by `connector_id` first and falling back to `object_type`.
+    #[serde(default)]
+    observed_watermarks_ms: BTreeMap<String, u64>,
+}
+
+fn resolve_explicit_answerable_scope(
+    scope: Option<&norn_ir::ScopeRef>,
+    tenant: Option<&TenantInput>,
+) -> Result<Option<norn_ir::ScopeRef>, AbiError> {
+    match (scope, tenant) {
+        (Some(explicit), Some(tenant)) => {
+            if explicit
+                .tenant_id
+                .as_deref()
+                .is_some_and(|id| id != tenant.tenant_id)
+            {
+                return Err(AbiError::InvalidInput {
+                    argument: "context",
+                    detail: "context.scope.tenantId conflicts with context.tenant.tenantId"
+                        .to_owned(),
+                });
+            }
+            let mut merged = explicit.clone();
+            if merged.tenant_id.is_none() {
+                merged.tenant_id = Some(tenant.tenant_id.clone());
+            }
+            Ok(Some(merged))
+        }
+        (Some(explicit), None) => Ok(Some(explicit.clone())),
+        (None, Some(tenant)) => Ok(Some(norn_ir::ScopeRef {
+            tenant_id: Some(tenant.tenant_id.clone()),
+            ..norn_ir::ScopeRef::default()
+        })),
+        (None, None) => Ok(None),
+    }
+}
+
+fn merge_scope_dimension(
+    slot: &mut Option<String>,
+    incoming: Option<&str>,
+    argument: &'static str,
+    dimension: &str,
+) -> Result<(), AbiError> {
+    if let Some(value) = incoming {
+        match slot {
+            Some(existing) if existing != value => {
+                return Err(AbiError::InvalidInput {
+                    argument,
+                    detail: format!(
+                        "artifacts span incompatible {dimension} scopes ({existing:?} vs {value:?}); supply an explicit context.scope or context.tenant"
+                    ),
+                });
+            }
+            Some(_) => {}
+            None => *slot = Some(value.to_owned()),
+        }
+    }
+    Ok(())
+}
+
+fn resolve_dominating_scope(
+    argument: &'static str,
+    artifacts: &[norn_ir::ArtifactEnvelope],
+) -> Result<norn_ir::ScopeRef, AbiError> {
+    if artifacts.is_empty() {
+        return Ok(norn_ir::ScopeRef::default());
+    }
+    let mut joined = norn_ir::ScopeRef::default();
+    for artifact in artifacts {
+        merge_scope_dimension(
+            &mut joined.org_id,
+            artifact.scope.org_id.as_deref(),
+            argument,
+            "orgId",
+        )?;
+        merge_scope_dimension(
+            &mut joined.tenant_id,
+            artifact.scope.tenant_id.as_deref(),
+            argument,
+            "tenantId",
+        )?;
+        merge_scope_dimension(
+            &mut joined.workspace_id,
+            artifact.scope.workspace_id.as_deref(),
+            argument,
+            "workspaceId",
+        )?;
+        merge_scope_dimension(
+            &mut joined.environment_id,
+            artifact.scope.environment_id.as_deref(),
+            argument,
+            "environmentId",
+        )?;
+        merge_scope_dimension(
+            &mut joined.business_unit_id,
+            artifact.scope.business_unit_id.as_deref(),
+            argument,
+            "businessUnitId",
+        )?;
+    }
+    if artifacts.iter().any(|artifact| artifact.scope == joined) {
+        Ok(joined)
+    } else {
+        Err(AbiError::InvalidInput {
+            argument,
+            detail: "artifacts span ambiguous scopes without a single consumer scope; supply an explicit context.scope or context.tenant"
+                .to_owned(),
+        })
+    }
+}
+
+/// Pre-flight epistemic answerability grader (`norn_check_answerable`) over
+/// `artifacts_json`, an untrusted caller `request_json` (without clearance),
+/// and trusted server-side `context_json` (carrying `callerClearance`, LCWA,
+/// OWA, registry, and metrics).
+///
+/// # Errors
+///
+/// Invalid JSON, unknown request fields (including caller-supplied clearance),
+/// undecodable artifact envelopes, or ambiguous/incompatible artifact scopes
+/// without an explicit `context.scope` or `context.tenant`.
+pub fn check_answerable_json(
+    artifacts_json: &str,
+    request_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    let wire_req: AnswerableWireRequest =
+        serde_json::from_str(request_json).map_err(|error| AbiError::InvalidInput {
+            argument: "request",
+            detail: error.to_string(),
+        })?;
+    let context: AnswerableContextInput =
+        serde_json::from_str::<Option<AnswerableContextInput>>(context_json)
+            .map_err(|error| AbiError::InvalidInput {
+                argument: "context",
+                detail: error.to_string(),
+            })?
+            .unwrap_or_default();
+
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let base_envelopes = envelopes_or_invalid("context.base", &context.base)?;
+    let candidate_ids: BTreeSet<&str> = envelopes
+        .iter()
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    let filtered_base: Vec<_> = base_envelopes
+        .into_iter()
+        .filter(|artifact| !candidate_ids.contains(artifact.artifact_id.as_str()))
+        .collect();
+
+    // Resolve the consumer scope BEFORE merging candidates with `context.base`
+    // so tenant-scoped candidates keep visibility over unscoped base artifacts
+    // instead of falling back to global scope and silently vanishing.
+    let consumer_scope =
+        match resolve_explicit_answerable_scope(context.scope.as_ref(), context.tenant.as_ref())? {
+            Some(scope) => scope,
+            None if !envelopes.is_empty() => resolve_dominating_scope("artifacts", &envelopes)?,
+            None => resolve_dominating_scope("context.base", &filtered_base)?,
+        };
+
+    let catalog = norn_checker::entity_scopes::ScopedView::bound(
+        &consumer_scope,
+        &envelopes,
+        &filtered_base,
+        &context.registry,
+    )
+    .into_catalog();
+    let req = norn_checker::AnswerabilityRequest {
+        object_types: wire_req.object_types,
+        metrics: wire_req.metrics,
+        dimensions: wire_req.dimensions,
+        equality_filters: wire_req.equality_filters,
+        filter_dimensions: wire_req.filter_dimensions,
+        require_closed_world: wire_req.require_closed_world,
+        caller_clearance: context.caller_clearance,
+    };
+    let ctx = norn_checker::AnswerabilityContext {
+        catalog: &catalog,
+        metrics: &context.metrics,
+        lcwa: &context.lcwa,
+        owa: context.owa.as_ref(),
+        now_ms: context.now_ms,
+        observed_watermarks_ms: context.observed_watermarks_ms,
+    };
+    let report = norn_checker::check_answerable(&req, &ctx);
+    Ok(crate::abi_json(report.to_json_value()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn scoped_entity(artifact_id: &str, scope: &Value, payload: &Value) -> Value {
+        json!({
+            "irVersion": "0.1",
+            "artifactId": artifact_id,
+            "kind": "entity",
+            "namespace": "commerce",
+            "name": artifact_id,
+            "version": "0.1.0",
+            "lifecycle": "draft",
+            "scope": scope,
+            "dependencies": [],
+            "provenance": { "source": "authoring_sdk" },
+            "payload": payload
+        })
+    }
+
+    fn tenant_order_artifact(artifact_id: &str, tenant_id: &str) -> Value {
+        scoped_entity(
+            artifact_id,
+            &json!({ "tenantId": tenant_id }),
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "commerce.Order",
+                    "properties": [
+                        { "id": "order_id", "type": { "kind": "text" } },
+                        { "id": "customer_email", "type": { "kind": "text" }, "markings": ["pii.contact"] }
+                    ]
+                }
+            }),
+        )
+    }
+
+    #[test]
+    fn check_answerable_resolves_tenant_candidate_over_unscoped_base() {
+        let base_markings = scoped_entity(
+            "commerce.markings.v2",
+            &json!({}),
+            &json!({
+                "entityVersion": "2.0",
+                "markings": [{
+                    "id": "pii.contact", "label": "Contact PII", "severity": "high",
+                    "category": "pii", "mask": { "kind": "redacted" }
+                }]
+            }),
+        );
+        let tenant_order = tenant_order_artifact("commerce.Order.tenant_a.v2", "tenant-a");
+
+        let artifacts_json = json!([tenant_order]).to_string();
+        let request_json = json!({
+            "objectTypes": ["commerce.Order"],
+            "dimensions": ["customer_email"],
+            "requireClosedWorld": true
+        })
+        .to_string();
+        let context_json = json!({
+            "base": [base_markings]
+        })
+        .to_string();
+
+        let raw = check_answerable_json(&artifacts_json, &request_json, &context_json)
+            .expect("tenant candidate with unscoped base must resolve");
+        let report: Value = serde_json::from_str(&raw).expect("valid report JSON");
+        assert_eq!(report["answerable"], json!(false));
+        let blockers = report["blockers"].as_array().expect("blockers array");
+        assert!(
+            blockers
+                .iter()
+                .all(|blocker| blocker["kind"] != json!("missing_object_type")),
+            "tenant-scoped Order must not silently vanish: {blockers:?}"
+        );
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker["kind"] == json!("policy_marked_field")),
+            "base markings must remain visible to tenant candidate: {blockers:?}"
+        );
+    }
+
+    #[test]
+    fn check_answerable_rejects_ambiguous_multi_tenant_candidates_without_explicit_scope() {
+        let alpha_order = tenant_order_artifact("commerce.Order.alpha.v2", "tenant-alpha");
+        let beta_order = tenant_order_artifact("commerce.Order.beta.v2", "tenant-beta");
+
+        let artifacts_json = json!([alpha_order, beta_order]).to_string();
+        let request_json = json!({
+            "objectTypes": ["commerce.Order"],
+            "requireClosedWorld": true
+        })
+        .to_string();
+
+        let err = check_answerable_json(&artifacts_json, &request_json, "{}")
+            .expect_err("incompatible tenant candidates must fail closed");
+        assert!(matches!(
+            err,
+            AbiError::InvalidInput {
+                argument: "artifacts",
+                ..
+            }
+        ));
+
+        let explicit_context = json!({
+            "scope": { "tenantId": "tenant-alpha" }
+        })
+        .to_string();
+        let raw = check_answerable_json(&artifacts_json, &request_json, &explicit_context)
+            .expect("explicit scope disambiguates multi-tenant pool");
+        let report: Value = serde_json::from_str(&raw).expect("valid report JSON");
+        assert_eq!(report["answerable"], json!(true));
+    }
 }

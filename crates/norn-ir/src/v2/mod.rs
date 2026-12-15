@@ -19,6 +19,7 @@
 //! - [`integrity`]: the Verus-checked trusted/untrusted integrity lattice.
 //! - [`claims`]: durable resource claims and the v2 action contract.
 //! - [`closure`]: local closed-world policies and three-valued truth.
+//! - [`owa`]: open-world claim graphs and the unified [`owa::EpistemicEnvelope`].
 //! - [`proof`]: certificates, outcomes, origins and diagnostic witnesses.
 //! - [`view`]: Tier-2 relational views whose predicates are core programs.
 
@@ -31,6 +32,7 @@ pub mod ingress;
 pub mod integrity;
 pub mod label;
 pub mod matching;
+pub mod owa;
 pub mod proof;
 pub mod row;
 pub mod ty;
