@@ -1,14 +1,5 @@
-//! Pluggable CRDT driver boundary (`CrdtDriver`) and deterministic Loro-compatible wire engine
-//! (`LoroWireDriver`).
-//!
-//! `SessionActor` interacts exclusively through [`CrdtDriver`], allowing a native `loro` crate
-//! adapter (or `yrs`) to drop in behind the same trait boundary without altering wire framing,
-//! storage, or checkpointing.
-//!
-//! [`LoroWireDriver`] supports the core Loro container model (maps, rich text, ordered lists,
-//! and movable trees) with causal `(peer_id, counter)` version vectors, deterministic
-//! last-writer-wins tie-breaking by `(lamport, peer_id)`, binary state-vector & delta diff
-//! encoding (`NLR1` envelope), full snapshots, and canonical sorted-key JSON projection.
+//! Pluggable CRDT driver boundary (`CrdtDriver`) and deterministic Loro-compatible
+//! wire engine (`LoroWireDriver`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,42 +56,27 @@ impl std::fmt::Display for CrdtError {
 
 impl std::error::Error for CrdtError {}
 
-/// Pluggable CRDT engine seam consumed by `SessionActor`.
+/// Pluggable CRDT engine seam consumed by `SessionEngine`.
 pub trait CrdtDriver: Send + Sync {
     /// Driver identifier (e.g. `"loro-wire"`, `"loro"`, `"yrs"`).
     fn driver_name(&self) -> &'static str;
 
     /// Validate a binary CRDT wire update without mutating driver state.
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] if the update is malformed or violates resource caps.
     fn validate_update(&self, bytes: &[u8]) -> Result<(), CrdtError>;
 
     /// Apply a binary CRDT update idempotently (enforcing wire op size caps).
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] if the update is malformed or violates resource caps.
     fn apply_update(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError>;
 
     /// Apply a persisted binary CRDT snapshot (enforcing [`MAX_CRDT_SNAPSHOT_BYTES`]).
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] if the snapshot is malformed or violates resource caps.
     fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<CrdtApplyReport, CrdtError>;
 
     /// Encode the driver's current causal version vector as compact bytes.
     fn encode_state_vector(&self) -> Vec<u8>;
 
     /// Compute the minimal binary update containing operations absent from `remote_sv`.
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] when `remote_sv` cannot be decoded.
     fn diff_since(&self, remote_sv: &[u8]) -> Result<Vec<u8>, CrdtError>;
 
     /// Export a self-contained binary snapshot of the entire document.
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] if the snapshot cannot be serialized within [`MAX_CRDT_SNAPSHOT_BYTES`].
     fn export_snapshot(&self) -> Result<Vec<u8>, CrdtError>;
 
     /// Compute the deterministic lowercase hex SHA-256 digest of the canonical JSON projection.
@@ -117,7 +93,7 @@ pub trait CrdtDriver: Send + Sync {
 pub enum CrdtOpKind {
     /// Set or delete a key inside a named map container.
     MapSet {
-        /// Container name (e.g. `"root"` or property name).
+        /// Container name.
         name: String,
         /// Map key.
         key: String,
@@ -126,7 +102,7 @@ pub enum CrdtOpKind {
     },
     /// Insert or replace text in a named rich-text container.
     TextWrite {
-        /// Container name (e.g. `"body"`).
+        /// Container name.
         name: String,
         /// UTF-8 character index for insertion (`None` replaces whole document text).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,7 +117,7 @@ pub enum CrdtOpKind {
     ListSet {
         /// Container name.
         name: String,
-        /// Stable element key (causal ordering tie-broken by Lamport clock).
+        /// Stable element key.
         item_id: String,
         /// Value (`None` tombstones the list item).
         value: Option<Value>,
@@ -165,7 +141,7 @@ pub enum CrdtOpKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrdtOp {
-    /// Logical peer identifier (fixed-width `u64`, zero `usize`).
+    /// Logical peer identifier (fixed-width `u64`).
     pub peer_id: u64,
     /// Per-peer strictly increasing sequence number (1-based).
     pub counter: u64,
@@ -204,9 +180,6 @@ impl LoroWireDriver {
     }
 
     /// Encode a list of [`CrdtOp`] records into a binary `NLR1` update frame.
-    ///
-    /// # Errors
-    /// Returns [`CrdtError`] when encoding fails or exceeds [`MAX_OP_PAYLOAD_BYTES`].
     pub fn encode_ops(ops: &[CrdtOp]) -> Result<Vec<u8>, CrdtError> {
         Self::encode_ops_with_limit(ops, MAX_OP_PAYLOAD_BYTES)
     }

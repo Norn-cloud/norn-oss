@@ -36,10 +36,10 @@ pub const MAX_PRESENCE_TTL_MS: u32 = 60_000;
 pub const DEFAULT_PRESENCE_TTL_MS: u32 = 15_000;
 /// Idle grace period after the last peer leaves before scheduling hibernation, in milliseconds.
 pub const IDLE_HIBERNATE_MS: u64 = 30_000;
-/// Internal router hello frame type used over the engine WebSocket gateway.
+/// Internal router hello frame type used over the actor WebSocket gateway.
 pub const SESSION_HELLO: &str = "norn.session.hello";
 
-/// The four unified stateful realtime planes served by [`crate::session::SessionActor`].
+/// The four unified stateful realtime planes served by [`super::SessionEngine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
@@ -78,7 +78,7 @@ impl SessionKind {
     }
 }
 
-/// Canonical Rivet actor address for a session:
+/// Canonical actor address for a session:
 /// `session/{kind}/{orgId}/{envId}/{resourceKey}`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,9 +95,6 @@ pub struct SessionAddress {
 
 impl SessionAddress {
     /// Construct and validate a canonical [`SessionAddress`].
-    ///
-    /// # Errors
-    /// Returns a descriptive reason if any segment violates identifier or byte bounds.
     pub fn new(
         kind: SessionKind,
         org_id: impl Into<String>,
@@ -124,7 +121,7 @@ impl SessionAddress {
         })
     }
 
-    /// Canonical Rivet actor key string (`session/{kind}/{orgId}/{envId}/{resourceKey}`).
+    /// Canonical actor key string (`session/{kind}/{orgId}/{envId}/{resourceKey}`).
     #[must_use]
     pub fn actor_key(&self) -> String {
         format!(
@@ -143,9 +140,6 @@ impl SessionAddress {
     }
 
     /// Parse a canonical actor key `session/{kind}/{orgId}/{envId}/{resourceKey}`.
-    ///
-    /// # Errors
-    /// Returns an error when the key does not have five well-formed segments.
     pub fn parse_actor_key(key: &str) -> Result<Self, String> {
         let mut parts = key.splitn(5, '/');
         let (Some("session"), Some(kind_raw), Some(org_id), Some(env_id), Some(resource_key)) = (
@@ -197,7 +191,6 @@ pub fn valid_frame_id(id: &str) -> bool {
 }
 
 /// Validate a Norn action identifier interpolated into `/v1/actions/{action_id}`.
-/// Disallows slashes, `..`, and path-segment breakouts.
 #[must_use]
 pub fn valid_action_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -309,9 +302,6 @@ pub enum SessionFrame {
 
 impl SessionFrame {
     /// Serialize this frame to UTF-8 JSON text, enforcing [`MAX_SESSION_FRAME_BYTES`].
-    ///
-    /// # Errors
-    /// Returns an error if serialization fails or the encoded frame exceeds the wire bound.
     pub fn to_wire_text(&self) -> Result<String, String> {
         let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
         if text.len() > MAX_SESSION_FRAME_BYTES {
@@ -323,9 +313,6 @@ impl SessionFrame {
     }
 
     /// Parse and validate a wire UTF-8 text frame against [`MAX_SESSION_FRAME_BYTES`].
-    ///
-    /// # Errors
-    /// Returns an error code and message when the frame is oversize, malformed, or violates field bounds.
     pub fn from_wire_text(raw: &str) -> Result<Self, (&'static str, String)> {
         if raw.len() > MAX_SESSION_FRAME_BYTES {
             return Err((

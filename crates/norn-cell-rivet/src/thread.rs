@@ -1,29 +1,18 @@
-//! A fixed pool runs synchronous Cell calls. Each actor has one FIFO mailbox
-//! on one worker, which owns its opened Cell for its entire lifetime.
-//! The synchronous `SqlEngine` blocks on Rivet's async `SQLite` here,
-//! outside the runtime's workers.
-//!
-//! A panic inside a call is contained: the call answers [`CellGone::Panicked`],
-//! any open transaction rolls back as the engine unwinds, and the cell is
-//! dropped so the next call reopens it from storage.
+//! Rivet cell thread slot hosted on [`norn_host::thread::CellPool`].
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, OnceLock};
 
+pub use norn_host::thread::CellGone;
+use norn_host::thread::{CellMailbox, CellPool, DEFAULT_WORKERS};
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, oneshot};
 
 use crate::core::CellCore;
 use crate::engine::RivetEngine;
 use crate::live::changes::Committed;
-
-/// Maximum queued calls waiting for one actor's cell thread.
-const MAX_PENDING_JOBS: usize = 1024;
 
 /// What the cell thread holds between calls.
 pub struct Slot {
@@ -73,127 +62,12 @@ impl Slot {
     }
 }
 
-const WORKERS: usize = 8;
-
-type WorkerJob<S> = Box<dyn FnOnce(&mut BTreeMap<usize, S>) + Send>;
-
-struct Pool<S> {
-    workers: Vec<mpsc::Sender<WorkerJob<S>>>,
-    next: AtomicUsize,
-}
-
-impl<S: 'static> Pool<S> {
-    fn new() -> std::io::Result<Self> {
-        let mut workers = Vec::with_capacity(WORKERS);
-        for index in 0..WORKERS {
-            let (send, receive) = mpsc::channel::<WorkerJob<S>>();
-            std::thread::Builder::new()
-                .name(format!("norn-cell-{index}"))
-                .spawn(move || {
-                    let mut slots = BTreeMap::new();
-                    for job in receive {
-                        job(&mut slots);
-                    }
-                })?;
-            workers.push(send);
-        }
-        Ok(Self {
-            workers,
-            next: AtomicUsize::new(0),
-        })
-    }
-
-    fn register(&self, init: impl FnOnce() -> S + Send + 'static) -> std::io::Result<Mailbox<S>> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let worker = self
-            .workers
-            .get(id % WORKERS)
-            .ok_or_else(|| std::io::Error::other("missing Cell worker"))?
-            .clone();
-        worker
-            .send(Box::new(move |slots| {
-                slots.insert(id, init());
-            }))
-            .map_err(|_stopped| std::io::Error::other("the Cell worker stopped"))?;
-        Ok(Mailbox {
-            id,
-            worker,
-            pending: Arc::new(Semaphore::new(MAX_PENDING_JOBS)),
-        })
-    }
-}
-
-struct Mailbox<S> {
-    id: usize,
-    worker: mpsc::Sender<WorkerJob<S>>,
-    pending: Arc<Semaphore>,
-}
-
-impl<S: 'static> Mailbox<S> {
-    async fn submit<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut S) -> T + Send + 'static,
-        reset: impl FnOnce(&mut S) + Send + 'static,
-    ) -> Result<oneshot::Receiver<Result<T, CellGone>>, CellGone> {
-        let permit = Arc::clone(&self.pending)
-            .acquire_owned()
-            .await
-            .map_err(|_stopped| CellGone::Stopped)?;
-        let (reply, answer) = oneshot::channel();
-        let id = self.id;
-        self.worker
-            .send(Box::new(move |slots| {
-                drop(permit);
-                let Some(slot) = slots.get_mut(&id) else {
-                    return;
-                };
-                let outcome =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| f(slot))).map_err(|_panic| {
-                        reset(slot);
-                        CellGone::Panicked
-                    });
-                let _sent = reply.send(outcome);
-            }))
-            .map_err(|_stopped| CellGone::Stopped)?;
-        Ok(answer)
-    }
-}
-
-impl<S> Drop for Mailbox<S> {
-    fn drop(&mut self) {
-        let id = self.id;
-        let _sent = self.worker.send(Box::new(move |slots| {
-            slots.remove(&id);
-        }));
-    }
-}
-
-static POOL: OnceLock<std::io::Result<Pool<Slot>>> = OnceLock::new();
-
-/// Why a cell call did not answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellGone {
-    /// The call panicked; the cell reopens on the next call.
-    Panicked,
-    /// The thread has ended (the actor is stopping).
-    Stopped,
-}
-
-impl std::fmt::Display for CellGone {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Panicked => "the cell call panicked",
-            Self::Stopped => "the cell has stopped",
-        })
-    }
-}
-
-impl std::error::Error for CellGone {}
+static POOL: OnceLock<std::io::Result<CellPool<Slot>>> = OnceLock::new();
 
 /// The handle the actor's tasks call the cell through.
 #[derive(Clone)]
 pub struct CellThread {
-    mailbox: Arc<Mailbox<Slot>>,
+    mailbox: CellMailbox<Slot>,
 }
 
 impl std::fmt::Debug for CellThread {
@@ -203,8 +77,7 @@ impl std::fmt::Debug for CellThread {
 }
 
 impl CellThread {
-    /// Start the thread for one actor's database. `conformance` installs the
-    /// conformance seams (conformance builds that serve them only).
+    /// Start the thread slot for one actor's database.
     ///
     /// # Errors
     /// The OS refused a thread.
@@ -223,7 +96,7 @@ impl CellThread {
         live_watchers: Arc<AtomicU64>,
     ) -> std::io::Result<Self> {
         let pool = POOL
-            .get_or_init(Pool::new)
+            .get_or_init(|| CellPool::new(DEFAULT_WORKERS, "norn-cell"))
             .as_ref()
             .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
         let mailbox = pool.register(move || Slot {
@@ -235,9 +108,7 @@ impl CellThread {
             #[cfg(feature = "conformance")]
             seams: conformance.then(|| std::rc::Rc::new(crate::conformance::Seams::default())),
         })?;
-        Ok(Self {
-            mailbox: Arc::new(mailbox),
-        })
+        Ok(Self { mailbox })
     }
 
     /// Run `f` on the cell thread after every call queued before it.
@@ -248,10 +119,6 @@ impl CellThread {
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
     ) -> Result<T, CellGone> {
-        self.mailbox
-            .submit(f, |slot| slot.core = None)
-            .await?
-            .await
-            .map_err(|_stopped| CellGone::Stopped)?
+        self.mailbox.call(f, |slot| slot.core = None).await
     }
 }

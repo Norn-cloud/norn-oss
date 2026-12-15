@@ -1,10 +1,10 @@
-//! Mutation, CRDT, stream, connector, and semantic checkpoint handlers for [`SessionActor`].
+//! Mutation, CRDT, stream, connector, and semantic checkpoint handlers for
+//! [`SessionEngine`].
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rivetkit::{Ctx, WebSocket};
 use serde_json::{Value, json};
 
-use crate::actor::now_ms;
+use crate::runtime::{ActorDispatcher, ActorSql, WsTransport};
 use crate::telemetry::{TelemetryEvent, TelemetryEventKind};
 
 use super::bridge::{CellActionOutcome, DEFAULT_CONNECTOR_RECEIVE_ACTION, dispatch_cell_action};
@@ -12,25 +12,30 @@ use super::capability::SessionCapability;
 use super::frame::{
     MAX_OP_PAYLOAD_BYTES, MAX_UNCOMPACTED_OPS, SessionAddress, SessionFrame, SessionKind,
 };
-use super::{SessionActor, send_frame, store};
+use super::{SessionEngine, send_frame, store};
 
-struct PreparedCheckpoint {
+struct PreparedCheckpoint<W: WsTransport> {
     projected: Value,
     digest: String,
     next_rev: u64,
     seq: u64,
     ops_before: u32,
     snapshot: Vec<u8>,
-    peers: Vec<WebSocket>,
+    peers: Vec<W>,
 }
 
-impl SessionActor {
+impl<W: WsTransport> SessionEngine<W> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "op dispatch binds storage, optional bridge, address, sender id, socket, op id and payload"
+    )]
     pub(super) async fn handle_op(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
+        dispatcher: Option<&dyn ActorDispatcher>,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
         op_id: &str,
         payload_b64: &str,
     ) -> bool {
@@ -44,7 +49,7 @@ impl SessionActor {
             );
             return true;
         }
-        let now = now_ms();
+        let now = self.now_ms();
         let Ok(payload) = URL_SAFE_NO_PAD.decode(payload_b64) else {
             send_frame(
                 ws,
@@ -91,16 +96,17 @@ impl SessionActor {
         }
         match address.kind {
             SessionKind::Crdt => {
-                self.apply_crdt_op(ctx, id, ws, op_id, payload_b64, &payload, now)
+                self.apply_crdt_op(sql, id, ws, op_id, payload_b64, &payload, now)
                     .await;
             }
             SessionKind::Stream => {
-                self.apply_stream_op(ctx, id, ws, op_id, payload_b64, &payload, now)
+                self.apply_stream_op(sql, id, ws, op_id, payload_b64, &payload, now)
                     .await;
             }
             SessionKind::Connector => {
                 self.apply_connector_op(
-                    ctx,
+                    sql,
+                    dispatcher,
                     address,
                     ws,
                     op_id,
@@ -127,13 +133,13 @@ impl SessionActor {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "CRDT op application binds context, sender, socket, op identity, encoded and raw payload, and host clock"
+        reason = "CRDT op application binds storage, sender, socket, op identity, encoded and raw payload, and clock"
     )]
     async fn apply_crdt_op(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         sender_id: u64,
-        ws: &WebSocket,
+        ws: &W,
         op_id: &str,
         payload_b64: &str,
         payload: &[u8],
@@ -150,8 +156,7 @@ impl SessionActor {
             }
             state.seq.saturating_add(1)
         };
-        let fresh = match store::append_crdt_op(ctx.sql(), candidate_seq, op_id, payload, now).await
-        {
+        let fresh = match store::append_crdt_op(sql, candidate_seq, op_id, payload, now).await {
             Ok(fresh) => fresh,
             Err(_error) => {
                 send_frame(
@@ -178,7 +183,7 @@ impl SessionActor {
             return;
         }
         self.commit_crdt_op(
-            ctx,
+            sql,
             ws,
             (sender_id, candidate_seq, now),
             (op_id, payload_b64, payload),
@@ -188,8 +193,8 @@ impl SessionActor {
 
     async fn commit_crdt_op(
         &self,
-        ctx: &Ctx<Self>,
-        ws: &WebSocket,
+        sql: &dyn ActorSql,
+        ws: &W,
         meta: (u64, u64, u64),
         op: (&str, &str, &[u8]),
     ) {
@@ -212,7 +217,7 @@ impl SessionActor {
             } else {
                 None
             };
-            let targets: Vec<WebSocket> = state
+            let targets: Vec<W> = state
                 .peers
                 .values()
                 .filter(|peer| {
@@ -224,7 +229,7 @@ impl SessionActor {
             (state.seq, plan, targets)
         };
         if let Some((snapshot, ops)) = compact_plan
-            && store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq)
+            && store::compact_crdt_snapshot(sql, &snapshot, seq)
                 .await
                 .is_ok()
         {
@@ -251,25 +256,25 @@ impl SessionActor {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "stream op application binds context, sender, socket, op identity, encoded and raw payload, and host clock"
+        reason = "stream op application binds storage, sender, socket, op identity, encoded and raw payload, and clock"
     )]
     async fn apply_stream_op(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         sender_id: u64,
-        ws: &WebSocket,
+        ws: &W,
         op_id: &str,
         payload_b64: &str,
         payload: &[u8],
         now: u64,
     ) {
         let candidate_seq = self.state.lock().await.seq.saturating_add(1);
-        match store::append_stream_entry(ctx.sql(), candidate_seq, op_id, payload, now).await {
+        match store::append_stream_entry(sql, candidate_seq, op_id, payload, now).await {
             Ok(true) => {
                 let (seq, fanout) = {
                     let mut state = self.state.lock().await;
                     state.seq = state.seq.max(candidate_seq);
-                    let targets: Vec<WebSocket> = state
+                    let targets: Vec<W> = state
                         .peers
                         .values()
                         .filter(|peer| {
@@ -323,20 +328,21 @@ impl SessionActor {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "connector bridge dispatch binds context, address, socket, op payload, capability, auth and host clock"
+        reason = "connector bridge dispatch binds storage, dispatcher, address, socket, payload, capability, auth and clock"
     )]
     async fn apply_connector_op(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
+        dispatcher: Option<&dyn ActorDispatcher>,
         address: &SessionAddress,
-        ws: &WebSocket,
+        ws: &W,
         op_id: &str,
         payload: &[u8],
         cap: &SessionCapability,
         bridge_auth: Option<&str>,
         now: u64,
     ) {
-        let seen = match store::has_connector_dedupe(ctx.sql(), op_id).await {
+        let seen = match store::has_connector_dedupe(sql, op_id).await {
             Ok(seen) => seen,
             Err(_error) => {
                 send_frame(
@@ -366,11 +372,11 @@ impl SessionActor {
             "eventId": op_id,
             "event": parsed_event,
         });
-        let started = now_ms();
-        let outcome = match ctx.client() {
-            Ok(client) => {
+        let started = self.now_ms();
+        let outcome = match dispatcher {
+            Some(dispatcher) => {
                 dispatch_cell_action(
-                    &client,
+                    dispatcher,
                     address,
                     DEFAULT_CONNECTOR_RECEIVE_ACTION,
                     op_id,
@@ -379,14 +385,14 @@ impl SessionActor {
                 )
                 .await
             }
-            Err(error) => Err(error),
+            None => Err(anyhow::anyhow!("actor dispatcher unavailable")),
         };
-        let latency = now_ms().saturating_sub(started);
+        let latency = self.now_ms().saturating_sub(started);
         let bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
         self.telemetry.emit(
             TelemetryEvent::structural(
                 TelemetryEventKind::ConnectorEvent,
-                now_ms(),
+                self.now_ms(),
                 &address.scope_key(),
                 address.kind.as_str(),
                 &address.resource_key,
@@ -395,7 +401,7 @@ impl SessionActor {
             .with_metrics(bytes, latency, 0),
         );
         self.finish_connector_op(
-            ctx,
+            sql,
             address,
             ws,
             &cap.principal,
@@ -407,9 +413,9 @@ impl SessionActor {
 
     async fn finish_connector_op(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         address: &SessionAddress,
-        ws: &WebSocket,
+        ws: &W,
         principal: &str,
         meta: (&str, u64, u64, u64),
         outcome: anyhow::Result<CellActionOutcome>,
@@ -417,7 +423,7 @@ impl SessionActor {
         let (op_id, now, bytes, latency) = meta;
         match outcome {
             Ok(answer) if answer.committed() => {
-                if let Err(error) = store::record_connector_dedupe(ctx.sql(), op_id, now).await {
+                if let Err(error) = store::record_connector_dedupe(sql, op_id, now).await {
                     tracing::warn!(
                         error = %format!("{error:#}"),
                         "failed to persist connector dedupe key after CellActor commit"
@@ -428,11 +434,11 @@ impl SessionActor {
                     state.seq = state.seq.saturating_add(1);
                     state.seq
                 };
-                let _advanced = store::advance_seq(ctx.sql(), seq).await;
+                let _advanced = store::advance_seq(sql, seq).await;
                 self.telemetry.emit(
                     TelemetryEvent::structural(
                         TelemetryEventKind::ActionCommitted,
-                        now_ms(),
+                        self.now_ms(),
                         &address.scope_key(),
                         address.kind.as_str(),
                         &address.resource_key,
@@ -454,7 +460,7 @@ impl SessionActor {
                 self.telemetry.emit(
                     TelemetryEvent::structural(
                         TelemetryEventKind::ActionRefused,
-                        now_ms(),
+                        self.now_ms(),
                         &address.scope_key(),
                         address.kind.as_str(),
                         &address.resource_key,
@@ -481,7 +487,7 @@ impl SessionActor {
         }
     }
 
-    async fn prepare_checkpoint(&self, ws: &WebSocket, now: u64) -> Option<PreparedCheckpoint> {
+    async fn prepare_checkpoint(&self, ws: &W, now: u64) -> Option<PreparedCheckpoint<W>> {
         let state = self.state.lock().await;
         if state.locked {
             send_frame(
@@ -517,12 +523,17 @@ impl SessionActor {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "checkpoint binds storage, optional bridge, address, sender id, socket, action id and key"
+    )]
     pub(super) async fn handle_checkpoint(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
+        dispatcher: Option<&dyn ActorDispatcher>,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
         action_id: &str,
         idempotency_key: &str,
     ) -> bool {
@@ -541,10 +552,10 @@ impl SessionActor {
             return true;
         }
         let _checkpoint_guard = self.checkpoint_lock.lock().await;
-        let Some(prepared) = self.prepare_checkpoint(ws, now_ms()).await else {
+        let Some(prepared) = self.prepare_checkpoint(ws, self.now_ms()).await else {
             return true;
         };
-        let started = now_ms();
+        let started = self.now_ms();
         let input = json!({
             "resourceKey": address.resource_key,
             "sessionKind": address.kind.as_str(),
@@ -553,10 +564,10 @@ impl SessionActor {
             "state": prepared.projected,
         });
         let bytes = u64::try_from(prepared.snapshot.len()).unwrap_or(u64::MAX);
-        let outcome = match ctx.client() {
-            Ok(client) => {
+        let outcome = match dispatcher {
+            Some(dispatcher) => {
                 dispatch_cell_action(
-                    &client,
+                    dispatcher,
                     address,
                     action_id,
                     idempotency_key,
@@ -565,13 +576,13 @@ impl SessionActor {
                 )
                 .await
             }
-            Err(error) => Err(error),
+            None => Err(anyhow::anyhow!("actor dispatcher unavailable")),
         };
-        let latency = now_ms().saturating_sub(started);
+        let latency = self.now_ms().saturating_sub(started);
         match outcome {
             Ok(answer) if answer.committed() => {
                 self.commit_checkpoint_success(
-                    ctx,
+                    sql,
                     address,
                     ws,
                     (&cap.principal, action_id, idempotency_key, prepared.digest),
@@ -607,7 +618,7 @@ impl SessionActor {
     fn emit_checkpoint_refusal(
         &self,
         address: &SessionAddress,
-        ws: &WebSocket,
+        ws: &W,
         principal: &str,
         code: &str,
         metrics: (u64, u64),
@@ -616,7 +627,7 @@ impl SessionActor {
         self.telemetry.emit(
             TelemetryEvent::structural(
                 TelemetryEventKind::ActionRefused,
-                now_ms(),
+                self.now_ms(),
                 &address.scope_key(),
                 address.kind.as_str(),
                 &address.resource_key,
@@ -633,18 +644,18 @@ impl SessionActor {
 
     async fn commit_checkpoint_success(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         address: &SessionAddress,
-        ws: &WebSocket,
+        ws: &W,
         ids: (&str, &str, &str, String),
         metrics: (u64, u64, u64, u64, u32),
-        delivery: (Vec<u8>, Vec<WebSocket>),
+        delivery: (Vec<u8>, Vec<W>),
     ) {
         let (principal, action_id, idempotency_key, digest) = ids;
         let (next_rev, seq, bytes, latency, ops_before) = metrics;
         let (snapshot, peers) = delivery;
-        let _recorded = store::record_checkpoint(ctx.sql(), next_rev, &digest).await;
-        let compacted = store::compact_crdt_snapshot(ctx.sql(), &snapshot, seq)
+        let _recorded = store::record_checkpoint(sql, next_rev, &digest).await;
+        let compacted = store::compact_crdt_snapshot(sql, &snapshot, seq)
             .await
             .is_ok();
         {
@@ -679,7 +690,7 @@ impl SessionActor {
             self.telemetry.emit(
                 TelemetryEvent::structural(
                     kind,
-                    now_ms(),
+                    self.now_ms(),
                     &address.scope_key(),
                     address.kind.as_str(),
                     &address.resource_key,

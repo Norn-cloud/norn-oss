@@ -1,46 +1,27 @@
 //! `RivetEngine`: [`SqlEngine`] over one Rivet actor's embedded `SQLite`.
 //!
-//! The seam is synchronous and Rivet's `SQLite` is async, so the engine lives on
-//! the actor's cell thread ([`crate::thread`]) and blocks on each statement
-//! from there. With `RivetKit`'s `sqlite-local` feature `SQLite` runs in this
-//! process on Rivet's VFS; a commit returns once the VFS commit is fsynced on
-//! a majority of the control plane's instances (spike section 1).
-//!
-//! A transaction is one `RivetKit` manual transaction (`begin_transaction`, then
-//! `commit` or `rollback`). Norn refuses a nested transaction before the
-//! platform sees it, and refuses SQL that would control a transaction itself.
+//! Shared SQL guards (`refuse_transaction_control`, `statements`, `mutated_table`)
+//! and [`StatementHook`] live in [`norn_host::sql`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::live::changes::{Changes, Committed};
-
 use norn_cell::CellError;
 use norn_cell::engine::{ReadIsolation, SqlEngine, SqlValue, WriteRevision, validate_bindings};
-use rivetkit::{BindParam, ColumnValue, SqliteDb, SqliteTransaction};
+pub use norn_host::sql::StatementHook;
+use norn_host::sql::{mutated_table, refuse_transaction_control, statements};
+use rivetkit::{SqliteDb, SqliteTransaction};
 use tokio::runtime::Handle;
 
-/// How long one commit's transaction may stay open before `RivetKit` expires
-/// it. A provisioning set is the longest ordinary commit (thousands of
-/// statements, well under a second); a conformance hold spins at most 40 s.
+use crate::live::changes::{Changes, Committed};
+use crate::runtime_adapter::{decode_column_value, encode_sql_value};
+
+/// How long one commit's transaction may stay open before `RivetKit` expires it.
 const TRANSACTION_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// Tables the host platform keeps in the actor's own database: `RivetKit`'s
-/// internal storage (state, KV, queue, schedules) and this host's alarm and
-/// scope rows ([`crate::alarm`]). They are never cell state.
+/// Tables the host platform keeps in the actor's own database.
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
-
-/// A hook into every statement the engine runs, for the host conformance
-/// seams only (the `conformance` module); production builds install none.
-pub trait StatementHook {
-    /// A transaction began.
-    fn begin(&self);
-    /// A statement ran; `in_transaction` when inside [`SqlEngine::transaction`].
-    fn ran(&self, in_transaction: bool);
-    /// The outermost transaction's body returned `Ok` and is about to commit.
-    fn before_commit(&self);
-}
 
 /// One actor's `SQLite`, driven from its cell thread.
 pub struct RivetEngine {
@@ -130,7 +111,7 @@ impl RivetEngine {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
         self.revision.note(sql);
-        let bindings = params.iter().map(encode).collect::<Vec<_>>();
+        let bindings = params.iter().map(encode_sql_value).collect::<Vec<_>>();
         let active = self.active.borrow().clone();
         let result = match active {
             Some(tx) => self.block(tx.execute(sql, Some(bindings))),
@@ -139,11 +120,11 @@ impl RivetEngine {
         self.note();
         let result = result?;
         self.capture(sql, params);
-        result
+        Ok(result
             .rows
             .into_iter()
-            .map(|row| row.into_iter().map(decode).collect())
-            .collect()
+            .map(|row| row.into_iter().map(decode_column_value).collect())
+            .collect())
     }
 }
 
@@ -151,157 +132,7 @@ fn backend(error: &anyhow::Error) -> CellError {
     CellError::Engine(format!("Rivet SQLite: {error:#}"))
 }
 
-fn encode(value: &SqlValue) -> BindParam {
-    match value {
-        SqlValue::Null => BindParam::Null,
-        SqlValue::Integer(value) => BindParam::Integer(*value),
-        SqlValue::Real(value) => BindParam::Float(*value),
-        SqlValue::Text(value) => BindParam::Text(value.clone()),
-        SqlValue::Blob(value) => BindParam::Blob(value.clone()),
-    }
-}
-
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every engine decodes through a fallible step; Rivet's values are all representable"
-)]
-fn decode(value: ColumnValue) -> Result<SqlValue, CellError> {
-    Ok(match value {
-        ColumnValue::Null => SqlValue::Null,
-        ColumnValue::Integer(value) => SqlValue::Integer(value),
-        ColumnValue::Float(value) => SqlValue::Real(value),
-        ColumnValue::Text(value) => SqlValue::Text(value),
-        ColumnValue::Blob(value) => SqlValue::Blob(value),
-    })
-}
-
-/// Refuses SQL that controls a transaction: only the adapter may, as on
-/// native `SQLite` (its authorizer) and the Durable Object (the platform). Each
-/// statement's first keyword is read past comments, outside quoted text.
-fn refuse_transaction_control(sql: &str) -> Result<(), CellError> {
-    const CONTROL: &[&str] = &["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"];
-    for statement in statements(sql) {
-        let word = first_keyword(statement).to_ascii_uppercase();
-        if CONTROL.contains(&word.as_str()) {
-            return Err(CellError::Engine(
-                "transaction control is the adapter's".to_owned(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// `sql` split at each `;` outside quotes and comments.
-fn statements(sql: &str) -> Vec<&str> {
-    let bytes = sql.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        let next = bytes.get(index.saturating_add(1)).copied();
-        match byte {
-            b'\'' | b'"' | b'`' => {
-                index = skip_until(bytes, index.saturating_add(1), byte);
-            }
-            b'[' => {
-                index = skip_until(bytes, index.saturating_add(1), b']');
-            }
-            b'-' if next == Some(b'-') => {
-                index = skip_until(bytes, index, b'\n');
-            }
-            b'/' if next == Some(b'*') => {
-                index = skip_block_comment(bytes, index.saturating_add(2));
-            }
-            b';' => {
-                out.push(sql.get(start..index).unwrap_or_default());
-                start = index.saturating_add(1);
-                index = start;
-            }
-            _ => {
-                index = index.saturating_add(1);
-            }
-        }
-    }
-    out.push(sql.get(start..).unwrap_or_default());
-    out
-}
-
-/// The index just past the next `end` at or after `from` (or the end).
-fn skip_until(bytes: &[u8], from: usize, end: u8) -> usize {
-    bytes
-        .iter()
-        .skip(from)
-        .position(|&byte| byte == end)
-        .map_or(bytes.len(), |offset| {
-            from.saturating_add(offset).saturating_add(1)
-        })
-}
-
-fn skip_block_comment(bytes: &[u8], from: usize) -> usize {
-    let mut index = from;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'*' && bytes.get(index.saturating_add(1)) == Some(&b'/') {
-            return index.saturating_add(2);
-        }
-        index = index.saturating_add(1);
-    }
-    bytes.len()
-}
-
-/// The statement's first word, past whitespace and comments.
-fn skip_comments(statement: &str) -> &str {
-    let mut rest = statement;
-    loop {
-        rest = rest.trim_start();
-        if let Some(line) = rest.strip_prefix("--") {
-            rest = line.split_once('\n').map_or("", |(_, after)| after);
-        } else if let Some(block) = rest.strip_prefix("/*") {
-            rest = block.split_once("*/").map_or("", |(_, after)| after);
-        } else {
-            break;
-        }
-    }
-    rest
-}
-
-fn first_keyword(statement: &str) -> &str {
-    let rest = skip_comments(statement);
-    let end = rest
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .unwrap_or(rest.len());
-    rest.get(..end).unwrap_or_default()
-}
-
-/// Table targeted by a mutation emitted by `SqlEngine` callers. Identifiers
-/// and grammar keywords are parsed separately from literals and bindings.
-fn mutated_table(sql: &str) -> Option<(String, &str)> {
-    let sql = skip_comments(sql);
-    let verb = first_keyword(sql);
-    let normalized = verb.to_ascii_uppercase();
-    let mut words = sql.get(verb.len()..)?.split_whitespace();
-    let table = match normalized.as_str() {
-        "INSERT" | "REPLACE" => {
-            words.find(|word| word.eq_ignore_ascii_case("INTO"))?;
-            words.next()?
-        }
-        "UPDATE" => match words.next()? {
-            keyword if keyword.eq_ignore_ascii_case("OR") => {
-                words.next()?;
-                words.next()?
-            }
-            name => name,
-        },
-        "DELETE" => {
-            words.find(|word| word.eq_ignore_ascii_case("FROM"))?;
-            words.next()?
-        }
-        _ => return None,
-    };
-    Some((normalized, table.split('(').next()?.trim_matches('"')))
-}
-
-/// Ends the open transaction on every exit, unwinding included: whatever is
-/// still active when this drops is rolled back.
+/// Ends the open transaction on every exit, unwinding included.
 struct Active<'a>(&'a RivetEngine);
 
 impl Drop for Active<'_> {
@@ -325,15 +156,10 @@ impl SqlEngine for RivetEngine {
         self.checkpoint_key
     }
 
-    /// Every request to the actor runs on its one cell thread, in order, and
-    /// no other code writes cell tables (`RivetKit` writes only its own), so
-    /// nothing writes between two reads of one call.
     fn read_isolation(&self) -> ReadIsolation {
         ReadIsolation::ExclusiveSynchronous
     }
 
-    /// The cell thread is the cell tables' only writer, so a count of the
-    /// writes it ran is a revision.
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         Ok(self.revision.current(self.active.borrow().is_some()))
     }

@@ -1,35 +1,39 @@
-//! WebSocket lifecycle, capability auth, sync, ephemeral presence, and admin revoke
-//! handlers for [`SessionActor`].
+//! Portable WebSocket peer lifecycle, capability auth, sync, presence, and
+//! admin revoke handlers for [`SessionEngine`].
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rivetkit::{Ctx, WebSocket, WsMessage};
 use serde_json::Value;
-use tokio::sync::mpsc;
 
-use crate::actor::now_ms;
+use crate::runtime::{ActorDispatcher, ActorSql, WsFrame, WsTransport};
 use crate::telemetry::{TelemetryEvent, TelemetryEventKind};
 
-use super::capability::{CapabilityDenied, SessionCapability, SessionSigner};
+use super::capability::{CapabilityDenied, SessionCapability};
 use super::frame::{
-    MAX_PEERS_PER_SESSION, MAX_QUEUED_SESSION_FRAMES, MAX_SESSION_FRAME_BYTES, PresenceCursor,
-    SESSION_HELLO, SessionAddress, SessionFrame, SessionKind,
+    MAX_PEERS_PER_SESSION, MAX_SESSION_FRAME_BYTES, PresenceCursor, SESSION_HELLO, SessionAddress,
+    SessionFrame, SessionKind,
 };
-use super::{Peer, RateBucket, SessionActor, send_frame, store};
+use super::{Peer, RateBucket, SessionEngine, send_frame, store};
 
 /// Maximum router `SESSION_HELLO` bootstrap frame size.
 const MAX_SESSION_HELLO_BYTES: usize = 16 * 1024;
 
-impl SessionActor {
-    pub(super) async fn accept_socket(self: Arc<Self>, ctx: Ctx<Self>, ws: &WebSocket) {
-        let address = match self.ensure_hydrated(&ctx).await {
+impl<W: WsTransport> SessionEngine<W> {
+    /// Admit a newly accepted WebSocket peer, returning its `(address, peer_id)`
+    /// or `None` after closing the socket on error/capacity overflow.
+    pub async fn register_peer(
+        &self,
+        sql: &dyn ActorSql,
+        raw_key: &str,
+        ws: &W,
+    ) -> Option<(SessionAddress, u64)> {
+        let address = match self.ensure_hydrated(sql, raw_key).await {
             Ok(address) => address,
             Err(_error) => {
                 ws.close(Some(1011), Some("session unavailable".to_owned()))
                     .await;
-                return;
+                return None;
             }
         };
         let id = self.next_peer.fetch_add(1, Ordering::AcqRel);
@@ -49,7 +53,7 @@ impl SessionActor {
                         capability: None,
                         bridge_authorization: None,
                         rate: RateBucket {
-                            window_start_ms: now_ms(),
+                            window_start_ms: self.now_ms(),
                             used: 0,
                         },
                     },
@@ -60,48 +64,13 @@ impl SessionActor {
         if !admitted {
             ws.close(Some(1013), Some("too many session peers".to_owned()))
                 .await;
-            return;
+            return None;
         }
-        let (tx, mut rx) = mpsc::channel::<WsMessage>(MAX_QUEUED_SESSION_FRAMES);
-        let ws_overflow = ws.clone();
-        ws.configure_message_event_callback(Some(Arc::new(move |message, _index| {
-            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(message) {
-                let ws_close = ws_overflow.clone();
-                tokio::spawn(async move {
-                    ws_close
-                        .close(Some(1008), Some("session peer overwhelmed".to_owned()))
-                        .await;
-                });
-            }
-            Ok(())
-        })));
-        let actor_close = Arc::downgrade(&self);
-        let close_addr = address.clone();
-        ws.configure_close_event_callback(Some(Arc::new(move |_code, _reason, _clean| {
-            let actor = actor_close.upgrade();
-            let addr = close_addr.clone();
-            Box::pin(async move {
-                if let Some(actor) = actor {
-                    actor.disconnect_peer(id, &addr).await;
-                }
-                Ok::<(), anyhow::Error>(())
-            })
-        })));
-        let ws_loop = ws.clone();
-        tokio::spawn(async move {
-            while let Some(message) = rx.recv().await {
-                if !self
-                    .handle_ws_message(&ctx, &address, id, &ws_loop, message)
-                    .await
-                {
-                    break;
-                }
-            }
-            self.disconnect_peer(id, &address).await;
-        });
+        Some((address, id))
     }
 
-    async fn disconnect_peer(&self, id: u64, address: &SessionAddress) {
+    /// Cleanly remove a disconnected peer and clear its ephemeral presence.
+    pub async fn disconnect_peer(&self, id: u64, address: &SessionAddress) {
         let removed = {
             let mut state = self.state.lock().await;
             let peer = state.peers.remove(&id);
@@ -114,7 +83,7 @@ impl SessionActor {
         if let Some((peer, remaining)) = removed {
             let mut event = TelemetryEvent::structural(
                 TelemetryEventKind::SessionDisconnected,
-                now_ms(),
+                self.now_ms(),
                 &address.scope_key(),
                 address.kind.as_str(),
                 &address.resource_key,
@@ -129,15 +98,18 @@ impl SessionActor {
         }
     }
 
-    async fn handle_ws_message(
+    /// Handle one inbound WebSocket frame for peer `id`; returns `false` when
+    /// the socket was closed and its loop should stop.
+    pub async fn handle_ws_frame(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
+        dispatcher: Option<&dyn ActorDispatcher>,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
-        message: WsMessage,
+        ws: &W,
+        frame: WsFrame,
     ) -> bool {
-        let WsMessage::Text(raw) = message else {
+        let WsFrame::Text(raw) = frame else {
             ws.close(Some(1003), Some("text frames only".to_owned()))
                 .await;
             return false;
@@ -169,14 +141,14 @@ impl SessionActor {
                 .await;
             return false;
         }
-        let frame = match SessionFrame::from_wire_text(&raw) {
-            Ok(frame) => frame,
+        let parsed = match SessionFrame::from_wire_text(&raw) {
+            Ok(parsed) => parsed,
             Err((code, msg)) => {
                 send_frame(ws, &SessionFrame::error(code, msg, false));
                 return true;
             }
         };
-        match frame {
+        match parsed {
             SessionFrame::Auth { capability } => {
                 self.handle_auth(address, id, ws, &capability).await
             }
@@ -185,13 +157,13 @@ impl SessionActor {
                 seq,
                 ..
             } => {
-                self.handle_sync(ctx, address, id, ws, &state_vector_b64, seq)
+                self.handle_sync(sql, address, id, ws, &state_vector_b64, seq)
                     .await
             }
             SessionFrame::Op {
                 op_id, payload_b64, ..
             } => {
-                self.handle_op(ctx, address, id, ws, &op_id, &payload_b64)
+                self.handle_op(sql, dispatcher, address, id, ws, &op_id, &payload_b64)
                     .await
             }
             SessionFrame::Presence {
@@ -209,28 +181,30 @@ impl SessionActor {
                 idempotency_key,
                 ..
             } => {
-                self.handle_checkpoint(ctx, address, id, ws, &action_id, &idempotency_key)
-                    .await
+                self.handle_checkpoint(
+                    sql,
+                    dispatcher,
+                    address,
+                    id,
+                    ws,
+                    &action_id,
+                    &idempotency_key,
+                )
+                .await
             }
             SessionFrame::Revoke {
                 principal, reason, ..
             } => {
-                self.handle_peer_revoke(ctx, address, id, ws, &principal, &reason)
+                self.handle_peer_revoke(sql, address, id, ws, &principal, &reason)
                     .await
             }
             SessionFrame::Ack { .. } | SessionFrame::Error { .. } => true,
         }
     }
 
-    async fn handle_auth(
-        &self,
-        address: &SessionAddress,
-        id: u64,
-        ws: &WebSocket,
-        token: &str,
-    ) -> bool {
-        let now = now_ms();
-        let signer = match SessionSigner::from_config(&self.config) {
+    async fn handle_auth(&self, address: &SessionAddress, id: u64, ws: &W, token: &str) -> bool {
+        let now = self.now_ms();
+        let signer = match self.signer() {
             Ok(signer) => signer,
             Err(denied) => {
                 send_frame(
@@ -329,9 +303,9 @@ impl SessionActor {
     pub(super) async fn require_authenticated(
         &self,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
     ) -> Option<(SessionCapability, String, Option<String>)> {
-        let now = now_ms();
+        let now = self.now_ms();
         let info = {
             let state = self.state.lock().await;
             let peer = state.peers.get(&id)?;
@@ -374,10 +348,10 @@ impl SessionActor {
 
     async fn handle_sync(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
         state_vector_b64: &str,
         since_seq: u64,
     ) -> bool {
@@ -385,7 +359,7 @@ impl SessionActor {
             return true;
         }
         if address.kind == SessionKind::Stream {
-            let entries = match store::stream_since(ctx.sql(), since_seq).await {
+            let entries = match store::stream_since(sql, since_seq).await {
                 Ok(entries) => entries,
                 Err(_error) => {
                     send_frame(
@@ -469,7 +443,7 @@ impl SessionActor {
         &self,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
         cursor: Option<PresenceCursor>,
         typing: bool,
         presence_state: Option<Value>,
@@ -478,7 +452,7 @@ impl SessionActor {
         let Some((cap, peer_id, _auth)) = self.require_authenticated(id, ws).await else {
             return true;
         };
-        let now = now_ms();
+        let now = self.now_ms();
         let update = {
             let mut state = self.state.lock().await;
             let result = state.presence.upsert(
@@ -491,7 +465,7 @@ impl SessionActor {
             );
             match result {
                 Ok((entry, new_peak)) => {
-                    let targets: Vec<WebSocket> = state
+                    let targets: Vec<W> = state
                         .peers
                         .values()
                         .filter(|peer| {
@@ -535,10 +509,10 @@ impl SessionActor {
 
     async fn handle_peer_revoke(
         &self,
-        ctx: &Ctx<Self>,
+        sql: &dyn ActorSql,
         address: &SessionAddress,
         id: u64,
-        ws: &WebSocket,
+        ws: &W,
         principal: &str,
         reason: &str,
     ) -> bool {
@@ -558,12 +532,12 @@ impl SessionActor {
         }
         let kicked = match self
             .revoke_principal(
-                ctx,
+                sql,
                 address,
                 principal,
                 reason,
                 super::capability::DEFAULT_CAPABILITY_LIFETIME_MS,
-                now_ms(),
+                self.now_ms(),
             )
             .await
         {

@@ -36,6 +36,7 @@ mod jwks;
 pub mod live;
 pub mod olap;
 pub mod router;
+pub mod runtime_adapter;
 pub mod session;
 pub mod telemetry;
 pub mod thread;

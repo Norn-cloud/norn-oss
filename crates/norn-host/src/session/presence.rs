@@ -1,8 +1,4 @@
 //! Ephemeral RAM-only presence, cursors, and typing indicators for `SessionActor`.
-//!
-//! Presence state is never written to SQLite: updates fan out in memory across connected
-//! peer sockets, expire automatically by TTL, prune immediately on disconnect, and clear
-//! completely when the actor sleeps.
 
 use std::collections::BTreeMap;
 
@@ -56,9 +52,6 @@ pub struct PresenceMap {
 impl PresenceMap {
     /// Insert or refresh one peer's ephemeral presence. Returns whether a new peak peer
     /// count was reached along with the clamped entry.
-    ///
-    /// # Errors
-    /// Returns an error when the session has already reached [`MAX_PEERS_PER_SESSION`].
     pub fn upsert(
         &mut self,
         peer_id: String,

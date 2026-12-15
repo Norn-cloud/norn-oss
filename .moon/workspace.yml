@@ -27,6 +27,7 @@ projects:
   norn-datalog: "crates/norn-datalog"
   norn-expr: "crates/norn-expr"
   norn-formats: "crates/norn-formats"
+  norn-host: "crates/norn-host"
   norn-intake-gateway: "crates/norn-intake-gateway"
   norn-ir: "crates/norn-ir"
   norn-kernel: "crates/norn-kernel"

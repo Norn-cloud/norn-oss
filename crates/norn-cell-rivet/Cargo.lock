@@ -3506,6 +3506,7 @@ dependencies = [
  "norn-api",
  "norn-cell",
  "norn-cell-do",
+ "norn-host",
  "norn-olap-datafusion",
  "reqwest",
  "rivet-envoy-protocol",
@@ -3592,6 +3593,27 @@ dependencies = [
  "norn-ir",
  "thiserror 2.0.20",
  "zen-expression",
+]
+
+[[package]]
+name = "norn-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum 0.8.9",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "http",
+ "norn-api",
+ "norn-cell",
+ "norn-cell-do",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

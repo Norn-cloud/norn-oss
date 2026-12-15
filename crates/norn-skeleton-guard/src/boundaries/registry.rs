@@ -68,6 +68,7 @@ pub(super) const CRATES: &[Boundary] = &[
             "norn-api",
             "norn-cell",
             "norn-cell-do",
+            "norn-host",
             "norn-olap-datafusion",
         ],
         dev_only_norn: &[],
@@ -176,6 +177,13 @@ pub(super) const CRATES: &[Boundary] = &[
         ring: Ring::One,
         allowed_norn: &["norn-ir", "norn-expr"],
         dev_only_norn: &["norn-checker"],
+        third_party: &[],
+    },
+    Boundary {
+        name: "norn-host",
+        ring: Ring::One,
+        allowed_norn: &["norn-api", "norn-cell", "norn-cell-do"],
+        dev_only_norn: &[],
         third_party: &[],
     },
     Boundary {

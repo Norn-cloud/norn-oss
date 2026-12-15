@@ -1,3 +1,5 @@
+//! Dependency change tracking for live subscriptions (`UI-LIVE-1`).
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,45 +9,68 @@ use norn_cell::engine::SqlValue;
 
 const MAX_OBJECT_CHANGES: usize = 4096;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Domain {
+/// Coarse invalidation domains tracked alongside per-object changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Domain {
+    /// Any object type or key may have changed.
     AllObjects,
+    /// Definitions, policy, or open-checkpoint fence changed.
     Policy,
+    /// A read view or ledger/receipt cursor changed.
     View,
+    /// The inbox changed.
     Inbox,
+    /// Decisions changed.
     Decisions,
+    /// Automation runs changed.
     Runs,
+    /// Scenarios changed.
     Scenarios,
 }
 
-#[derive(Default)]
-pub(crate) struct Changes {
-    pub(crate) objects: BTreeSet<(String, String)>,
+/// Set of object mutations and coarse domains accumulated since the last publish.
+#[derive(Debug, Default, Clone)]
+pub struct Changes {
+    /// Mutated `(object_type, object_key)` pairs.
+    pub objects: BTreeSet<(String, String)>,
     domains: BTreeSet<Domain>,
 }
 
 impl Changes {
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether no object or domain change has been recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         self.objects.is_empty() && self.domains.is_empty()
     }
 
-    pub(crate) fn mark(&mut self, domain: Domain) {
+    /// Mark a coarse domain dirty.
+    pub fn mark(&mut self, domain: Domain) {
         self.domains.insert(domain);
     }
 
-    pub(crate) fn touches(&self, domain: Domain) -> bool {
+    /// Whether `domain` is marked dirty.
+    #[must_use]
+    pub fn touches(&self, domain: Domain) -> bool {
         self.domains.contains(&domain)
     }
 
-    pub(crate) fn intersects(&self, dependency: &Dependency) -> bool {
+    /// Whether these changes may affect a live subscription's `dependency`.
+    #[must_use]
+    pub fn intersects(&self, dependency: &Dependency) -> bool {
         self.touches(Domain::Policy)
             || match dependency {
                 Dependency::Object { object_type, key } => {
                     self.touches(Domain::AllObjects)
-                        || self.objects.iter().any(|(changed_type, changed_key)| {
-                            changed_type == object_type
-                                && key.as_ref().is_none_or(|key| key == changed_key)
-                        })
+                        || match key {
+                            Some(specific) => self
+                                .objects
+                                .contains(&(object_type.clone(), specific.clone())),
+                            None => self
+                                .objects
+                                .range((object_type.clone(), String::new())..)
+                                .next()
+                                .is_some_and(|(changed_type, _)| changed_type == object_type),
+                        }
                 }
                 Dependency::View => self.touches(Domain::View),
                 Dependency::Inbox => self.touches(Domain::Inbox),
@@ -56,7 +81,8 @@ impl Changes {
             }
     }
 
-    pub(crate) fn merge(&mut self, incoming: Self) {
+    /// Merge `incoming` into this change set, enforcing the object-set bound.
+    pub fn merge(&mut self, incoming: Self) {
         self.objects.extend(incoming.objects);
         self.domains.extend(incoming.domains);
         self.bound();
@@ -111,7 +137,8 @@ impl Changes {
         self.mark(Domain::Inbox);
     }
 
-    pub(crate) fn note(&mut self, verb: &str, table: &str, params: &[SqlValue]) {
+    /// Record a SQL mutation (`verb`, `table`, `params`) emitted by a `SqlEngine`.
+    pub fn note(&mut self, verb: &str, table: &str, params: &[SqlValue]) {
         match (verb, table) {
             ("INSERT", "_norn_fact_values") => {
                 self.object(params, (2, 3));
@@ -160,16 +187,22 @@ impl Changes {
     }
 }
 
-pub(crate) struct Committed {
-    pub(crate) epoch: u64,
-    pub(crate) policy_epoch: u64,
+/// Per-cell change accumulator synchronized with the active live-watcher generation.
+#[derive(Debug)]
+pub struct Committed {
+    /// Monotonic commit epoch (incremented on any non-empty change).
+    pub epoch: u64,
+    /// Monotonic policy epoch (incremented on any `Domain::Policy` change).
+    pub policy_epoch: u64,
     pending: Changes,
     watchers: Arc<AtomicU64>,
     generation: u64,
 }
 
 impl Committed {
-    pub(crate) fn new(watchers: Arc<AtomicU64>) -> Self {
+    /// Create a fresh tracker linked to `watchers` (odd = active live readers).
+    #[must_use]
+    pub fn new(watchers: Arc<AtomicU64>) -> Self {
         Self {
             epoch: 0,
             policy_epoch: 0,
@@ -188,12 +221,14 @@ impl Committed {
         generation
     }
 
-    pub(crate) fn take(&mut self) -> Changes {
+    /// Drain all pending changes accumulated while watchers were active.
+    pub fn take(&mut self) -> Changes {
         self.generation();
         std::mem::take(&mut self.pending)
     }
 
-    pub(crate) fn push(&mut self, changes: Changes) {
+    /// Push a committed [`Changes`] set; ignored when empty, retained only while watched.
+    pub fn push(&mut self, changes: Changes) {
         if changes.is_empty() {
             return;
         }
