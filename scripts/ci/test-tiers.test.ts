@@ -212,7 +212,7 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
       { pkg: "norn-cell", kind: "test", needle: "vopr::" },
       { pkg: "norn-cell", kind: "test", needle: "dpor_cell_interleavings::" },
       { pkg: "norn-cell-do", kind: "test", needle: "faults::" },
-      { pkg: "norn-testkit", kind: "test", needle: "pack_mbt_adversarial::" },
+      { pkg: "norn-tests-runtime", kind: "test", needle: "pack_mbt_adversarial::" },
     ]
 
     const releaseCases = active.filter(tc => tc.releaseEvidence)

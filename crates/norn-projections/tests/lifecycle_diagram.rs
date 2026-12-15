@@ -19,7 +19,7 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
         "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
     }))
     .expect("decodes");
-    crate::check_property(1..=16, |count| {
+    super::check_property(1..=16, |count| {
         let mut states = vec!["open"; count];
         states.push("closed");
         let title = format!("acme.Order{}---\nmalicious: true", "\n".repeat(count));

@@ -1,4 +1,4 @@
-use crate::TestResult;
+use super::TestResult;
 use norn_projections::{
     BlockingKeySpec as BK, BlockingRule, ComparisonRule as CR, DistanceMetric as DM,
     EntityLineageStore, EntityRecord as Rec, FellegiSunterConfig, FellegiSunterModel as FsModel,
@@ -44,7 +44,7 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
     ];
     let cfg = FellegiSunterConfig::default();
     let m1 = FsModel::fit(&records, &[], &rules, &cfg)?;
-    crate::check_oracle(0..records.len(), |shift| -> TestResult {
+    super::check_oracle(0..records.len(), |shift| -> TestResult {
         let mut rev = records.clone();
         rev.rotate_left(shift);
         let m2 = FsModel::fit(&rev, &[], &rules, &cfg)?;

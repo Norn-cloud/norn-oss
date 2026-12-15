@@ -29,6 +29,8 @@
     "crates/norn-projections/README.md": 4096,
     "crates/norn-skeleton-guard/README.md": 4096,
     "crates/norn-testkit/README.md": 4096,
+    "crates/norn-tests-core/README.md": 2048,
+    "crates/norn-tests-runtime/README.md": 2048,
     "crates/norn-ui-checker/README.md": 4096,
     "crates/norn-workers/README.md": 236,
     "docs/authoring/runnable/README.md": 4096

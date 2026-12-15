@@ -9,6 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [[test]]
 name = "suites"
@@ -21,6 +22,7 @@ native-proof-driver = []
 name = "norn-proof-quint"
 path = "src/bin/norn-proof-quint.rs"
 required-features = ["native-proof-driver"]
+test = false
 
 [[example]]
 name = "jewelry_demo"

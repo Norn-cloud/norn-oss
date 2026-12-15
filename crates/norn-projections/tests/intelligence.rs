@@ -7,7 +7,7 @@ use np::{ColumnarOptimizationInput as Supply, plan_from_forecast_and_constraints
 use np::{ColumnarSeriesView as Series, NumericColumn as Col, TournamentConfig};
 use serde_json::json;
 
-use crate::TestResult;
+use super::TestResult;
 const SCOPE: &str = r#"{"world":"w","tenant":"t","sequence":9,"clearance":[]}"#;
 #[test]
 fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
@@ -40,7 +40,7 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
         .collect::<Result<_, _>>()?;
     let scope = serde_json::from_str(SCOPE)?;
     let template: [scoped::Fact; 3] = serde_json::from_str(include_str!("fixtures/goals.json"))?;
-    crate::hegel(96, |tc| {
+    super::hegel(96, |tc| {
         let draw = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let top = names.len().saturating_sub(1);
         let (target, field) = (names[draw(top)], names[draw(top)]);
@@ -128,7 +128,7 @@ fn columnar_plan_ocel_conformance_and_replay() -> TestResult {
     assert!(
         (da.quantity - 10.0).abs() < 1e-6 && (da.quantity + db.quantity - b.upper).abs() < 1e-6
     );
-    crate::check_property([false, true], |cleared| {
+    super::check_property([false, true], |cleared| {
         let clr = if cleared {
             ops.clone()
         } else {

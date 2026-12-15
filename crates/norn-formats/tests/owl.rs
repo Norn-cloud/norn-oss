@@ -44,7 +44,7 @@ fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
         .collect()
 }
 
-#[hegel::test(crate::hegel_cases(4))]
+#[hegel::test(super::hegel_cases(4))]
 fn the_ledger_import_conforms_under_either_witness_policy(tc: hegel::TestCase) {
     let mut config = config();
     config.witnesses = if tc.draw(gs::booleans()) {
@@ -56,7 +56,7 @@ fn the_ledger_import_conforms_under_either_witness_policy(tc: hegel::TestCase) {
     assert!(!interfaces(&import).is_empty(), "{:?}", config.witnesses);
 }
 
-#[hegel::test(crate::hegel_cases(256))]
+#[hegel::test(super::hegel_cases(256))]
 fn owl_unpinned_graph_fails_closed_with_complete_inventory(tc: hegel::TestCase) {
     let index = tc.draw(gs::integers::<usize>().max_value(63));
     let mut config = config();
@@ -72,7 +72,7 @@ fn owl_unpinned_graph_fails_closed_with_complete_inventory(tc: hegel::TestCase) 
     assert!(import.loss_report.validate_inventory(&inventory).is_empty());
     assert_eq!(import.loss_report.summary().unexplained, 0);
 }
-#[hegel::test(crate::hegel_cases(256))]
+#[hegel::test(super::hegel_cases(256))]
 fn owl_malformed_graph_is_refused(tc: hegel::TestCase) {
     let relative = tc.draw(gs::from_regex("[a-z]{1,32}"));
     let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
@@ -270,7 +270,7 @@ fn outcome(disposition: Disposition) -> (bool, bool) {
     }
 }
 
-#[hegel::test(crate::hegel_cases(8))]
+#[hegel::test(super::hegel_cases(8))]
 fn restriction_witnesses_follow_the_policy_and_the_filler_scope(tc: hegel::TestCase) {
     let small = |lo: u8, hi: u8| gs::integers::<u8>().min_value(lo).max_value(hi);
     let filler = gs::integers::<usize>().min_value(0).max_value(2);
@@ -330,7 +330,7 @@ fn restriction_witnesses_follow_the_policy_and_the_filler_scope(tc: hegel::TestC
     }
 }
 
-#[hegel::test(crate::hegel_cases(4))]
+#[hegel::test(super::hegel_cases(4))]
 fn owl_dag_blank_node_blowup_is_refused_within_budget(tc: hegel::TestCase) {
     use std::fmt::Write as _;
     let depth = tc.draw(gs::integers::<u32>().min_value(24).max_value(29));

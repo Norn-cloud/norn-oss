@@ -10,16 +10,19 @@ autotests = false
 [lib]
 path = "src/lib.rs"
 crate-type = ["rlib"]
+doctest = false
 
 [[bin]]
 name = "norn-dev-host"
 path = "src/bin/norn-dev-host.rs"
 required-features = ["native"]
+test = false
 
 [[bin]]
 name = "norn-olapd"
 path = "src/bin/norn-olapd.rs"
 required-features = ["olapd"]
+test = false
 
 [[example]]
 name = "hosted_cell_scaling"

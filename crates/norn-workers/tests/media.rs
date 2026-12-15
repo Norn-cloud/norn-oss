@@ -8,10 +8,10 @@ use norn_workers::media::image::{self as img, ImageFormat, Operation, Size};
 use norn_workers::media::table::{self, TableFormat as TF};
 use norn_workers::{EvidenceProvenance as EP, parsers::table::Delimiter};
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn deterministic_image_resize_crop_and_metadata_strip(tc: hegel::TestCase) {
     let pixel: [u8; 3] = tc.draw(gs::arrays(gs::integers::<u8>()));
-    let size = tc.draw(crate::ints::<u32>(1, 8));
+    let size = tc.draw(super::ints::<u32>(1, 8));
     let mut orig = Cursor::new(Vec::new());
     let rgb = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 4, Rgb(pixel)));
     rgb.write_to(&mut orig, Codec::Png).expect("PNG");
@@ -32,10 +32,10 @@ fn deterministic_image_resize_crop_and_metadata_strip(tc: hegel::TestCase) {
     }
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn archive_and_tabular_formats_roundtrip(tc: hegel::TestCase) {
     let bytes = tc.draw(gs::binary().min_size(1).max_size(255));
-    let n = tc.draw(crate::ints::<u16>(1, 9998));
+    let n = tc.draw(super::ints::<u16>(1, 9998));
     let members = [Member {
         name: "evidence/row.json".into(),
         bytes,
@@ -57,7 +57,7 @@ fn archive_and_tabular_formats_roundtrip(tc: hegel::TestCase) {
     }
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn signed_pcm_normalization_preserves_channel_and_frame_counts(tc: hegel::TestCase) {
     let samples: [i16; 4] = tc.draw(gs::arrays(gs::integers::<i16>()));
     let hdr = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\0\0\0";

@@ -86,7 +86,7 @@ fn contract(projection: &Value) -> Value {
     })
 }
 
-#[hegel::test(crate::hegel_cases(256))]
+#[hegel::test(super::hegel_cases(256))]
 fn contracts_cannot_invent_fields_or_flatten_repeated_rows(tc: hegel::TestCase) {
     let field = tc.draw(gs::integers::<usize>().max_value(4));
     let name = tc.draw(gs::from_regex("added_[a-z]{1,16}"));

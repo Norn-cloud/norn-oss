@@ -12,7 +12,7 @@ use np::{
     StatisticalCheckCode as Code, TournamentConfig as TCfg,
 };
 
-use crate::{TestResult, int};
+use super::{TestResult, int};
 fn tcfg(s: usize, m: usize) -> TCfg {
     let mut c = TCfg::default();
     (c.horizon, c.season_length, c.min_train_len, c.max_origins) = (2, s, m, 6);
@@ -92,7 +92,7 @@ fn base_study() -> Audit {
 }
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() {
-    crate::hegel(64, |tc| {
+    super::hegel(64, |tc| {
         let first = int(&tc, 1, 10);
         let mut spans = vec![(0, first), (0, first.saturating_add(int(&tc, 5, 20)))];
         for _ in 0..int(&tc, 0, 12) {
@@ -135,7 +135,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         .collect();
     let cfg = tcfg(4, 12);
     let mut leaked = seasonal.clone();
-    crate::check_oracle(21..=40, |time| -> TestResult {
+    super::check_oracle(21..=40, |time| -> TestResult {
         let expected = [20, 27][usize::from(time > 27)];
         leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
         assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
@@ -193,7 +193,7 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
 }
 #[test]
 fn split_conformal_aci_shift_coverage_and_drift_detection() {
-    crate::hegel(64, |tc| {
+    super::hegel(64, |tc| {
         let vec_r = |cnt: i32, bnd: i32| -> Vec<f64> {
             (0..cnt).map(|_| real(&tc, -bnd, bnd, 0.1)).collect()
         };
@@ -255,7 +255,7 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() {
 }
 #[test]
 fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() {
-    crate::hegel(96, |tc| {
+    super::hegel(96, |tc| {
         let pick = |hi: i32| usize::try_from(int(&tc, 0, hi)).expect("pick");
         let flag = || tc.draw(gs::booleans());
         let (mut st, late, bnd) = (base_study(), int(&tc, 0, 200), pick(2));

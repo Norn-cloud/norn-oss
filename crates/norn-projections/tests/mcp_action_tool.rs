@@ -29,7 +29,7 @@ fn program(kind: usize) -> Option<ActionEffectProgram> {
 #[test]
 fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effect() {
     use WriteChange::{Created, Deleted, Modified};
-    crate::hegel(256, |tc| {
+    super::hegel(256, |tc| {
         let index = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let (mut action, effect) = (fixture_action(), index(3));
         let kind = ["object", "string", "boolean", "number", "integer", "array"][index(5)];

@@ -8,13 +8,13 @@ use norn_core::scaled::{
 };
 use serde_json::{Value as Json, from_value};
 
-use crate::programs::{dec_of, number, root};
+use super::programs::{dec_of, number, root};
 
 use Rounding::{Floor, HalfAwayFromZero, HalfEven, Refuse, TowardZero};
 
 const ALL_ROUNDINGS: [Rounding; 5] = [Refuse, TowardZero, HalfEven, HalfAwayFromZero, Floor];
 fn rows(key: &str) -> &'static [Json] {
-    crate::programs::rows(root().get("scaled").and_then(|v| v.get(key)).unwrap())
+    super::programs::rows(root().get("scaled").and_then(|v| v.get(key)).unwrap())
 }
 
 fn pairs<T: Copy>(items: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
@@ -48,7 +48,7 @@ fn rounding_quotient_matches_the_wide_oracle() {
         .iter()
         .flat_map(|row| [number::<i128>(&row[0]), number::<i128>(&row[1])]);
     let domain: Vec<i128> = (-128..128).chain(edges).chain(minimums).collect();
-    crate::check_property(ALL_ROUNDINGS, |rounding| {
+    super::check_property(ALL_ROUNDINGS, |rounding| {
         for (num, den) in pairs(&domain) {
             let want = want_quotient(rounding, num, den);
             assert_eq!(rounded_quotient(rounding, num, den), want, "{num}/{den}");
@@ -58,14 +58,14 @@ fn rounding_quotient_matches_the_wide_oracle() {
 
 #[test]
 fn pow10_matches_checked_pow() {
-    crate::check_property(0_u8..=u8::MAX, |exp| {
+    super::check_property(0_u8..=u8::MAX, |exp| {
         assert_eq!(pow10(exp), 10_i128.checked_pow(u32::from(exp)));
     });
 }
 
 #[test]
 fn rescale_matches_the_quotient_oracle() {
-    crate::check_property(ALL_ROUNDINGS, |rounding| {
+    super::check_property(ALL_ROUNDINGS, |rounding| {
         for (source, target) in pairs(&[0_u8, 1, 2, 3]) {
             let (factor, den) = (pow10(target).unwrap(), pow10(source).unwrap());
             for num in -16_i128..=16 {
@@ -80,14 +80,14 @@ fn rescale_matches_the_quotient_oracle() {
 
 #[test]
 fn scaled_arithmetic_agrees_with_the_free_functions() {
-    crate::check_property(rows("binary"), |row| {
+    super::check_property(rows("binary"), |row| {
         let op: ScaledOp = from_value(row[0].clone()).unwrap();
         let rd: Rounding = from_value(row[4].clone()).unwrap();
         let (lhs, rhs, sc) = (dec_of(&row[1]), dec_of(&row[2]), number::<u8>(&row[3]));
         let got = binary(op, lhs, rhs, sc, rd);
         assert_eq!(got, ScaledArithmetic::new(sc, rd).binary(op, lhs, rhs));
     });
-    crate::check_property(rows("divide"), |row| {
+    super::check_property(rows("divide"), |row| {
         let rd: Rounding = from_value(row[3].clone()).unwrap();
         let (lhs, rhs, sc) = (dec_of(&row[0]), dec_of(&row[1]), number::<u8>(&row[2]));
         let direct = divide(lhs, rhs, sc, rd);

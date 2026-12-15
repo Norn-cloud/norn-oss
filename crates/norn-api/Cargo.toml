@@ -7,6 +7,10 @@ publish.workspace = true
 description = "Generated core IR and checker API contracts"
 autotests = false
 
+[lib]
+path = "src/lib.rs"
+doctest = false
+
 [[test]]
 name = "suites"
 path = "tests/suites.rs"
@@ -15,6 +19,7 @@ path = "tests/suites.rs"
 name = "norn-upload-worker"
 path = "src/bin/norn-upload-worker.rs"
 required-features = ["upload-worker"]
+test = false
 
 [features]
 default = []

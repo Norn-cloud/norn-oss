@@ -28,6 +28,8 @@
     "norn-projections": 2207,
     "norn-skeleton-guard": 3895,
     "norn-testkit": 16590,
+    "norn-tests-core": 17,
+    "norn-tests-runtime": 16,
     "norn-ui-checker": 828,
     "norn-workers": 496
   },
