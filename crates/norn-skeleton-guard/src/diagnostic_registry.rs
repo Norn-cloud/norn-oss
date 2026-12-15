@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::{Violation, violation};
@@ -19,152 +18,102 @@ const CLI_SNAPSHOT: &str = "tools/norn-ts/generated/diagnostics.json";
 const NON_CODES: &str = "crates/norn-checker/tests/non_code_literals.baseline.json";
 
 fn read_json(root: &Path, path: &str) -> Result<Value, String> {
-    let text = fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
-    serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))
+    serde_json::from_str(&fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?)
+        .map_err(|e| format!("{path}: {e}"))
 }
 
-fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-    value.get(field).and_then(Value::as_str)
+fn read_ast(root: &Path, path: &str) -> Result<syn::File, String> {
+    syn::parse_file(&fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?)
+        .map_err(|e| format!("{path}: {e}"))
 }
 
-fn message(findings: &mut Vec<Violation>, path: &str, detail: impl AsRef<str>) {
-    findings.push(violation(GUARD, format!("{path}: {}", detail.as_ref())));
+fn jstr<'a>(v: &'a Value, field: &str) -> Option<&'a str> {
+    v.get(field).and_then(Value::as_str)
+}
+
+fn msg(out: &mut Vec<Violation>, path: &str, detail: impl AsRef<str>) {
+    out.push(violation(GUARD, format!("{path}: {}", detail.as_ref())));
 }
 
 fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.is_dir() {
-            rust_files(&path, files)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if p.is_dir() {
+            rust_files(&p, files)?;
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            files.push(p);
         }
     }
     Ok(())
 }
 
-fn source_codes(
-    root: &Path,
-    non_codes: &BTreeSet<String>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let pattern = Regex::new(r#""([a-z][a-z0-9_]*(?:\.[a-z0-9_]+){2,})""#)
-        .map_err(|error| error.to_string())?;
-    let mut files = Vec::new();
-    for directory in ["crates/norn-checker/src", "crates/norn-ui-checker/src"] {
-        rust_files(&root.join(directory), &mut files)?;
-    }
-    files.sort();
-    let mut emitted = BTreeMap::<String, BTreeSet<String>>::new();
-    for file in files {
-        let rel_path = file.strip_prefix(root).map_err(|error| error.to_string())?;
-        if file.file_name().is_some_and(|name| name == "codes.rs") {
-            continue;
-        }
-        let source = fs::read_to_string(&file).map_err(|error| error.to_string())?;
-        let relative = rel_path.display().to_string();
-        for line in source.lines() {
-            if line.starts_with("#[cfg(test)]") {
-                break;
-            }
-            if line.trim_start().starts_with("//") {
-                continue;
-            }
-            for capture in pattern.captures_iter(line) {
-                if let Some(code) = capture.get(1).map(|value| value.as_str())
-                    && !non_codes.contains(code)
-                {
-                    emitted
-                        .entry(code.to_owned())
-                        .or_default()
-                        .insert(relative.clone());
-                }
-            }
-        }
-    }
-    Ok(emitted)
+fn is_code_seg(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn unwrap_ref(mut expr: &syn::Expr) -> &syn::Expr {
-    while let syn::Expr::Reference(reference) = expr {
-        expr = &reference.expr;
+    while let syn::Expr::Reference(r) = expr {
+        expr = &r.expr;
     }
     expr
 }
 
 fn path_pair(expr: &syn::Expr) -> Option<(String, String)> {
-    let syn::Expr::Path(path) = expr else {
+    let syn::Expr::Path(p) = expr else {
         return None;
     };
-    if path.qself.is_some() || path.path.leading_colon.is_some() {
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 2 {
         return None;
     }
-    let mut segments = path.path.segments.iter();
-    let first = segments.next()?;
-    let second = segments.next()?;
-    if segments.next().is_some()
-        || !matches!(first.arguments, syn::PathArguments::None)
-        || !matches!(second.arguments, syn::PathArguments::None)
-    {
-        return None;
-    }
-    Some((first.ident.to_string(), second.ident.to_string()))
+    let mut segs = p.path.segments.iter();
+    let (a, b) = (segs.next()?, segs.next()?);
+    (a.arguments.is_empty() && b.arguments.is_empty())
+        .then(|| (a.ident.to_string(), b.ident.to_string()))
 }
 
-fn str_literal(expr: &syn::Expr) -> Option<String> {
-    let syn::Expr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(text),
+fn str_lit(expr: &syn::Expr) -> Option<String> {
+    if let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(s),
         ..
     }) = expr
-    else {
-        return None;
-    };
-    Some(text.value())
+    {
+        Some(s.value())
+    } else {
+        None
+    }
 }
 
-fn parse_mod_index(
-    root: &Path,
-    findings: &mut Vec<Violation>,
-) -> Result<(BTreeSet<String>, Vec<String>), String> {
-    let text = fs::read_to_string(root.join(CODES_MOD))
-        .map_err(|error| format!("{CODES_MOD}: {error}"))?;
-    let syntax = syn::parse_file(&text).map_err(|error| format!("{CODES_MOD}: {error}"))?;
-    let mut mods = BTreeSet::new();
-    let mut groups = Vec::new();
-    let mut seen_groups = BTreeSet::new();
-    let mut found_groups = false;
+fn declared_modules(root: &Path, out: &mut Vec<Violation>) -> Result<Vec<String>, String> {
+    let syntax = read_ast(root, CODES_MOD)?;
+    let (mut mods, mut groups, mut seen, mut found) =
+        (BTreeSet::new(), Vec::new(), BTreeSet::new(), false);
     for item in &syntax.items {
-        if let syn::Item::Mod(decl) = item
-            && decl.content.is_none()
+        if let syn::Item::Mod(d) = item
+            && d.content.is_none()
         {
-            mods.insert(decl.ident.to_string());
-        } else if let syn::Item::Const(decl) = item
-            && decl.ident == "GROUPS"
+            mods.insert(d.ident.to_string());
+        } else if let syn::Item::Const(d) = item
+            && d.ident == "GROUPS"
         {
-            found_groups = true;
-            let syn::Expr::Array(array) = unwrap_ref(&decl.expr) else {
-                message(
-                    findings,
-                    CODES_MOD,
-                    "GROUPS must be a slice of module CODES",
-                );
+            found = true;
+            let syn::Expr::Array(arr) = unwrap_ref(&d.expr) else {
+                msg(out, CODES_MOD, "GROUPS must be a slice of module CODES");
                 continue;
             };
-            for elem in &array.elems {
-                if let Some((module, constant)) = path_pair(elem)
-                    && constant == "CODES"
+            for elem in &arr.elems {
+                if let Some((m, c)) = path_pair(elem)
+                    && c == "CODES"
                 {
-                    if seen_groups.insert(module.clone()) {
-                        groups.push(module);
+                    if seen.insert(m.clone()) {
+                        groups.push(m);
                     } else {
-                        message(
-                            findings,
-                            CODES_MOD,
-                            format!("duplicate group {module}::CODES in GROUPS"),
-                        );
+                        msg(out, CODES_MOD, format!("duplicate group {m}::CODES"));
                     }
                 } else {
-                    message(
-                        findings,
+                    msg(
+                        out,
                         CODES_MOD,
                         "GROUPS entries must reference `<module>::CODES`",
                     );
@@ -172,333 +121,169 @@ fn parse_mod_index(
             }
         }
     }
-    if !found_groups {
-        message(findings, CODES_MOD, "missing GROUPS constant");
+    if !found {
+        msg(out, CODES_MOD, "missing GROUPS constant");
     }
-    Ok((mods, groups))
-}
-
-fn declared_modules(root: &Path, findings: &mut Vec<Violation>) -> Result<Vec<String>, String> {
-    let (mods, groups) = parse_mod_index(root, findings)?;
-    let group_set: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
-    let directory = root.join(CODES);
     let mut disk = BTreeSet::new();
-    for entry in
-        fs::read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?
-    {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        let relative = path
+    for entry in fs::read_dir(root.join(CODES)).map_err(|e| format!("{CODES}: {e}"))? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        let rel = p
             .strip_prefix(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|e| e.to_string())?
             .display()
             .to_string();
-        if !path.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            message(
-                findings,
-                &relative,
-                "unexpected non-Rust entry in diagnostic declarations",
-            );
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
-            message(findings, &relative, "invalid diagnostic module filename");
-            continue;
-        };
-        if stem != "mod" {
-            disk.insert(stem.to_owned());
+        if !p.is_file() || p.extension().is_none_or(|e| e != "rs") {
+            msg(out, &rel, "unexpected non-Rust entry in diagnostics");
+        } else if let Some(stem) = p.file_stem().and_then(std::ffi::OsStr::to_str) {
+            if stem != "mod" {
+                disk.insert(stem.to_owned());
+            }
+        } else {
+            msg(out, &rel, "invalid diagnostic module filename");
         }
     }
-    for name in &disk {
-        if !mods.contains(name) || !group_set.contains(name.as_str()) {
-            message(
-                findings,
+    for n in &disk {
+        if !mods.contains(n) || !seen.contains(n) {
+            msg(
+                out,
                 CODES_MOD,
-                format!("declaration module {name}.rs must be declared and listed in GROUPS"),
+                format!("{n}.rs must be declared and listed in GROUPS"),
             );
         }
     }
-    for name in &mods {
-        if !group_set.contains(name.as_str()) {
-            message(
-                findings,
-                CODES_MOD,
-                format!("declared module {name} is missing from GROUPS"),
-            );
-        }
+    for n in mods.iter().filter(|n| !seen.contains(*n)) {
+        msg(
+            out,
+            CODES_MOD,
+            format!("declared module {n} missing from GROUPS"),
+        );
     }
-    for name in &groups {
-        if !mods.contains(name) {
-            message(
-                findings,
-                CODES_MOD,
-                format!("GROUPS entry {name}::CODES has no mod {name}; declaration"),
-            );
-        }
+    for n in groups.iter().filter(|n| !mods.contains(*n)) {
+        msg(
+            out,
+            CODES_MOD,
+            format!("GROUPS entry {n}::CODES has no mod {n};"),
+        );
     }
     Ok(groups)
 }
 
-fn parse_decl(expr: &syn::Expr, relative: &str, findings: &mut Vec<Violation>) -> Option<Value> {
-    let syn::Expr::Struct(record) = expr else {
-        message(findings, relative, "expected CodeDecl struct literal");
+fn parse_decl(expr: &syn::Expr, rel: &str, out: &mut Vec<Violation>) -> Option<Value> {
+    let syn::Expr::Struct(rec) = expr else {
+        msg(out, rel, "expected CodeDecl struct literal");
         return None;
     };
-    if record.qself.is_some() || record.rest.is_some() || !record.path.is_ident("CodeDecl") {
-        message(findings, relative, "expected plain CodeDecl struct literal");
+    if rec.qself.is_some() || rec.rest.is_some() || !rec.path.is_ident("CodeDecl") {
+        msg(out, rel, "expected plain CodeDecl struct literal");
         return None;
     }
-    let mut code = None;
-    let mut tier = None;
-    let mut severity = None;
-    let mut text = None;
-    let mut since = None;
-    let mut valid = true;
-    for field in &record.fields {
-        let syn::Member::Named(ident) = &field.member else {
+    let (mut code, mut tier, mut severity, mut text, mut since, mut valid) =
+        (None, None, None, None, None, true);
+    for f in &rec.fields {
+        let syn::Member::Named(id) = &f.member else {
             valid = false;
             continue;
         };
-        match ident.to_string().as_str() {
-            "code" if code.is_none() => code = str_literal(&field.expr),
+        match id.to_string().as_str() {
+            "code" if code.is_none() => code = str_lit(&f.expr),
             "tier" if tier.is_none() => {
-                tier = path_pair(&field.expr)
-                    .filter(|(owner, _)| owner == "Tier")
-                    .map(|(_, variant)| variant);
+                tier = path_pair(&f.expr)
+                    .filter(|(o, _)| o == "Tier")
+                    .map(|(_, v)| v);
             }
             "severity" if severity.is_none() => {
-                severity = path_pair(&field.expr)
-                    .filter(|(owner, _)| owner == "Severity")
-                    .and_then(|(_, variant)| match variant.as_str() {
+                severity = path_pair(&f.expr)
+                    .filter(|(o, _)| o == "Severity")
+                    .and_then(|(_, v)| match v.as_str() {
                         "Error" => Some("error"),
                         "Warning" => Some("warning"),
                         "Info" => Some("info"),
                         _ => None,
                     });
             }
-            "message" if text.is_none() => text = str_literal(&field.expr),
-            "since" if since.is_none() => since = str_literal(&field.expr),
+            "message" if text.is_none() => text = str_lit(&f.expr),
+            "since" if since.is_none() => since = str_lit(&f.expr),
             _ => valid = false,
         }
     }
     let (Some(code), Some(tier), Some(severity), Some(text), Some(since)) =
         (code, tier, severity, text, since)
     else {
-        message(findings, relative, "incomplete or invalid CodeDecl fields");
+        msg(out, rel, "incomplete or invalid CodeDecl fields");
         return None;
     };
-    let valid_code = code.split('.').count() == 3
-        && code.split('.').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-        });
-    let valid_tier = matches!(
-        tier.as_str(),
-        "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7"
-    );
-    if !valid || !valid_code || !valid_tier || text.trim().is_empty() || since.trim().is_empty() {
-        message(
-            findings,
-            relative,
+    if !valid
+        || code.split('.').count() != 3
+        || !code.split('.').all(is_code_seg)
+        || !matches!(
+            tier.as_str(),
+            "T0" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6" | "T7"
+        )
+        || text.trim().is_empty()
+        || since.trim().is_empty()
+    {
+        msg(
+            out,
+            rel,
             format!("{code}: invalid code identity or diagnostic metadata"),
         );
     }
-    Some(json!({
-        "code": code,
-        "tier": tier,
-        "severity": severity,
-        "message": text,
-        "since": since,
-    }))
+    Some(
+        json!({ "code": code, "tier": tier, "severity": severity, "message": text, "since": since }),
+    )
 }
 
-fn read_codes(
-    root: &Path,
-    findings: &mut Vec<Violation>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let modules = declared_modules(root, findings)?;
+fn read_codes(root: &Path, out: &mut Vec<Violation>) -> Result<BTreeMap<String, Value>, String> {
     let mut codes = BTreeMap::new();
-    for module in modules {
-        let relative = format!("{CODES}/{module}.rs");
-        let text = fs::read_to_string(root.join(&relative))
-            .map_err(|error| format!("{relative}: {error}"))?;
-        let syntax = syn::parse_file(&text).map_err(|error| format!("{relative}: {error}"))?;
-        let mut found_codes = false;
+    for module in declared_modules(root, out)? {
+        let rel = format!("{CODES}/{module}.rs");
+        let syntax = read_ast(root, &rel)?;
+        let mut found = false;
         for item in &syntax.items {
-            let syn::Item::Const(decl) = item else {
-                continue;
-            };
-            if decl.ident != "CODES" {
+            let syn::Item::Const(d) = item else { continue };
+            if d.ident != "CODES" {
                 continue;
             }
-            if found_codes {
-                message(findings, &relative, "duplicate CODES constant");
+            if found {
+                msg(out, &rel, "duplicate CODES constant");
                 continue;
             }
-            found_codes = true;
-            let syn::Expr::Array(array) = unwrap_ref(&decl.expr) else {
-                message(findings, &relative, "CODES must be a slice of CodeDecl");
+            found = true;
+            let syn::Expr::Array(arr) = unwrap_ref(&d.expr) else {
+                msg(out, &rel, "CODES must be a slice of CodeDecl");
                 continue;
             };
-            for elem in &array.elems {
-                let Some(value) = parse_decl(elem, &relative, findings) else {
+            for elem in &arr.elems {
+                let Some(val) = parse_decl(elem, &rel, out) else {
                     continue;
                 };
-                let Some(code) = string(&value, "code").map(str::to_owned) else {
+                let Some(code) = jstr(&val, "code").map(str::to_owned) else {
                     continue;
                 };
                 match codes.entry(code) {
-                    Entry::Vacant(slot) => {
-                        slot.insert(value);
+                    Entry::Vacant(s) => {
+                        s.insert(val);
                     }
-                    Entry::Occupied(slot) => {
-                        message(
-                            findings,
-                            &relative,
-                            format!("duplicate code {}", slot.key()),
-                        );
-                    }
+                    Entry::Occupied(s) => msg(out, &rel, format!("duplicate code {}", s.key())),
                 }
             }
         }
-        if !found_codes {
-            message(findings, &relative, "missing CODES constant");
+        if !found {
+            msg(out, &rel, "missing CODES constant");
         }
     }
     if codes.is_empty() {
-        message(findings, CODES, "no diagnostic codes registered");
+        msg(out, CODES, "no diagnostic codes registered");
     }
     Ok(codes)
-}
-
-fn read_guidance(
-    root: &Path,
-    codes: &BTreeMap<String, Value>,
-    findings: &mut Vec<Violation>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let value = read_json(root, GUIDANCE)?;
-    let Some(rows) = value.as_array() else {
-        return Err(format!("{GUIDANCE}: expected an array"));
-    };
-    let mut guidance = BTreeMap::new();
-    for row in rows {
-        let Some(code) = string(row, "code") else {
-            message(findings, GUIDANCE, "entry has no string code");
-            continue;
-        };
-        let fix = string(row, "fix").filter(|value| !value.trim().is_empty());
-        let no_fix = string(row, "no_fix").filter(|value| !value.trim().is_empty());
-        if fix.is_some() == no_fix.is_some() {
-            message(
-                findings,
-                GUIDANCE,
-                format!("{code}: supply exactly one non-empty fix or no_fix"),
-            );
-        }
-        if !codes.contains_key(code) {
-            message(
-                findings,
-                GUIDANCE,
-                format!("{code}: guidance has no diagnostic record"),
-            );
-        }
-        if guidance.insert(code.to_owned(), row.clone()).is_some() {
-            message(findings, GUIDANCE, format!("{code}: duplicate guidance"));
-        }
-    }
-    for code in codes.keys() {
-        if !guidance.contains_key(code) {
-            message(
-                findings,
-                GUIDANCE,
-                format!("{code}: diagnostic has no guidance"),
-            );
-        }
-    }
-    Ok(guidance)
-}
-
-fn check_snapshot(
-    root: &Path,
-    codes: &BTreeMap<String, Value>,
-    guidance: &BTreeMap<String, Value>,
-    findings: &mut Vec<Violation>,
-) -> Result<(), String> {
-    let expected: Vec<_> = codes
-        .iter()
-        .filter_map(|(code, record)| {
-            let guide = guidance.get(code)?;
-            Some(json!({
-                "code": code,
-                "tier": record.get("tier"),
-                "severity": record.get("severity"),
-                "message": record.get("message"),
-                "fix": guide.get("fix"),
-                "no_fix": guide.get("no_fix"),
-            }))
-        })
-        .collect();
-    if read_json(root, CLI_SNAPSHOT)? != json!({"codes": expected}) {
-        message(
-            findings,
-            CLI_SNAPSHOT,
-            "generated CLI diagnostics do not match registered codes and guidance",
-        );
-    }
-    Ok(())
-}
-
-fn check_messages(
-    root: &Path,
-    codes: &BTreeMap<String, Value>,
-    findings: &mut Vec<Violation>,
-) -> Result<(), String> {
-    let english = read_json(root, ENGLISH)?;
-    let arabic = read_json(root, ARABIC)?;
-    let english = english
-        .get("messages")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{ENGLISH}: missing messages object"))?;
-    let arabic = arabic
-        .get("messages")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{ARABIC}: missing messages object"))?;
-    let expected: BTreeSet<_> = codes.keys().collect();
-    if english.keys().collect::<BTreeSet<_>>() != expected
-        || arabic.keys().collect::<BTreeSet<_>>() != expected
-    {
-        message(
-            findings,
-            ENGLISH,
-            "English and Arabic diagnostic message keys must exactly match registered codes",
-        );
-    }
-    for (locale, messages, path) in [("en", english, ENGLISH), ("ar", arabic, ARABIC)] {
-        for code in codes.keys() {
-            if messages
-                .get(code)
-                .and_then(|record| string(record, "message"))
-                .is_none_or(|text| text.trim().is_empty())
-            {
-                message(
-                    findings,
-                    path,
-                    format!("{code}: missing or empty {locale} message"),
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 fn check_emissions(
     root: &Path,
     codes: &BTreeMap<String, Value>,
-    findings: &mut Vec<Violation>,
+    out: &mut Vec<Violation>,
 ) -> Result<(), String> {
-    let baseline: Value = read_json(root, NON_CODES)?;
-    let non_codes: BTreeSet<String> = baseline
+    let non_codes: BTreeSet<String> = read_json(root, NON_CODES)?
         .get("non_code_literals")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("{NON_CODES}: missing non_code_literals array"))?
@@ -506,12 +291,58 @@ fn check_emissions(
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    for (code, locations) in source_codes(root, &non_codes)? {
+    let mut files = Vec::new();
+    for dir in ["crates/norn-checker/src", "crates/norn-ui-checker/src"] {
+        rust_files(&root.join(dir), &mut files)?;
+    }
+    files.sort();
+    let mut emitted = BTreeMap::<String, BTreeSet<String>>::new();
+    for file in files
+        .into_iter()
+        .filter(|f| f.file_name().is_none_or(|n| n != "codes.rs"))
+    {
+        let rel = file
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .display()
+            .to_string();
+        for line in fs::read_to_string(&file)
+            .map_err(|e| e.to_string())?
+            .lines()
+        {
+            if line.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some((_, after)) = rest.split_once('"') {
+                let Some((inside, tail)) = after.split_once('"') else {
+                    break;
+                };
+                let parts: Vec<&str> = inside.split('.').collect();
+                if parts.len() >= 3
+                    && parts
+                        .first()
+                        .is_some_and(|p| p.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
+                    && parts.iter().all(|p| is_code_seg(p))
+                    && !non_codes.contains(inside)
+                {
+                    emitted
+                        .entry(inside.to_owned())
+                        .or_default()
+                        .insert(rel.clone());
+                }
+                rest = tail;
+            }
+        }
+    }
+    for (code, locs) in emitted {
         if !codes.contains_key(&code) {
-            let location = locations.first().map_or(CODES, String::as_str);
-            message(
-                findings,
-                location,
+            msg(
+                out,
+                locs.first().map_or(CODES, String::as_str),
                 format!("emitted diagnostic {code} is unregistered"),
             );
         }
@@ -519,13 +350,92 @@ fn check_emissions(
     Ok(())
 }
 
-/// Verify that emitted checker codes, guidance, localized messages, and the CLI snapshot agree.
 pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
-    let mut findings = Vec::new();
-    let codes = read_codes(root, &mut findings)?;
-    let guidance = read_guidance(root, &codes, &mut findings)?;
-    check_snapshot(root, &codes, &guidance, &mut findings)?;
-    check_messages(root, &codes, &mut findings)?;
-    check_emissions(root, &codes, &mut findings)?;
-    Ok(findings)
+    let mut out = Vec::new();
+    let codes = read_codes(root, &mut out)?;
+    let guide_val = read_json(root, GUIDANCE)?;
+    let rows = guide_val
+        .as_array()
+        .ok_or_else(|| format!("{GUIDANCE}: expected an array"))?;
+    let mut guidance = BTreeMap::new();
+    for row in rows {
+        let Some(code) = jstr(row, "code") else {
+            msg(&mut out, GUIDANCE, "entry has no string code");
+            continue;
+        };
+        if jstr(row, "fix").is_some_and(|v| !v.trim().is_empty())
+            == jstr(row, "no_fix").is_some_and(|v| !v.trim().is_empty())
+        {
+            msg(
+                &mut out,
+                GUIDANCE,
+                format!("{code}: supply exactly one non-empty fix or no_fix"),
+            );
+        }
+        if !codes.contains_key(code) {
+            msg(
+                &mut out,
+                GUIDANCE,
+                format!("{code}: guidance has no diagnostic record"),
+            );
+        }
+        if guidance.insert(code.to_owned(), row.clone()).is_some() {
+            msg(&mut out, GUIDANCE, format!("{code}: duplicate guidance"));
+        }
+    }
+    for code in codes.keys().filter(|c| !guidance.contains_key(*c)) {
+        msg(
+            &mut out,
+            GUIDANCE,
+            format!("{code}: diagnostic has no guidance"),
+        );
+    }
+    let expected: Vec<_> = codes
+        .iter()
+        .filter_map(|(code, rec)| {
+            let g = guidance.get(code)?;
+            Some(json!({ "code": code, "tier": rec.get("tier"), "severity": rec.get("severity"), "message": rec.get("message"), "fix": g.get("fix"), "no_fix": g.get("no_fix") }))
+        })
+        .collect();
+    if read_json(root, CLI_SNAPSHOT)? != json!({"codes": expected}) {
+        msg(
+            &mut out,
+            CLI_SNAPSHOT,
+            "generated CLI diagnostics do not match registered codes and guidance",
+        );
+    }
+    let (en_val, ar_val) = (read_json(root, ENGLISH)?, read_json(root, ARABIC)?);
+    let en = en_val
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{ENGLISH}: missing messages"))?;
+    let ar = ar_val
+        .get("messages")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{ARABIC}: missing messages"))?;
+    let keys: BTreeSet<_> = codes.keys().collect();
+    if en.keys().collect::<BTreeSet<_>>() != keys || ar.keys().collect::<BTreeSet<_>>() != keys {
+        msg(
+            &mut out,
+            ENGLISH,
+            "English and Arabic diagnostic message keys must match registered codes",
+        );
+    }
+    for (loc, msgs, path) in [("en", en, ENGLISH), ("ar", ar, ARABIC)] {
+        for code in codes.keys() {
+            if msgs
+                .get(code)
+                .and_then(|r| jstr(r, "message"))
+                .is_none_or(|t| t.trim().is_empty())
+            {
+                msg(
+                    &mut out,
+                    path,
+                    format!("{code}: missing or empty {loc} message"),
+                );
+            }
+        }
+    }
+    check_emissions(root, &codes, &mut out)?;
+    Ok(out)
 }

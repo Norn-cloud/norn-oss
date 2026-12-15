@@ -6,13 +6,11 @@ tasks:
       cargo fmt --all -- --check
     inputs:
       - "**/*"
-      - "/crates/norn-canonical/**/*"
       - "/rustfmt.toml"
   doctest:
     command: "cargo test --locked --doc"
     inputs:
       - "**/*"
-      - "/crates/norn-canonical/**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
     options:
@@ -21,7 +19,6 @@ tasks:
     command: "cargo clippy --locked --all-targets -- -D warnings"
     inputs:
       - "**/*"
-      - "/crates/norn-canonical/**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
     options:
@@ -33,7 +30,6 @@ tasks:
       RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
     inputs:
       - "**/*"
-      - "/crates/norn-canonical/**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
     options:
