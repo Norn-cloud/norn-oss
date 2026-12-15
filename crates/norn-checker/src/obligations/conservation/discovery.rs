@@ -99,64 +99,15 @@ fn push(
     Ok(())
 }
 
-fn eliminate(mut equations: Vec<Vec<Rational>>, n: usize) -> Result<Vec<Rational>, Failure> {
-    let mut pivots = Vec::new();
-    let mut work = 0_usize;
-    for column in 0..n {
-        let rank = pivots.len();
-        let Some(pivot) = equations
-            .iter()
-            .enumerate()
-            .skip(rank)
-            .find(|(_, row)| row.get(column).is_some_and(|q| q.numerator != 0))
-            .map(|(i, _)| i)
-        else {
-            continue;
-        };
-        equations.swap(rank, pivot);
-        let row = equations.get_mut(rank).ok_or(Failure::Malformed)?;
-        let divisor = *row.get(column).ok_or(Failure::Malformed)?;
-        for coefficient in row.iter_mut().skip(column) {
-            *coefficient = coefficient.checked_div(divisor).ok_or_else(limit)?;
+fn eliminate(equations: Vec<Vec<Rational>>, n: usize) -> Result<Vec<Rational>, Failure> {
+    use super::super::solver::{RationalSolveError, solve_rational_equalities};
+    solve_rational_equalities(equations, n, 1_000_000).map_err(|error| match error {
+        RationalSolveError::Malformed => Failure::Malformed,
+        RationalSolveError::Limit => limit(),
+        RationalSolveError::Infeasible => {
+            Failure::Unknown("no feasible weights for these anchors".into())
         }
-        let normalized = row.clone();
-        for (index, row) in equations.iter_mut().enumerate() {
-            if index == rank {
-                continue;
-            }
-            let factor = *row.get(column).ok_or(Failure::Malformed)?;
-            if factor.numerator == 0 {
-                continue;
-            }
-            for (coefficient, pivot) in row.iter_mut().zip(&normalized).skip(column) {
-                work = work.saturating_add(1);
-                if work > 1_000_000 {
-                    return Err(limit());
-                }
-                *coefficient = pivot
-                    .mul(factor)
-                    .and_then(Rational::checked_neg)
-                    .and_then(|v| coefficient.add(v))
-                    .ok_or_else(limit)?;
-            }
-        }
-        pivots.push(column);
-    }
-    if equations.iter().any(|row| {
-        row.iter().take(n).all(|q| q.numerator == 0) && row.last().is_some_and(|q| q.numerator != 0)
-    }) {
-        return Err(Failure::Unknown(
-            "no feasible weights for these anchors".into(),
-        ));
-    }
-    let mut result = vec![ZERO; n];
-    for (rank, column) in pivots.iter().enumerate() {
-        *result.get_mut(*column).ok_or(Failure::Malformed)? = *equations
-            .get(rank)
-            .and_then(|r| r.last())
-            .ok_or(Failure::Malformed)?;
-    }
-    Ok(result)
+    })
 }
 
 #[cfg(test)]

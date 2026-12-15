@@ -76,7 +76,7 @@ pub(crate) struct CheckArgs {
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckProofArgs {
-    /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
+    /// Run full in-process SMT proof discharge (Ring-0 solver, plus pure-Rust `oxiz` with `--features smt-oxiz`).
     #[arg(long)]
     pub(crate) prove: bool,
     /// Approved data-path lockfile; refuse the check when the candidate widens a path, weakens a guard or law, or leaves safety unknown.

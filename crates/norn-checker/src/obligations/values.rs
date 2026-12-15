@@ -3,8 +3,9 @@ use super::agreement::{
     literal_scale,
 };
 use super::explicit::expr::{self, Node, Type};
-use super::explicit::linear::{self, Affine};
+use super::explicit::linear;
 use super::lifecycle::derived::DerivedFinding;
+use super::solver::{self, Affine};
 use crate::grades::Grade;
 use crate::{EffectiveCatalog, EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use norn_ir::v2::core::CoreProgram;
@@ -97,7 +98,7 @@ impl ValueWork {
 struct Exhausted;
 
 fn budget(reason: String) -> Result<String, Exhausted> {
-    if reason == linear::BUDGET {
+    if reason == solver::BUDGET {
         Err(Exhausted)
     } else {
         Ok(reason)
@@ -111,7 +112,7 @@ struct Values {
 
 impl Values {
     fn charge(&mut self, units: usize) -> Result<(), Exhausted> {
-        linear::spend(&mut self.work.left, units).map_err(|_exhausted| Exhausted)
+        solver::spend(&mut self.work.left, units).map_err(|_exhausted| Exhausted)
     }
 
     fn push(&mut self, check: ValueCheck) -> Result<(), Exhausted> {
@@ -154,64 +155,6 @@ fn scale_of(kind: &PropertyType) -> Option<u32> {
         | PropertyType::JsonExt { .. }
         | PropertyType::Ref { .. } => None,
     }
-}
-
-fn bound(text: &str, scale: u32, up: bool) -> Option<i128> {
-    let (negative, digits) = text
-        .strip_prefix('-')
-        .map_or((false, text), |rest| (true, rest));
-    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    let width = usize::try_from(scale).ok()?;
-    let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    if whole.is_empty()
-        || whole.len() > 24
-        || fraction.len() > 40
-        || !numeric(whole)
-        || !numeric(fraction)
-    {
-        return None;
-    }
-    let cut = width.min(fraction.len());
-    let (kept, rest) = (fraction.get(..cut)?, fraction.get(cut..)?);
-    let magnitude: i128 = format!("{whole}{kept:0<width$}").parse().ok()?;
-    let truncated = if negative {
-        magnitude.checked_neg()?
-    } else {
-        magnitude
-    };
-    if rest.bytes().all(|byte| byte == b'0') {
-        return Some(truncated);
-    }
-    match (up, negative) {
-        (true, false) => truncated.checked_add(1),
-        (false, true) => truncated.checked_sub(1),
-        (true, true) | (false, false) => Some(truncated),
-    }
-}
-
-pub(crate) fn storage_bounds(
-    property: &EffectiveProperty,
-    scale: u32,
-) -> (Option<i128>, Option<i128>) {
-    let mut min: Option<i128> = None;
-    let mut max: Option<i128> = None;
-    for constraints in &property.constraints {
-        if let Some(value) = constraints
-            .min
-            .as_ref()
-            .and_then(|text| bound(&text.0, scale, true))
-        {
-            min = Some(min.map_or(value, |seen| seen.max(value)));
-        }
-        if let Some(value) = constraints
-            .max
-            .as_ref()
-            .and_then(|text| bound(&text.0, scale, false))
-        {
-            max = Some(max.map_or(value, |seen| seen.min(value)));
-        }
-    }
-    (min, max)
 }
 
 fn table<'a>(
@@ -377,17 +320,17 @@ fn refuted(
     used: &BTreeSet<usize>,
     work: &mut u64,
 ) -> Result<bool, String> {
-    linear::spend(
+    solver::spend(
         work,
         linear::dnf_cost(node, negate).saturating_mul(fields.len().saturating_add(1)),
     )?;
     let mut formula = linear::dnf(node, negate, &identity(fields.len()))?;
     let limits = bounds_of(fields, used);
-    linear::spend(
+    solver::spend(
         work,
         formula
             .iter()
-            .map(|disjunct| disjunct.len().saturating_add(limits.len()))
+            .map(|d| d.len().saturating_add(limits.len()))
             .sum(),
     )?;
     for disjunct in &mut formula {
@@ -436,7 +379,7 @@ fn search(
     let mut env = vec![0_i128; fields.len()];
     let mut odometer = vec![0_usize; used.len()];
     for _ in 0..MAX_WITNESS_POINTS {
-        linear::spend(work, used.len().saturating_add(1))?;
+        solver::spend(work, used.len().saturating_add(1))?;
         for ((slot, index), domain) in used.iter().zip(&odometer).zip(&points) {
             if let (Some(value), Some(cell)) = (domain.get(*index), env.get_mut(*slot)) {
                 *cell = *value;
@@ -584,7 +527,7 @@ fn revalidates(
         }
         Replay::Core { core, root } => {
             let Some(answer) =
-                evaluate_core_bool(core, root, &runtime_record, work, linear::BUDGET)?
+                evaluate_core_bool(core, root, &runtime_record, work, solver::BUDGET)?
             else {
                 return Ok(false);
             };
@@ -861,6 +804,7 @@ fn precondition_checks(values: &mut Values, artifact: &ArtifactEnvelope) -> Resu
 
 #[path = "values_core.rs"]
 mod values_core;
+pub(crate) use values_core::storage_bounds;
 use values_core::typed_guard_normal;
 
 fn guard_checks(

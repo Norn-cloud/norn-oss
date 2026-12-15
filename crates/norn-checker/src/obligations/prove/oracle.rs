@@ -1,10 +1,10 @@
 //! Differential SMT oracle: fail-closed admission of external solver answers.
 //!
-//! Ring 0 runs no solver. A host implements [`SmtOracle`] (for example an
-//! out-of-process `cvc5` or `Z3` driver on a native target); where none is
-//! installed, including `wasm32`, [`UnavailableOracle`] answers every query
-//! with [`SolverReply::Unavailable`]. [`decide`] asks a primary certificate
-//! producer and a differential oracle and admits:
+//! Ring 0 runs no external process. A host implements [`SmtOracle`] (for
+//! example an in-process pure-Rust `oxiz` SMT backend on a native target);
+//! where none is installed, including `wasm32`, [`UnavailableOracle`] answers
+//! every query with [`SolverReply::Unavailable`]. [`decide`] asks a primary
+//! certificate producer and a differential oracle and admits:
 //!
 //! - `Proved` only when both prove and the primary's certificate passes
 //!   `norn_cert::verify` against the Ring-0 goal;
