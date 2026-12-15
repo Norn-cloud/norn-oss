@@ -12,6 +12,7 @@ mod check_render;
 mod cli_contract;
 mod explain;
 mod explain_support;
+mod introspect;
 mod local;
 mod mcp;
 mod mcp_tools;
@@ -137,6 +138,8 @@ pub(crate) enum Command {
     Compile(authoring::CompileArgs),
     /// Format typed `TypeScript` (`.ts`, `.tsx`) authoring sources in-process.
     Fmt(authoring::FmtArgs),
+    /// Draft an evidence-backed `@norn/authoring/v2` module from sampled brownfield data.
+    Introspect(introspect::IntrospectArgs),
     /// Check a `TypeScript` authoring file against the `norn-effect` profile.
     Profile(authoring::ProfileArgs),
     /// Compile standalone `Norn.question` declarations from a `TypeScript` module.
@@ -295,6 +298,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
         Command::Cell(args) => args.wants_json(),
         Command::Test(args) => args.json,
+        Command::Introspect(args) => args.json,
         Command::Perform(_) => true,
         Command::Version { json } => *json,
         Command::Explain(_)
@@ -323,6 +327,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Cell(args) => legacy_to_output(cell::execute(&args)),
         Command::Compile(args) => authoring::execute_compile(&args),
         Command::Fmt(args) => authoring::execute_fmt(&args),
+        Command::Introspect(args) => legacy_to_output(introspect::execute(&args)),
         Command::Profile(args) => authoring::execute_profile(&args),
         Command::Question(args) => authoring::execute_question(&args),
         Command::Dashboard(args) => authoring::execute_dashboard(&args),
