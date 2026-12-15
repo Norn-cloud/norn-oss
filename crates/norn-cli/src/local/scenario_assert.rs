@@ -255,21 +255,12 @@ pub(super) fn check_plan_result(
                     plan.next_version
                 ));
             }
-            if let Some(expected_ripples) = &expect.plan.ripple_ids {
-                let actual: Vec<&str> = plan.ripples.as_ref().map_or_else(Vec::new, |report| {
-                    report
-                        .ripples
-                        .iter()
-                        .map(|entry| entry.artifact_id.as_str())
-                        .collect()
-                });
-                for needed in expected_ripples {
-                    if !actual.contains(&needed.as_str()) {
-                        return Err(format!(
-                            "expected ripple id `{needed}` not found in {actual:?}"
-                        ));
-                    }
-                }
+            if let Some(expected_ripples) = &expect.plan.ripple_ids
+                && !expected_ripples.is_empty()
+            {
+                return Err(format!(
+                    "expected ripple ids {expected_ripples:?}, but plan ripples were removed in v2"
+                ));
             }
             Ok(())
         }
@@ -299,34 +290,6 @@ pub(super) fn check_apply_result(
                     "expected definitionsVersion={ver}, got {}",
                     applied.definitions_version
                 ));
-            }
-            Ok(())
-        }
-    }
-}
-
-pub(super) fn check_receipt_result(
-    result: Result<String, Refusal>,
-    expect: &StepExpect,
-) -> Result<(), String> {
-    match result {
-        Err(refusal) => check_refusal(&refusal, expect),
-        Ok(_digest) => reject_unexpected_success(expect),
-    }
-}
-
-pub(super) fn check_upload_result(
-    result: Result<&RuntimeValue, &Refusal>,
-    expect: &StepExpect,
-) -> Result<(), String> {
-    match result {
-        Err(refusal) => check_refusal(refusal, expect),
-        Ok(metadata) => {
-            reject_unexpected_success(expect)?;
-            if let Some(expected) = &expect.visibility.output_contains
-                && let Some(diff) = object_contains(metadata, expected)
-            {
-                return Err(diff);
             }
             Ok(())
         }

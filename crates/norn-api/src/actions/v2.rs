@@ -28,6 +28,20 @@ use crate::scope::CellScope;
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
 
+fn original_receipt<E: SqlEngine>(
+    store: &norn_cell::HostStore<E>,
+    action_id: &str,
+    idempotency_key: &str,
+) -> Result<norn_cell::Receipt, crate::refusal::Refusal> {
+    let record_key = format!("{action_id}/{idempotency_key}");
+    let read = store.read();
+    let version = read
+        .version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key)
+        .map_err(crate::refusal::Refusal::host)?;
+    read.receipt_for_fact_version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key, version)
+        .map_err(crate::refusal::Refusal::host)
+}
+
 #[derive(Default)]
 pub struct Mount {
     pinned: Option<Arc<HostedCell>>,
@@ -382,9 +396,8 @@ impl HostedCell {
         recorded: &ActionCallRecord,
         msg: &ActionMsg,
     ) -> Result<Committed, Box<RefusalV2>> {
-        let receipt =
-            crate::actions::original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
-                .map_err(|_refusal| internal())?;
+        let receipt = original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
+            .map_err(|_refusal| internal())?;
         let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
         for derived in &recorded.derived_values {
             let field = derived.field.trim_start_matches('/');
@@ -434,8 +447,8 @@ impl HostedCell {
     ) -> Option<Snapshot> {
         if msg
             .idempotency_key
-            .starts_with(crate::timers::TIMER_KEY_PREFIX)
-            || crate::timers::is_reserved_principal(&caller.principal.subject)
+            .starts_with(crate::principal::TIMER_KEY_PREFIX)
+            || crate::principal::is_reserved_principal(&caller.principal.subject)
         {
             return None;
         }
@@ -480,7 +493,7 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
-        if crate::timers::is_reserved_principal(&caller.principal.subject) {
+        if crate::principal::is_reserved_principal(&caller.principal.subject) {
             return Err(refusal(
                 "authz.denied",
                 RefusalCategory::Permission,
@@ -489,7 +502,7 @@ impl HostedCell {
         }
         if msg
             .idempotency_key
-            .starts_with(crate::timers::TIMER_KEY_PREFIX)
+            .starts_with(crate::principal::TIMER_KEY_PREFIX)
         {
             return Err(refusal(
                 "action.idempotency_key",

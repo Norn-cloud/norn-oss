@@ -43,8 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
-use crate::authz::Operation;
-use crate::definition_routes::DefinitionKinds;
+use crate::authz::{AccessRequest, Operation, read_denied};
 use crate::host::{DevHost, reopen_model, serves_actions};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
 use crate::refusal::{Refusal, RefusalDiagnostic};
@@ -101,32 +100,6 @@ pub struct DefinitionsChangeRequest {
     /// Required by apply; a plan reports the version it planned against.
     #[serde(default)]
     pub expected_version: Option<u64>,
-    /// The pack's approvals: admitted against the submitted set's
-    /// actions, and installed with it in one transaction, so a new action
-    /// is never live without its gate. A plan returns each one's
-    /// restatement; an apply carries each one's `signoff` of it and the
-    /// `expectedVersion` (revision) the plan reported. Any refusal installs
-    /// nothing.
-    #[serde(default)]
-    pub approvals: Vec<crate::definition_routes::InstallDefinitionRequest>,
-}
-
-/// An approval the change installs with the set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PlannedApproval {
-    /// The approval id.
-    pub id: String,
-    /// The id's current revision, if any: the apply's `expectedVersion`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from_revision: Option<u64>,
-    /// Whether the active revision is already this approval.
-    pub unchanged: bool,
-    /// The server's words for the approval: what the signer signs.
-    pub restatement: String,
-    /// Lower-case hex SHA-256 of the restatement: the apply's
-    /// `signoff.restatementSha256`.
-    pub restatement_sha256: String,
 }
 
 /// One artifact the change adds or replaces.
@@ -170,13 +143,6 @@ pub struct DefinitionsPlan {
     pub diagnostics: Vec<RefusalDiagnostic>,
     /// The candidate set's admission receipt digest.
     pub receipt_sha256: String,
-    /// The approvals the change installs with the set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approvals: Vec<PlannedApproval>,
-    /// Exact transitive ripple effects of applying this change over the active set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub ripples: Option<crate::plan_ripples::PlanRippleReport>,
 }
 
 /// Whether an apply installed a new version.
@@ -360,9 +326,29 @@ fn diff(
     Ok((added, changed, same))
 }
 
-/// Parse, bound and admit one body over the active set, then preflight the
-/// install on the store without writing. Call only after authorization.
-type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
+fn authorize_write<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+) -> Result<(), Refusal> {
+    let allowed = host
+        .authorizer
+        .authorize(&AccessRequest {
+            actor,
+            scope: host.scope(),
+            operation: Operation::WriteDefinitions,
+        })
+        .is_ok();
+    let scoped = host
+        .scope()
+        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        .is_ok();
+    if allowed && scoped {
+        Ok(())
+    } else {
+        Err(read_denied())
+    }
+}
 
 fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
@@ -387,9 +373,8 @@ fn candidate<E: SqlEngine>(
     body: &str,
     metrics: &[norn_ir::MetricDefinition],
     include_advisory: bool,
-) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
-    let (mut request, tenant) = submission(host, body)?;
-    let approvals = std::mem::take(&mut request.approvals);
+) -> Result<(Candidate, Option<u64>), Refusal> {
+    let (request, tenant) = submission(host, body)?;
     let (active, admitted) = admit_submission(host, &tenant)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
@@ -401,9 +386,6 @@ fn candidate<E: SqlEngine>(
     } else {
         Vec::new()
     };
-    let ripples = include_advisory.then(|| {
-        crate::plan_ripples::compute(&before_artifacts, &after_artifacts, &added, &changed)
-    });
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
@@ -420,7 +402,7 @@ fn candidate<E: SqlEngine>(
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
         let unchanged = admitted.canonical_set == active.canonical_set
-            && !crate::action_admission::gains_function_commands(serving, &model);
+            && !kernel_set::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
@@ -451,15 +433,12 @@ fn candidate<E: SqlEngine>(
                 checked_objects,
                 diagnostics,
                 receipt_sha256: admitted.receipt_sha256.clone(),
-                approvals: Vec::new(),
-                ripples,
             },
             admitted,
             model,
             active,
         },
         request.expected_version,
-        approvals,
     ))
 }
 
@@ -532,112 +511,6 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
         .collect()
 }
 
-/// The action specs (`action_id -> reads_clock`) of a canonical artifact set.
-pub(crate) fn set_action_specs(
-    canonical_set: &str,
-) -> Result<std::collections::BTreeMap<String, bool>, Refusal> {
-    let artifacts: Vec<serde_json::Value> =
-        serde_json::from_str(canonical_set).map_err(Refusal::host)?;
-    let mut specs = std::collections::BTreeMap::new();
-    for artifact in &artifacts {
-        if artifact.get("kind").and_then(serde_json::Value::as_str) != Some("action") {
-            continue;
-        }
-        let Some(action_id) = artifact
-            .pointer("/payload/actionId")
-            .and_then(serde_json::Value::as_str)
-        else {
-            continue;
-        };
-        let reads_clock = artifact
-            .get("payload")
-            .and_then(|payload| serde_json::from_value::<norn_ir::ActionRoot>(payload.clone()).ok())
-            .is_some_and(|action| norn_kernel::action_reads_clock(&action));
-        specs.insert(action_id.to_owned(), reads_clock);
-    }
-    Ok(specs)
-}
-
-/// Admit every approval of the change against the candidate set's actions
-/// with `signed_at`, as an apply. One approval per action, and one
-/// refusal refuses the change. Also refuses introducing `clock` derivation on
-/// any action that remains gated by an active approval.
-fn riding<E: SqlEngine>(
-    host: &DevHost<E>,
-    actor: Option<&str>,
-    kinds: &DefinitionKinds,
-    candidate: &Candidate,
-    approvals: &Approvals,
-    signed_at: Option<u64>,
-) -> Result<Vec<crate::definition_routes::RidingApproval>, Refusal> {
-    let mut ids = std::collections::BTreeSet::new();
-    let mut gated = std::collections::BTreeSet::new();
-    for (index, request) in approvals.iter().enumerate() {
-        let action = serde_json::from_str::<serde_json::Value>(request.payload.get())
-            .ok()
-            .and_then(|payload| payload.get("action")?.as_str().map(str::to_owned));
-        if !ids.insert(request.id.clone()) || action.is_some_and(|action| !gated.insert(action)) {
-            return Err(refused(vec![RefusalDiagnostic::error(
-                crate::approval_definitions::codes::DUPLICATE,
-                "an approval id or its action appears more than once in the change",
-                format!("/approvals/{index}"),
-            )]));
-        }
-    }
-    let retained_gated =
-        crate::approval_definitions::gated_except(host, &|other| ids.contains(other))?;
-    if approvals.is_empty() && retained_gated.is_empty() {
-        return Ok(Vec::new());
-    }
-    let actions = set_action_specs(&candidate.admitted.canonical_set)?;
-    for action_id in &retained_gated {
-        if actions.get(action_id).copied().unwrap_or(false) {
-            return Err(refused(vec![RefusalDiagnostic::error(
-                crate::approval_definitions::codes::INVALID,
-                format!(
-                    "action {action_id:?} derives from `clock` and is gated by an active approval (advancing the clock between approval and release invalidates the prepared intent digest)"
-                ),
-                "/artifacts",
-            )]));
-        }
-    }
-    if approvals.is_empty() {
-        return Ok(Vec::new());
-    }
-    let actor = actor.ok_or_else(crate::authz::read_denied)?;
-    approvals
-        .iter()
-        .enumerate()
-        .map(|(index, request)| {
-            crate::definition_routes::riding_approval(
-                host,
-                actor,
-                kinds,
-                request,
-                &actions,
-                signed_at,
-                &format!("/approvals/{index}"),
-                &ids,
-            )
-        })
-        .collect()
-}
-
-fn planned_approvals(
-    approvals: &[crate::definition_routes::RidingApproval],
-) -> Vec<PlannedApproval> {
-    approvals
-        .iter()
-        .map(|approval| PlannedApproval {
-            id: approval.id.clone(),
-            from_revision: approval.from_revision,
-            unchanged: approval.unchanged,
-            restatement: approval.restatement.clone(),
-            restatement_sha256: approval.restatement_sha256.clone(),
-        })
-        .collect()
-}
-
 fn install_input(
     admitted: &AdmittedSet,
     active: &InstalledDefinitionSet,
@@ -661,18 +534,16 @@ fn install_input(
 /// # Errors
 /// The opaque 403; 400 for a body that is not a change or names a reserved
 /// or repeated artifact; 413 over the bound; 422 `defs.refused` with the
-/// checker's findings; 409 `defs.live_data_refused` with the stored objects
-/// the candidate laws refuse, `defs.migration_refused`, or
-/// `defs.not_installed`.
+/// checker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,
+/// or `defs.not_installed`.
 #[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn plan_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    kinds: &DefinitionKinds,
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
-    plan_definitions_with_metrics(host, scope, actor, kinds, &[], body)
+    plan_definitions_with_metrics(host, scope, actor, &[], body)
 }
 
 /// Run [`plan_definitions`] with the metric catalogue serving this cell.
@@ -683,144 +554,12 @@ pub fn plan_definitions_with_metrics<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    kinds: &DefinitionKinds,
     metrics: &[norn_ir::MetricDefinition],
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
-    crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, _expected, approvals) = candidate(host, body, metrics, true)?;
-    let approvals = riding(host, actor, kinds, &candidate, &approvals, None)?;
-    let mut plan = candidate.plan;
-    with_approvals(&mut plan, &approvals);
-    Ok(plan)
-}
-
-/// Record the change's approvals in `plan`. each one is changed
-/// or unchanged by its own payload, signed or not, and a changed gate
-/// installs the next version even over an unchanged set.
-fn with_approvals(
-    plan: &mut DefinitionsPlan,
-    approvals: &[crate::definition_routes::RidingApproval],
-) {
-    plan.approvals = planned_approvals(approvals);
-    if plan.unchanged && plan.approvals.iter().any(|approval| !approval.unchanged) {
-        plan.unchanged = false;
-        plan.next_version = plan.base_version.saturating_add(1);
-    }
-}
-
-/// One source approval revision the dev host commits with its set.
-#[derive(Debug)]
-pub struct SourceApproval {
-    /// The revision to append: the next active revision of a declared
-    /// approval, or the retirement of one the sources no longer declare.
-    pub change: norn_cell::retained::RetainedDefinitionChange,
-    /// The server's words the actor signed, for an active revision.
-    pub restatement: Option<String>,
-}
-
-/// The dev host's source approvals (DEV-DEFINITIONS-1): each of
-/// `declared` (`(id, payload)`) admitted, restated and signed by `actor` at
-/// `signed_at` the way `:apply` admits an approval riding a set, against
-/// `canonical_set`'s actions; and the retirement of every active approval
-/// `declared` does not name. An approval that takes over the action of a
-/// retiring one (a rename) admits, because both commit together. Unchanged
-/// approvals append nothing. The revisions ride one install of the set
-/// ([`DevHost::install_definitions_riding`]), so none of them, and no
-/// action of the set, is ever live without the others.
-///
-/// # Errors
-/// The id of the first refused approval and its refusal; a refusal returns
-/// nothing to commit.
-pub fn source_approvals<E: SqlEngine>(
-    host: &DevHost<E>,
-    actor: &str,
-    kinds: &DefinitionKinds,
-    canonical_set: &str,
-    declared: &[(String, Box<RawValue>)],
-    signed_at: u64,
-) -> Result<Vec<SourceApproval>, Box<(String, Refusal)>> {
-    use crate::definition_routes::{InstallDefinitionRequest, SignoffRequest};
-    let whole = |refusal: Refusal| Box::new(("approval".to_owned(), refusal));
-    let actions = set_action_specs(canonical_set).map_err(whole)?;
-    let active = crate::definition_routes::active_approvals(host).map_err(whole)?;
-    let retiring: std::collections::BTreeSet<String> = active
-        .iter()
-        .filter(|record| declared.iter().all(|(id, _)| *id != record.id))
-        .map(|record| record.id.clone())
-        .collect();
-    let superseded: std::collections::BTreeSet<String> = retiring
-        .iter()
-        .cloned()
-        .chain(declared.iter().map(|(id, _)| id.clone()))
-        .collect();
-    let mut out = Vec::new();
-    let mut gated = std::collections::BTreeSet::new();
-    for (id, payload) in declared {
-        let at = |refusal: Refusal| Box::new((id.clone(), refusal));
-        let action = serde_json::from_str::<serde_json::Value>(payload.get())
-            .ok()
-            .and_then(|payload| payload.get("action")?.as_str().map(str::to_owned));
-        if action.is_some_and(|action| !gated.insert(action)) {
-            return Err(at(refused(vec![RefusalDiagnostic::error(
-                crate::approval_definitions::codes::DUPLICATE,
-                "another declared approval already gates this action",
-                "/action",
-            )])));
-        }
-        let mut request = InstallDefinitionRequest {
-            kind: "approval".to_owned(),
-            id: id.clone(),
-            payload: payload.clone(),
-            expected_version: None,
-            signoff: None,
-        };
-        let admit = |request: &InstallDefinitionRequest, signed_at| {
-            crate::definition_routes::riding_approval(
-                host,
-                actor,
-                kinds,
-                request,
-                &actions,
-                signed_at,
-                "",
-                &superseded,
-            )
-        };
-        let planned = admit(&request, None).map_err(at)?;
-        if planned.unchanged {
-            continue;
-        }
-        request.expected_version = planned.from_revision;
-        request.signoff = Some(SignoffRequest {
-            restatement_sha256: planned.restatement_sha256,
-        });
-        let signed = admit(&request, Some(signed_at)).map_err(at)?;
-        let change = signed
-            .change
-            .ok_or_else(|| at(Refusal::host("a changed approval produced no revision")))?;
-        out.push(SourceApproval {
-            change,
-            restatement: Some(signed.restatement),
-        });
-    }
-    for mut definition in active
-        .into_iter()
-        .filter(|record| retiring.contains(&record.id))
-    {
-        let expected = definition.revision;
-        definition.revision = expected.saturating_add(1);
-        definition.lifecycle = norn_cell::retained::RetainedLifecycle::Retired;
-        definition.signoff = None;
-        out.push(SourceApproval {
-            change: norn_cell::retained::RetainedDefinitionChange {
-                definition,
-                expected_revision: Some(expected),
-            },
-            restatement: None,
-        });
-    }
-    Ok(out)
+    authorize_write(host, scope, actor)?;
+    let (candidate, _expected) = candidate(host, body, metrics, true)?;
+    Ok(candidate.plan)
 }
 
 /// `POST /v1/cell/definitions:apply`: install the submission over the active
@@ -834,58 +573,24 @@ pub fn apply_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    kinds: &DefinitionKinds,
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_with_metrics(host, scope, actor, kinds, &[], body, now_ms)
+    apply_definitions_internal(host, scope, actor, &[], body, now_ms, true)
 }
 
-/// Run [`apply_definitions`] with the metric catalogue serving this cell.
-///
-/// # Errors
-/// Returns the same admission and authority refusals as [`apply_definitions`].
-pub fn apply_definitions_with_metrics<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    kinds: &DefinitionKinds,
-    metrics: &[norn_ir::MetricDefinition],
-    body: &str,
-    now_ms: u64,
-) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, kinds, metrics, body, now_ms, true)
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the apply route and its advisory mode"
-)]
 pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    kinds: &DefinitionKinds,
     metrics: &[norn_ir::MetricDefinition],
     body: &str,
     now_ms: u64,
     include_advisory: bool,
 ) -> Result<DefinitionsApplied, Refusal> {
-    crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, expected, approvals) = candidate(host, body, metrics, include_advisory)?;
+    authorize_write(host, scope, actor)?;
+    let (candidate, expected) = candidate(host, body, metrics, include_advisory)?;
     let input = install_input(&candidate.admitted, &candidate.active, now_ms);
-    let approvals = riding(
-        host,
-        actor,
-        kinds,
-        &candidate,
-        &approvals,
-        Some(input.installed_at),
-    )?;
-    let changes: Vec<norn_cell::retained::RetainedDefinitionChange> = approvals
-        .iter()
-        .filter_map(|approval| approval.change.clone())
-        .collect();
     let expected = expected.ok_or_else(|| {
         Refusal::invalid("an apply names the expectedVersion its plan was made against")
     })?;
@@ -896,14 +601,13 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         mut plan,
         ..
     } = candidate;
-    with_approvals(&mut plan, &approvals);
     if expected != active.version {
         return Err(preflight_refusal(CellError::DefinitionVersionConflict {
             expected: Some(expected),
             actual: Some(active.version),
         }));
     }
-    if plan.unchanged && changes.is_empty() {
+    if plan.unchanged {
         return Ok(DefinitionsApplied {
             outcome: ApplyOutcome::Unchanged,
             definitions_version: active.version,
@@ -918,7 +622,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         input,
         expected,
         |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
-        &changes,
+        &[],
     )?;
     plan.checked_objects = host.cell()?.owner().live_law_checked();
     Ok(DefinitionsApplied {

@@ -67,10 +67,6 @@ pub struct DefsResponse {
     /// Admitted semantic documents, preserving exact numeric values.
     #[schema(schema_with = artifacts_schema)]
     pub artifacts: Vec<Box<RawValue>>,
-    /// Studio's built-in pages this host serves for ids `artifacts` does not hold
-    /// (`builtin_pages`): in no revision and no receipt, admitted by both checker rings when the
-    /// host was built. A definition the workspace installed with a built-in's id replaces it.
-    pub builtins: Vec<crate::builtin_pages::BuiltinDefinition>,
     /// Live record counts by object type, under the caller's own visibility:
     /// each is the total `GET /v1/objects/{type}` reports on its first page,
     /// through the same gates, counted to at most 500 visible records
@@ -282,7 +278,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
         .ok_or_else(|| Refusal::host("missing receipt"))?;
     let artifacts: Vec<Box<RawValue>> =
         serde_json::from_str(&set.canonical_set).map_err(Refusal::host)?;
-    let builtins = crate::builtin_pages::served(&artifacts).map_err(Refusal::host)?;
     Ok(DefsResponse {
         admitted: true,
         version: set.version,
@@ -301,7 +296,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
         registry: set.registry,
         base_artifact_ids,
         artifacts,
-        builtins,
         object_counts: BTreeMap::new(),
     })
 }
@@ -313,67 +307,6 @@ pub(crate) fn verify_retained(
     installed: &InstalledDefinitionSet,
     scope: &CellScope,
 ) -> Result<Vec<String>, Refusal> {
-    retained_receipt(installed, scope).map(|retained| retained.base_ids)
-}
-
-/// [`verify_retained`], then the set must pass current scoped admission under
-/// that receipt, and every executable definition of either receipt partition
-/// its current scoped checks, before it supplies executable actions: a
-/// historical receipt attests what was admitted, not that today's checks
-/// still admit it.
-pub(crate) fn admit_retained(
-    installed: &InstalledDefinitionSet,
-    scope: &CellScope,
-) -> Result<(), Refusal> {
-    let retained = retained_receipt(installed, scope)?;
-    let sources = norn_checker::ReceiptSources::new(&retained.candidates, &retained.base)
-        .map_err(Refusal::host)?;
-    let decode = |sources: &[RuntimeValue]| {
-        sources
-            .iter()
-            .map(norn_ir::runtime::decode)
-            .collect::<Result<Vec<norn_ir::ArtifactEnvelope>, _>>()
-            .map_err(Refusal::host)
-    };
-    let base = decode(&retained.base)?;
-    let context = norn_checker::EntityArtifactSetContext {
-        registry: &std::collections::BTreeSet::new(),
-        base: &base,
-        tenant: None,
-    };
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let checked = norn_ui_checker::check_artifact_set_with_verified_receipt(
-        &sources,
-        &context,
-        &limits,
-        &retained.version,
-    )
-    .map_err(Refusal::host)?;
-    let executable = [decode(&retained.candidates)?, base].concat();
-    if checked
-        .diagnostics
-        .iter()
-        .any(norn_checker::Diagnostic::is_error)
-        || !norn_checker::entity_scopes::check_executables(&executable).is_empty()
-    {
-        return Err(Refusal::host(
-            "the retained definitions no longer pass scoped admission",
-        ));
-    }
-    Ok(())
-}
-
-struct Retained {
-    base_ids: Vec<String>,
-    candidates: Vec<RuntimeValue>,
-    base: Vec<RuntimeValue>,
-    version: norn_checker::ReceiptVersion,
-}
-
-fn retained_receipt(
-    installed: &InstalledDefinitionSet,
-    scope: &CellScope,
-) -> Result<Retained, Refusal> {
     let receipt = installed
         .admission_receipt
         .as_deref()
@@ -435,12 +368,7 @@ fn retained_receipt(
         &base,
         &limits,
     )
-    .map(|version| Retained {
-        base_ids,
-        candidates,
-        base,
-        version,
-    })
+    .map(|_version| base_ids)
     .map_err(|error| {
         if matches!(
             &error,

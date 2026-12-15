@@ -4,23 +4,18 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Generated core IR and checker API contracts"
+description = "Unified portable Norn cell runtime, HTTP server, and core API contracts"
 autotests = false
 
 [[test]]
 name = "suites"
 path = "tests/suites.rs"
 
-[[bin]]
-name = "norn-upload-worker"
-path = "src/bin/norn-upload-worker.rs"
-required-features = ["upload-worker"]
-
 [features]
 default = []
-native = ["norn-cell/native"]
+http-server = ["dep:axum", "dep:tokio", "dep:ureq"]
+native = ["norn-cell/native", "http-server"]
 datafusion = ["dep:norn-olap-datafusion"]
-upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:axum", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:tokio", "dep:tokio-stream", "dep:ureq"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
 scenario-harness = ["native", "dep:tempfile"]
 
@@ -28,13 +23,7 @@ scenario-harness = ["native", "dep:tempfile"]
 ipnet = { version = "2.12.0", default-features = false }
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-csv = "1.4.0"
-# `zeroize`: 3.0 wipes a `SigningKey` (the OLAP credential issuer's seed) on drop
-# only with this feature; 2.2 got it through `std`.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
-# RFC 3339 times of source sync reports and SigV4 stamps, from the host-supplied
-# millisecond clock (never jiff's own clock: clippy.toml bans it).
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 # Compact JWT parsing and pinned EdDSA verification envelope (clock disabled).
 jwt-compact = { version = "0.8.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.1", features = ["derive"] }
@@ -47,7 +36,6 @@ http = "1.5.0"
 norn-ir = { path = "../norn-ir" }
 serde = "1.0.228"
 serde_json = { version = "1.0.150", features = ["raw_value"] }
-# Upload digests and SigV4 request signing.
 sha2 = "0.10.9"
 url = { version = "2.5.8", default-features = false, features = ["std"] }
 utoipa = "6.0.0"
@@ -56,19 +44,13 @@ utoipa = "6.0.0"
 norn-cell-wasm = { path = "../norn-cell-wasm" }
 getrandom = "0.3.4"
 zeroize = { version = "1.9.1", default-features = false }
-arrow-array = { version = "=59.3.3", optional = true }
-arrow-cast = { version = "=59.3.3", optional = true }
-arrow-schema = { version = "=59.3.3", optional = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"], optional = true }
-calamine = { version = "=0.39.0", default-features = false, optional = true }
-parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-rust_backend", "brotli"], optional = true }
 tempfile = { version = "3.27.0", optional = true }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "net", "sync"], optional = true }
-tokio-stream = { version = "0.1.19", optional = true }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], optional = true }
 
 # Native SQLite for this crate's own tests only: a host links the cell engine
-# it brings (NativeEngine, the Durable Object's, or Rivet's).
+# it brings (NativeEngine or Rivet's).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 norn-cell = { path = "../norn-cell", default-features = false, features = ["native", "fault-injection"] }
 norn-testkit = { path = "../norn-testkit" }

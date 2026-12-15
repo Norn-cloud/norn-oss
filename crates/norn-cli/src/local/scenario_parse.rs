@@ -18,10 +18,8 @@ use reveal::parse_reveal_step;
 
 use super::pack::PackInput;
 use super::scenario::{
-    ActionStep, ApplyStep, AssertQuarantineStep, ConnectorFaultExpect, ConnectorFaultStep,
-    DefsStep, GetObjectStep, ListObjectsStep, PlanStep, RetainReceiptStep, Scenario,
-    ScenarioSource, ScenarioStep, SeedLink, SeedStep, StepScope, TestArgs, UploadFixture,
-    UploadStep,
+    ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
+    PlanStep, Scenario, ScenarioSource, ScenarioStep, StepScope, TestArgs,
 };
 use super::scenario_assert::StepExpect;
 
@@ -46,7 +44,6 @@ const VALID_STEP_OPS: &[&str] = &[
     "assert_quarantine",
     "assert_invariant",
 ];
-const DEFAULT_RECEIPT_DEADLINE_MS: u64 = 3_600_000;
 
 /// Strictly validate one already-read scenario JSON file and record its cache digest.
 pub(super) fn parse_loaded_scenario(
@@ -133,7 +130,7 @@ pub(super) fn parse_scenario(
             }
         }
     }
-    let function_authorities =
+    let _function_authorities =
         opt_string_vec(obj, "functionAuthorities", "scenario")?.unwrap_or_default();
     let steps_val = obj
         .get("steps")
@@ -163,7 +160,6 @@ pub(super) fn parse_scenario(
         clock_ms,
         pack,
         base_packs,
-        function_authorities,
         steps,
         boundary_root: None,
     })
@@ -240,61 +236,9 @@ pub(super) fn parse_step(
                 ms: req_u64(obj, "ms", ctx)?,
             })
         }
-        "observation" => {
-            reject_unknown_keys(obj, &["op", "observed", "mapping", "replayed"], ctx)?;
-            Ok(ScenarioStep::Observation {
-                observed: obj
-                    .get("observed")
-                    .cloned()
-                    .ok_or_else(|| format!("{ctx}: observed is required"))?,
-                mapping: obj
-                    .get("mapping")
-                    .cloned()
-                    .ok_or_else(|| format!("{ctx}: mapping is required"))?,
-                replayed: opt_bool(obj, "replayed", ctx)?,
-            })
-        }
-        "assert_invariant" => {
-            reject_unknown_keys(obj, &["op", "program", "type", "holds"], ctx)?;
-            Ok(ScenarioStep::AssertInvariant {
-                program: norn_ir::runtime::decode(
-                    obj.get("program")
-                        .ok_or_else(|| format!("{ctx}: program is required"))?,
-                )
-                .map_err(|error| format!("{ctx}: invalid invariant program: {error}"))?,
-                object_type: opt_string(obj, "type", ctx)?,
-                holds: opt_bool(obj, "holds", ctx)?
-                    .ok_or_else(|| format!("{ctx}: holds is required"))?,
-            })
-        }
-        "assert_quarantine" => {
-            reject_unknown_keys(
-                obj,
-                &[
-                    "op",
-                    "type",
-                    "id",
-                    "actor",
-                    "org",
-                    "env",
-                    "quarantined",
-                    "findingCount",
-                ],
-                ctx,
-            )?;
-            Ok(ScenarioStep::AssertQuarantine(Box::new(
-                AssertQuarantineStep {
-                    object_type: req_string(obj, "type", ctx)?,
-                    id: req_string(obj, "id", ctx)?,
-                    actor: parse_opt_actor(obj, ctx)?,
-                    scope: parse_step_scope(obj, ctx)?,
-                    quarantined: opt_bool(obj, "quarantined", ctx)?
-                        .ok_or_else(|| format!("{ctx}: quarantined is required"))?,
-                    finding_count: opt_usize(obj, "findingCount", ctx)?
-                        .ok_or_else(|| format!("{ctx}: findingCount is required"))?,
-                },
-            )))
-        }
+        "observation" => parse_observation_step(obj, ctx),
+        "assert_invariant" => parse_assert_invariant_step(obj, ctx),
+        "assert_quarantine" => parse_assert_quarantine_step(obj, ctx),
         "question" => Ok(ScenarioStep::Question(parse_question_step(obj, ctx)?)),
         "fork" => parse_fork_step(obj, ctx),
         "defs" => parse_defs_step(obj, ctx),
@@ -317,6 +261,63 @@ pub(super) fn parse_step(
             ))
         }
     }
+}
+
+fn parse_observation_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(obj, &["op", "observed", "mapping", "replayed"], ctx)?;
+    Ok(ScenarioStep::Observation {
+        observed: obj
+            .get("observed")
+            .cloned()
+            .ok_or_else(|| format!("{ctx}: observed is required"))?,
+        mapping: obj
+            .get("mapping")
+            .cloned()
+            .ok_or_else(|| format!("{ctx}: mapping is required"))?,
+        replayed: opt_bool(obj, "replayed", ctx)?,
+    })
+}
+
+fn parse_assert_invariant_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(obj, &["op", "program", "type", "holds"], ctx)?;
+    Ok(ScenarioStep::AssertInvariant {
+        program: norn_ir::runtime::decode(
+            obj.get("program")
+                .ok_or_else(|| format!("{ctx}: program is required"))?,
+        )
+        .map_err(|error| format!("{ctx}: invalid invariant program: {error}"))?,
+        object_type: opt_string(obj, "type", ctx)?,
+        holds: opt_bool(obj, "holds", ctx)?.ok_or_else(|| format!("{ctx}: holds is required"))?,
+    })
+}
+
+fn parse_assert_quarantine_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "op",
+            "type",
+            "id",
+            "actor",
+            "org",
+            "env",
+            "quarantined",
+            "findingCount",
+        ],
+        ctx,
+    )?;
+    Ok(ScenarioStep::AssertQuarantine(Box::new(
+        AssertQuarantineStep {
+            object_type: req_string(obj, "type", ctx)?,
+            id: req_string(obj, "id", ctx)?,
+            actor: parse_opt_actor(obj, ctx)?,
+            scope: parse_step_scope(obj, ctx)?,
+            quarantined: opt_bool(obj, "quarantined", ctx)?
+                .ok_or_else(|| format!("{ctx}: quarantined is required"))?,
+            finding_count: opt_usize(obj, "findingCount", ctx)?
+                .ok_or_else(|| format!("{ctx}: findingCount is required"))?,
+        },
+    )))
 }
 
 fn parse_defs_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
@@ -477,125 +478,8 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, 
     }))
 }
 
-fn parse_seed_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
-    reject_unknown_keys(
-        obj,
-        &[
-            "op",
-            "type",
-            "id",
-            "idField",
-            "values",
-            "links",
-            "idempotencyKey",
-            "org",
-            "env",
-            "expect",
-        ],
-        ctx,
-    )?;
-    let object_type = req_string(obj, "type", ctx)?;
-    let id = opt_string(obj, "id", ctx)?;
-    let id_field = opt_string(obj, "idField", ctx)?;
-    let values = match obj.get("values") {
-        Some(RuntimeValue::Object(map)) => map.clone(),
-        Some(_) => return Err(format!("{ctx}: `values` must be a JSON object")),
-        None => RuntimeObject::new(),
-    };
-    if id.is_none() {
-        if let Some(field) = id_field.as_deref() {
-            if !values.contains_key(field) {
-                return Err(format!("{ctx}: `seed` requires `id` or `values.{field}`"));
-            }
-        } else if values.is_empty() {
-            return Err(format!("{ctx}: `seed` requires `id` or `values`"));
-        }
-    }
-    let links = match obj.get("links") {
-        Some(raw_links) => parse_seed_links(raw_links, ctx)?,
-        None => Vec::new(),
-    };
-    let expect_keys = [
-        "ok",
-        "refusalCode",
-        "diagnosticCode",
-        "assertReceipt",
-        "replayed",
-        "objectType",
-        "objectId",
-        "version",
-        "outputContains",
-    ];
-    Ok(ScenarioStep::Seed(Box::new(SeedStep {
-        object_type,
-        id,
-        id_field,
-        values,
-        links,
-        idempotency_key: opt_string(obj, "idempotencyKey", ctx)?,
-        scope: parse_step_scope(obj, ctx)?,
-        expect: parse_expect(obj, &expect_keys, ctx)?,
-    })))
-}
-
-fn parse_seed_links(raw_links: &RuntimeValue, ctx: &str) -> Result<Vec<SeedLink>, String> {
-    match raw_links {
-        RuntimeValue::Array(items) => {
-            let mut links = Vec::with_capacity(items.len());
-            for (idx, item) in items.iter().enumerate() {
-                let link_ctx = format!("{ctx}.links[{idx}]");
-                let map = item
-                    .as_object()
-                    .ok_or_else(|| format!("{link_ctx}: link entry must be an object"))?;
-                reject_unknown_keys(map, &["link", "targetType", "targetId"], &link_ctx)?;
-                links.push(SeedLink {
-                    link: req_string(map, "link", &link_ctx)?,
-                    target_type: opt_string(map, "targetType", &link_ctx)?,
-                    target_id: req_string(map, "targetId", &link_ctx)?,
-                });
-            }
-            Ok(links)
-        }
-        RuntimeValue::Object(map) => {
-            let mut links = Vec::new();
-            for (link_name, val) in map {
-                match val {
-                    RuntimeValue::String(target_id) => links.push(SeedLink {
-                        link: link_name.clone(),
-                        target_type: None,
-                        target_id: target_id.clone(),
-                    }),
-                    RuntimeValue::Array(items) => {
-                        for (idx, item) in items.iter().enumerate() {
-                            let target_id = item.as_str().ok_or_else(|| {
-                                format!(
-                                    "{ctx}.links.{link_name}[{idx}]: target id must be a string"
-                                )
-                            })?;
-                            links.push(SeedLink {
-                                link: link_name.clone(),
-                                target_type: None,
-                                target_id: target_id.to_owned(),
-                            });
-                        }
-                    }
-                    RuntimeValue::Null
-                    | RuntimeValue::Bool(_)
-                    | RuntimeValue::Number(_)
-                    | RuntimeValue::Object(_) => {
-                        return Err(format!(
-                            "{ctx}.links.{link_name}: link target must be a string or array of strings"
-                        ));
-                    }
-                }
-            }
-            Ok(links)
-        }
-        RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Number(_)
-        | RuntimeValue::String(_) => Err(format!("{ctx}: `links` must be an array or object map")),
-    }
+fn parse_seed_step(_obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    Err(format!("{ctx}: seed scenario steps were removed in v2"))
 }
 
 fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
@@ -957,7 +841,7 @@ fn parse_fork_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Strin
         .get("steps")
         .and_then(RuntimeValue::as_array)
         .ok_or_else(|| format!("{ctx}: steps must be an array"))?;
-    if nodes.is_empty() || nodes.len() > norn_api::scenarios::MAX_SCENARIO_CALLS {
+    if nodes.is_empty() || nodes.len() > 256 {
         return Err(format!("{ctx}: a fork needs 1 to 256 steps"));
     }
     let mut steps = Vec::new();

@@ -14,7 +14,7 @@
 mod indexed_grid;
 mod snapshot;
 
-pub(crate) use snapshot::{locked, locked_store, version_of};
+pub(crate) use snapshot::{locked, locked_store};
 
 use crate::{
     authz::{
@@ -176,58 +176,6 @@ pub(crate) fn question_sources_permitted<E: SqlEngine>(
     })
 }
 
-/// QUESTION-STEP-1 / PRIVACY-3: check inherited `RunQuestionRead` grants for
-/// whole-type reads (export, transform, analytical profile/page, dataset
-/// lineage) inside the caller's held snapshot/version bracket so inherited
-/// clearance and read rows share one sealed snapshot version.
-pub(crate) fn inherited_type_permitted<E: SqlEngine>(
-    host: &DevHost<E>,
-    reader: &HostReader<'_, E>,
-    access: &dyn ObjectAccess,
-    actor: Option<&str>,
-    object_type: &str,
-) -> Result<bool, Refusal> {
-    let inherited = reader
-        .object_type_question_source_types(MAIN_WORLD, object_type)
-        .map_err(Refusal::host)?;
-    if inherited.is_empty() {
-        return Ok(true);
-    }
-    let Some(actor_id) = actor else {
-        return Ok(false);
-    };
-    Ok(
-        question_sources_permitted(host, access, actor_id, &inherited, Population)
-            && question_sources_permitted(host, access, actor_id, &inherited, Values),
-    )
-}
-
-/// QUESTION-STEP-1 / PRIVACY-3: check inherited `RunQuestionRead` grants for a
-/// single point read `(object_type, id)` using only that run's persisted
-/// settlement evidence (never the current type-wide union).
-pub(crate) fn inherited_run_permitted<E: SqlEngine>(
-    host: &DevHost<E>,
-    reader: &HostReader<'_, E>,
-    access: &dyn ObjectAccess,
-    actor: Option<&str>,
-    object_type: &str,
-    id: &str,
-) -> Result<bool, Refusal> {
-    let inherited = reader
-        .run_question_source_types(MAIN_WORLD, object_type, id)
-        .map_err(Refusal::host)?;
-    if inherited.is_empty() {
-        return Ok(true);
-    }
-    let Some(actor_id) = actor else {
-        return Ok(false);
-    };
-    Ok(
-        question_sources_permitted(host, access, actor_id, &inherited, Population)
-            && question_sources_permitted(host, access, actor_id, &inherited, Values),
-    )
-}
-
 /// Declared property names and resolved base types of an object type.
 pub(crate) type EffectiveProperties = Vec<(String, Option<norn_ir::PropertyType>)>;
 
@@ -306,31 +254,6 @@ pub fn uniform_gate<E: SqlEngine>(
         return Err(read_denied());
     }
     Ok(permitted(host, access, &actor, &every, Values))
-}
-
-/// / MANIFEST-LINEAGE-1: the collection gate, then the uniform row gate
-/// requiring `Population`, `Values` and `Sources` (the same three capabilities
-/// as [`crate::object_links::get_object_lineage`] and
-/// [`crate::object_review::get_object_findings`]). Fails closed with the opaque
-/// 403 before any row, manifest or engine call is touched.
-///
-/// # Errors
-/// A denied collection, population, values or sources gate (one opaque 403).
-pub(crate) fn uniform_sources_gate<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    object_type: &str,
-    access: &dyn ObjectAccess,
-) -> Result<(), Refusal> {
-    let (_epoch, actor, every) = uniform_row(host, scope, actor, object_type, access)?;
-    let allowed = [Population, Values, ReadCapability::Sources]
-        .into_iter()
-        .all(|capability| permitted(host, access, &actor, &every, capability));
-    if !allowed {
-        return Err(read_denied());
-    }
-    Ok(())
 }
 
 /// For each listed row: whether it is held back, and (for a visible one)
@@ -650,21 +573,6 @@ pub(crate) fn grid_visibility<E: SqlEngine>(
             (readable, row)
         })
         .collect()
-}
-
-/// Scan the type's rows after `after` under one snapshot, stopping once more
-/// than `max` visible rows are read or `want` rows are listed. Authorization runs
-/// outside the cell lock, as for HOST-READ-2 pages. A readable row is held
-/// back when quarantined; a withheld row is listed whatever its evidence,
-/// which is value-level and not the caller's to see.
-pub(crate) fn scan_listed<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
-    object_type: &str,
-    (after, want, max): (Option<&str>, usize, usize),
-) -> Result<Scan, Refusal> {
-    scan_listed_where(host, access, actor, object_type, (after, want, max), &[])
 }
 
 fn scan_listed_where<E: SqlEngine>(
