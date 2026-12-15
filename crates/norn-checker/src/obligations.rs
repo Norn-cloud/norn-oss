@@ -34,6 +34,8 @@ pub mod lifecycle;
 pub mod prove;
 /// Retired legacy Quint compatibility shim; use Spock (`norn-mc`) or Ring-0 Rust provers.
 pub mod quint;
+/// Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine.
+pub mod solver;
 /// Conjunctive and projected-safety specialisation evidence provenance.
 pub mod specialisation;
 /// Exact symbolic projections of the shared declaration relation.

@@ -1,112 +1,11 @@
-use super::expr::{Compare, Node};
+//! Linear DNF lowering and feasibility facade backed by [`crate::obligations::solver`].
+
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use super::super::solver::{Affine, Decision, decide_conjunction};
+use super::expr::{Compare, Node};
+
 const MAX_DISJUNCTS: usize = 256;
-const MAX_CONSTRAINTS: usize = 4_096;
-pub(crate) const BUDGET: &str = "linear work budget exhausted";
-
-pub(crate) fn spend(work: &mut u64, units: usize) -> Result<(), String> {
-    let units = u64::try_from(units).unwrap_or(u64::MAX);
-    *work = work.checked_sub(units).ok_or_else(|| BUDGET.to_owned())?;
-    Ok(())
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Affine {
-    pub(crate) constant: i128,
-    pub(crate) terms: BTreeMap<usize, i128>,
-}
-
-fn overflow() -> String {
-    "linear arithmetic overflow".to_owned()
-}
-
-impl Affine {
-    fn constant(value: i128) -> Self {
-        Self {
-            constant: value,
-            terms: BTreeMap::new(),
-        }
-    }
-
-    fn add_scaled(&self, other: &Self, factor: i128) -> Result<Self, String> {
-        let mut result = self.clone();
-        result.constant = other
-            .constant
-            .checked_mul(factor)
-            .and_then(|value| value.checked_add(result.constant))
-            .ok_or_else(overflow)?;
-        for (slot, coefficient) in &other.terms {
-            let value = coefficient
-                .checked_mul(factor)
-                .and_then(|value| value.checked_add(result.terms.get(slot).copied().unwrap_or(0)))
-                .ok_or_else(overflow)?;
-            if value == 0 {
-                result.terms.remove(slot);
-            } else {
-                result.terms.insert(*slot, value);
-            }
-        }
-        Ok(result)
-    }
-
-    fn scale(&self, factor: i128) -> Result<Self, String> {
-        Self::default().add_scaled(self, factor)
-    }
-
-    fn shift(&self, delta: i128) -> Result<Self, String> {
-        self.add_scaled(&Self::constant(delta), 1)
-    }
-
-    fn reduce(mut self) -> Self {
-        let divisor = self
-            .terms
-            .values()
-            .fold(gcd(0, self.constant.unsigned_abs()), |acc, value| {
-                gcd(acc, value.unsigned_abs())
-            });
-        if divisor > 1 {
-            for value in self.terms.values_mut() {
-                *value = value.checked_div(divisor).unwrap_or(*value);
-            }
-            self.constant = self.constant.checked_div(divisor).unwrap_or(self.constant);
-        }
-        self
-    }
-
-    fn tighten(mut self) -> Self {
-        let divisor = self
-            .terms
-            .values()
-            .fold(0_i128, |acc, value| gcd(acc, value.unsigned_abs()));
-        if divisor > 1 {
-            for value in self.terms.values_mut() {
-                *value = value.checked_div(divisor).unwrap_or(*value);
-            }
-            self.constant = ceil_div(self.constant, divisor).unwrap_or(self.constant);
-        }
-        self
-    }
-}
-
-fn gcd(left: i128, right: u128) -> i128 {
-    let (mut a, mut b) = (left.unsigned_abs(), right);
-    while b != 0 {
-        let rest = a.checked_rem(b).unwrap_or(0);
-        a = b;
-        b = rest;
-    }
-    i128::try_from(a).unwrap_or(1)
-}
-
-fn ceil_div(value: i128, divisor: i128) -> Option<i128> {
-    let quotient = value.checked_div_euclid(divisor)?;
-    if value.checked_rem_euclid(divisor)? == 0 {
-        Some(quotient)
-    } else {
-        quotient.checked_add(1)
-    }
-}
 
 pub(crate) fn affine(
     node: &Node,
@@ -267,71 +166,9 @@ pub(crate) fn dnf(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Decision {
-    Infeasible,
-    Open,
-}
-
-pub(crate) fn decide(constraints: &BTreeSet<Affine>, work: &mut u64) -> Result<Decision, String> {
-    spend(work, constraints.len())?;
-    let mut current: BTreeSet<Affine> = constraints.iter().cloned().map(Affine::reduce).collect();
-    loop {
-        spend(work, current.len().saturating_add(1))?;
-        if current
-            .iter()
-            .any(|constraint| constraint.terms.is_empty() && constraint.constant > 0)
-        {
-            return Ok(Decision::Infeasible);
-        }
-        let variables: BTreeSet<usize> = current
-            .iter()
-            .flat_map(|constraint| constraint.terms.keys().copied())
-            .collect();
-        let Some(variable) = variables.into_iter().min_by_key(|slot| {
-            let (mut positive, mut negative) = (0_usize, 0_usize);
-            for constraint in &current {
-                match constraint.terms.get(slot).copied().unwrap_or(0).signum() {
-                    1 => positive = positive.saturating_add(1),
-                    -1 => negative = negative.saturating_add(1),
-                    _ => {}
-                }
-            }
-            positive.saturating_mul(negative)
-        }) else {
-            return Ok(Decision::Open);
-        };
-        let mut next = BTreeSet::new();
-        let (mut positive, mut negative) = (Vec::new(), Vec::new());
-        for constraint in current {
-            let coefficient = constraint.terms.get(&variable).copied().unwrap_or(0);
-            match coefficient.cmp(&0) {
-                std::cmp::Ordering::Greater => positive.push((coefficient, constraint)),
-                std::cmp::Ordering::Less => negative.push((coefficient, constraint)),
-                std::cmp::Ordering::Equal => {
-                    next.insert(constraint);
-                }
-            }
-        }
-        for (p, upper) in &positive {
-            for (n, lower) in &negative {
-                spend(work, upper.terms.len().saturating_add(lower.terms.len()))?;
-                let combined = upper
-                    .scale(n.checked_neg().ok_or_else(overflow)?)?
-                    .add_scaled(lower, *p)?;
-                next.insert(combined.reduce());
-                if next.len() > MAX_CONSTRAINTS {
-                    return Err("elimination constraint budget".into());
-                }
-            }
-        }
-        current = next;
-    }
-}
-
 pub(crate) fn unsatisfiable(formula: &Dnf, work: &mut u64) -> Result<bool, String> {
     for disjunct in formula {
-        if decide(disjunct, work)? == Decision::Open {
+        if decide_conjunction(disjunct, work)? == Decision::Open {
             return Ok(false);
         }
     }

@@ -5,7 +5,6 @@ use norn_api::kernel_set::proof;
 use norn_ir::verification::translation::TranslationStatus;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,7 +16,7 @@ pub(crate) struct VerifyArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Backend {
-    /// Verify generated translation preservation and non-vacuity obligations with Z3.
+    /// Verify generated translation preservation and non-vacuity obligations in-process (Ring-0 solver or pure-Rust `oxiz`).
     Smt {
         /// Candidate artifact JSON array, pack bundle, directory, or `.ts` authoring source.
         definitions: PathBuf,
@@ -94,19 +93,17 @@ fn load_artifacts_array(
 }
 
 enum Solver {
-    Z3,
     Quint,
 }
 
 impl Solver {
     fn command(self) -> Command {
         let executable = match self {
-            Self::Z3 => "z3",
             Self::Quint => "quint",
         };
         #[expect(
             clippy::disallowed_methods,
-            reason = "the native verify command delegates proof obligations to these two solver executables"
+            reason = "the native verify quint command delegates bounded model checks to quint"
         )]
         let mut command = Command::new(executable);
         command.stdin(Stdio::null());
@@ -114,50 +111,50 @@ impl Solver {
     }
 }
 
-/// Returns `true` when `z3` is executable on `PATH`.
-pub(crate) fn z3_available() -> bool {
-    Solver::Z3
-        .command()
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Run a complete SMT-LIB2 script through `z3` and return its standard output.
-pub(crate) fn z3_script(script: &str) -> Result<String, String> {
-    let mut child = Solver::Z3
-        .command()
-        .args(["-in", "-smt2", "-T:30"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start z3: {e}"))?;
-    let input = child
-        .stdin
-        .take()
-        .ok_or("missing z3 input pipe")
-        .and_then(|mut pipe| writeln!(pipe, "{script}").map_err(|_io| "could not write z3 query"));
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    input?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+/// Name of the compiled in-process pure-Rust SMT backend.
+#[must_use]
+pub(crate) const fn smt_backend_name() -> &'static str {
+    #[cfg(feature = "smt-oxiz")]
+    {
+        "oxiz"
     }
-    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    #[cfg(not(feature = "smt-oxiz"))]
+    {
+        "ring0-linear"
+    }
 }
 
-pub(crate) fn z3(query: &str, model: bool) -> Result<String, String> {
-    let suffix = if model { "(get-model)" } else { "" };
-    z3_script(&format!("{query}\n(check-sat)\n{suffix}"))
+/// Run a complete SMT-LIB2 script in-process using pure-Rust `oxiz` (when built
+/// with `--features smt-oxiz`) or the Ring-0 [`proof::LinearSolver`] fallback.
+pub(crate) fn smt_script(script: &str) -> Result<String, String> {
+    #[cfg(feature = "smt-oxiz")]
+    {
+        let mut ctx = oxiz::solver::Context::new();
+        let outputs = ctx
+            .execute_script(script)
+            .map_err(|error| format!("oxiz solver error: {error}"))?;
+        Ok(outputs.join("\n"))
+    }
+    #[cfg(not(feature = "smt-oxiz"))]
+    {
+        use proof::Solver as _;
+        proof::LinearSolver.run(script)
+    }
+}
+
+fn run_smt_query(query: &str, with_model: bool) -> Result<String, String> {
+    let suffix = if with_model { "(get-model)" } else { "" };
+    smt_script(&format!("{query}\n(check-sat)\n{suffix}"))
 }
 
 pub(crate) fn answer_smt(query: &str) -> proof::Answer {
-    match z3(query, false).as_deref().map(str::trim) {
+    match run_smt_query(query, false).as_deref().map(str::trim) {
         Ok("unsat") => proof::Answer::Unsat,
-        Ok("sat") => match z3(query, true) {
-            Ok(raw) if raw.lines().next() == Some("sat") && raw.lines().nth(1).is_some() => {
+        Ok("sat") => match run_smt_query(query, true) {
+            Ok(raw)
+                if raw.lines().next().map(str::trim) == Some("sat")
+                    && raw.lines().nth(1).is_some() =>
+            {
                 proof::Answer::Sat(raw)
             }
             Ok(_) => proof::Answer::Unknown("no model for satisfiable query".into()),
@@ -331,22 +328,16 @@ pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
             let base_json = load_artifacts_array(&expanded, org.as_deref(), env.as_deref())?;
             let batch =
                 proof::translation_with_diagnostics(&defs_json, &base_json, &BTreeSet::new())?;
+            let backend = smt_backend_name();
             if batch.goals.is_empty() {
                 let doc = json!({
-                    "backend": "z3",
+                    "backend": backend,
                     "challenge": batch.challenge.sha256(),
                     "verified": false,
-                    "z3Available": z3_available(),
                     "reason": "no translation_preserves laws found in candidate artifacts; `norn verify smt` checks translation_preserves obligations only — use `norn check --prove` for Ring-0 state, frame, lifecycle, and conservation proofs",
                     "goals": [],
                 });
                 return Ok((doc.to_string(), false));
-            }
-            if !z3_available() {
-                return Err(
-                    "z3 solver not found on PATH; install `z3` to verify translation_preserves obligations with `norn verify smt`"
-                        .to_owned(),
-                );
             }
             let mut verified = true;
             let goals: Vec<_> = batch
@@ -364,7 +355,7 @@ pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
                     json!({"law":law, "status":status})
                 })
                 .collect();
-            Ok((json!({"backend":"z3","challenge":batch.challenge.sha256(),"verified":verified,"goals":goals}).to_string(), verified))
+            Ok((json!({"backend":backend,"challenge":batch.challenge.sha256(),"verified":verified,"goals":goals}).to_string(), verified))
         }
     }
 }

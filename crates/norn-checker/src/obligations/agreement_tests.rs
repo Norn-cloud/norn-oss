@@ -149,11 +149,8 @@ fn assert_mutants_caught(run: &mut dyn FnMut(&Model) -> Report) {
     }
 }
 #[test]
-fn seeded_mutants_are_caught_with_z3() {
-    let Some(z3) = pinned_z3() else {
-        return;
-    };
-    let mut solver = |script: &str| run_z3(&z3, script);
+fn seeded_mutants_are_caught_with_ring0_solver() {
+    let mut solver = super::prove::LinearSolver;
     assert_mutants_caught(&mut |candidate| check_with(candidate, &mut solver));
     let fields = decimals(&["amount", "net", "tax"], 2);
     let more = ["self.net + 12.5", "self.net - self.tax"];
@@ -284,21 +281,4 @@ fn the_expression_corpora_agree_with_the_evaluator() {
     }
     let total_m = numeric.saturating_add(predicate);
     assert_eq!([numeric, predicate, total_m], [32, 64, 96]);
-}
-fn pinned_z3() -> Option<String> {
-    std::env::var("NORN_Z3")
-        .ok()
-        .filter(|path| !path.is_empty())
-}
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the pinned solver runs as a child process"
-)]
-fn run_z3(z3: &str, script: &str) -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!("norn-agreement-{}.smt2", std::process::id()));
-    std::fs::write(&path, script).map_err(|error| error.to_string())?;
-    let output = std::process::Command::new(z3).arg(&path).output();
-    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-    let output = output.map_err(|error| error.to_string())?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

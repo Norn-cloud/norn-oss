@@ -20,6 +20,7 @@ pub mod inductive;
 mod linear_solver;
 pub mod oracle;
 pub mod smt2;
+pub use super::solver::{CoreProofOutcome, prove_core_program};
 pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -630,6 +631,7 @@ mod cert_tests {
     use super::oracle::{
         OracleAnswer, OracleQuery, SmtOracle, SolverReply, UnavailableOracle, UnknownCause, decide,
     };
+    use super::{CoreProofOutcome, prove_core_program};
     use crate::residual_slicer::{
         BoundCertificate, CertBudget, Certificate, LinearInequality as Row, Obligation,
     };
@@ -679,6 +681,22 @@ mod cert_tests {
         };
         let core = admit_core(program, &env).expect("admits");
         let (law, budget) = (site("at_most_five", 5, 6), CertBudget::default());
+        assert!(matches!(
+            prove_core_program(&core, &ctx(&law), &budget),
+            CoreProofOutcome::Refuted { .. }
+        ));
+        let always_ok: CoreProgram = from_str(
+            &AT_MOST_FIVE
+                .replace(r#""lo":5,"hi":5"#, r#""lo":10,"hi":10"#)
+                .replace(r#""value":5"#, r#""value":10"#),
+        )
+        .expect("always_ok");
+        assert!(matches!(
+            prove_core_program(&admit_core(always_ok, &env).expect("admits"), &ctx(&law), &budget),
+            CoreProofOutcome::Proved { certificates } if !certificates.is_empty()
+        ));
+        let simplex_rows = vec![row(&[2, 3, 1], -1), row(&[-2, -3, -1], 0)];
+        assert!(certify_infeasible(&ctx(&law), 3, &simplex_rows, &budget).is_ok());
         let goal = ctx(&law).goal(Obligation::LinearInfeasible {
             variables: 1,
             inequalities: infeasible(),

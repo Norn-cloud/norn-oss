@@ -456,7 +456,7 @@ pub fn model(program: &CoreProgram, fields: &BTreeMap<String, Field>) -> Result<
     })
 }
 
-/// A decision procedure for linear integer arithmetic, such as z3.
+/// A decision procedure for linear integer arithmetic (Ring-0 [`crate::obligations::prove::LinearSolver`] or an in-process SMT backend).
 pub trait Solver {
     /// Runs a complete SMT-LIB script and returns its standard output.
     /// # Errors
