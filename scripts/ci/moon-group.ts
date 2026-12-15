@@ -152,8 +152,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       if (
         targetStr === "rust:clippy" ||
         targetStr === "rust:features" ||
-        targetStr === "rivet-rust:check" ||
-        targetStr === "norn-ref:check"
+        targetStr === "rivet-rust:check"
       ) {
         auxJobs = cpus
       }

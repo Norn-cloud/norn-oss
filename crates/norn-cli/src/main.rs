@@ -1,6 +1,5 @@
 //! Native entrypoint for the same checker ABI used by typed TypeScript authoring.
-use std::io::{BufRead as _, Read as _, Write as _};
-mod apply;
+use std::io::{Read as _, Write as _};
 mod authoring;
 mod cache;
 mod cell;
@@ -8,38 +7,120 @@ mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
-mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
-mod completeness;
-mod data_path_lock;
-mod eval;
 mod explain;
 mod explain_support;
-mod explore_mcp;
-mod i18n;
-mod intake_cmd;
-mod intelligence_cmd;
 mod local;
 mod mcp;
 mod mcp_tools;
-mod optimize;
 mod pack_lock;
-mod red_team;
-mod remote;
-mod source;
-mod verify;
-mod worker_cmd;
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const MAX_EVAL_DEFS_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_EVAL_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_TREE_FILES: usize = 10_000;
 const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) mod explore_mcp {
+    use serde_json::{Value, json};
+
+    pub(crate) fn predicate_schema() -> Value {
+        json!({
+            "type":"object","description":"Total Boolean Core program over direct self snapshot reads.",
+            "required":["params","body"], "additionalProperties":false,
+            "properties":{"params":{"type":"array","maxItems":0},"tables":{"type":"array"},"body":{"type":"object","required":["lets","result"]}}
+        })
+    }
+}
+
+pub(crate) mod red_team {
+    use crate::authoring::{CommandOutput, ExplicitScope};
+    use crate::cache;
+
+    #[derive(Default, serde::Serialize)]
+    pub(crate) struct CheckPolicy {
+        strict_anchoring: bool,
+        structural_duplicates: bool,
+    }
+
+    impl From<&crate::CheckArgs> for CheckPolicy {
+        fn from(args: &crate::CheckArgs) -> Self {
+            let _ = args.scope.forbid_unscoped_reads;
+            Self {
+                strict_anchoring: args.strict_anchoring,
+                structural_duplicates: args.artifact_input.forbid_structural_duplicates,
+            }
+        }
+    }
+
+    impl CheckPolicy {
+        #[allow(
+            clippy::unused_self,
+            reason = "CheckPolicy compatibility shim for authoring"
+        )]
+        pub(crate) const fn prove(&self) -> bool {
+            false
+        }
+
+        #[allow(
+            clippy::unused_self,
+            reason = "CheckPolicy compatibility shim for authoring"
+        )]
+        pub(crate) const fn gates_data_paths(&self) -> bool {
+            false
+        }
+
+        pub(crate) const fn with_manifest(mut self, strict_anchoring: bool) -> Self {
+            if strict_anchoring {
+                self.strict_anchoring = true;
+            }
+            if self.strict_anchoring {
+                self.structural_duplicates = true;
+            }
+            self
+        }
+
+        pub(crate) fn check(
+            &self,
+            artifacts: &str,
+            context: &str,
+            scope: &ExplicitScope<'_>,
+        ) -> Result<CommandOutput, String> {
+            let (report, admitted) = cache::report(
+                "checker_admission",
+                || {
+                    Some((
+                        self,
+                        scope.org,
+                        scope.env,
+                        cache::json_key(artifacts)?,
+                        cache::json_key(context)?,
+                    ))
+                },
+                || {
+                    let report = {
+                        let _stage = cache::stage("checker_admit");
+                        norn_checker_wasm::check_artifact_set_json(artifacts, context)
+                            .map_err(|error| error.to_string())?
+                    };
+                    let value: serde_json::Value =
+                        serde_json::from_str(&report).map_err(|error| error.to_string())?;
+                    let admitted =
+                        value.get("admitted").and_then(serde_json::Value::as_bool) == Some(true);
+                    Ok::<_, String>((report, admitted))
+                },
+            )?;
+            Ok(if admitted {
+                CommandOutput::ok(report)
+            } else {
+                CommandOutput::refused(report)
+            })
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -69,22 +150,7 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
     #[command(flatten)]
-    pub(crate) proof: CheckProofArgs,
-    #[command(flatten)]
     pub(crate) output: CheckOutputArgs,
-}
-
-#[derive(Debug, Args, Default)]
-pub(crate) struct CheckProofArgs {
-    /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
-    #[arg(long)]
-    pub(crate) prove: bool,
-    /// Approved data-path lockfile; refuse the check when the candidate widens a path, weakens a guard or law, or leaves safety unknown.
-    #[arg(long, value_name = "FILE")]
-    pub(crate) lockfile: Option<PathBuf>,
-    /// Write the candidate's canonical data-path lockfile to FILE (never the `--lockfile` baseline).
-    #[arg(long, value_name = "FILE")]
-    pub(crate) write_lockfile: Option<PathBuf>,
 }
 
 #[derive(Debug, Args, Default)]
@@ -156,29 +222,14 @@ impl CheckArgs {
     }
 }
 
-#[derive(Debug, clap::Args)]
-pub(crate) struct McpArgs {
-    /// Enable ephemeral in-memory scenario exploration tools.
-    #[arg(long)]
-    explore: bool,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Verify generated SMT and Quint obligations.
-    Verify(verify::VerifyArgs),
     /// Explain an action, law or concept through the shared checker.
     Explain(explain::ExplainArgs),
-    /// Serve bounded read-only authoring tools (and `--explore` sessions) over MCP stdio.
-    Mcp(McpArgs),
-    /// Discover and invoke a remote server's live MCP catalog.
-    Remote(remote::RemoteArgs),
+    /// Serve bounded read-only authoring tools over MCP stdio.
+    Mcp,
     /// Plan and apply hosted packs, back up or restore local SQLite cells, and verify proofs.
     Cell(cell::CellArgs),
-    /// Plan a declarative config-as-code manifest against a live snapshot as governed action calls.
-    Apply(apply::ApplyArgs),
-    /// Read a configured source and print sealed raw observations.
-    Source(source::SourceArgs),
     /// Compile typed `TypeScript` (`@norn/authoring` or `/v2` Core) sources to canonical JSON IR.
     Compile(authoring::CompileArgs),
     /// Format typed `TypeScript` (`.ts`, `.tsx`) authoring sources in-process.
@@ -189,8 +240,6 @@ pub(crate) enum Command {
     Question(authoring::QuestionArgs),
     /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
     Dashboard(authoring::DashboardArgs),
-    /// Extract and sync layered `Norn.lexicon(...)` catalogs (`LEXICON-1`).
-    I18n(i18n::I18nArgs),
     #[command(
         about = "Copy upstream packs into this project and merge later upstream changes into the copy"
     )]
@@ -209,10 +258,6 @@ pub(crate) enum Command {
         about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
     )]
     Perform(local::PerformArgs),
-    #[command(
-        about = "Materialize the typed tool and skill tree (nornfs) an agent may invoke, for codemode runners."
-    )]
-    Mount(local::MountArgs),
     /// List the available human operations and their input schemas.
     #[command(
         long_about = "List the available human operations and their input schemas. Returns tools and a catalogDigest, with at most 32 tools per page. Follow nextCursor using --cursor until it is absent. A cursor is bound to this working directory and catalog; restart without it after a revision. Only installed backends appear; discovery never installs definitions."
@@ -224,51 +269,11 @@ pub(crate) enum Command {
     },
     /// Check a JSON artifact array or native authoring source using the shared checker and resource limits.
     #[command(
-        long_about = "Check typed TypeScript (--source) or compiled JSON (--artifacts) without installing it. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies, --prove for SMT checks, and --lockfile to reject wider access. Use --format compact for concise JSON or --json for the full report."
+        long_about = "Check typed TypeScript (--source) or compiled JSON (--artifacts) without installing it. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies. Use --format compact for concise JSON or --json for the full report."
     )]
     Check(CheckArgs),
-    /// Evaluate an admitted decision, with its sub-decision closure, over
-    /// JSON-lines stdin.
-    Eval {
-        /// Directory of definition envelopes.
-        #[arg(long)]
-        defs: PathBuf,
-        /// Organization (the definitions must carry their own matching scope).
-        #[arg(long)]
-        org: String,
-        /// Environment.
-        #[arg(long)]
-        env: String,
-        /// Exact rule artifact id.
-        #[arg(long)]
-        rule: String,
-        /// Deterministic operation budget per input.
-        #[arg(long, default_value_t = 1_000_000)]
-        units: u64,
-    },
     /// Print generated core IR and checker `OpenAPI` components.
     Openapi,
-    /// Solve a governed LP, MILP, lexicographic, `CVaR`, or decision-economics optimization problem.
-    Optimize(optimize::OptimizeArgs),
-    /// Run a deterministic ontology intelligence compiler against a hosted cell.
-    Analyze(intelligence_cmd::AnalyzeArgs),
-    /// Compare a reviewed evidence probe offline. Prints JSON and exits nonzero
-    /// on gaps, counterexamples or no satisfied assertion. No data is fetched.
-    Completeness {
-        /// Authorized probe JSON or, with --clients, a probe and exercises object.
-        input: PathBuf,
-        /// Also require matching CLI, hosted, web and native exercises.
-        #[arg(long)]
-        clients: bool,
-    },
-    /// Run a Ring-0 data science, lifecycle, or lineage operation against a hosted cell.
-    Science(intelligence_cmd::ScienceArgs),
-    /// Run Ring-0 Fellegi-Sunter entity resolution and vector ANN search against a hosted cell.
-    Resolve(intelligence_cmd::ResolveArgs),
-    /// Parse or ingest multimodal `WhatsApp` group exports via the Ring-1 intake gateway.
-    Intake(intake_cmd::IntakeArgs),
-    /// Run stateless pure-Rust document, media, and business utility workers.
-    Worker(worker_cmd::WorkerArgs),
     /// Print the HOST-TREE-1 source-tree digest of a directory.
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -283,96 +288,6 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-}
-
-fn run_eval(
-    defs: &Path,
-    org: &str,
-    env: &str,
-    rule: &str,
-    units: u64,
-) -> Result<(String, bool), String> {
-    let documents =
-        cell::read_json_dir_bounded(defs, MAX_EVAL_DEFS_BYTES, "16 MiB eval definitions limit")?;
-    let mut artifacts = Vec::with_capacity(documents.len());
-    let mut exact_payloads = std::collections::BTreeMap::new();
-    for text in &documents {
-        let artifact: norn_ir::ArtifactEnvelope =
-            serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if artifact.scope.org_id.as_deref() != Some(org)
-            || artifact.scope.environment_id.as_deref() != Some(env)
-        {
-            return Err("definition scope does not match --org and --env".to_owned());
-        }
-        let exact =
-            norn_ir::RuntimeValue::from_json_text(text).map_err(|error| error.to_string())?;
-        if let Some(payload) = exact.as_object().and_then(|object| object.get("payload")) {
-            exact_payloads.insert(artifact.artifact_id.clone(), payload.clone());
-        }
-        artifacts.push(artifact);
-    }
-    let input = format!("[{}]", documents.join(","));
-    let report = norn_checker_wasm::check_artifact_set_json(&input, "{}")
-        .map_err(|error| error.to_string())?;
-    let report: serde_json::Value =
-        serde_json::from_str(&report).map_err(|error| error.to_string())?;
-    if report.get("admitted").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err(report.to_string());
-    }
-    let receipt = report.get("receipt").ok_or("missing checker receipt")?;
-    let digest = report
-        .get("receiptSha256")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("missing checker digest")?;
-    let decision =
-        eval::OfflineDecision::prepare(&artifacts, &input, &exact_payloads, receipt, digest, rule)?;
-    let closure_digest = decision.closure_digest();
-    let closure_digest_json =
-        serde_json::to_string(closure_digest).map_err(|error| error.to_string())?;
-    let mut accepted = 0_u64;
-    let mut refused = 0_u64;
-    let mut stdin = std::io::stdin().lock();
-    let mut stdout = std::io::stdout().lock();
-    let mut line_buf = Vec::new();
-    let max_line_read = u64::try_from(MAX_EVAL_LINE_BYTES)
-        .map_err(|error| error.to_string())?
-        .saturating_add(1);
-    loop {
-        line_buf.clear();
-        let read = stdin
-            .by_ref()
-            .take(max_line_read)
-            .read_until(b'\n', &mut line_buf)
-            .map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        if read > MAX_EVAL_LINE_BYTES {
-            return Err("eval input line exceeds 4 MiB limit".to_owned());
-        }
-        let line = std::str::from_utf8(&line_buf).map_err(|error| error.to_string())?;
-        let line = line.trim_end_matches(['\r', '\n']);
-        let response = match decision.run(line, units) {
-            Ok(output) => {
-                accepted = accepted.checked_add(1).ok_or("eval counter overflow")?;
-                format!(
-                    "{{\"ok\":true,\"closureDigest\":{closure_digest_json},\"output\":{output}}}"
-                )
-            }
-            Err(error) => {
-                refused = refused.checked_add(1).ok_or("eval counter overflow")?;
-                serde_json::json!({"ok":false,"closureDigest":closure_digest,"error":error})
-                    .to_string()
-            }
-        };
-        writeln!(stdout, "{response}").map_err(|error| error.to_string())?;
-    }
-    writeln!(
-        std::io::stderr().lock(),
-        "norn eval: {accepted} accepted, {refused} refused"
-    )
-    .map_err(|error| error.to_string())?;
-    Ok((String::new(), refused == 0))
 }
 
 /// Runs `norn check` and returns the raw checker JSON report.
@@ -398,9 +313,6 @@ fn run_check_args_with_boundary(
             "--org and --env must be supplied together (or omit both to use norn.json scope)",
         )
         .into();
-    }
-    if let Err(error) = data_path_lock::DataPathGate::from(&args.proof).validate() {
-        return authoring::CommandOutput::usage_or_io_error(&error).into();
     }
     let policy = red_team::CheckPolicy::from(args);
     let effective_base = authoring::base_packs::expand_foundation_base(
@@ -479,22 +391,11 @@ fn command_wants_json(command: &Command) -> bool {
     match command {
         Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
         Command::Cell(args) => args.wants_json(),
-        Command::Apply(args) => args.json,
-        Command::Optimize(args) => args.json,
-        Command::Analyze(args) => args.json,
-        Command::Science(args) => args.json,
-        Command::Resolve(args) => args.json,
-        Command::I18n(args) => args.wants_json(),
-        Command::Intake(args) => args.wants_json(),
-        Command::Worker(args) => args.wants_json(),
         Command::Test(args) => args.json,
-        Command::Perform(_) | Command::Completeness { .. } => true,
-        Command::Mount(args) => args.json,
+        Command::Perform(_) => true,
         Command::Version { json } => *json,
         Command::Explain(_)
-        | Command::Mcp(_)
-        | Command::Remote(_)
-        | Command::Source(_)
+        | Command::Mcp
         | Command::Compile(_)
         | Command::Fmt(_)
         | Command::Profile(_)
@@ -505,10 +406,8 @@ fn command_wants_json(command: &Command) -> bool {
         | Command::Dev(_)
         | Command::Serve(_)
         | Command::Capabilities { .. }
-        | Command::Eval { .. }
         | Command::Openapi
-        | Command::SourceDigest { .. }
-        | Command::Verify(_) => false,
+        | Command::SourceDigest { .. } => false,
     }
 }
 
@@ -516,12 +415,9 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
     let wants_json = command_wants_json(&command);
     let output = match command {
         Command::Explain(args) => legacy_to_output(explain::execute(&args)),
-        Command::Mcp(args) => legacy_to_output(mcp::serve(args.explore)),
+        Command::Mcp => legacy_to_output(mcp::serve()),
         Command::Capabilities { cursor } => legacy_to_output(mcp::capabilities(cursor.as_deref())),
-        Command::Remote(args) => legacy_to_output(remote::execute(&args)),
         Command::Cell(args) => legacy_to_output(cell::execute(&args)),
-        Command::Apply(args) => apply::execute(&args),
-        Command::Source(args) => legacy_to_output(source::execute(&args)),
         Command::Compile(args) => authoring::execute_compile(&args),
         Command::Fmt(args) => authoring::execute_fmt(&args),
         Command::Profile(args) => authoring::execute_profile(&args),
@@ -533,29 +429,11 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Dev(args) => local::execute_dev(&args),
         Command::Serve(args) => local::execute_serve(&args),
         Command::Perform(args) => local::execute_perform(&args),
-        Command::Completeness { input, clients } => {
-            legacy_to_output(completeness::execute(&input, clients))
-        }
-        Command::Mount(args) => local::execute_mount(&args),
         Command::Openapi => legacy_to_output(
             norn_api::openapi::openapi_json()
                 .map(|document| (document, true))
                 .map_err(|error| error.to_string()),
         ),
-        Command::Optimize(args) => optimize::execute(&args),
-        Command::Analyze(args) => legacy_to_output(intelligence_cmd::execute_analyze(&args)),
-        Command::Science(args) => legacy_to_output(intelligence_cmd::execute_science(&args)),
-        Command::Resolve(args) => legacy_to_output(intelligence_cmd::execute_resolve(&args)),
-        Command::I18n(args) => legacy_to_output(i18n::execute(&args)),
-        Command::Intake(args) => legacy_to_output(intake_cmd::execute(&args)),
-        Command::Worker(args) => legacy_to_output(worker_cmd::execute(&args)),
-        Command::Eval {
-            defs,
-            org,
-            env,
-            rule,
-            units,
-        } => legacy_to_output(run_eval(&defs, &org, &env, &rule, units)),
         Command::SourceDigest { dir } => {
             legacy_to_output(source_digest(&dir).map(|document| (document, true)))
         }
@@ -566,7 +444,6 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 authoring::CommandOutput::ok(format!("norn {}", env!("CARGO_PKG_VERSION")))
             }
         }
-        Command::Verify(args) => legacy_to_output(verify::execute(&args)),
         Command::Check(args) => {
             run_check_args_with_boundary(&args, None, Some(args.output_format())).output
         }

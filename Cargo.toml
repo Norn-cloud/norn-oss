@@ -15,21 +15,16 @@ members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-formats",
-  "crates/norn-intake-gateway",
   "crates/norn-ir",
   "crates/norn-kernel",
-  "crates/norn-kpi-bench",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-ui-checker",
-  "crates/norn-workers",
   "vendor/zen/core/types",
   "vendor/zen/core/macros",
-  "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
 default-members = [
@@ -48,21 +43,16 @@ default-members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-formats",
-  "crates/norn-intake-gateway",
   "crates/norn-ir",
   "crates/norn-kernel",
-  "crates/norn-kpi-bench",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-ui-checker",
-  "crates/norn-workers",
   "vendor/zen/core/types",
   "vendor/zen/core/macros",
-  "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in

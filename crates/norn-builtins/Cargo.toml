@@ -15,8 +15,6 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
-geo = { version = "=0.33.1", default-features = false }
-h3o = { version = "=0.11.1", default-features = false }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
 serde = { version = "1.0.228", features = ["derive"] }
