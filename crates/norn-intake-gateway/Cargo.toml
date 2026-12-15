@@ -23,7 +23,7 @@ sha2 = "0.10.9"
 thiserror = "2.0.20"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 url = { version = "2.5.8", default-features = false, features = ["std"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints]
 workspace = true

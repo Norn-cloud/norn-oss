@@ -40,7 +40,6 @@ rustix = { version = "1.1.4", features = ["fs"] }
 nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
-insta = "1"
 norn-testkit = { path = "../norn-testkit" }
 tempfile = "3.27.0"
 

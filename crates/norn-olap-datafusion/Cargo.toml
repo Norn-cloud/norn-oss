@@ -24,7 +24,7 @@ norn-core = { path = "../norn-core" }
 norn-datalog = { path = "../norn-datalog" }
 norn-ir = { path = "../norn-ir" }
 norn-projections = { path = "../norn-projections", features = ["data-science"] }
-transparency-sha2 = { package = "sha2", version = "0.11" }
+transparency-sha2 = { package = "sha2", version = "0.11", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
@@ -38,8 +38,6 @@ unicode-normalization = "=0.1.26"
 [dev-dependencies]
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3.27.0"
-sha2 = "0.10.9"
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-kernel = { path = "../norn-kernel" }
 norn-testkit = { path = "../norn-testkit" }
 norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
