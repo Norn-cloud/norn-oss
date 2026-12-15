@@ -350,7 +350,7 @@ mod tests {
         touch(&verus_b);
         assert_eq!(find_verus_in(std::slice::from_ref(&tools_b)), Some(verus_b));
 
-        let spock_tmp_other = tmp.join("spock-0.18.0/spock");
+        let spock_tmp_other = tmp.join("spock-0.0.0-other/spock");
         let spock_tmp_pin = tmp.join(format!("spock-{SPOCK_RELEASE}/spock"));
         touch(&spock_tmp_other);
         assert_eq!(find_spock_in(&[], &tmp), Some(spock_tmp_other));

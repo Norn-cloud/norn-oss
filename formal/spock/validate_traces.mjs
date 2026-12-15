@@ -211,20 +211,46 @@ const histories = {
 
 function generatedControls(bin, protocol) {
   const { spec, model, outcomes, actors } = PROTOCOLS[protocol];
-  const result = runSpock(bin, ["generate", join(HERE, spec), "--model", model, "--search", "--json"]);
-  assert.equal(result.status, 0, result.output);
-  const { opportunities, actions } = JSON.parse(result.stdout);
+  const specPath = join(HERE, spec);
+  const bfs = runSpock(bin, ["trace", "gen", specPath, "--model", model, "--strategy", "bfs", "--count", "32", "--max-states", "10000", "--json"]);
+  assert.equal(bfs.status, 0, bfs.output);
+  const cov = runSpock(bin, ["trace", "gen", specPath, "--model", model, "--strategy", "random", "--count", "32", "--steps", "20", "--seed", "1", "--json"]);
+  assert.equal(cov.status, 0, cov.output);
+  const bfsReport = JSON.parse(bfs.stdout);
+  const covReport = JSON.parse(cov.stdout);
+  const expectedActions = new Set(bfsReport.covered_actions);
+  assert.equal(expectedActions.size + 1, bfsReport.total_leaf_actions, protocol + ": incomplete action coverage");
+  const toSteps = (events) => events.slice(1).map(({ action, args }) => ({ action: action.replace(/^State::/, ""), args: args ?? [] }));
+  const candidates = [];
+  for (const { events } of bfsReport.traces) {
+    if (events.length > 1) candidates.push(toSteps(events));
+  }
+  const seenStates = new Set();
+  for (const { events } of covReport.traces) {
+    for (let end = 2; end <= events.length; end += 1) {
+      const last = events[end - 1];
+      const sig = JSON.stringify([
+        last.action,
+        last.state?.outcome,
+        last.state?.served,
+        Boolean(last.state?.rows?.length),
+        Boolean(last.state?.result > 0),
+        (last.args ?? []).includes(0),
+      ]);
+      if (seenStates.has(sig)) continue;
+      seenStates.add(sig);
+      candidates.push(toSteps(events.slice(0, end)));
+    }
+  }
   const covered = new Set();
   const checked = new Set();
   const mutated = new Set();
   const text = (events) => events.map((e) => JSON.stringify(e)).join("\n") + "\n";
-  for (const { replay } of opportunities) {
-    if (replay?.expected !== "allowed") continue;
-    const steps = [...replay.prefix, replay.trigger].map(({ action, args }) => ({ action: action.replace(/^State::/, ""), args }));
-    const key = JSON.stringify(steps);
+  for (const rawSteps of candidates) {
+    const key = JSON.stringify(rawSteps);
     if (checked.has(key)) continue;
     checked.add(key);
-    steps.unshift({ action: "init", args: [] });
+    const steps = [{ action: "init", args: [] }, ...rawSteps];
     const states = responsesFor(bin, protocol, steps);
     const events = [];
     for (const [seq, { action, args }] of steps.entries()) {
@@ -285,7 +311,7 @@ function generatedControls(bin, protocol) {
       }
     }
   }
-  assert.deepEqual(covered, new Set(actions.map(({ action }) => action)));
+  assert.deepEqual(covered, expectedActions);
   console.log(protocol, checked.size, "generated replays and", mutated.size, "rejected mutants", [...mutated]);
   return checked.size;
 }

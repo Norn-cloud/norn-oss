@@ -7,7 +7,7 @@
  *
  * 1. `gate`  -- `norn-gate local --fast` (or `norn-gate check --no-cargo --only <subset>`),
  *               skipped cleanly if `norn-gate` is not installed.
- * 2. `spock` -- Bootstraps checksum-pinned Spock `v0.17.0` and Z3 `4.15.4.0` under
+ * 2. `spock` -- Bootstraps checksum-pinned Spock `v0.18.0` and Z3 `4.15.4.0` under
  *               `$NORN_TOOLS_DIR` (default `~/.cache/norn-tools`) and delegates to
  *               `norn-gate prove --spock --json`.
  * 3. `verus` -- Bootstraps checksum-pinned Verus `0.2026.11.22.1ce6a59` under
@@ -61,10 +61,10 @@ export const VERUS_ASSET = `verus-${VERUS_VERSION}-x86-linux.zip`
 export const VERUS_URL = `https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/${VERUS_ASSET}`
 export const VERUS_SHA256 = "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db"
 
-export const SPOCK_VERSION = "v0.17.0"
+export const SPOCK_VERSION = "v0.18.0"
 export const SPOCK_ASSET = "spock-x86_64-unknown-linux-musl.tar.gz"
 export const SPOCK_URL = `https://github.com/leostera/spock/releases/download/${SPOCK_VERSION}/${SPOCK_ASSET}`
-export const SPOCK_SHA256 = "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf"
+export const SPOCK_SHA256 = "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee"
 
 export const Z3_PIP_VERSION = "4.15.4.0"
 export const Z3_DISPLAY_VERSION = "4.15.4"
