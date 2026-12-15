@@ -293,21 +293,16 @@ pub fn certify_program(
     Ok((admitted, certificate))
 }
 
-const FUEL_SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/fuel_sources.rs"));
+include!(concat!(env!("OUT_DIR"), "/fuel_semantics.rs"));
 
-/// Fingerprint cost-bearing implementation sources once per process. Source
-/// edits invalidate old evidence even when profile identifiers stay unchanged.
+/// Fingerprint of the cost-bearing implementation sources, computed at build
+/// time. Source edits invalidate old evidence even when profile identifiers
+/// stay unchanged.
 ///
 /// # Errors
-/// Returns an error if canonical hashing of the embedded source list fails.
+/// Infallible; returns [`FUEL_SEMANTICS`] as an owned [`String`].
 pub fn fuel_semantics() -> Result<String, String> {
-    static IDENTITY: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
-    IDENTITY
-        .get_or_init(|| {
-            norn_ir::canonical::domain_hash_hex(b"norn.expression-fuel/1\0", &FUEL_SOURCES)
-                .map_err(|error| error.to_string())
-        })
-        .clone()
+    Ok(FUEL_SEMANTICS.to_owned())
 }
 
 #[cfg(test)]

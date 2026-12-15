@@ -34,7 +34,7 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-cli", One, &["norn-api", "norn-authoring", "norn-checker-wasm", "norn-ir", "norn-expr", "norn-formats", "norn-intake-gateway", "norn-workers"], &[], &[]),
     b("norn-core", Zero, &["norn-ir", "norn-canonical", "norn-match"], &[], &["jiff"]),
     b("norn-datalog", Zero, &["norn-canonical", "norn-ir"], &[], &["serde"]),
-    b("norn-expr", Zero, &["norn-ir", "norn-core"], &[], &["zen-expression", "jiff", "thiserror"]),
+    b("norn-expr", Zero, &["norn-canonical", "norn-ir", "norn-core"], &[], &["jiff", "thiserror"]),
     b("norn-formats", One, &["norn-ir", "norn-expr"], &["norn-checker"], &[]),
     b("norn-intake-gateway", One, &["norn-authz", "norn-ir"], &[], &[]),
     b("norn-ir", Zero, &["norn-canonical"], &[], &["serde", "schemars", "rust_decimal", "serde_json"]),

@@ -64,24 +64,9 @@ mod fixtures {
     }
 }
 
-macro_rules! assert_shared_limit {
-    ($zen:ident, $core:ident, $expected:literal) => {
-        const _: () = assert!(
-            zen_expression::functions::$zen == $expected && norn_ir::v2::core::$core == $expected
-        );
-    };
-}
-assert_shared_limit!(MAX_TOKEN_COUNT, MAX_TOKEN_COUNT, 256);
-assert_shared_limit!(MAX_TOKEN_BYTES, MAX_TOKEN_BYTES, 256);
-assert_shared_limit!(MAX_TAKE_SCALARS, MAX_TAKE_SCALARS, 16_384);
-
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "Compile build-script unit tests in the library test harness"
-)]
-#[path = "../build.rs"]
-mod build_script;
+const _: () = assert!(norn_ir::v2::core::MAX_TOKEN_COUNT == 256);
+const _: () = assert!(norn_ir::v2::core::MAX_TOKEN_BYTES == 256);
+const _: () = assert!(norn_ir::v2::core::MAX_TAKE_SCALARS == 16_384);
 
 pub mod actor;
 pub mod check;

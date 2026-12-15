@@ -3,11 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cargo_metadata::{DependencyKind, Metadata};
-use serde_json::Value;
+use cargo_metadata::Metadata;
 
 use crate::baseline_shrink::git;
-use crate::{GUARD_CRATE, PinError, Ring, Violation, ZenPin, crate_rule, loaded_crates, violation};
+use crate::{GUARD_CRATE, Ring, Violation, loaded_crates, violation};
 
 pub(crate) struct FileEntry {
     pub(crate) path: String,
@@ -26,51 +25,6 @@ pub(crate) fn list_files(root: &Path) -> Result<Vec<FileEntry>, String> {
         .split_terminator('\0')
         .map(|p| FileEntry { path: p.to_owned() })
         .collect())
-}
-
-pub(crate) fn is_git_object_id(id: &str) -> bool {
-    id.len() == 40
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub(crate) fn is_plain_relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && path
-            .split('/')
-            .all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains('\\'))
-}
-
-pub(crate) fn check_provenance_fields(
-    tag: &str,
-    up_tag: &str,
-    ids: &[(&str, &str)],
-    paths: &[&str],
-    license: &[&str],
-) -> Result<(), PinError> {
-    if !tag.starts_with("norn-v") {
-        return Err(PinError(format!("zen-pin: fork tag `{tag}` not norn-v*")));
-    }
-    if !up_tag.starts_with("zen-engine-v") {
-        return Err(PinError(format!(
-            "zen-pin: upstream tag `{up_tag}` not zen-engine-v*"
-        )));
-    }
-    if let Some((w, id)) = ids.iter().find(|(_, id)| !is_git_object_id(id)) {
-        return Err(PinError(format!("zen-pin: {w} `{id}` not 40-hex")));
-    }
-    if paths.iter().any(|p| !is_plain_relative_path(p)) {
-        return Err(PinError(
-            "zen-pin: vendor/licence path must be relative".to_owned(),
-        ));
-    }
-    if license.iter().any(|f| f.is_empty()) {
-        return Err(PinError(
-            "zen-pin: licence needs SPDX and copyright".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) type Findings = Result<Vec<Violation>, String>;
@@ -215,66 +169,27 @@ pub(crate) fn jiff_bans(root: &Path) -> Findings {
 }
 
 pub(crate) fn zen_vendor(root: &Path, metadata: Option<&Metadata>) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
     let lock = read(&root.join("Cargo.lock"))?;
-    let mut out = crate::check_zen_lock(&lock, &pin).map_err(|e| e.to_string())?;
-    out.extend(crate::check_zen_vendor(root, &pin));
+    let mut out = crate::check_zen_lock(&lock).map_err(|e| e.to_string())?;
     check(
         &mut out,
-        lock.contains("name = \"zen-expression\""),
-        "zen-pin",
-        "Cargo.lock missing zen-expression",
+        !root.join("vendor/zen").exists(),
+        "zen-retired",
+        "vendor/zen has been retired and must not exist",
     );
     if let Some(meta) = metadata {
-        let valid = meta
-            .workspace_packages()
-            .into_iter()
-            .find(|p| p.name.as_str() == "norn-expr")
-            .and_then(|p| p.dependencies.iter().find(|d| d.name == "zen-expression"))
-            .is_some_and(|d| {
-                let req: BTreeSet<_> = d.features.iter().cloned().collect();
-                pin.is_vendored_dependency(root, d)
-                    && d.kind == DependencyKind::Normal
-                    && !d.uses_default_features
-                    && pin.profile.get("zen-expression") == Some(&req)
-            });
-        check(
-            &mut out,
-            valid,
-            "zen-pin",
-            "norn-expr must use vendored zen-expression profile",
-        );
+        out.extend(crate::check_zen_packages(meta));
     }
     Ok(out)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "checks all zen provenance invariants together"
-)]
 pub(crate) fn zen_provenance(
     root: &Path,
-    members: &Members,
+    _members: &Members,
     metadata: Option<&Metadata>,
 ) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
     let mtext = read(&root.join("Cargo.toml"))?;
     let mut out = Vec::new();
-    let dir = pin
-        .vendor
-        .crates
-        .get("zen-expression")
-        .ok_or("zen pin missing zen-expression")?;
-    let entry = format!(
-        "zen-expression = {{ path = \"{}/{dir}\", default-features = false }}",
-        pin.vendor.path
-    );
-    check(
-        &mut out,
-        mtext.contains(&entry),
-        "zen-provenance",
-        format!("Cargo.toml: declare `{entry}`"),
-    );
     for name in crate::RETIRED_ZEN_CRATES {
         check(
             &mut out,
@@ -283,14 +198,17 @@ pub(crate) fn zen_provenance(
             format!("Cargo.toml: `{name}` is retired"),
         );
     }
-    let no_git_url = !mtext.contains("example.invalid/zen-fork") && !mtext.contains("gorules/zen");
+    let no_zen = !mtext.contains("vendor/zen")
+        && !mtext.contains("example.invalid/zen-fork")
+        && !mtext.contains("gorules/zen");
     check(
         &mut out,
-        no_git_url,
-        "zen-provenance",
-        "Cargo.toml: take zen from vendored path",
+        no_zen,
+        "zen-retired",
+        "Cargo.toml: vendor/zen and zen forks are retired",
     );
-    let allow_git = manifest(&root.join("deny.toml"))?
+    let deny = manifest(&root.join("deny.toml"))?;
+    let allow_git = deny
         .get("sources")
         .and_then(|s| s.get("allow-git"))
         .and_then(toml::Value::as_array)
@@ -301,62 +219,26 @@ pub(crate) fn zen_provenance(
         "zen-provenance",
         "deny.toml: admit no git sources",
     );
-    let prov_path = "vendor/zen/provenance.json";
-    let prov: Value = serde_json::from_str(&read(&root.join(prov_path))?)
-        .map_err(|e| format!("{prov_path}: {e}"))?;
-    let checks = [
-        ("vendor", "path", &pin.vendor.path),
-        ("vendor", "import_tree", &pin.vendor.import_tree),
-        ("fork", "tag", &pin.fork.tag),
-        ("fork", "commit", &pin.fork.commit),
-    ];
-    for (sec, field, exp) in checks {
-        let ok = prov
-            .get(sec)
-            .and_then(|d| d.get(field))
-            .and_then(Value::as_str)
-            == Some(exp.as_str());
+    let denied = deny
+        .get("bans")
+        .and_then(|b| b.get("deny"))
+        .and_then(toml::Value::as_array);
+    for name in crate::RETIRED_ZEN_CRATES {
+        let banned = denied.is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry.get("crate").and_then(toml::Value::as_str) == Some(*name)
+                    && entry.get("wrappers").is_none()
+            })
+        });
         check(
             &mut out,
-            ok,
-            "zen-provenance",
-            format!("{prov_path}: {sec}.{field} != {exp}"),
-        );
-    }
-    let _ = loaded_crates().as_deref().map_err(Clone::clone)?;
-    for name in pin.vendor.crates.keys() {
-        let ok =
-            crate_rule(name).map(|r| r.ring) == Some(Ring::Vendored) && members.contains_key(name);
-        check(
-            &mut out,
-            ok,
-            "zen-provenance",
-            format!("{name} must be vendored member"),
-        );
-    }
-    for c in &pin.tree_gate.consumers {
-        check(
-            &mut out,
-            members.contains_key(c.as_str()),
-            "zen-provenance",
-            format!("unknown consumer {c}"),
+            banned,
+            "zen-retired",
+            format!("deny.toml: ban retired `{name}` without wrappers"),
         );
     }
     if let Some(meta) = metadata {
-        for pkg in meta.workspace_packages() {
-            let name = pkg.name.as_str();
-            if pkg.dependencies.iter().any(|d| d.name.starts_with("zen-"))
-                && !pin.vendor.crates.contains_key(name)
-            {
-                let ok = pin.tree_gate.consumers.iter().any(|c| c == name);
-                check(
-                    &mut out,
-                    ok,
-                    "zen-provenance",
-                    format!("{name} not in zen-pin consumers"),
-                );
-            }
-        }
+        out.extend(crate::check_zen_packages(meta));
     }
     Ok(out)
 }
@@ -415,20 +297,17 @@ pub(crate) fn guard_workspace(
     Ok(out)
 }
 
-pub(crate) fn ring0_io(metadata: &Metadata) -> Findings {
-    let pin = ZenPin::checked_in().map_err(|e| e.to_string())?;
+pub(crate) fn ring0_io(metadata: &Metadata) -> Vec<Violation> {
     let mut out = crate::check_ring0_io_free(metadata);
-    out.extend(crate::check_zen_packages(metadata, &pin));
-    for name in ["zen-types", "tokio"] {
-        let ok = metadata.packages.iter().any(|p| p.name.as_str() == name);
-        check(
-            &mut out,
-            ok,
-            "ring0-io",
-            format!("{name} must resolve in graph"),
-        );
-    }
-    Ok(out)
+    out.extend(crate::check_zen_packages(metadata));
+    let ok = metadata.packages.iter().any(|p| p.name.as_str() == "tokio");
+    check(
+        &mut out,
+        ok,
+        "ring0-io",
+        "tokio must resolve in graph".to_owned(),
+    );
+    out
 }
 
 pub(crate) fn machine_boundaries(root: &Path) -> Vec<Violation> {
@@ -448,21 +327,8 @@ pub(crate) fn check_member_layout(
         return vec![violation("crate-table", err.clone())];
     }
     let mut dirs = BTreeMap::new();
-    let vendor_root = ZenPin::checked_in().map(|p| root.join(p.vendor.path));
     for (name, dir) in members {
-        if crate_rule(name).is_some_and(|r| r.ring == Ring::Vendored) {
-            match &vendor_root {
-                Ok(d) => {
-                    dirs.insert(
-                        format!("vendored {name}"),
-                        (d.clone(), Some("boundary.json")),
-                    );
-                }
-                Err(e) => return vec![violation("zen-pin-file", e.0.clone())],
-            }
-        } else {
-            dirs.insert(format!("crate {name}"), (dir.clone(), None));
-        }
+        dirs.insert(format!("crate {name}"), (dir.clone(), None));
     }
     for s in crate::NON_CARGO_SURFACES {
         let file = (!crate::boundaries::surface(s)).then_some("boundary.json");

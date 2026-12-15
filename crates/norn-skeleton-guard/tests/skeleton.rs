@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 
 use cargo_metadata::{Metadata, MetadataCommand};
 use norn_skeleton_guard::{
-    RAW_JSON_BYTE_FNS, Ring, ZenPin, check_declared_dependencies, check_dependencies,
-    check_ring0_io_free, check_validators_against, check_zen_lock, check_zen_packages, crate_rule,
-    raw_json_byte_calls,
+    RAW_JSON_BYTE_FNS, Ring, check_declared_dependencies, check_dependencies, check_ring0_io_free,
+    check_validators_against, check_zen_lock, check_zen_packages, crate_rule, raw_json_byte_calls,
 };
 
 fn workspace_root() -> PathBuf {
@@ -31,29 +30,25 @@ fn metadata(resolved: bool) -> Metadata {
 #[test]
 fn workspace_dependency_and_zen_invariants_hold() {
     let md = metadata(true);
-    let pin = ZenPin::checked_in().unwrap();
     assert_eq!(check_dependencies(&md), Vec::new());
     assert_eq!(
         check_declared_dependencies(&workspace_root()).unwrap(),
         Vec::new()
     );
     assert_eq!(check_ring0_io_free(&md), Vec::new());
-    assert_eq!(check_zen_packages(&md, &pin), Vec::new());
+    assert_eq!(check_zen_packages(&md), Vec::new());
     assert_eq!(crate_rule("norn-ir").map(|r| r.ring), Some(Ring::Zero));
 }
 
 #[test]
 fn zen_lock_and_raw_json_bytes_catch_violations() {
-    let pin = ZenPin::checked_in().unwrap();
     let bad_lock = r#"[[package]]
 name = "zen-engine"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
-    let rules = rules_of(&check_zen_lock(bad_lock, &pin).unwrap());
+    let rules = rules_of(&check_zen_lock(bad_lock).unwrap());
     assert!(rules.contains(&"zen-retired"));
-    assert!(rules.contains(&"zen-lock-source"));
-    assert!(rules.contains(&"zen-profile"));
 
     for func in RAW_JSON_BYTE_FNS {
         let direct = format!("fn f() {{ let _ = serde_json::{func}(&1); }}");
