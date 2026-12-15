@@ -767,8 +767,7 @@
       "crates/norn-kernel/src/quantity.rs": 1,
       "crates/norn-kernel/src/refusal.rs": 1,
       "crates/norn-kernel/src/snapshot_observe.rs": 2,
-      "crates/norn-kernel/tests/invariant_commit.rs": 1,
-      "crates/norn-testkit/src/cell_host.rs": 2
+      "crates/norn-kernel/tests/invariant_commit.rs": 1
     }
   }
 }
