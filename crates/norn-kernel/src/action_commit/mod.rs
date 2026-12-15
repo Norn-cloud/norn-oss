@@ -78,6 +78,35 @@ where
     })
 }
 
+/// Run a native v2 action through the intent fence without committing effects.
+/// An identical, authorized replay is also admissible.
+///
+/// # Errors
+/// Returns the same refusal as execution up to the commit boundary.
+pub fn preflight_action<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+) -> Result<(), ActionRefusal<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<crate::cell_host::JsonObject>,
+    H::Input: From<crate::cell_host::JsonObject>,
+{
+    if !v2_exec::declares_v2(call) {
+        return Err(ActionRefusal::UnsupportedEffect {
+            action_id: call.action.action_id.clone(),
+        });
+    }
+    let mut captured = None;
+    match v2_exec::commit_v2_action(host, catalog, call, authorizer, Some(&mut captured)) {
+        Err(ActionRefusal::TargetNotFound) if captured.is_some() => Ok(()),
+        result => result.map(|_| ()),
+    }
+}
+
 fn host_failure<X>(error: X) -> ActionRefusal<X> {
     ActionRefusal::Decision(DecisionRefusal::Host(error))
 }

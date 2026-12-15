@@ -1,3 +1,6 @@
+pub(crate) mod native;
+mod output;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +47,7 @@ fn original_receipt<E: SqlEngine>(
 
 #[derive(Default)]
 pub struct Mount {
+    native: Option<Arc<super::timers::RetainedActions>>,
     pinned: Option<Arc<HostedCell>>,
     derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
     key: Option<SigningKey>,
@@ -104,7 +108,7 @@ pub fn serve<E: SqlEngine>(
     (method, path, body): (&str, &str, &str),
     now_ms: u64,
 ) -> Option<(StatusCode, Value)> {
-    path.strip_prefix(ROUTE_PREFIX)?;
+    let tail = path.strip_prefix(ROUTE_PREFIX)?;
     if method != "POST" {
         let refused = refusal(
             "route.method_not_allowed",
@@ -112,6 +116,23 @@ pub fn serve<E: SqlEngine>(
             "use POST",
         );
         return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
+    }
+    let (action, verb) = tail.split_once('/').unwrap_or((tail, ""));
+    if matches!(verb, "" | "preflight") {
+        let pinned = match host.hosted_v2.lock() {
+            Ok(mount) => mount.pinned.is_some(),
+            Err(_) => return Some(refused(&internal())),
+        };
+        if !pinned {
+            return Some(native::http(
+                host,
+                actor,
+                action,
+                body,
+                now_ms,
+                verb == "preflight",
+            ));
+        }
     }
     let hosted = match mounted(host) {
         Ok(hosted) => hosted,
@@ -196,14 +217,18 @@ struct Body {
     idempotency_key: Option<String>,
 }
 
+fn handle_key(key: &SigningKey) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"norn.v2.receipt-handle/1\0")
+        .chain_update(key.as_bytes())
+        .finalize()
+        .into()
+}
+
 impl HostedCell {
     #[must_use]
     pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
-        let handle = Sha256::new()
-            .chain_update(b"norn.v2.receipt-handle/1\0")
-            .chain_update(key.to_bytes())
-            .finalize()
-            .into();
+        let handle = handle_key(&key);
         Self {
             definitions: Value::Null,
             defs,

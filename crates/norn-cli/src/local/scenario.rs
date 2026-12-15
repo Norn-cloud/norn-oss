@@ -858,6 +858,7 @@ pub(super) fn encode_action_body(
     #[serde(rename_all = "camelCase")]
     struct ActionBody<'a> {
         idempotency_key: &'a str,
+        #[serde(flatten)]
         input: &'a RuntimeValue,
     }
     serde_json::to_string(&ActionBody {

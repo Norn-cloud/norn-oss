@@ -670,12 +670,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// Compatibility shim for CLI `perform` / `scenario` calls targeting an action id.
-    ///
-    /// Routes directly through the v2 action dispatcher when mounted.
+    /// Execute the same installed action as HTTP and return its typed receipt.
     ///
     /// # Errors
-    /// Returns a [`Refusal`] when v2 action dispatch refuses or is not mounted.
+    /// Returns the original scoped authorization, input or kernel refusal.
     pub fn call_action(
         &self,
         query: &ActionQuery,
@@ -688,51 +686,27 @@ impl<E: SqlEngine> CellRuntime<E> {
             .admit(query.org_id.as_deref(), query.environment_id.as_deref())?;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let path = format!("/v2/actions/{action_id}");
-            if let Some((status, value)) = self.serve_v2_action(actor, "POST", &path, body) {
-                if status.is_success() {
-                    let receipt_hash = value
-                        .get("receiptHash")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    let output = value
-                        .get("output")
-                        .and_then(|v| norn_ir::RuntimeValue::from_json_text(v.to_string()).ok())
-                        .unwrap_or(norn_ir::RuntimeValue::Null);
-                    return Ok(ActionAnswer::Receipt(crate::actions::ActionReceipt {
-                        outcome: crate::actions::ActionCallOutcome::Committed,
-                        action_id: action_id.to_owned(),
-                        idempotency_key: String::new(),
-                        object_type: String::new(),
-                        object_id: String::new(),
-                        version: 0,
-                        receipt: crate::actions::ActionCommit {
-                            commit_seq: 0,
-                            receipt_hash,
-                            definitions_version: self.active_definitions_version()?.unwrap_or(1),
-                            model_hash: String::new(),
-                        },
-                        output,
-                    }));
-                }
-                let message = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("action refused");
-                let code = value
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("action.refused");
-                return Err(Refusal::new(status, code, message, message));
-            }
+            let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            let actor_id = actor.map(|a| a.user_id.as_str());
+            with_actor(actor, || {
+                crate::actions::v2::native::run(
+                    &self.host,
+                    actor_id,
+                    action_id,
+                    body,
+                    self.clock_ms(),
+                    false,
+                    query.version,
+                )?
+                .map(ActionAnswer::Receipt)
+                .ok_or_else(|| Refusal::host("missing action receipt"))
+            })
         }
-        Err(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "action.v1_removed",
-            "v1 action dispatch was removed; use POST /v2/actions/{id}",
-            format!("call POST /v2/actions/{action_id} with a v2 action payload"),
-        ))
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (actor, action_id, body);
+            Err(Refusal::invalid("the native action host is unavailable"))
+        }
     }
 
     /// Dispatch a transport-free HTTP request through the unified v2 host router.

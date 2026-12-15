@@ -52,18 +52,32 @@ export const serve = Norn.domain({
 export const Note = Norn.object(serve, {
   name: "Note",
   implements: ["inventory.Location"],
-  properties: { weight: T.int({ lo: 0, hi: 1000 }) },
+  properties: {
+    weight: T.int({ lo: 0, hi: 1000 }),
+    created_by: T.text({ maxBytes: 64 }),
+    created_on: T.date(),
+  },
 })
 
 export const create = Norn.action(serve, {
   id: "create",
   produces: { note: Note },
-  decide: (_ctx) => ({ refuse: [], write: { note: { weight: 1 } } }),
+  decide: (ctx) => ({
+    refuse: [],
+    write: { note: { weight: 1, created_by: ctx.actor.id, created_on: ctx.today } },
+  }),
+})
+
+export const review = Norn.action(serve, {
+  id: "review",
+  pins: { note: Note },
+  decide: (_ctx) => ({ write: { note: { weight: 2 } } }),
 })
 
 export const desk = Norn.access(serve, {
   id: "desk",
   roles: ["clerk"],
+  abac: { makerChecker: [{ action: review, requesterField: "created_by" }] },
 })
 "#;
 
@@ -718,7 +732,13 @@ fn open_live_ws(bound: SocketAddr, auth_header: &str) -> (BufReader<TcpStream>, 
     (reader, writer)
 }
 
-fn exercise_live_websocket_client(bound: SocketAddr, valid_jwt: &str) -> BufReader<TcpStream> {
+fn exercise_live_websocket_client(
+    bound: SocketAddr,
+    valid_jwt: &str,
+    issuer: &TestHostIssuer,
+    cell: &LocalCell,
+    state: &ServeState,
+) -> BufReader<TcpStream> {
     let ws_key = rfc6455_sample_ws_key();
     let mut unauth = TcpStream::connect(bound).unwrap();
     let _t = unauth.set_read_timeout(Some(Duration::from_secs(3)));
@@ -763,12 +783,9 @@ fn exercise_live_websocket_client(bound: SocketAddr, valid_jwt: &str) -> BufRead
     assert_eq!(snap1["id"], json!("s1"));
     assert_eq!(snap1["status"], json!(404));
 
-    let create_body = json!({
-        "ids": { "note": "live1" },
-        "input": {},
-        "idempotencyKey": "ws-create-1"
-    })
-    .to_string();
+    let input =
+        norn_ir::RuntimeValue::from_json_text(r#"{"ids":{"note":"live1"},"input":{}}"#).unwrap();
+    let create_body = super::scenario::encode_action_body(&input, "ws-create-1").unwrap();
     let mut http_client = TcpStream::connect(bound).unwrap();
     let _ht = http_client.set_read_timeout(Some(Duration::from_secs(5)));
     let post_req = format!(
@@ -777,7 +794,8 @@ fn exercise_live_websocket_client(bound: SocketAddr, valid_jwt: &str) -> BufRead
     );
     http_client.write_all(post_req.as_bytes()).unwrap();
     http_client.flush().unwrap();
-    let post_head = read_http_head(&mut BufReader::new(&http_client)).unwrap();
+    let mut post_reader = BufReader::new(http_client);
+    let post_head = read_http_head(&mut post_reader).unwrap();
     assert!(post_head.starts_with("HTTP/1.1 200 "), "{post_head}");
 
     let (_op4, snap2_raw) = read_server_ws_text(&mut reader).unwrap();
@@ -790,7 +808,98 @@ fn exercise_live_websocket_client(bound: SocketAddr, valid_jwt: &str) -> BufRead
 
     write_masked_ws_text(&mut writer, r#"{"type":"unsubscribe","id":"s1"}"#).unwrap();
     drop(writer);
+    check_native_replay(
+        cell,
+        state,
+        issuer,
+        valid_jwt,
+        &create_body,
+        &post_head,
+        &mut post_reader,
+    );
     reader
+}
+
+fn check_native_replay(
+    cell: &LocalCell,
+    state: &ServeState,
+    issuer: &TestHostIssuer,
+    token: &str,
+    body: &str,
+    head: &str,
+    reader: &mut impl Read,
+) {
+    let len = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap();
+    let mut bytes = vec![0; len];
+    reader.read_exact(&mut bytes).unwrap();
+    let posted: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(posted["output"]["note"]["created_by"], "user:u1");
+    assert_eq!(
+        posted["output"]["note"]["created_on"]
+            .as_str()
+            .unwrap()
+            .len(),
+        10
+    );
+    assert!(
+        posted["receiptHash"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("sha256:"))
+    );
+    let send = |path: &str, bearer: &str, body: &str| {
+        dispatch_serve(
+            cell,
+            state,
+            &make_request("POST", path, Q_DEV, &[("authorization", bearer)], body),
+        )
+    };
+    let replay = send("/v2/actions/serve.create", token, body);
+    assert_eq!(replay.status, 200, "{}", replay.body);
+    assert_eq!(serde_json::from_str::<Value>(&replay.body).unwrap(), posted);
+    let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+    claims["sub"] = json!("u2");
+    let other = format!("Bearer {}", issuer.sign_jwt(&claims));
+    let review = r#"{"ids":{"note":"live1"},"input":{},"idempotencyKey":"review-1"}"#;
+    let path = "/v2/actions/serve.review";
+    assert_eq!(send(path, token, review).status, 403);
+    let preview = send("/v2/actions/serve.review/preflight", &other, review);
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let get = || {
+        dispatch_serve(
+            cell,
+            state,
+            &make_request(
+                "GET",
+                "/v1/objects/serve.Note/live1",
+                Q_DEV,
+                &[("authorization", token)],
+                "",
+            ),
+        )
+    };
+    let before: Value = serde_json::from_str(&get().body).unwrap();
+    assert_eq!(before["values"]["created_by"], "user:u1");
+    assert_eq!(
+        before["values"]["created_on"],
+        posted["output"]["note"]["created_on"]
+    );
+    assert_eq!(before["version"], 1);
+    let decision = send(path, &other, review);
+    assert_eq!(decision.status, 200, "{}", decision.body);
+    assert_eq!(
+        serde_json::from_str::<Value>(&get().body).unwrap()["version"],
+        2
+    );
+    claims["norn"]["domainRoles"] = json!([]);
+    let denied = format!("Bearer {}", issuer.sign_jwt(&claims));
+    assert_eq!(send(path, &denied, review).status, 403);
 }
 
 fn assert_upgrade_rejects_conflicting_scope_headers(cell: &LocalCell, ws_key: &str) {
@@ -900,7 +1009,7 @@ fn serve_live_websocket_parity_streams_snapshots_and_drains_cleanly() {
             serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
         });
 
-        let mut reader = exercise_live_websocket_client(bound, &valid_jwt);
+        let mut reader = exercise_live_websocket_client(bound, &valid_jwt, &issuer, &cell, &state);
         state.begin_shutdown();
         let (close_code, close_reason) = read_server_ws_close(&mut reader).unwrap();
         assert_eq!(close_code, 1001);

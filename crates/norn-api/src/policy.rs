@@ -218,6 +218,51 @@ fn current_actor(expected_subject: &str) -> Option<LocalActor> {
         .map(|entry| entry.actor)
 }
 
+fn action_read_caller(caller: &ActiveCaller) -> ReadCaller<'_> {
+    ReadCaller {
+        subject_id: &caller.actor.user_id,
+        roles: &caller.actor.roles,
+        actor_kind: if caller.internal_timer {
+            "service"
+        } else {
+            "user"
+        },
+        attributes: &caller.actor.attributes,
+    }
+}
+
+fn action_slice_read(
+    snapshot: &PolicySnapshot,
+    read_caller: &ReadCaller<'_>,
+    scope: &norn_kernel::authz::ScopeKey,
+    object_type: &str,
+    object_id: &str,
+    capability: ReadCapability,
+    values: Option<&norn_ir::RuntimeObject>,
+) -> Result<(), ActionDenial> {
+    if snapshot.fail_closed {
+        return Err(ActionDenial::Invisible);
+    }
+    if !snapshot.declared_reads.governs(object_type) {
+        return Err(ActionDenial::Invisible);
+    }
+    let row_attrs = values.map(row_attributes);
+    let stage = row_attrs
+        .as_ref()
+        .map_or(ReadStage::Collection, ReadStage::Row);
+    if snapshot.declared_reads.permits_slice(
+        read_caller,
+        Some(scope),
+        (object_type, object_id, scope),
+        read_capability_name(capability),
+        stage,
+    ) {
+        Ok(())
+    } else {
+        Err(ActionDenial::Invisible)
+    }
+}
+
 /// Compiled policy state for one definitions revision.
 pub struct PolicySnapshot {
     /// Compiled Cedar/`AccessIR` read policy evaluator.
@@ -471,50 +516,33 @@ impl Authorizer for PolicyEngine {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         };
-        if caller.internal_timer {
-            let snapshot = self.snapshot();
-            if snapshot.fail_closed {
-                return Err(ActionDenial::Forbidden {
-                    reason: codes::AUTHZ_DENIED.into(),
-                });
-            }
-            let Some(scope) = actions::scope_key_from_map(request.scope) else {
-                return Err(ActionDenial::Forbidden {
-                    reason: codes::AUTHZ_DENIED.into(),
-                });
-            };
-            let read_caller = ReadCaller {
-                subject_id: &caller.actor.user_id,
-                roles: &caller.actor.roles,
-                actor_kind: "service",
-                attributes: &caller.actor.attributes,
-            };
-            let object_type = request.target.object_type.as_str();
-            if snapshot.declared_reads.governs(object_type) {
-                let row_attrs = request.target_values.map(row_attributes);
-                let stage = row_attrs
-                    .as_ref()
-                    .map_or(ReadStage::Collection, ReadStage::Row);
-                let visible = snapshot.declared_reads.permits_slice(
-                    &read_caller,
-                    Some(&scope),
-                    (object_type, &request.target.key, &scope),
-                    read_capability_name(ReadCapability::Values),
-                    stage,
-                );
-                if !visible {
-                    return Err(ActionDenial::Invisible);
-                }
-            }
-            return if snapshot.declared_actions.permits(&read_caller, request) {
-                Ok(())
-            } else {
-                Err(ActionDenial::Forbidden {
-                    reason: codes::AUTHZ_DENIED.into(),
-                })
-            };
+        let snapshot = self.snapshot();
+        let Some(scope) = actions::scope_key_from_map(request.scope) else {
+            return Err(ActionDenial::Forbidden {
+                reason: codes::AUTHZ_DENIED.into(),
+            });
+        };
+        let read_caller = action_read_caller(&caller);
+        let object_type = request.target.object_type.as_str();
+        if snapshot.fail_closed {
+            return Err(ActionDenial::Forbidden {
+                reason: codes::AUTHZ_DENIED.into(),
+            });
         }
-        if caller.actor.has_any(&["member", "admin", "owner"]) {
+        if (caller.internal_timer || request.target_values.is_some())
+            && snapshot.declared_reads.governs(object_type)
+        {
+            action_slice_read(
+                &snapshot,
+                &read_caller,
+                &scope,
+                object_type,
+                &request.target.key,
+                ReadCapability::Values,
+                request.target_values,
+            )?;
+        }
+        if snapshot.declared_actions.permits(&read_caller, request) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
@@ -530,72 +558,40 @@ impl Authorizer for PolicyEngine {
         let Some(caller) = current_caller(request.actor) else {
             return Err(ActionDenial::Invisible);
         };
-        if caller.internal_timer {
-            let snapshot = self.snapshot();
-            let Some(scope) = actions::scope_key_from_map(request.scope) else {
-                return Err(ActionDenial::Invisible);
-            };
-            let read_caller = ReadCaller {
-                subject_id: &caller.actor.user_id,
-                roles: &caller.actor.roles,
-                actor_kind: "service",
-                attributes: &caller.actor.attributes,
-            };
-            let object_type = request.object_type.as_str();
-            let allowed = !snapshot.fail_closed
-                && snapshot.declared_reads.governs(object_type)
-                && snapshot.declared_reads.permits_slice(
-                    &read_caller,
-                    Some(&scope),
-                    (object_type, object_type, &scope),
-                    read_capability_name(ReadCapability::Population),
-                    ReadStage::Collection,
-                );
-            return if allowed {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            };
-        }
-        Ok(())
+        let snapshot = self.snapshot();
+        let Some(scope) = actions::scope_key_from_map(request.scope) else {
+            return Err(ActionDenial::Invisible);
+        };
+        let read_caller = action_read_caller(&caller);
+        action_slice_read(
+            &snapshot,
+            &read_caller,
+            &scope,
+            request.object_type.as_str(),
+            request.object_type.as_str(),
+            ReadCapability::Population,
+            None,
+        )
     }
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let Some(caller) = current_caller(request.actor) else {
             return Err(ActionDenial::Invisible);
         };
-        if caller.internal_timer {
-            let snapshot = self.snapshot();
-            let Some(scope) = actions::scope_key_from_map(request.scope) else {
-                return Err(ActionDenial::Invisible);
-            };
-            let read_caller = ReadCaller {
-                subject_id: &caller.actor.user_id,
-                roles: &caller.actor.roles,
-                actor_kind: "service",
-                attributes: &caller.actor.attributes,
-            };
-            let object_type = request.target.object_type.as_str();
-            let row_attrs = request.target_values.map(row_attributes);
-            let stage = row_attrs
-                .as_ref()
-                .map_or(ReadStage::Collection, ReadStage::Row);
-            let allowed = !snapshot.fail_closed
-                && snapshot.declared_reads.governs(object_type)
-                && snapshot.declared_reads.permits_slice(
-                    &read_caller,
-                    Some(&scope),
-                    (object_type, &request.target.key, &scope),
-                    read_capability_name(ReadCapability::Values),
-                    stage,
-                );
-            return if allowed {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            };
-        }
-        Ok(())
+        let snapshot = self.snapshot();
+        let Some(scope) = actions::scope_key_from_map(request.scope) else {
+            return Err(ActionDenial::Invisible);
+        };
+        let read_caller = action_read_caller(&caller);
+        action_slice_read(
+            &snapshot,
+            &read_caller,
+            &scope,
+            request.target.object_type.as_str(),
+            &request.target.key,
+            ReadCapability::Values,
+            request.target_values,
+        )
     }
 
     fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {

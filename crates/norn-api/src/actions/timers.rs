@@ -68,11 +68,13 @@ struct V2ActionDecl {
     timers: Vec<ActionTimerSpec>,
 }
 
-struct RetainedActions {
-    version: u64,
-    receipt_sha256: String,
-    actions: Vec<(ArtifactEnvelope, ActionRoot)>,
-    policy: V2Policy,
+pub(super) struct RetainedActions {
+    pub(super) version: u64,
+    pub(super) receipt_sha256: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) model_hash: String,
+    pub(super) actions: BTreeMap<String, (ArtifactEnvelope, ActionRoot)>,
+    pub(super) policy: V2Policy,
 }
 
 struct InstancePin<'a> {
@@ -378,17 +380,36 @@ fn read_instance_pin<'a>(
     }
 }
 
-fn load_retained_actions<E: SqlEngine>(cell: &ActionCell<E>) -> Result<RetainedActions, Refusal> {
+impl RetainedActions {
+    pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
+        if host
+            .authorizer
+            .authority_version()
+            .is_some_and(|v| v != self.version)
+            || host
+                .authorizer
+                .authority_identity()
+                .is_some_and(|(ver, receipt)| ver != self.version || receipt != self.receipt_sha256)
+        {
+            return Err(Refusal::host("action authority is stale"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn load_retained_actions<E: SqlEngine>(
+    cell: &ActionCell<E>,
+) -> Result<RetainedActions, Refusal> {
     let installed = cell
         .owner()
         .read()
         .installed_definitions(None)
         .map_err(Refusal::host)?
-        .ok_or_else(|| Refusal::host("no action definitions for timer"))?;
+        .ok_or_else(|| Refusal::host("no installed action definitions"))?;
     let artifacts =
         crate::kernel_set::retained_artifacts(&installed.canonical_set).map_err(Refusal::host)?;
     let policy = V2Policy::from_artifacts(&artifacts).map_err(Refusal::host)?;
-    let mut actions = Vec::new();
+    let mut actions = BTreeMap::new();
     for envelope in artifacts {
         if envelope.kind() == ArtifactKind::Action {
             let action: ActionRoot = envelope
@@ -396,12 +417,19 @@ fn load_retained_actions<E: SqlEngine>(cell: &ActionCell<E>) -> Result<RetainedA
                 .to_json_value()
                 .decode()
                 .map_err(Refusal::host)?;
-            actions.push((envelope, action));
+            if actions
+                .insert(action.action_id.clone(), (envelope, action))
+                .is_some()
+            {
+                return Err(Refusal::host("duplicate installed action id"));
+            }
         }
     }
     Ok(RetainedActions {
         version: installed.version,
         receipt_sha256: installed.receipt_sha256,
+        #[cfg(not(target_arch = "wasm32"))]
+        model_hash: installed.model_hash,
         actions,
         policy,
     })
@@ -415,34 +443,14 @@ fn dispatch<E: SqlEngine>(
     now: LogicalTime,
 ) -> Result<(), Refusal> {
     let retained = load_retained_actions(cell)?;
-    if host
-        .authorizer
-        .authority_version()
-        .is_some_and(|v| v != retained.version)
-        || host
-            .authorizer
-            .authority_identity()
-            .is_some_and(|(ver, receipt)| {
-                ver != retained.version || receipt != retained.receipt_sha256
-            })
-    {
-        return Err(Refusal::host("timer action authority is stale"));
-    }
-    let Some((_, source_action)) = retained
-        .actions
-        .iter()
-        .find(|(_, act)| act.action_id == delivery.source)
-    else {
+    retained.check_authority(host)?;
+    let Some((_, source_action)) = retained.actions.get(delivery.source) else {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     };
     if verify_source_timer(source_action, delivery).is_err() {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     }
-    let Some((artifact, action)) = retained
-        .actions
-        .iter()
-        .find(|(_, act)| act.action_id == delivery.action)
-    else {
+    let Some((artifact, action)) = retained.actions.get(delivery.action) else {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     };
     let Some(contract) = v2_contract(action) else {
@@ -916,8 +924,7 @@ mod tests {
         let retained = load_retained_actions::<E>(&cell)?;
         let (artifact, action) = retained
             .actions
-            .iter()
-            .find(|(_, act)| act.action_id == action_id)
+            .get(action_id)
             .ok_or_else(|| Refusal::host("action not installed"))?;
         let raw_input: RuntimeObject =
             serde_json::from_value(json!({"ids": ids, "input": input})).map_err(Refusal::host)?;

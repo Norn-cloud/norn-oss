@@ -59,6 +59,7 @@ const MAX_ATTRIBUTE_STRING_LEN: usize = 256;
 const MAX_ATTRIBUTE_SET_LEN: usize = 64;
 const RESERVED_PRINCIPAL_ATTRIBUTES: &[&str] = &[
     "id",
+    "subject_id",
     "scope",
     "represents",
     "acted_by",

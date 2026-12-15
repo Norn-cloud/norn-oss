@@ -43,6 +43,7 @@ pub const COLLECTION_MARKER: &str = "norn.collection";
 
 /// The one principal attribute hosts always verify: the caller's subject id.
 const PRINCIPAL_ID: &str = "id";
+const SUBJECT_ID: &str = "subject_id";
 
 /// The principal attribute the PDP fills from its entitlement snapshot.
 const ENTITLEMENT_KINDS: &str = "entitlement_kinds";
@@ -106,7 +107,7 @@ pub struct ReadCaller<'a> {
 
 impl ReadCaller<'_> {
     /// Project verified attributes matching `expected` Cedar principal schema types.
-    /// `"id"` always comes exclusively from `self.subject_id`; missing or
+    /// `id` and `subject_id` come exclusively from the verified subject. Missing or
     /// mismatched attributes are omitted so Cedar fails closed.
     #[must_use]
     pub fn projected_attributes(
@@ -115,7 +116,9 @@ impl ReadCaller<'_> {
     ) -> BTreeMap<String, AttrValue> {
         let mut out = BTreeMap::new();
         for (name, kind) in expected {
-            if name == PRINCIPAL_ID && matches!(kind, CedarPrincipalAttribute::String) {
+            if matches!(name.as_str(), PRINCIPAL_ID | SUBJECT_ID)
+                && matches!(kind, CedarPrincipalAttribute::String)
+            {
                 out.insert(name.clone(), AttrValue::String(self.subject_id.to_owned()));
                 continue;
             }
@@ -221,7 +224,7 @@ impl Stage {
                 );
             !(matches!(
                 (name.as_str(), kind),
-                (PRINCIPAL_ID, CedarPrincipalAttribute::String)
+                (PRINCIPAL_ID | SUBJECT_ID, CedarPrincipalAttribute::String)
                     | (ENTITLEMENT_KINDS, CedarPrincipalAttribute::StringSet)
             ) || supported_custom)
         }) {
