@@ -13,9 +13,6 @@ use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
     check_size_change_termination, finding, has_in, octagon::scaled,
 };
-use crate::structural::{
-    CanonicalNormalizer, NormalizedExpr, RelationProver, SemanticRelation, StructuralEvidenceLevel,
-};
 use crate::{Diagnostic, DiagnosticSeverity};
 
 const DEAD: &str = "verification.guard.unsatisfiable";
@@ -139,33 +136,15 @@ impl Checks<'_> {
         res
     }
 
-    fn is_bool_contradiction(&self, expr: &NormalizedExpr, falsum: &NormalizedExpr) -> bool {
-        if !expr.var_map.keys().all(|v| has_in(&self.booleans, v)) {
-            return false;
-        }
-        let proof = RelationProver::prove_aligned(expr, falsum);
-        proof.relation == SemanticRelation::Equivalent
-            && matches!(
-                proof.evidence,
-                StructuralEvidenceLevel::ExhaustiveFinite | StructuralEvidenceLevel::Structural
-            )
-    }
-
     fn dead(&mut self, guard: &str, at: &str) {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let dec = (!guard.contains('/')).then(|| {
-            super::law_lock::declared_guard_satisfiable(guard, &self.integers, &self.decimals)
-        });
-        let unsat = if let Some(Ok(sat)) = dec {
-            !sat
-        } else {
-            self.is_bool_contradiction(
-                &CanonicalNormalizer::normalize(guard),
-                &CanonicalNormalizer::normalize("false"),
-            )
-        };
+        let unsat = !guard.contains('/')
+            && matches!(
+                super::law_lock::declared_guard_satisfiable(guard, &self.integers, &self.decimals),
+                Ok(false)
+            );
         if unsat {
             self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
         }
@@ -174,55 +153,12 @@ impl Checks<'_> {
     fn typed_dead(&mut self, program: &CoreProgram, at: &str) {
         if typed_always_false(program) {
             self.emit(DEAD, at, "no valuation satisfies Core guard".to_owned());
-            return;
-        }
-        let expr = CanonicalNormalizer::program(program);
-        let falsum = CanonicalNormalizer::program(&crate::core_expr::core_bool_const(false));
-        if self.is_bool_contradiction(&expr, &falsum) {
-            self.emit(DEAD, at, format!("no valuation satisfies {}", expr.source));
         }
     }
 
     fn typed_required_guards(&mut self, programs: &[CoreProgram], at: &str) {
-        let before = self.out.len();
         for p in programs {
             self.typed_dead(p, at);
-        }
-        if self.out.len() != before || programs.len() > 16 {
-            return;
-        }
-        let preds: Vec<_> = programs.iter().map(CanonicalNormalizer::program).collect();
-        for (i, p) in preds.iter().enumerate() {
-            for q in preds.iter().take(i) {
-                let bool_dom = p
-                    .var_map
-                    .keys()
-                    .chain(q.var_map.keys())
-                    .all(|v| has_in(&self.booleans, v));
-                let int_dom = p
-                    .var_map
-                    .keys()
-                    .chain(q.var_map.keys())
-                    .all(|v| has_in(&self.integers, v));
-                if !bool_dom && !int_dom {
-                    continue;
-                }
-                let proof = RelationProver::prove_aligned(p, q);
-                if proof.relation == SemanticRelation::Contradictory
-                    && ((bool_dom && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
-                        || (int_dom && proof.evidence == StructuralEvidenceLevel::CheckedProof))
-                {
-                    self.emit(
-                        DEAD,
-                        at,
-                        format!(
-                            "required guards are contradictory: {} and {}",
-                            p.source, q.source
-                        ),
-                    );
-                    return;
-                }
-            }
         }
     }
 

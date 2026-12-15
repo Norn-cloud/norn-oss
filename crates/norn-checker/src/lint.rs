@@ -1,58 +1,30 @@
-//! Deterministic ontology lint rules over an artifact set.
+//! Compact table-driven ontology lint rules over an artifact set.
 
 pub mod coverage;
-pub mod duplicates;
-pub mod fingerprint;
-pub mod gaps;
-pub mod mapping;
-mod model;
-pub mod naming;
-pub mod provenance;
-pub mod rules;
-pub mod smells;
 
-use norn_ir::{DiagnosticRemediation, DiagnosticSeverity};
+use std::collections::BTreeSet;
+
+use norn_ir::v2::core::{Literal, Op};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, DiagnosticSeverity, LawIR};
 
 pub use coverage::{
     IgnoredSourceField, MappingCoverage, MemberCoverage, MemberRef, MemberStatus, SourceRef,
 };
-pub use fingerprint::{StructuralFingerprint, fingerprint as structural_fingerprint};
-pub use model::LintInput;
-pub use rules::{LintRule, LintTier, RULES, Threshold};
-pub use smells::LintThresholds;
 
 use crate::{Diagnostic, DiagnosticCode, Span};
-use model::LintSet;
 
-/// Run every lint rule over `input` with the default [`LintThresholds`].
-#[must_use]
-pub fn lint_artifact_set(input: &LintInput<'_>) -> Vec<Diagnostic> {
-    lint_artifact_set_with(input, &LintThresholds::default())
+/// Input to [`lint_artifact_set`].
+#[derive(Debug, Clone, Copy)]
+pub struct LintInput<'a> {
+    /// Candidate artifacts to lint.
+    pub artifacts: &'a [ArtifactEnvelope],
+    /// Installed base artifacts visible to candidates.
+    pub base: &'a [ArtifactEnvelope],
+    /// Static mapping coverage summaries.
+    pub coverage: &'a [MappingCoverage],
 }
 
-/// Run every lint rule over `input` with explicit smell thresholds.
-#[must_use]
-pub fn lint_artifact_set_with(
-    input: &LintInput<'_>,
-    thresholds: &LintThresholds,
-) -> Vec<Diagnostic> {
-    let set = LintSet::new(input);
-    let mut out = naming::lint_naming(&set);
-    out.extend(duplicates::lint_duplicates(&set));
-    out.extend(provenance::lint_provenance(&set));
-    out.extend(mapping::lint_mapping_coverage(&set));
-    out.extend(smells::lint_smells(&set, thresholds));
-    out.extend(gaps::lint_gaps(&set));
-    out
-}
-
-/// Run only the mapping-coverage lint rules (`NORN-MAP-001`..`NORN-MAP-003`).
-#[must_use]
-pub fn lint_mapping_coverage_only(input: &LintInput<'_>) -> Vec<Diagnostic> {
-    mapping::lint_mapping_coverage(&LintSet::new(input))
-}
-
-/// Lowest severity that fails a lint run (`--fail-severity`).
+/// Lowest severity that fails a lint run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FailSeverity {
     #[default]
@@ -75,6 +47,7 @@ impl FailSeverity {
         }
     }
 
+    /// Whether `severity` fails at this threshold.
     #[must_use]
     pub const fn fails_on(self, severity: &DiagnosticSeverity) -> bool {
         match self {
@@ -88,9 +61,72 @@ impl FailSeverity {
         }
     }
 
+    /// Whether any finding fails at this threshold.
     #[must_use]
     pub fn fails(self, findings: &[Diagnostic]) -> bool {
         findings.iter().any(|f| self.fails_on(&f.severity))
+    }
+}
+
+/// Run deterministic table-driven lint rules over `input`.
+#[must_use]
+pub fn lint_artifact_set(input: &LintInput<'_>) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    for artifact in input.artifacts {
+        if !seen_ids.insert(artifact.artifact_id.as_str()) {
+            out.push(finding(
+                "ontology.lint.duplicate_artifact",
+                format!("duplicate candidate artifactId {:?}", artifact.artifact_id),
+                &artifact.artifact_id,
+                Some("/artifactId".to_owned()),
+            ));
+        }
+        if artifact.kind() == ArtifactKind::Law {
+            lint_law_magic_constants(artifact, &mut out);
+        }
+    }
+    let _ = (input.base.len(), input.coverage.len());
+    out
+}
+
+fn lint_law_magic_constants(artifact: &ArtifactEnvelope, out: &mut Vec<Diagnostic>) {
+    let Ok(law) = artifact.payload.to_json_value().decode::<LawIR>() else {
+        return;
+    };
+    if !law.settings.is_empty() {
+        return;
+    }
+    let norn_ir::LawResponse::Predicate { expression } = &law.response else {
+        return;
+    };
+    let has_magic = expression.body.lets.iter().any(|binding| {
+        let Op::Const { value } = &binding.op else {
+            return false;
+        };
+        match value {
+            Literal::Int(value) => !matches!(value, -1..=1 | 100),
+            Literal::Decimal(dec) => !matches!(
+                dec.as_str().trim_end_matches('0').trim_end_matches('.'),
+                "" | "0" | "1" | "-1" | "100"
+            ),
+            Literal::Bool(_)
+            | Literal::Text(_)
+            | Literal::Enum(_)
+            | Literal::Date(_)
+            | Literal::None => false,
+        }
+    });
+    if has_magic {
+        out.push(finding(
+            "ontology.lint.law_magic_constant",
+            format!(
+                "law {:?} compares against a literal threshold without declaring settings",
+                law.id
+            ),
+            &artifact.artifact_id,
+            Some("/payload/response/expression".to_owned()),
+        ));
     }
 }
 
@@ -101,7 +137,7 @@ fn finding(
     pointer: Option<String>,
 ) -> Diagnostic {
     let severity =
-        crate::codes::lookup(code).map_or(DiagnosticSeverity::Error, |e| e.severity.clone());
+        crate::codes::lookup(code).map_or(DiagnosticSeverity::Warning, |e| e.severity.clone());
     Diagnostic {
         witness: None,
         code: DiagnosticCode::new(code),

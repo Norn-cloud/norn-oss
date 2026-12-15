@@ -5,7 +5,7 @@
 //!
 //! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),
-//! ontology packs ([`ontology`]), sealing (`sealing`), the quantity-ledger
+//! sealing (`sealing`), the quantity-ledger
 //! checker and posting boundary ([`quantity_ledger`], [`posting`]). They still
 //! emit the legacy [`norn_ir::Diagnostic`] wire type; [`Diagnostic`] is the
 //! checker model with stable codes and JSON-pointer [`Span`]s that they map
@@ -22,28 +22,20 @@
 pub mod action_set;
 pub mod admission_analysis;
 pub mod agent;
-pub mod anchoring;
 pub mod artifact_set;
 /// Pure admission checks for the `automation` retained-definition kind (`AUTOMATION-1`).
 pub mod automation;
 pub mod cardinality;
 pub mod classification;
 pub mod codes;
-pub mod completeness;
 mod concept_roles;
 pub mod connector_path;
-pub mod consistency;
 pub mod consumption;
 pub(crate) mod core_expr;
 pub mod core_preservation;
-/// Data-path lockfile and monotone-widening semantic delta gate (`#409`).
-pub mod data_path_lock;
 pub mod decision_links;
-mod defined_concepts;
 pub mod definition_catalog;
-pub(crate) mod definitions_diff;
 pub mod deontic;
-pub mod derivation_bounds;
 mod diagnostic;
 pub(crate) mod engine_release;
 pub mod entity_artifacts;
@@ -66,7 +58,6 @@ pub mod grades;
 pub mod graph;
 /// Record-level ZEN guard expression admission and evaluation (`AUTOMATION-1`).
 pub mod guard_expr;
-pub mod hygiene;
 pub mod ifc;
 /// Closure-keyed structural admission evidence reuse.
 pub(crate) mod incremental;
@@ -86,14 +77,10 @@ pub mod lint;
 pub mod mapping;
 mod markings;
 pub mod metric;
-pub(crate) mod metric_interchange;
-mod model;
-mod model_privacy;
 pub mod partition_analysis;
 pub mod posting;
 pub mod soundness;
 pub mod source_agreement;
-pub mod structural;
 pub mod table_analysis;
 pub(crate) mod tool_effect;
 mod unit_admission;
@@ -105,10 +92,8 @@ pub mod law_exceptions;
 pub mod law_honesty;
 pub mod law_support;
 pub mod naming_series;
-pub mod norm_precedence;
 pub mod object_types;
 pub mod obligations;
-pub mod ontology;
 pub mod parameter;
 mod parameter_window;
 mod predicate_property;
@@ -137,7 +122,6 @@ mod webhook_binding;
 
 pub use action_set::{check_action_firing, check_action_set};
 pub use agent::{AgentContext, check_agent};
-pub use anchoring::{ANCHORING_FORMAT, AnchoringFinding, AnchoringReport, analyze_anchoring};
 pub use artifact_set::{
     CheckObserver, CheckPhase, CheckPhaseEvent, ResolvedArtifactSet, Ring0ArtifactSetPhases,
     check_artifact_set, check_artifact_set_observed, check_artifact_set_ring0_phases,
@@ -145,13 +129,6 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use core_preservation::check_core_preservation_set;
-pub use data_path_lock::{
-    DATA_PATH_LOCK_FORMAT, DATA_PATH_LOCK_REVIEW_REQUIRED, DataPathDelta, DataPathEntry,
-    DataPathLockfile, DeltaVerdict, derive_data_path_lockfile, diff_data_path_lockfiles,
-};
-pub use definitions_diff::{
-    AdditivityChange, DefinitionDiff, DefinitionId, Narrowing, diff_definition_sets,
-};
 pub use diagnostic::{
     CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
     DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
@@ -207,16 +184,8 @@ pub use lifecycles::{
     declared_lifecycles,
 };
 pub use markings::{marking_catalog_from_artifacts, path_markings};
-pub use metric_interchange::{
-    OntologyBinding, admit_metric_ir, export_osi, generate_metric_ir, import_metricflow,
-    import_osi, ontology_projection,
-};
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
-pub use ontology::{
-    LinkCoverage, ontology_term_is_a, validate_link_registry, validate_ontology_instance,
-    validate_ontology_instance_in_registry, validate_ontology_pack, validate_ontology_registry,
-};
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,

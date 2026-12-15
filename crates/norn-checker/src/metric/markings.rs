@@ -1,108 +1,119 @@
-//! Marking validation for retained questions.
+//! Compact marking validation for retained metrics and questions.
 
-use super::{
-    Checker, EffectiveCatalog, QuestionIR, check_metrics_and_questions, codes, question_roots,
-};
+use norn_ir::metric::{DimensionPath, MetricDefinition, QuestionIR};
+
 use crate::Diagnostic;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::Span;
+use crate::entity_instance::EffectiveCatalog;
+use crate::property_types::error;
 
-fn checker(catalog: &EffectiveCatalog) -> Checker<'_> {
-    Checker {
-        catalog,
-        metrics: BTreeMap::new(),
-        signatures: BTreeMap::new(),
-        active: BTreeSet::new(),
-        out: Vec::new(),
+const MARKED_FIELD: &str = "metric.validation.marked_field";
+
+fn check_property_marked(
+    catalog: &EffectiveCatalog,
+    object_type: &str,
+    path: &DimensionPath,
+    pointer: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    if !path.links.is_empty() {
+        return;
+    }
+    let Some(Ok(obj)) = catalog.object_type_named(object_type) else {
+        return;
+    };
+    if obj
+        .properties
+        .iter()
+        .find(|p| p.id == path.property)
+        .is_some_and(|p| !p.markings.is_empty())
+    {
+        out.push(error(
+            MARKED_FIELD,
+            format!(
+                "property {} on {object_type} carries markings",
+                path.property.as_str()
+            ),
+            Span::pointer(pointer),
+        ));
     }
 }
 
 /// Check a hosted metric's measure, time dimension and default filters against
-/// the markings in the proposed catalogue, even before a question selects it.
+/// the markings in the proposed catalogue.
 #[must_use]
 pub fn retained_metric_markings(
-    metrics: &[norn_ir::MetricDefinition],
+    metrics: &[MetricDefinition],
     catalog: &EffectiveCatalog,
 ) -> Vec<Diagnostic> {
-    let bound: Vec<_> = metrics
-        .iter()
-        .enumerate()
-        .filter_map(|(i, def)| super::bind_metric(def).ok().map(|metric| (i, metric)))
-        .collect();
-    let mut checker = checker(catalog);
-    checker.metrics.extend(
-        bound
-            .iter()
-            .map(|(i, metric)| (metric.name.as_str(), (*i, metric))),
-    );
-    for (i, metric) in &bound {
-        let at = format!("/metrics/{i}");
-        let root = match &metric.measure {
-            super::BoundMeasure::Property {
-                object_type,
-                property,
-                ..
-            } => {
-                checker.check_measure_markings(
-                    object_type.as_str(),
-                    property.as_ref(),
-                    &metric.time_dimension,
-                    &at,
-                );
-                object_type.0.clone()
-            }
-            super::BoundMeasure::Ratio { .. } if !metric.default_filters.is_empty() => {
-                let Some(signature) = checker.metric(&metric.name) else {
-                    continue;
-                };
-                signature.object_type
-            }
-            super::BoundMeasure::Ratio { .. } => continue,
+    let mut out = Vec::new();
+    for (i, def) in metrics.iter().enumerate() {
+        let Ok(metric) = super::bind_metric(def) else {
+            continue;
         };
-        for (j, filter) in metric.default_filters.iter().enumerate() {
-            if let Some(path) = checker.path(&root, &filter.path, &format!("{at}/filters/{j}")) {
-                checker.check_path_markings(&path.properties, &format!("{at}/filters/{j}"));
-            }
+        let super::BoundMeasure::Property {
+            object_type,
+            property,
+            ..
+        } = &metric.measure
+        else {
+            continue;
+        };
+        let at = format!("/metrics/{i}");
+        if let Some(prop) = property {
+            let path = DimensionPath {
+                links: Vec::new(),
+                property: prop.clone(),
+            };
+            check_property_marked(catalog, object_type.as_str(), &path, &at, &mut out);
         }
-        for (j, path) in metric.snapshot_groupings.iter().enumerate() {
-            checker.unmarked(&root, path, &format!("{at}/window/groupBy/{j}"));
+        check_property_marked(
+            catalog,
+            object_type.as_str(),
+            &metric.time_dimension,
+            &format!("{at}/timeDimension"),
+            &mut out,
+        );
+        for (j, filter) in metric.default_filters.iter().enumerate() {
+            check_property_marked(
+                catalog,
+                object_type.as_str(),
+                &filter.path,
+                &format!("{at}/filters/{j}"),
+                &mut out,
+            );
         }
     }
-    checker.out
+    out
 }
 
 /// Recheck the properties read by an already installed question against a
-/// candidate ontology, including local inline measures and linked populations.
+/// candidate ontology.
 #[must_use]
 pub fn retained_question_markings(
-    metrics: &[norn_ir::MetricDefinition],
+    metrics: &[MetricDefinition],
     question: &QuestionIR,
     catalog: &EffectiveCatalog,
 ) -> Vec<Diagnostic> {
-    let mut findings =
-        check_metrics_and_questions(metrics, std::slice::from_ref(question), catalog);
-    findings.retain(|d| {
-        matches!(
-            d.code.as_str(),
-            codes::MARKED_FIELD | "verification.analysis.refused"
-        )
-    });
-    let mut checker = checker(catalog);
-    let roots = question_roots(question, catalog);
-    if roots.is_none() && !question.dimensions.is_empty() {
-        checker.reject(codes::UNKNOWN_PATH, "/questions/0/searchAround");
-    }
-    for root in roots.into_iter().flatten() {
-        for (i, d) in question.dimensions.iter().enumerate() {
-            let at = format!("/questions/0/groupBy/{i}");
-            if let Some(path) = checker.path(&root, &d.path, &at) {
-                checker.check_path_markings(&path.properties, &at);
+    let mut out = Vec::new();
+    for selection in &question.metrics {
+        let Some(def) = metrics.iter().find(|m| m.name == selection.metric) else {
+            continue;
+        };
+        let Ok(bound) = super::bind_metric(def) else {
+            continue;
+        };
+        if let super::BoundMeasure::Property { object_type, .. } = bound.measure {
+            for (i, dim) in question.dimensions.iter().enumerate() {
+                check_property_marked(
+                    catalog,
+                    object_type.as_str(),
+                    &dim.path,
+                    &format!("/questions/0/groupBy/{i}"),
+                    &mut out,
+                );
             }
         }
     }
-    for finding in checker.out {
-        if !findings.contains(&finding) {
-            findings.push(finding);
-        }
-    }
-    findings
+    out
 }

@@ -25,8 +25,11 @@ use norn_ir::{
 };
 use serde_json::{Value, json};
 
-use crate::anchoring::payload_json;
 use crate::entity_artifacts::{Decoded, decode_v2};
+
+fn payload_json(artifact: &ArtifactEnvelope) -> Option<Value> {
+    serde_json::to_value(artifact.payload.to_json_value()).ok()
+}
 use crate::{
     Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, RemediationHint, Span,
 };
@@ -206,26 +209,6 @@ pub struct SeedDeclaration {
     pub pointer: String,
     /// Qualified object type whose instances the declaration seeds.
     pub object_type: String,
-}
-
-pub(crate) fn check_catalog_anchors(
-    pool: &[&ArtifactEnvelope],
-    seeds: &[SeedDeclaration],
-    findings: &mut Vec<crate::AnchoringFinding>,
-) {
-    if seeds.is_empty() {
-        return;
-    }
-    let ontology = Ontology::build_with_base(pool, &[]);
-    for seed in seeds {
-        if let Some(finding) = ontology.check_seed(seed) {
-            findings.push(crate::AnchoringFinding::new(
-                finding.code, "catalog", &seed.source, &seed.object_type,
-                finding.pointer, finding.message,
-                "Use anchored configuration or keyed master data. Create transactions through actions.",
-            ));
-        }
-    }
 }
 
 /// Classify every `EntityIR` v2 object type `artifacts` declares.

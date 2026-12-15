@@ -8,10 +8,10 @@ use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
 
 use super::{Site, World, array, at, decode, each_op, laws, payload_json};
-use crate::consistency::lcwa::{
-    ClosureMode, CompletenessEnvelope, ConnectorCoverage, LcwaCheckInput, LcwaConsumer,
-    LcwaConsumerKind, LcwaQueryOp, LcwaRead, MISSING_ENVELOPE, ZERO_MAX_LAG, check_lcwa,
-};
+
+const MISSING_ENVELOPE: &str = "lcwa.connector.missing_envelope";
+const ZERO_MAX_LAG: &str = "lcwa.connector.zero_max_lag";
+const UNHANDLED_UNKNOWN: &str = "lcwa.law.unhandled_unknown";
 
 /// All mappings for a type must agree on completeness.
 pub type Sources = BTreeMap<String, Vec<Option<Watermark>>>;
@@ -81,27 +81,27 @@ pub(super) fn check(
             return;
         }
     };
-    let mut input = LcwaCheckInput::default();
-    for (object_type, mappings) in sources {
-        for (index, watermark) in mappings.into_iter().enumerate() {
-            input.policy.connectors.push(ConnectorCoverage {
-                connector_id: index.to_string(),
-                object_type: object_type.clone(),
-                mode: if watermark.is_some() {
-                    ClosureMode::Closed
-                } else {
-                    ClosureMode::Partial
-                },
-                envelope: watermark.map(|w| CompletenessEnvelope {
-                    filter_expr: None,
-                    max_lag_ms: w.max_lag_ms,
-                }),
-            });
-        }
+    let open_types: BTreeSet<&str> = sources
+        .iter()
+        .filter(|(_, watermarks)| {
+            watermarks
+                .iter()
+                .any(|w| w.as_ref().is_none_or(|env| env.max_lag_ms == 0))
+        })
+        .map(|(ty, _)| ty.as_str())
+        .collect();
+    if open_types.is_empty() {
+        return;
     }
     for (artifact, payload) in declared {
         for (pointer, raw) in laws(payload) {
             let Ok(rule) = decode(&raw) else { continue };
+            if matches!(
+                rule.on_unknown,
+                norn_ir::v2::closure::LawPolicy::Explicit(_)
+            ) {
+                continue;
+            }
             let aliases: BTreeMap<_, _> = rule
                 .slice
                 .iter()
@@ -130,35 +130,19 @@ pub(super) fn check(
                     ty = target;
                 }
             });
-            input.policy.law_policies.clear();
-            if let norn_ir::v2::closure::LawPolicy::Explicit(policy) = rule.on_unknown {
-                input
-                    .policy
-                    .law_policies
-                    .insert(rule.rule_id.clone(), policy);
-            }
-            input.consumers = vec![LcwaConsumer {
-                id: rule.rule_id,
-                kind: LcwaConsumerKind::WriteLaw,
-                reads: types
-                    .into_iter()
-                    .map(|ty| LcwaRead {
-                        op: LcwaQueryOp::ForAll,
-                        object_type: ty.to_owned(),
-                        property: None,
-                    })
-                    .collect(),
-            }];
-            for finding in check_lcwa(&input) {
-                let message = format!(
-                    "{} reads incomplete {} rows. Declare onUnknown as refuse or require_approval",
-                    finding.subject, finding.object_type
-                );
+            for ty in types.into_iter().filter(|ty| open_types.contains(ty)) {
                 Site {
                     artifact: &artifact.artifact_id,
                     out,
                 }
-                .push(finding.code, &pointer, message);
+                .push(
+                    UNHANDLED_UNKNOWN,
+                    &pointer,
+                    format!(
+                        "{} reads incomplete {ty} rows. Declare onUnknown as refuse or require_approval",
+                        rule.rule_id
+                    ),
+                );
             }
         }
     }

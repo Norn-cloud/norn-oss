@@ -8,7 +8,6 @@ use super::helpers::{
     expect_object, invalid_diagnostic, reject_unknown_object_fields, require_literal_field,
     require_non_empty_field, validate_string_array,
 };
-use crate::ontology;
 
 pub(super) fn validate_business_pack_payload(
     value: &JsonValue,
@@ -97,10 +96,6 @@ pub(super) fn validate_business_pack_payload(
                 }
             }
         }
-        Some("ontology") => {
-            ontology::validate_ontology_pack_payload(value, diagnostics, artifact_id);
-        }
-        Some("link") => ontology::validate_link_payload(value, diagnostics, artifact_id),
         _ => {}
     }
 }
