@@ -76,23 +76,34 @@ impl<'de> Deserialize<'de> for DefinitionWire {
                 let mut deferred: Option<serde_json::Value> = None;
                 while let Some(field) = map.next_key::<String>()? {
                     match field.as_str() {
-                        "kind" => kind = Some(map.next_value()?),
-                        "payload" => match kind.as_deref() {
-                            Some("object") => {
-                                decoded = Some(DefinitionWire::Object(map.next_value()?));
+                        "kind" => {
+                            if kind.is_some() {
+                                return Err(de::Error::duplicate_field("kind"));
                             }
-                            Some("refusal") => {
-                                decoded = Some(DefinitionWire::Refusal(map.next_value()?));
+                            kind = Some(map.next_value()?);
+                        }
+                        "payload" => {
+                            if decoded.is_some() || deferred.is_some() {
+                                return Err(de::Error::duplicate_field("payload"));
                             }
-                            Some("action") => {
-                                decoded = Some(DefinitionWire::Action(Box::new(map.next_value()?)));
+                            match kind.as_deref() {
+                                Some("object") => {
+                                    decoded = Some(DefinitionWire::Object(map.next_value()?));
+                                }
+                                Some("refusal") => {
+                                    decoded = Some(DefinitionWire::Refusal(map.next_value()?));
+                                }
+                                Some("action") => {
+                                    decoded =
+                                        Some(DefinitionWire::Action(Box::new(map.next_value()?)));
+                                }
+                                Some(_) => {
+                                    let _: IgnoredAny = map.next_value()?;
+                                    decoded = Some(DefinitionWire::Other);
+                                }
+                                None => deferred = Some(map.next_value()?),
                             }
-                            Some(_) => {
-                                let _: IgnoredAny = map.next_value()?;
-                                decoded = Some(DefinitionWire::Other);
-                            }
-                            None => deferred = Some(map.next_value()?),
-                        },
+                        }
                         _ => {
                             let _: IgnoredAny = map.next_value()?;
                         }
