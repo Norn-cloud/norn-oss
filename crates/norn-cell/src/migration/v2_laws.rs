@@ -1,16 +1,4 @@
 //! HOST-INSTALL-LIVE-V2-1: an install rechecks the live main-world objects
-//! of every type whose `norn.v2/1.0.0` write laws (invariants, laws and
-//! ledger laws) or declaration the candidate changes, under the candidate's
-//! v2 laws, on the migration candidate's view of each object (its values
-//! overlaid with the defaults the migration will materialize, and the links
-//! the store holds). Each law is evaluated by the kernel exactly as a v2
-//! commit's post-state law check evaluates it, its setting reads answered by
-//! the candidate's settings as of the install's date in the type's declared
-//! IANA timezone (UTC by default); a type whose laws read a setting is
-//! rechecked whenever the settings or its timezone change. A violated law,
-//! one that cannot be evaluated on an object, or one with no trigger alias to
-//! evaluate it under, refuses the install, as a v1 governing law does.
-//! Returns how many objects were evaluated.
 
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
@@ -18,7 +6,6 @@ use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
 };
-use norn_kernel::governing_laws::LinkTargets as _;
 
 use norn_checker::EffectiveCatalog;
 
@@ -28,7 +15,6 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow};
 use crate::error::{CellError, DefinitionLawFinding};
-use crate::link_laws::CurrentLinks;
 use crate::model::Model;
 use crate::read::HostReader;
 
@@ -41,15 +27,29 @@ fn linked_value<E: SqlEngine>(
 ) -> Result<Option<RuntimeValue>, String> {
     let mut at = (subject.clone(), values.clone());
     for hop in &path.hops {
-        let mut links = CurrentLinks {
-            reader,
-            world,
-            subject: at.0.clone(),
+        let subject_type = at.0.object_type.as_str();
+        let edges = reader
+            .links_touching(world, subject_type, &at.0.key)
+            .map_err(|e| e.to_string())?;
+        let mut targets = edges.into_iter().filter(|edge| {
+            edge.link == hop.as_str()
+                && edge.source == at.0.key
+                && reader.model().is_a(subject_type, &edge.source_type)
+        });
+        let Some(edge) = targets.next() else {
+            return Ok(None);
         };
-        match links.target(hop.as_str()).map_err(|e| e.to_string())? {
-            Some(target) => at = (target.key, target.values),
-            None => return Ok(None),
+        if targets.next().is_some() {
+            return Err("more than one target on a to-one link".to_owned());
         }
+        let record = reader
+            .object(world, &edge.target_type, &edge.target)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "the target is absent".to_owned())?;
+        at = (
+            FactKey::new(record.object_type.as_str(), record.id),
+            record.values,
+        );
     }
     Ok(at.1.get(path.property.as_str()).cloned())
 }

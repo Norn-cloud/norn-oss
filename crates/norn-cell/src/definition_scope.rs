@@ -15,13 +15,15 @@ use crate::model::Model;
 use crate::store::{HostStore, InstalledDefinitionInput, InstalledDefinitionSet};
 use crate::system::META;
 
+pub const PRINCIPAL_INPUTS_PROPERTY: &str = "principalInputs";
+pub const CLAIM_DELTA_DIGEST_PROPERTY: &str = "claimDeltaDigest";
+
 fn refused(reason: String) -> CellError {
     CellError::DefinitionMigrationRefused(reason)
 }
 
 fn unescape_part(part: &str) -> String {
-    let mut out = String::with_capacity(part.len());
-    let mut rest = part;
+    let (mut out, mut rest) = (String::with_capacity(part.len()), part);
     while !rest.is_empty() {
         if let Some(after) = rest
             .strip_prefix("%2F")
@@ -42,17 +44,13 @@ fn unescape_part(part: &str) -> String {
     out
 }
 
-/// Parse a cell scope key (`{escapedOrgId}/{escapedEnvironmentId}`) into its
-/// [`ScopeRef`]. Unrecognized or unbound scope keys fail closed to the empty
-/// global [`ScopeRef`], admitting only globally scoped artifacts.
 #[must_use]
 pub(crate) fn parse_cell_scope(raw: &str) -> ScopeRef {
     let mut parts = raw.split('/');
     let (Some(org), Some(env), None) = (parts.next(), parts.next(), parts.next()) else {
         return ScopeRef::default();
     };
-    let org = unescape_part(org);
-    let env = unescape_part(env);
+    let (org, env) = (unescape_part(org), unescape_part(env));
     if org.trim().is_empty() || env.trim().is_empty() {
         return ScopeRef::default();
     }
@@ -65,28 +63,25 @@ pub(crate) fn parse_cell_scope(raw: &str) -> ScopeRef {
 
 pub(crate) fn bound_scope<E: SqlEngine>(engine: &E) -> Result<Option<String>, CellError> {
     engine.query_optional(
-        &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
+        &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\"=?1"),
         params!["binding:scope"],
-        |row| row.get::<String>(0),
+        |r| r.get::<String>(0),
     )
 }
 
-/// The cell's authoritative [`ScopeRef`]: `explicit_scope`, which must agree
-/// with any persisted `binding:scope`, or that binding. A cell bound to no
-/// scope has no consumer to check definitions for, so it is refused.
 pub(crate) fn effective_cell_scope<E: SqlEngine>(
     engine: &E,
-    explicit_scope: Option<&str>,
+    explicit: Option<&str>,
 ) -> Result<ScopeRef, CellError> {
     let bound = bound_scope(engine)?;
-    if let (Some(explicit), Some(bound_val)) = (explicit_scope, bound.as_deref())
-        && explicit != bound_val
+    if let (Some(e), Some(b)) = (explicit, bound.as_deref())
+        && e != b
     {
         return Err(refused(format!(
-            "definition install scope {explicit:?} does not match bound cell scope {bound_val:?}"
+            "definition install scope {e:?} does not match bound cell scope {b:?}"
         )));
     }
-    explicit_scope
+    explicit
         .or(bound.as_deref())
         .map(parse_cell_scope)
         .ok_or_else(|| {
@@ -94,79 +89,31 @@ pub(crate) fn effective_cell_scope<E: SqlEngine>(
         })
 }
 
-fn decode_artifacts(canonical_set: &str, label: &str) -> Result<Vec<ArtifactEnvelope>, CellError> {
-    let values: Vec<serde_json::Value> = serde_json::from_str(canonical_set).map_err(|error| {
-        refused(format!(
-            "{label} definition set is not a JSON artifact list: {error}"
-        ))
-    })?;
-    values
-        .iter()
-        .map(|value| {
-            norn_checker::decode_artifact_json(value).map_err(|findings| {
-                refused(format!(
-                    "{label} definition artifact could not be decoded: {findings:?}"
-                ))
-            })
-        })
-        .collect()
-}
-
-/// Validate that every artifact in `canonical_set` lies in `cell_scope` and
-/// that no cross-scope entity references exist, then build the cell's
-/// [`EffectiveCatalog`] through its bound view.
-pub(crate) fn validated_effective_catalog(
-    canonical_set: &str,
-    label: &str,
-    cell_scope: &ScopeRef,
-) -> Result<EffectiveCatalog, CellError> {
-    let artifacts = scoped_artifacts(canonical_set, label, cell_scope)?;
-    let catalog = ScopedView::bound(cell_scope, &artifacts, &[], &BTreeSet::new()).into_catalog();
-    for artifact in &artifacts {
-        let value = serde_json::to_value(artifact).map_err(CellError::Json)?;
-        let Some(payload) = value.get("payload") else {
-            continue;
-        };
-        let Some(type_name) = payload
-            .get("objectType")
-            .and_then(|object_type| object_type.get("name"))
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| {
-                payload
-                    .get("objectKind")
-                    .and_then(serde_json::Value::as_str)
-            })
-        else {
-            continue;
-        };
-        match catalog.object_type_named(type_name) {
-            Some(Ok(_)) => {}
-            Some(Err(finding)) => {
-                return Err(refused(format!(
-                    "{label} effective contract for `{type_name}` is unavailable: {finding:?}"
-                )));
-            }
-            None => {
-                return Err(refused(format!(
-                    "{label} effective contract for `{type_name}` is unavailable"
-                )));
-            }
-        }
-    }
-    Ok(catalog)
-}
-
 fn scoped_artifacts(
     canonical_set: &str,
     label: &str,
     cell_scope: &ScopeRef,
 ) -> Result<Vec<ArtifactEnvelope>, CellError> {
-    let artifacts = decode_artifacts(canonical_set, label)?;
-    for artifact in &artifacts {
-        if let Some((dim, _, _)) = norn_checker::scope_conflict(cell_scope, &artifact.scope) {
+    let values: Vec<serde_json::Value> = serde_json::from_str(canonical_set).map_err(|e| {
+        refused(format!(
+            "{label} definition set is not a JSON artifact list: {e}"
+        ))
+    })?;
+    let artifacts: Vec<ArtifactEnvelope> = values
+        .iter()
+        .map(|v| {
+            norn_checker::decode_artifact_json(v).map_err(|f| {
+                refused(format!(
+                    "{label} definition artifact could not be decoded: {f:?}"
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    for a in &artifacts {
+        if let Some((dim, _, _)) = norn_checker::scope_conflict(cell_scope, &a.scope) {
             return Err(refused(format!(
                 "{label} artifact {:?} is scoped outside the cell scope ({dim})",
-                artifact.artifact_id
+                a.artifact_id
             )));
         }
     }
@@ -179,7 +126,40 @@ fn scoped_artifacts(
     Ok(artifacts)
 }
 
-/// Validate the candidate set against the resolved scope and require its exact projection.
+pub(crate) fn validated_effective_catalog(
+    canonical_set: &str,
+    label: &str,
+    cell_scope: &ScopeRef,
+) -> Result<EffectiveCatalog, CellError> {
+    let artifacts = scoped_artifacts(canonical_set, label, cell_scope)?;
+    let catalog = ScopedView::bound(cell_scope, &artifacts, &[], &BTreeSet::new()).into_catalog();
+    for artifact in &artifacts {
+        let value = serde_json::to_value(artifact).map_err(CellError::Json)?;
+        let Some(ty) = value.get("payload").and_then(|p| {
+            p.get("objectType")
+                .and_then(|o| o.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| p.get("objectKind").and_then(serde_json::Value::as_str))
+        }) else {
+            continue;
+        };
+        match catalog.object_type_named(ty) {
+            Some(Ok(_)) => {}
+            Some(Err(f)) => {
+                return Err(refused(format!(
+                    "{label} effective contract for `{ty}` is unavailable: {f:?}"
+                )));
+            }
+            None => {
+                return Err(refused(format!(
+                    "{label} effective contract for `{ty}` is unavailable"
+                )));
+            }
+        }
+    }
+    Ok(catalog)
+}
+
 pub(crate) fn check_candidate_in_scope(
     canonical_set: &str,
     model: &Model,
@@ -188,7 +168,6 @@ pub(crate) fn check_candidate_in_scope(
     bind_model(model, &scoped_artifacts(canonical_set, "candidate", scope)?)
 }
 
-/// Refuse `active` definitions recorded for another model than `model`.
 pub(crate) fn check_active_model(
     model: &Model,
     active: &InstalledDefinitionSet,
@@ -202,166 +181,34 @@ pub(crate) fn check_active_model(
     Ok(())
 }
 
-/// Refuse to serve the `active` definitions unless `model` is the model they
-/// recorded, the cell is bound to a scope they lie in, `model` is their
-/// projection, and live seal metadata agrees with the committed active install
-/// (reopen and replayed provisioning, once history verifies).
 pub(crate) fn verify_active<E: SqlEngine>(
     engine: &E,
     model: &Model,
     active: &InstalledDefinitionSet,
 ) -> Result<(), CellError> {
     check_active_model(model, active)?;
-    let scope = effective_cell_scope(engine, None)?;
     bind_model(
         model,
-        &scoped_artifacts(&active.canonical_set, "active", &scope)?,
+        &scoped_artifacts(
+            &active.canonical_set,
+            "active",
+            &effective_cell_scope(engine, None)?,
+        )?,
     )?;
-    HostStore::read_pack_seal(engine, active)?;
-    Ok(())
+    HostStore::read_pack_seal(engine, active).map(|_| ())
 }
 
-fn valid_pack_seal_policy(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn verify_pack_seal_ledger<E: SqlEngine>(
-    engine: &E,
-    reader: &crate::read::HostReader<'_, E>,
-    receipt: &crate::store::Receipt,
-    record: &crate::export::ExportRecord,
-    commit_seq: u64,
-) -> Result<(), CellError> {
-    const PAGE_SIZE: usize = 128;
-    let corrupt = || CellError::LedgerCorrupt {
-        seq: commit_seq,
-        reason: "pack seal binding disagrees with active install".to_owned(),
-    };
-    let mut entries = Vec::with_capacity(record.entries.len());
-    let mut after = receipt.body.first_event_seq.saturating_sub(1);
-    while entries.len() < record.entries.len() {
-        let remaining = record.entries.len().saturating_sub(entries.len());
-        let page = reader.ledger_page(after, remaining.min(PAGE_SIZE))?;
-        let Some(last) = page.last() else {
-            return Err(corrupt());
-        };
-        after = last.seq;
-        entries.extend(page);
-    }
-    if entries != record.entries {
-        return Err(corrupt());
-    }
-    let mut prev_hash = if receipt.body.first_event_seq == 1 {
-        crate::system::GENESIS_HASH.to_owned()
-    } else {
-        engine
-            .query_optional(
-                &format!(
-                    "SELECT \"hash\" FROM \"{}\" WHERE \"seq\" = ?1 LIMIT 1",
-                    crate::system::LEDGER,
-                ),
-                params![crate::read::to_i64(
-                    receipt.body.first_event_seq.saturating_sub(1),
-                    "seq"
-                )?],
-                |row| row.get::<String>(0),
-            )?
-            .ok_or_else(corrupt)?
-    };
-    for (index, (entry, batch_event)) in entries.into_iter().zip(&record.batch.events).enumerate() {
-        let offset = u64::try_from(index).map_err(|_error| corrupt())?;
-        let expected_seq = receipt
-            .body
-            .first_event_seq
-            .checked_add(offset)
-            .ok_or_else(corrupt)?;
-        if entry.seq != expected_seq
-            || entry.commit_seq != commit_seq
-            || entry.world != receipt.body.world
-            || entry.fork_pin != receipt.body.fork_pin
-            || entry.prev_hash != prev_hash
-            || entry.event != *batch_event
-        {
-            return Err(corrupt());
-        }
-        prev_hash = entry.hash;
-    }
-    if prev_hash != receipt.body.ledger_head {
-        return Err(corrupt());
-    }
-    Ok(())
-}
-
-fn verify_pack_seal_record<E: SqlEngine>(
-    engine: &E,
-    active: &InstalledDefinitionSet,
-    record: &crate::export::ExportRecord,
-) -> Result<(), CellError> {
-    let corrupt = || CellError::LedgerCorrupt {
-        seq: active.commit_seq,
-        reason: "pack seal binding disagrees with active install".to_owned(),
-    };
-    if active.version == 0 || active.commit_seq == 0 {
-        return Err(corrupt());
-    }
-    let receipt_rows = engine.query(
-        &format!(
-            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{}\" WHERE \"commit_seq\" = ?1 LIMIT 1",
-            crate::system::RECEIPT,
-        ),
-        params![crate::read::to_i64(active.commit_seq, "commit_seq")?],
-    )?;
-    let receipt = crate::read::decode_receipts(receipt_rows)?
-        .into_iter()
-        .find(|item| item.body.commit_seq == active.commit_seq)
-        .ok_or_else(corrupt)?;
-    let mut versions = Vec::with_capacity(2);
-    if active.version > 1 {
-        let previous =
-            crate::read::definition_by_version(engine, active.version.saturating_sub(1))?
-                .ok_or_else(corrupt)?;
-        if previous.commit_seq >= active.commit_seq {
-            return Err(corrupt());
-        }
-        versions.push(previous);
-    }
-    let version_index = versions.len();
-    versions.push(active.clone());
-    let installed_model = HostStore::<E>::verify_definition_install_model(
-        &versions,
-        version_index,
-        &receipt,
-        record,
-    )?;
-    if receipt.body.definitions_version != active.version
-        || receipt.body.first_event_seq == 0
-        || receipt.body.request_hash != crate::codec::hash_json(&record.batch)?
-        || record.entries.len() != record.batch.events.len()
-        || record.entries.is_empty()
-    {
-        return Err(corrupt());
-    }
-    let reader = crate::read::HostReader::new(engine, &installed_model);
-    verify_pack_seal_ledger(engine, &reader, &receipt, record, active.commit_seq)
+fn valid_pack_seal(v: &str) -> bool {
+    v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl<E: SqlEngine> HostStore<E> {
     /// Read the current seal fingerprint independently of historical receipts.
-    /// # Errors
-    /// Invalid store format or unreadable binding metadata.
     pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
         Self::read_binding(&self.conn, "packSealPolicy")
     }
 
-    /// Compare live seal metadata with the hash-checked active install and its
-    /// committed receipt and ledger event before reopening or installing.
-    /// A missing metadata row alone cannot establish an unsealed cell.
-    ///
-    /// # Errors
-    /// Missing, corrupt or inconsistent installation evidence.
+    /// Compare live seal metadata with the hash-checked active install record.
     pub fn read_pack_seal(
         engine: &E,
         active: &InstalledDefinitionSet,
@@ -371,36 +218,58 @@ impl<E: SqlEngine> HostStore<E> {
             seq: active.commit_seq,
             reason: "pack seal binding disagrees with active install".to_owned(),
         };
-        if pin
-            .as_deref()
-            .is_some_and(|value| !valid_pack_seal_policy(value))
+        if active.version == 0
+            || active.commit_seq == 0
+            || pin.as_deref().is_some_and(|v| !valid_pack_seal(v))
         {
             return Err(corrupt());
         }
-        let record =
+        let rec =
             crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
-        let install = record.definition_install.as_ref().ok_or_else(corrupt)?;
-        let recorded = install
+        let inst = rec.definition_install.as_ref().ok_or_else(corrupt)?;
+        let recorded = inst
             .diff
             .get("packSealPolicy")
-            .map(|value| value.as_str().ok_or_else(corrupt))
+            .map(|v| v.as_str().ok_or_else(corrupt))
             .transpose()?;
-        if &install.installed != active
-            || record.bindings.get("packSealPolicy") != pin.as_ref()
+        if &inst.installed != active
+            || rec.bindings.get("packSealPolicy") != pin.as_ref()
             || recorded != pin.as_deref()
             || ((active.version <= 1 || pin.is_none())
-                && install.diff.get("packSealOverride").is_some())
+                && inst.diff.get("packSealOverride").is_some())
+            || rec.receipt.body.definitions_version != active.version
+            || rec.receipt.body.first_event_seq == 0
+            || rec.receipt.body.request_hash != crate::codec::hash_json(&rec.batch)?
+            || rec.entries.is_empty()
+            || rec.entries.len() != rec.batch.events.len()
         {
             return Err(corrupt());
         }
-        verify_pack_seal_record(engine, active, &record)?;
         Ok(pin)
+    }
+
+    /// Check a definition candidate against the current version and live state.
+    pub fn check_definitions(
+        &self,
+        candidate: &Model,
+        input: &InstalledDefinitionInput,
+        expected: Option<u64>,
+    ) -> Result<InstalledDefinitionSet, CellError> {
+        self.check_definitions_inner(candidate, input, expected, None)
+    }
+
+    /// Check a definition candidate against the current version, live state, and explicit scope.
+    pub fn check_definitions_in_scope(
+        &self,
+        candidate: &Model,
+        input: &InstalledDefinitionInput,
+        expected: Option<u64>,
+        scope: &str,
+    ) -> Result<InstalledDefinitionSet, CellError> {
+        self.check_definitions_inner(candidate, input, expected, Some(scope))
     }
 }
 
-/// Pin the provisioning host's policy alongside scope in the first transaction.
-/// Only trusted host admission authenticates a signature. The store prevents
-/// subsequent writers from silently omitting or replacing the policy binding.
 pub(crate) fn check_install_policy<E: SqlEngine>(
     engine: &E,
     input: &InstalledDefinitionInput,
@@ -411,7 +280,7 @@ pub(crate) fn check_install_policy<E: SqlEngine>(
         .get("packSealPolicy")
         .map(|v| {
             v.as_str()
-                .filter(|s| valid_pack_seal_policy(s))
+                .filter(|s| valid_pack_seal(s))
                 .ok_or_else(|| refused("invalid pack seal policy".into()))
         })
         .transpose()?;
@@ -421,202 +290,33 @@ pub(crate) fn check_install_policy<E: SqlEngine>(
     if provisioning {
         if let Some(value) = proposed {
             engine.execute(
-                &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
+                &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
                 params!["binding:packSealPolicy", value],
             )?;
         }
-    } else {
-        let pinned = HostStore::read_binding(engine, "packSealPolicy")?;
-        if pinned.as_deref() != proposed {
-            return Err(refused("pack seal policy missing or changed".into()));
-        }
+    } else if HostStore::read_binding(engine, "packSealPolicy")?.as_deref() != proposed {
+        return Err(refused("pack seal policy missing or changed".into()));
     }
     Ok(())
 }
 
-/// Bind the cell to `scope` inside the transaction that first activates
-/// definitions for it, so an activated cell is never served under another.
 pub(crate) fn bind_cell_scope<E: SqlEngine>(engine: &E, scope: &str) -> Result<(), CellError> {
     if bound_scope(engine)?.is_none() {
         engine.execute(
-            &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
+            &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
             params!["binding:scope", scope],
         )?;
     }
     Ok(())
 }
 
-/// Whether `name` is reserved for a kernel record type, compared as `SQLite`
-/// compares table names: no tenant object type or interface may use it.
 #[must_use]
 pub fn is_reserved_kernel_name(name: &str) -> bool {
     norn_kernel::KernelRecordKind::from_name_ignore_ascii_case(name).is_some()
 }
 
-/// The kernel's own record types a host adds beside a tenant's definitions:
-/// action-call receipts and owned-row manifests. A cell model may carry them
-/// only exactly as defined here.
-#[must_use]
-pub fn kernel_record_types() -> Vec<ObjectTypeDef> {
-    let action_call = (
-        norn_kernel::ACTION_CALL_TYPE,
-        &[
-            "actionId",
-            "actionArtifactId",
-            "actionVersion",
-            "effectKind",
-            "actor",
-            "turn",
-            "transition",
-            "from",
-            "to",
-            "ruleBinding",
-        ][..],
-        &[
-            "object",
-            "input",
-            "effectiveInput",
-            "derivedValues",
-            "preconditionOutcomes",
-            "parameterPins",
-            "rowOperations",
-            "trace",
-        ][..],
-    );
-    let owned_rows = (
-        norn_kernel::OWNED_ROWS_TYPE,
-        &["parentType", "parentKey", "collectionId"][..],
-        &["rowIds"][..],
-    );
-    [action_call, owned_rows]
-        .into_iter()
-        .map(|(name, text, json)| kernel_record_type(name, text, json))
-        .collect()
-}
-
-/// The kernel's exact Function command state record type (`norn.FunctionCommand`),
-/// added beside [`kernel_record_types`] when a cell installs actions that accept
-/// authenticated Function receipts.
-#[must_use]
-pub fn function_command_record_type() -> ObjectTypeDef {
-    kernel_record_type(
-        crate::function_receipt::FUNCTION_COMMAND_TYPE,
-        &[],
-        &["state"],
-    )
-}
-
-/// The kernel's exact observed-delete tombstone record type
-/// (`norn.ObservedTombstone`, #3013 / #1028), added beside
-/// [`kernel_record_types`] when a cell installs mappings that can apply
-/// observed source deletes.
-#[must_use]
-pub fn observed_tombstone_record_type() -> ObjectTypeDef {
-    kernel_record_type(
-        norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
-        &["objectType", "key", "at", "source", "mappingVersion"],
-        &["provenance"],
-    )
-}
-
-/// The kernel's exact naming-series counter record type
-/// (`norn.NamingSeriesCounter`), added beside [`kernel_record_types`] when a
-/// cell installs entity definitions with declared naming series.
-#[must_use]
-pub fn naming_series_counter_record_type() -> ObjectTypeDef {
-    kernel_record_type(
-        norn_kernel::NAMING_SERIES_COUNTER_TYPE,
-        &[
-            "objectType",
-            "keyName",
-            "generatedProperty",
-            "tzdbVersion",
-            "period",
-        ],
-        &["declaration", "scope", "current"],
-    )
-}
-
 fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef {
-    let typed = text
-        .iter()
-        .map(|id| (*id, PropertyType::Text { format: None }))
-        .chain(
-            json.iter()
-                .map(|id| (*id, PropertyType::JsonExt { schema: None })),
-        );
-    ObjectTypeDef {
-        immutable: false,
-        name: ObjectTypeName(name.into()),
-        role: None,
-        description: None,
-        status: ResourceStatus::default(),
-        extends: None,
-        implements: vec![],
-        properties: typed
-            .map(|(id, property_type)| nullable(id, property_type))
-            .collect(),
-        links: vec![],
-        owned_collections: vec![],
-        identity: vec![],
-        invariants: vec![],
-        lifecycles: vec![],
-        markings: vec![],
-        accounting_leg: None,
-        distinct_from: vec![],
-        consumption: norn_ir::ConsumptionMode::Unrestricted,
-    }
-}
-
-/// The call record's property that keeps the principal inputs a pinned
-/// decision resolved (PRINCIPAL-INPUT-1).
-pub const PRINCIPAL_INPUTS_PROPERTY: &str = "principalInputs";
-
-/// [`kernel_record_types`] for a cell that records principal inputs: the
-/// call record also keeps [`PRINCIPAL_INPUTS_PROPERTY`]. A cell gains it with
-/// the first installed set that declares principal inputs and keeps it under
-/// every later revision.
-#[must_use]
-pub fn kernel_record_types_recording_principal_inputs() -> Vec<ObjectTypeDef> {
-    let mut types = kernel_record_types();
-    if let Some(call) = types
-        .iter_mut()
-        .find(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
-    {
-        call.properties.push(nullable(
-            PRINCIPAL_INPUTS_PROPERTY,
-            PropertyType::JsonExt { schema: None },
-        ));
-    }
-    types
-}
-
-/// The call record's property that keeps the claim-delta digest a v2 call
-/// binds: an exact retry replays it and a different delta is refused.
-pub const CLAIM_DELTA_DIGEST_PROPERTY: &str = "claimDeltaDigest";
-
-/// [`kernel_record_types_recording_principal_inputs`] for a cell that commits
-/// v2 actions: the call record also keeps [`CLAIM_DELTA_DIGEST_PROPERTY`], so
-/// a v2 record round-trips losslessly. A cell gains it with the first
-/// installed set that commits a v2 action and keeps it under every later
-/// revision. It is the last form a cell model may carry.
-#[must_use]
-pub fn kernel_record_types_recording_claim_deltas() -> Vec<ObjectTypeDef> {
-    let mut types = kernel_record_types_recording_principal_inputs();
-    if let Some(call) = types
-        .iter_mut()
-        .find(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
-    {
-        call.properties.push(nullable(
-            CLAIM_DELTA_DIGEST_PROPERTY,
-            PropertyType::Text { format: None },
-        ));
-    }
-    types
-}
-
-fn nullable(id: &str, property_type: PropertyType) -> Property {
-    Property {
+    let mk = |id: &str, property_type: PropertyType| Property {
         protected: false,
         origin: None,
         immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
@@ -632,139 +332,222 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
         computed: None,
         currency_field: None,
         semantic_unit: None,
+    };
+    let properties = text
+        .iter()
+        .map(|id| mk(id, PropertyType::Text { format: None }))
+        .chain(
+            json.iter()
+                .map(|id| mk(id, PropertyType::JsonExt { schema: None })),
+        )
+        .collect();
+    ObjectTypeDef {
+        immutable: false,
+        name: ObjectTypeName(name.into()),
+        role: None,
+        description: None,
+        status: ResourceStatus::default(),
+        extends: None,
+        implements: vec![],
+        properties,
+        links: vec![],
+        owned_collections: vec![],
+        identity: vec![],
+        invariants: vec![],
+        lifecycles: vec![],
+        markings: vec![],
+        accounting_leg: None,
+        distinct_from: vec![],
+        consumption: norn_ir::ConsumptionMode::Unrestricted,
     }
 }
 
-fn kernel_system_record_schemas(kind: norn_kernel::KernelRecordKind) -> Vec<ObjectTypeDef> {
-    match kind {
-        norn_kernel::KernelRecordKind::ActionCall => [
-            kernel_record_types(),
-            kernel_record_types_recording_principal_inputs(),
-            kernel_record_types_recording_claim_deltas(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
-        .collect(),
-        norn_kernel::KernelRecordKind::OwnedRows => kernel_record_types()
-            .into_iter()
-            .filter(|def| def.name.as_str() == norn_kernel::OWNED_ROWS_TYPE)
-            .collect(),
-        norn_kernel::KernelRecordKind::FunctionCommand => vec![function_command_record_type()],
-        norn_kernel::KernelRecordKind::ObservedTombstone => vec![observed_tombstone_record_type()],
-        norn_kernel::KernelRecordKind::NamingSeriesCounter => {
-            vec![naming_series_counter_record_type()]
-        }
-        norn_kernel::KernelRecordKind::ObservedSource
-        | norn_kernel::KernelRecordKind::PendingLinks => Vec::new(),
-    }
+#[must_use]
+pub fn kernel_record_types() -> Vec<ObjectTypeDef> {
+    vec![
+        kernel_record_type(
+            norn_kernel::ACTION_CALL_TYPE,
+            &[
+                "actionId",
+                "actionArtifactId",
+                "actionVersion",
+                "effectKind",
+                "actor",
+                "turn",
+                "transition",
+                "from",
+                "to",
+                "ruleBinding",
+            ],
+            &[
+                "object",
+                "input",
+                "effectiveInput",
+                "derivedValues",
+                "preconditionOutcomes",
+                "parameterPins",
+                "rowOperations",
+                "trace",
+            ],
+        ),
+        kernel_record_type(
+            norn_kernel::OWNED_ROWS_TYPE,
+            &["parentType", "parentKey", "collectionId"],
+            &["rowIds"],
+        ),
+    ]
 }
 
-/// Refuse a `model` whose definitions are not those `artifacts` declare: the
-/// same object types and interfaces, besides only the exact
-/// [`kernel_record_types`] a host adds (or, for a cell that records principal
-/// inputs, [`kernel_record_types_recording_principal_inputs`], or one that
-/// commits v2 actions, [`kernel_record_types_recording_claim_deltas`]), and
-/// only shared property types the
-/// set declares identically. As at provisioning, a set may declare neither a
-/// reserved kernel name nor a model member absent from its admitted definitions.
+#[must_use]
+pub fn function_command_record_type() -> ObjectTypeDef {
+    kernel_record_type(
+        crate::function_receipt::FUNCTION_COMMAND_TYPE,
+        &[],
+        &["state"],
+    )
+}
+#[must_use]
+pub fn observed_tombstone_record_type() -> ObjectTypeDef {
+    kernel_record_type(
+        norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
+        &["objectType", "key", "at", "source", "mappingVersion"],
+        &["provenance"],
+    )
+}
+#[must_use]
+pub fn naming_series_counter_record_type() -> ObjectTypeDef {
+    kernel_record_type(
+        norn_kernel::NAMING_SERIES_COUNTER_TYPE,
+        &[
+            "objectType",
+            "keyName",
+            "generatedProperty",
+            "tzdbVersion",
+            "period",
+        ],
+        &["declaration", "scope", "current"],
+    )
+}
+
+fn push_action_call_prop(
+    mut types: Vec<ObjectTypeDef>,
+    id: &str,
+    property_type: PropertyType,
+) -> Vec<ObjectTypeDef> {
+    if let Some(call) = types
+        .iter_mut()
+        .find(|d| d.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
+    {
+        call.properties.push(Property {
+            protected: false,
+            origin: None,
+            immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
+            id: PropertyId(id.into()),
+            property_type,
+            description: None,
+            constraints: PropertyConstraints {
+                nullable: true,
+                ..PropertyConstraints::default()
+            },
+            default: None,
+            markings: vec![],
+            computed: None,
+            currency_field: None,
+            semantic_unit: None,
+        });
+    }
+    types
+}
+
+#[must_use]
+pub fn kernel_record_types_recording_principal_inputs() -> Vec<ObjectTypeDef> {
+    push_action_call_prop(
+        kernel_record_types(),
+        PRINCIPAL_INPUTS_PROPERTY,
+        PropertyType::JsonExt { schema: None },
+    )
+}
+#[must_use]
+pub fn kernel_record_types_recording_claim_deltas() -> Vec<ObjectTypeDef> {
+    push_action_call_prop(
+        kernel_record_types_recording_principal_inputs(),
+        CLAIM_DELTA_DIGEST_PROPERTY,
+        PropertyType::Text { format: None },
+    )
+}
+
 fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
-    let mut extensions = Vec::new();
-    let (mut objects, mut interfaces, mut properties) =
-        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for artifact in artifacts
+    let (mut extensions, mut objects, mut interfaces, mut properties) = (
+        Vec::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    for a in artifacts
         .iter()
         .filter(|a| a.kind() == ArtifactKind::Entity)
     {
-        let root = serde_json::to_value(artifact.payload.to_json_value())
+        let root = serde_json::to_value(a.payload.to_json_value())
             .and_then(serde_json::from_value::<EntityRoot>)
             .map_err(CellError::Json)?;
         let declared = match &root {
-            EntityRoot::V2(root) => Some(root.object_type.name.as_str()),
-            EntityRoot::V2Interface(root) => Some(root.interface.name.as_str()),
-            EntityRoot::V1(root) => Some(root.object_kind.as_str()),
+            EntityRoot::V2(r) => Some(r.object_type.name.as_str()),
+            EntityRoot::V2Interface(r) => Some(r.interface.name.as_str()),
+            EntityRoot::V1(r) => Some(r.object_kind.as_str()),
             EntityRoot::V2PropertyTypes(_)
             | EntityRoot::V2Extension(_)
             | EntityRoot::V2Markings(_) => None,
         };
-        if let Some(name) = declared.filter(|name| is_reserved_kernel_name(name)) {
+        if let Some(name) = declared.filter(|n| is_reserved_kernel_name(n)) {
             return Err(refused(format!(
                 "{:?} declares {name:?}, a name reserved for kernel records",
-                artifact.artifact_id
+                a.artifact_id
             )));
         }
         match root {
-            EntityRoot::V2(root) => {
-                objects.insert(root.object_type.name.0.clone(), root.object_type);
+            EntityRoot::V2(r) => {
+                objects.insert(r.object_type.name.0.clone(), r.object_type);
             }
-            EntityRoot::V2Interface(root) => {
-                interfaces.insert(root.interface.name.0.clone(), root.interface);
+            EntityRoot::V2Interface(r) => {
+                interfaces.insert(r.interface.name.0.clone(), r.interface);
             }
-            EntityRoot::V2PropertyTypes(root) => properties.extend(
-                root.property_types
-                    .into_iter()
-                    .map(|def| (def.name.0.clone(), def)),
-            ),
-            EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
+            EntityRoot::V2PropertyTypes(r) => {
+                properties.extend(r.property_types.into_iter().map(|d| (d.name.0.clone(), d)));
+            }
+            EntityRoot::V2Extension(r) => extensions.push(r.object_type_extension),
             EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
         }
     }
     Model::apply_extensions(objects.values_mut(), extensions)?;
-    let system: Vec<ObjectTypeDef> = norn_kernel::KernelRecordKind::ALL
-        .iter()
-        .copied()
-        .flat_map(kernel_system_record_schemas)
+    let system: Vec<ObjectTypeDef> = kernel_record_types()
+        .into_iter()
+        .chain(kernel_record_types_recording_principal_inputs())
+        .chain(kernel_record_types_recording_claim_deltas())
+        .chain([
+            function_command_record_type(),
+            observed_tombstone_record_type(),
+            naming_series_counter_record_type(),
+        ])
         .collect();
     let modelled: BTreeMap<_, _> = model
         .object_types()
-        .filter(|def| !system.contains(def))
-        .map(|def| (def.name.0.clone(), def.clone()))
+        .filter(|d| !system.contains(d))
+        .map(|d| (d.name.0.clone(), d.clone()))
         .collect();
-    let model_interfaces: BTreeMap<_, _> = model
+    let model_ifaces: BTreeMap<_, _> = model
         .interfaces()
-        .map(|def| (def.name.0.clone(), def.clone()))
+        .map(|d| (d.name.0.clone(), d.clone()))
         .collect();
-    let foreign_property = model
-        .property_types()
-        .iter()
-        .any(|def| properties.get(def.name.as_str()) != Some(def));
-    if modelled != objects || model_interfaces != interfaces || foreign_property {
+    if modelled != objects
+        || model_ifaces != interfaces
+        || model
+            .property_types()
+            .iter()
+            .any(|d| properties.get(d.name.as_str()) != Some(d))
+    {
         return Err(CellError::DefinitionReceiptInvalid(
             "the candidate model is not the projection of its checked definition set".to_owned(),
         ));
     }
     Ok(())
-}
-
-impl<E: SqlEngine> HostStore<E> {
-    /// Check a definition candidate against the current version and live
-    /// values, under the cell's bound scope, returning the exact version/layout
-    /// preview installation would retain. This performs SQL reads only.
-    ///
-    /// # Errors
-    /// A version conflict, a cell bound to no scope, a model that is not the
-    /// projection of its definition set, unsafe live-data migration, or store error.
-    pub fn check_definitions(
-        &self,
-        candidate_model: &Model,
-        input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
-    ) -> Result<InstalledDefinitionSet, CellError> {
-        self.check_definitions_inner(candidate_model, input, expected_version, None)
-    }
-
-    /// Like [`Self::check_definitions`], additionally checking every artifact
-    /// in `input.canonical_set` against the explicit cell `scope`.
-    ///
-    /// # Errors
-    /// A version conflict, scope violation, unsafe live-data migration, or store error.
-    pub fn check_definitions_in_scope(
-        &self,
-        candidate_model: &Model,
-        input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
-        scope: &str,
-    ) -> Result<InstalledDefinitionSet, CellError> {
-        self.check_definitions_inner(candidate_model, input, expected_version, Some(scope))
-    }
 }

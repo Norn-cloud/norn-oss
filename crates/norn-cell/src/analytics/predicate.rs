@@ -1,18 +1,10 @@
-//! MANIFEST-LAWS-1: how a [`RowPredicate`] types over a table and what it
-//! reads; both engines and the cell type a landing's rules by this one code.
+//! MANIFEST-LAWS-1: how a [`RowPredicate`] types over a table.
 
 use super::{ColumnKind, MAX_PREDICATE_SCALE, PredicateKind, RowPredicate, TableSchema};
 
 const MAX_PREDICATE_DEPTH: u32 = 128;
 
 impl RowPredicate {
-    /// MANIFEST-LAWS-1: the kind of this node over `table`, when every node is
-    /// typed the way both the per-row evaluator and the engine compute it
-    /// exactly: numbers compare and compute only with numbers, text and
-    /// Booleans only compare for equality, `null` only appears as an
-    /// operand of `==` or `!=`, and no scale passes
-    /// [`MAX_PREDICATE_SCALE`]. `None` for anything else; such a check is
-    /// left to the per-row evaluator.
     #[must_use]
     pub fn kind(&self, table: &TableSchema) -> Option<PredicateKind> {
         self.kind_in(table, false, 0)
@@ -25,9 +17,7 @@ impl RowPredicate {
         depth: u32,
     ) -> Option<PredicateKind> {
         use PredicateKind as K;
-        let next = depth
-            .checked_add(1)
-            .filter(|next| *next <= MAX_PREDICATE_DEPTH)?;
+        let next = depth.checked_add(1).filter(|n| *n <= MAX_PREDICATE_DEPTH)?;
         let number = |a: &Self, b: &Self| match (
             a.kind_in(table, false, next)?,
             b.kind_in(table, false, next)?,
@@ -39,8 +29,7 @@ impl RowPredicate {
             Self::Null => null_allowed.then_some(K::Null)?,
             Self::Bool(_) => K::Bool,
             Self::Number(text) => {
-                let exact = norn_ir::Decimal::parse(text).ok()?;
-                if exact.canonical() != *text {
+                if norn_ir::Decimal::parse(text).ok()?.canonical() != *text {
                     return None;
                 }
                 K::Number(u32::try_from(text.split_once('.').map_or(0, |(_, f)| f.len())).ok()?)
@@ -57,7 +46,7 @@ impl RowPredicate {
                 (inner.kind_in(table, false, next)? == K::Bool).then_some(K::Bool)?
             }
             Self::Negate(inner) => match inner.kind_in(table, false, next)? {
-                K::Number(scale) => K::Number(scale),
+                K::Number(s) => K::Number(s),
                 K::Null | K::Bool | K::Text => return None,
             },
             Self::Add(a, b) | Self::Subtract(a, b) => {
@@ -70,10 +59,10 @@ impl RowPredicate {
             }
             Self::Equal(a, b) | Self::NotEqual(a, b) => {
                 let (x, y) = (a.kind_in(table, true, next)?, b.kind_in(table, true, next)?);
-                let same = match (x, y) {
-                    (K::Number(_), K::Number(_)) | (K::Null, _) | (_, K::Null) => true,
-                    (x, y) => x == y,
-                };
+                let same = matches!(
+                    (x, y),
+                    (K::Number(_), K::Number(_)) | (K::Null, _) | (_, K::Null)
+                ) || x == y;
                 same.then_some(K::Bool)?
             }
             Self::Less(a, b)
@@ -94,15 +83,15 @@ impl RowPredicate {
                     then.kind_in(table, false, next)?,
                     otherwise.kind_in(table, false, next)?,
                 ) {
-                    (K::Number(left), K::Number(right)) => K::Number(left.max(right)),
-                    (left, right) if left == right => left,
+                    (K::Number(l), K::Number(r)) => K::Number(l.max(r)),
+                    (l, r) if l == r => l,
                     (K::Null | K::Bool | K::Text | K::Number(_), _) => return None,
                 }
             }
         };
         match kind {
-            K::Number(scale) if scale > MAX_PREDICATE_SCALE => None,
-            kind @ (K::Null | K::Bool | K::Text | K::Number(_)) => Some(kind),
+            K::Number(s) if s > MAX_PREDICATE_SCALE => None,
+            k @ (K::Null | K::Bool | K::Text | K::Number(_)) => Some(k),
         }
     }
 

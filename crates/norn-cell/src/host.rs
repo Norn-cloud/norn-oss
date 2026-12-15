@@ -1,37 +1,10 @@
-//! The [`CellHost`] driver over the normalized SQLite store
-//!
-//! [`SqliteCell`] implements the kernel's four-verb trait over one
-//! [`HostStore`]:
-//!
-//! - **commit** runs the kernel's own admission check ([`Proposed`] →
-//!   [`Checked`], [`norn_kernel::check_commit`]) *inside* the store's commit transaction
-//!   (`HostStore::commit_guarded_submitted`, which demands the check's
-//!   [`norn_kernel::CommitSeal`]), then writes the consumed delivery, the
-//!   whole-object writes, the ledger events, and the command/timer enqueues
-//!   in that one SQLite transaction: commit and enqueue are atomic, and a
-//!   refused commit writes nothing.
-//! - **perform** durably claims the outbox head before executing it through
-//!   the driver's responder (the simulated outside world), then records its
-//!   result before returning it. A recorded result is redelivered without
-//!   another execution; a claim left without a result is surfaced for
-//!   external reconciliation. The result remains pending until a commit
-//!   consumes it.
-//! - **observe** and **clock** peek the inbox and the timer table; nothing is
-//!   removed until a commit consumes it.
-//!
-//! Time is the driver's logical clock ([`SqliteCell::advance_to`]); external
-//! observations arrive through [`SqliteCell::inject`]. The default engine is
-//! the native SQLite test driver; portable hosts supply their own engine.
+//! The [`CellHost`] driver over the normalized SQLite store.
 
 mod claim;
-mod commit_links;
-mod committed_reads;
-mod definitions_fence;
-mod dispatch_lineage;
-mod options;
+mod helpers;
 mod v2_commit;
 
-pub(crate) use options::{CommitAttachments, CommitOptions, CommitProofs};
+pub(crate) use helpers::{CommitAttachments, CommitOptions, CommitProofs};
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -48,8 +21,7 @@ use norn_kernel::{
     PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadMember, Proposed,
     WrittenLinkVersion, WrittenVersion, check_commit_identifiers,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
@@ -59,16 +31,14 @@ use crate::model::Model;
 use crate::predicate_scan::{self, predicate_objects};
 use crate::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
 use crate::read::{HostReader, PendingTimer};
-use crate::store::At;
 #[cfg(feature = "native")]
 use crate::store::StoreOptions;
 use crate::store::{
-    CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError, HostStore,
-    InstalledDefinitionInput, InstalledDefinitionSet, LinkChange, MAIN_WORLD,
-    MarkingDeclassification, MarkingReveal, OutboxCommand, SystemWrite, TimerEntry,
+    At, CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError, HostStore,
+    InstalledDefinitionInput, InstalledDefinitionSet, LinkChange, MAIN_WORLD, MarkingReveal,
+    OutboxCommand, SystemWrite, TimerEntry,
 };
 
-/// Where a system write of a host bound to `scope` lands.
 const fn at<'a>(scope: &'a str, world: &'a str, logical_time: u64) -> At<'a> {
     At {
         world,
@@ -77,45 +47,28 @@ const fn at<'a>(scope: &'a str, world: &'a str, logical_time: u64) -> At<'a> {
     }
 }
 
-/// PARKED-1 (P3): how a commit consuming a parked command's result settles it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Settlement<I> {
-    /// The result is already durable (an engine before P3 recorded it apart);
-    /// consume only.
     #[default]
     Recorded,
-    /// Record this result and consume it in the same transaction. Refused
-    /// with `NotPending` when the command is not parked and pending at that
-    /// generation, or already has a result: a parked command completes once.
     Record(I),
 }
 
-/// The simulated outside world: maps a performed command to the kernel input
-/// its result becomes. `Send`, so a driver can be shared behind a mutex by a
-/// server host.
 pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I + Send>;
-
 pub use claim::ClaimOutcome;
 
-/// A `CellHost` over a [`HostStore`], using its selected SQL engine.
 pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     pub(crate) store: HostStore<S>,
     pub(crate) scope: String,
     now: LogicalTime,
     responder: Responder<C, I>,
     published: Vec<CommitReceipt>,
-    /// S6c, S5a: the bookkeeping events the next commit carries, set only
-    /// for the span of [`Self::attributed`].
-    attached: Vec<norn_ir::RuntimeValue>,
-    /// RECEIPT-CONSUME-1: the host's Function receipt authority state.
+    attached: Vec<Value>,
     pub(crate) receipts: crate::function_receipt::ReceiptHost,
     events: PhantomData<fn() -> E>,
 }
 
-impl<E, C, I, S> std::fmt::Debug for SqliteCell<E, C, I, S>
-where
-    S: SqlEngine + std::fmt::Debug,
-{
+impl<E, C, I, S: SqlEngine + std::fmt::Debug> std::fmt::Debug for SqliteCell<E, C, I, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqliteCell")
             .field("store", &self.store)
@@ -127,14 +80,7 @@ where
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// A driver over `store`, recording created objects under tenant
-    /// `scope`, at the epoch, whose outside world is `responder`. The store
-    /// is bound to `scope` ([`HostStore::bind`]), so a file is never served
-    /// under another tenant scope.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::BindingMismatch`] for a file of another scope.
+    /// Create a driver over `store` bound to `scope`.
     pub fn new(
         mut store: HostStore<S>,
         scope: impl Into<String>,
@@ -155,29 +101,29 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         })
     }
 
-    /// Borrow the caller-facing store without granting host privileges.
     #[must_use]
     pub const fn store(&self) -> crate::CellStore<'_, S> {
         self.store.caller_store()
     }
-
-    /// Privileged storage access for the host that owns this driver.
     #[must_use]
     pub const fn owner(&self) -> &HostStore<S> {
         &self.store
     }
-
-    /// Give the store back, for a host that runs this cell's event profile
-    /// on a store it then serves through another (for example, mapping
-    /// recorded observations before serving actions).
     #[must_use]
     pub fn into_store(self) -> HostStore<S> {
         self.store
     }
-
-    /// This cell, its store, clock and outside world unchanged, under another
-    /// ledger event profile: a host that serves actions maps captured source
-    /// rows under the observation profile on the same store, then turns back.
+    #[must_use]
+    pub const fn now(&self) -> LogicalTime {
+        self.now
+    }
+    pub fn advance_to(&mut self, now: LogicalTime) {
+        self.now = self.now.max(now);
+    }
+    #[must_use]
+    pub fn published(&self) -> &[CommitReceipt] {
+        &self.published
+    }
     #[must_use]
     pub fn into_profile<E2>(self) -> SqliteCell<E2, C, I, S> {
         SqliteCell {
@@ -192,101 +138,49 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
     }
 
-    /// The store, for in-crate captures the cell makes itself
-    /// (MAP-REPROCESS-1).
-    pub(crate) const fn store_mut(&mut self) -> &mut HostStore<S> {
-        &mut self.store
-    }
-
-    /// FORK-LIFE-1: durable lifecycle state of this cell's fork (`None` on `main`).
-    ///
-    /// # Errors
-    /// Store read or fork-state decoding errors.
+    /// Durable lifecycle state of this cell's fork (`None` on `main`).
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
         self.store.fork_state()
     }
-
-    /// FORK-LIFE-1: close an open fork as `discarded`.
-    ///
-    /// # Errors
-    /// As [`HostStore::discard_fork`].
+    /// Close an open fork as `discarded`.
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
         self.store.discard_fork()
     }
-
-    /// FORK-LIFE-1: close an open fork as `expired`.
-    ///
-    /// # Errors
-    /// As [`HostStore::expire_fork`].
+    /// Close an open fork as `expired`.
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
         self.store.expire_fork()
     }
 
-    /// Capture pinned mapping evidence while the cell owns its store.
-    ///
-    /// # Errors
-    /// Invalid framing/pins or the existing atomic inbox capture failure.
-    pub fn inject_mapping_bundle(
-        &mut self,
-        raw: &Observed<Value>,
-        input: &crate::mapping_bundle::MappingInput,
-    ) -> Result<(String, bool), CellError> {
-        self.store.inject_mapping_bundle(raw, input)
-    }
-
-    /// Capture a page of raw source records read from one dataset
-    /// (OBS-PAGE-1); see [`HostStore::inject_mapping_page`].
-    ///
-    /// # Errors
-    /// Framing refusals, invalid pins, or the durable inbox failure.
+    /// Legacy v1 mapping ingestion stubs (removed in v2).
     pub fn inject_mapping_page(
         &mut self,
-        raws: &[Observed<Value>],
-        input: &crate::mapping_bundle::MappingInput,
+        _: &[Observed<Value>],
+        _: &crate::mapping_bundle::MappingInput,
     ) -> Result<crate::mapping_page::CapturedPage, CellError> {
-        self.store.inject_mapping_page(raws, input)
+        Err(CellError::Engine("v1 mapping ingestion removed".to_owned()))
+    }
+    pub fn try_mapping_page(
+        &mut self,
+        _: &str,
+    ) -> Result<crate::mapping_page::PageAttempt, CellError> {
+        Err(CellError::Engine("v1 mapping ingestion removed".to_owned()))
+    }
+    pub fn process_mapping_outcome(&mut self, _: &str) -> Result<crate::MappingOutcome, CellError> {
+        Err(CellError::Engine("v1 mapping ingestion removed".to_owned()))
+    }
+    pub fn finish_mapping_page(&mut self, _: &str) -> Result<bool, CellError> {
+        Err(CellError::Engine("v1 mapping ingestion removed".to_owned()))
     }
 
-    /// Begin a private rebuild in this native host's world and tenant scope.
-    /// # Errors
-    /// Refuses foreign scope, stale slot versions or invalid rebuild declarations.
-    pub fn begin_restatement(
-        &mut self,
-        id: &str,
-        context: crate::compute::QueryContext,
-        expected_version: u64,
-        reason: &str,
-        slices: &std::collections::BTreeSet<String>,
-    ) -> Result<crate::compute::restatement::RestatementBuild, CellError> {
-        if context.world != MAIN_WORLD || context.scope != self.scope {
-            return Err(CellError::ComputeRefused("core.compute.stale_input"));
-        }
-        self.store
-            .begin_restatement(id, context, expected_version, reason, slices)
-    }
-
-    /// Stage a complete candidate; declared native actions still own approval/activation.
-    /// # Errors
-    /// Foreign host/scope, a stale rebuild token or transactional failure.
-    pub fn stage_restatement(
-        &mut self,
-        prepared: crate::compute::restatement::PreparedRestatement,
-    ) -> Result<(), CellError> {
-        if !prepared.matches_context(MAIN_WORLD, &self.scope) {
-            return Err(CellError::ComputeRefused("core.compute.stale_input"));
-        }
-        self.store.stage_restatement(prepared)
+    fn idempotent_time(&self, key: &str) -> Result<u64, CellError> {
+        Ok(self
+            .store
+            .read()
+            .receipt_by_idempotency_key(MAIN_WORLD, key)?
+            .map_or(self.now.as_millis(), |r| r.body.logical_time))
     }
 
     /// Atomically append host-owned events under a durable idempotency key.
-    ///
-    /// This boundary intentionally accepts events only: it cannot write
-    /// business facts, consume deliveries, or enqueue effects. It is for
-    /// projections that publish deterministic host findings to the ledger.
-    ///
-    /// # Errors
-    ///
-    /// Serialization or store errors.
     pub fn commit_host_events_idempotently(
         &mut self,
         idempotency_key: &str,
@@ -305,137 +199,56 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
         let events = events
             .into_iter()
-            .map(|event| to_runtime(&event))
+            .map(|e| to_runtime(&e))
             .collect::<Result<Vec<_>, _>>()?;
-        let write = SystemWrite::HostEvents {
-            idempotency_key: idempotency_key.to_owned(),
-            events,
-        };
-        self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, self.now.as_millis()), write)?;
+        self.store.apply_system(
+            &at(&self.scope, MAIN_WORLD, self.now.as_millis()),
+            SystemWrite::HostEvents {
+                idempotency_key: idempotency_key.to_owned(),
+                events,
+            },
+        )?;
         Ok(())
     }
 
-    /// Atomically remove selected current markings from one exact fact
-    /// version and append its authorization receipt to the ledger.
-    ///
-    /// The caller must authorize the trusted actor while holding exclusive
-    /// access to this cell. The store rechecks the object version, current
-    /// markings, event payload, and idempotency hash inside the same SQL
-    /// transaction before applying the visibility change.
-    ///
-    /// # Errors
-    ///
-    /// A version conflict, invalid declassification, serialization, or
-    /// storage failure.
-    pub fn declassify_markings(
-        &mut self,
-        idempotency_key: &str,
-        change: MarkingDeclassification,
-    ) -> Result<CommitOutcome, CellError> {
-        let logical_time = self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?
-            .map_or(self.now.as_millis(), |receipt| receipt.body.logical_time);
-        let write = SystemWrite::Privacy {
-            idempotency_key: idempotency_key.to_owned(),
-            event: change.ledger_event()?,
-            declassification: Some(Box::new(change)),
-        };
-        self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, logical_time), write)
-    }
-
-    /// Append the receipt of one reveal to the ledger, at this host's clock.
-    /// An exact retry under the same key replays the first receipt; a key
-    /// reused for another reveal is a conflict.
-    ///
-    /// # Errors
-    /// An idempotency conflict, serialization or storage failure.
+    /// Append the receipt of one reveal to the ledger.
     pub fn record_reveal(
         &mut self,
         idempotency_key: &str,
         reveal: &MarkingReveal,
     ) -> Result<CommitOutcome, CellError> {
-        self.record_privacy_event(idempotency_key, reveal.ledger_event()?)
+        let t = self.idempotent_time(idempotency_key)?;
+        self.store.apply_system(
+            &at(&self.scope, MAIN_WORLD, t),
+            SystemWrite::Privacy {
+                idempotency_key: idempotency_key.to_owned(),
+                event: reveal.ledger_event()?,
+                declassification: None,
+            },
+        )
     }
 
-    /// Append one privacy receipt event (a reveal, a guarded model call) to
-    /// the ledger at this host's clock, under a durable idempotency key. The
-    /// boundary takes one event only: it writes no fact and enqueues nothing.
-    ///
-    /// # Errors
-    /// An idempotency conflict, serialization or storage failure.
-    pub fn record_privacy_event(
-        &mut self,
-        idempotency_key: &str,
-        event: Value,
-    ) -> Result<CommitOutcome, CellError> {
-        let logical_time = self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?
-            .map_or(self.now.as_millis(), |receipt| receipt.body.logical_time);
-        let write = SystemWrite::Privacy {
-            idempotency_key: idempotency_key.to_owned(),
-            event,
-            declassification: None,
-        };
-        self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, logical_time), write)
-    }
-
-    /// MANIFEST-COMMIT-1: commit `manifest` as the current dataset of its
-    /// type in the main world, at this host's clock and bound scope, and
-    /// return its identity and receipt (MANIFEST-04 binds `request`).
-    ///
-    /// # Errors
-    /// As [`HostStore::commit_dataset_manifest`].
-    pub fn commit_dataset_manifest(
-        &mut self,
-        manifest: &crate::dataset_manifest::DatasetManifest,
-        request: Option<&crate::dataset_manifest::DatasetRequest>,
-    ) -> Result<(String, crate::Receipt), CellError> {
-        let logical_time = self.now.as_millis();
-        self.store
-            .commit_dataset_manifest(MAIN_WORLD, &self.scope, logical_time, manifest, request)
-    }
-
-    /// Commit one complete quantity operation using this host's injected clock
-    /// and bound scope. Exact retries retain the original trusted timestamp.
-    ///
-    /// # Errors
-    /// Typed quantity refusals, changed-input reuse, or storage errors.
+    /// Commit a standalone quantity request under `idempotency_key`.
     pub fn commit_quantity(
         &mut self,
         request: &norn_ir::quantity_ledger::QuantityRequest,
         idempotency_key: &str,
-    ) -> Result<crate::store::CommitOutcome, CellError> {
+    ) -> Result<CommitOutcome, CellError> {
         if idempotency_key.is_empty() || idempotency_key.len() > 128 {
             return Err(norn_kernel::quantity::QuantityError::InvalidContract.into());
         }
-        let previous = self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?;
-        let logical_time =
-            previous.map_or(self.now.as_millis(), |receipt| receipt.body.logical_time);
-        let write = SystemWrite::Quantity {
-            idempotency_key: idempotency_key.to_owned(),
-            request: Box::new(request.clone()),
-            timer: None,
-        };
-        self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, logical_time), write)
+        let t = self.idempotent_time(idempotency_key)?;
+        self.store.apply_system(
+            &at(&self.scope, MAIN_WORLD, t),
+            SystemWrite::Quantity {
+                idempotency_key: idempotency_key.to_owned(),
+                request: Box::new(request.clone()),
+                timer: None,
+            },
+        )
     }
 
     /// Submit one due quantity Expire through the ordinary atomic commit path.
-    /// The host runtime calls this after injecting its Clock; the kernel never
-    /// creates timers. Timer consumption and hold release share the receipt.
-    ///
-    /// # Errors
-    /// Corrupt timer/reservation correspondence or normal commit refusals.
     pub fn expire_quantity_due(&mut self) -> Result<bool, CellError> {
         let Some(pending) = self.store.read().due_quantity_timer(self.now.as_millis())? else {
             return Ok(false);
@@ -444,18 +257,8 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(true)
     }
 
-    /// TIMER-RETRY-1: submit the quantity Expire of exactly `pending` (a
-    /// due quantity timer the host selected) through the ordinary atomic
-    /// commit path, consuming that timer incarnation with the release. One
-    /// reservation that cannot expire never blocks another's expiry.
-    ///
-    /// # Errors
-    /// Corrupt timer/reservation correspondence or normal commit refusals;
-    /// nothing is committed.
-    pub fn expire_quantity(
-        &mut self,
-        pending: &crate::read::PendingTimer,
-    ) -> Result<(), CellError> {
+    /// Submit the quantity Expire of `pending`.
+    pub fn expire_quantity(&mut self, pending: &PendingTimer) -> Result<(), CellError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Deadline {
@@ -464,138 +267,74 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             reservation: String,
             due: u64,
         }
-        let deadline: Deadline = from_runtime(&pending.timer.timer)?;
-        let id = crate::quantity::expiry_timer_id(
-            &deadline.world,
-            &deadline.ledger,
-            &deadline.reservation,
-        )?;
-        let reservation = self
+        let d: Deadline = from_runtime(&pending.timer.timer)?;
+        let id = crate::quantity::expiry_timer_id(&d.world, &d.ledger, &d.reservation)?;
+        let res = self
             .store
             .read()
-            .quantity_reservation(&deadline.world, &deadline.ledger, &deadline.reservation)?
+            .quantity_reservation(&d.world, &d.ledger, &d.reservation)?
             .ok_or(norn_kernel::quantity::QuantityError::Corrupt)?;
         if id != pending.timer.timer_id
-            || deadline.due != pending.timer.due
-            || reservation.expires_at != deadline.due
-            || !reservation.status.is_open()
+            || d.due != pending.timer.due
+            || res.expires_at != d.due
+            || !res.status.is_open()
         {
             return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
         }
-        let mut request = norn_ir::quantity_ledger::QuantityRequest {
+        let mut req = norn_ir::quantity_ledger::QuantityRequest {
             version: norn_ir::quantity_ledger::QUANTITY_CELL_VERSION.into(),
-            ledger_id: deadline.ledger,
+            ledger_id: d.ledger,
             balance_versions: Vec::new(),
             operation: norn_ir::quantity_ledger::QuantityOperation::Expire {
-                reservation_id: deadline.reservation,
+                reservation_id: d.reservation,
             },
         };
-        request.balance_versions = self
+        req.balance_versions = self
             .store
             .read()
-            .quantity_balance_versions(&deadline.world, &request)?;
-        let write = SystemWrite::Quantity {
-            idempotency_key: format!("{}:{}", id, pending.commit_seq),
-            request: Box::new(request),
-            timer: Some((id, pending.commit_seq)),
-        };
-        let place = at(&self.scope, &deadline.world, self.now.as_millis());
-        self.store.apply_system(&place, write)?;
+            .quantity_balance_versions(&d.world, &req)?;
+        self.store.apply_system(
+            &at(&self.scope, &d.world, self.now.as_millis()),
+            SystemWrite::Quantity {
+                idempotency_key: format!("{id}:{}", pending.commit_seq),
+                request: Box::new(req),
+                timer: Some((id, pending.commit_seq)),
+            },
+        )?;
         Ok(())
     }
 
-    /// The driver's current logical time.
-    #[must_use]
-    pub const fn now(&self) -> LogicalTime {
-        self.now
-    }
-
-    /// Moves the clock forward to `now` (never backwards).
-    pub fn advance_to(&mut self, now: LogicalTime) {
-        self.now = self.now.max(now);
-    }
-
     /// How many times the outside world executed a command.
-    ///
-    /// # Errors
-    ///
-    /// Engine errors.
     pub fn executions(&self) -> Result<u64, CellError> {
         self.store.read().executions()
     }
 
-    /// Every receipt passed to [`CellHost::publish`], in order.
-    #[must_use]
-    pub fn published(&self) -> &[CommitReceipt] {
-        &self.published
-    }
-
-    /// Install a checker-admitted definition set into this cell. The store
-    /// commits the projected model, retained set, active version, and ledger
-    /// event atomically before the in-memory model is replaced.
-    ///
-    /// # Errors
-    ///
-    /// A version conflict, unsafe model migration, or store error.
+    /// Install a checker-admitted definition set into this cell.
     pub fn install_definitions(
         &mut self,
-        candidate_model: Model,
+        candidate: Model,
         input: InstalledDefinitionInput,
-        expected_version: Option<u64>,
+        expected: Option<u64>,
     ) -> Result<InstalledDefinitionSet, CellError> {
-        let installed = self.store.install_definitions(
-            candidate_model,
-            input,
-            expected_version,
-            &self.scope,
-        )?;
+        let installed = self
+            .store
+            .install_definitions(candidate, input, expected, &self.scope)?;
         self.advance_to(LogicalTime::from_millis(installed.installed_at));
         Ok(installed)
     }
 
-    /// Install one retained (non-kernel) definition revision through the
-    /// governed definitions install; see [`HostStore::install_retained_definition`].
-    ///
-    /// # Errors
-    ///
-    /// A definitions-version or retained-revision conflict, or a store error.
-    pub fn install_retained_definition(
-        &mut self,
-        candidate_model: Model,
-        input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
-        change: &crate::retained::RetainedDefinitionChange,
-    ) -> Result<InstalledDefinitionSet, CellError> {
-        let installed = self.store.install_retained_definition(
-            candidate_model,
-            input,
-            expected_version,
-            &self.scope,
-            change,
-        )?;
-        self.advance_to(LogicalTime::from_millis(installed.installed_at));
-        Ok(installed)
-    }
-
-    /// Install a checker-admitted definition set with retained revisions
-    /// riding it, in one transaction; see
-    /// [`HostStore::install_definitions_riding`].
-    ///
-    /// # Errors
-    ///
-    /// A definitions-version or retained-revision conflict, unsafe model
-    /// migration, or store error; any of them installs nothing.
+    /// Install a checker-admitted definition set with riding retained revisions.
     pub fn install_definitions_riding(
         &mut self,
-        candidate_model: Model,
+        candidate: Model,
         input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
+        expected: Option<u64>,
         riding: &[crate::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, CellError> {
         let installed = self.store.install_definitions_riding(
-            candidate_model,
+            candidate,
             input,
-            expected_version,
+            expected,
             &self.scope,
             riding,
         )?;
@@ -603,29 +342,21 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
-    /// Check the same version-bound definition candidate against this cell's
-    /// live values and return the installation preview without modifying it.
-    ///
-    /// # Errors
-    /// A version conflict, unsafe model migration, or store error.
+    /// Preflight a version-bound definition candidate against this cell.
     pub fn check_definitions(
         &self,
-        candidate_model: &Model,
+        candidate: &Model,
         input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
+        expected: Option<u64>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.store
-            .check_definitions_in_scope(candidate_model, input, expected_version, &self.scope)
+            .check_definitions_in_scope(candidate, input, expected, &self.scope)
     }
 }
 
 #[cfg(feature = "native")]
 impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
-    /// A driver over the store file at `path` (see [`HostStore::open`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`HostStore::open`].
+    /// Open a driver over the store file at `path`.
     pub fn open(
         path: &Path,
         model: Model,
@@ -635,12 +366,7 @@ impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
     ) -> Result<Self, CellError> {
         Self::new(HostStore::open(path, model, options)?, scope, responder)
     }
-
-    /// A driver over an in-memory store.
-    ///
-    /// # Errors
-    ///
-    /// As [`HostStore::open_in_memory`].
+    /// Open a driver over an in-memory store.
     pub fn open_in_memory(
         model: Model,
         scope: impl Into<String>,
@@ -651,18 +377,12 @@ impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
 }
 
 impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Ingests one external observation; an id ingested before (pending or
-    /// consumed) is ignored. Returns whether it was accepted.
-    ///
-    /// # Errors
-    ///
-    /// Serialization or engine errors.
+    /// Ingest one external observation idempotently.
     pub fn inject(&mut self, observed: &Observed<I>) -> Result<bool, CellError> {
         self.store.inject(&observed.id.0, &to_runtime(observed)?)
     }
 }
 
-/// The store's consumption reference for a kernel one.
 fn consumption(consumed: &Consumed) -> Consumption {
     match consumed {
         Consumed::Timer { id, incarnation } => Consumption::Timer {
@@ -682,34 +402,21 @@ fn consumption(consumed: &Consumed) -> Consumption {
     }
 }
 
-/// One committed ledger entry as the kernel sees it: the commit's position,
-/// the delivery it consumed, the objects it wrote, and its events.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitRecord<E> {
-    /// The commit's ledger position.
     pub seq: LedgerSeq,
-    /// The delivery it consumed.
     pub consumed: Option<Consumed>,
-    /// The objects it wrote and their new versions.
     pub written: Vec<WrittenVersion>,
-    /// The links it wrote and their new versions.
     pub linked: Vec<WrittenLinkVersion>,
-    /// Its events, in order.
     pub events: Vec<E>,
 }
 
-/// Typed data as an exact runtime value (through exact JSON text,
-/// never `serde_json`'s binary numbers).
 pub(crate) fn to_runtime<T: Serialize + ?Sized>(value: &T) -> Result<Value, CellError> {
     norn_ir::runtime::encode(value).map_err(CellError::Encoding)
 }
-
-/// Typed data decoded from an exact runtime value.
 fn from_runtime<T: DeserializeOwned>(value: &Value) -> Result<T, CellError> {
     norn_ir::runtime::decode(value).map_err(CellError::Encoding)
 }
-
-/// The version of `key` as the kernel sees it.
 pub(crate) fn version_of<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     key: &FactKey,
@@ -718,8 +425,6 @@ pub(crate) fn version_of<S: SqlEngine>(
         .version(MAIN_WORLD, key.object_type.as_str(), &key.key)
         .map(FactVersion)
 }
-
-/// The committed state of link `key` as the kernel sees it.
 pub(crate) fn link_state<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     key: &LinkKey,
@@ -727,43 +432,69 @@ pub(crate) fn link_state<S: SqlEngine>(
     crate::link_guard::link_state(reader, key)
 }
 
-/// What the kernel's admission check reads, inside the commit transaction.
+fn load_link_targets<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    source: &FactKey,
+    source_type: &str,
+    link: &str,
+    max_targets: usize,
+    max_key_bytes: u64,
+) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+    let Some(targets) = reader.link_targets_with_versions(
+        MAIN_WORLD,
+        source_type,
+        link,
+        &source.key,
+        max_targets.saturating_add(1),
+        max_key_bytes,
+    )?
+    else {
+        return Ok(None);
+    };
+    if targets.len() > max_targets {
+        return Ok(None);
+    }
+    let mut reads: Vec<_> = targets
+        .into_iter()
+        .map(|(target, target_type, version)| LinkReadTarget {
+            version: FactVersion(version),
+            key: LinkKey::new(source.clone(), link, FactKey::new(target_type, target)),
+        })
+        .collect();
+    sort_link_read_targets(reader, &mut reads);
+    Ok(Some(reads))
+}
+
 pub(crate) struct GuardView<'r, 'c, S: SqlEngine>(pub(crate) &'r HostReader<'c, S>);
 
 impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     type Error = CellError;
-
     fn pending(&self, consumed: &Consumed) -> Result<bool, CellError> {
         self.0.is_pending(&consumption(consumed))
     }
-
     fn version(&self, key: &FactKey) -> Result<FactVersion, CellError> {
         version_of(self.0, key)
     }
-
     fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, CellError> {
         Ok(self
             .0
             .root_row(MAIN_WORLD, key.object_type.as_str(), &key.key)?
-            .map(|(concrete, _, _)| ObjectTypeName(concrete)))
+            .map(|(c, _, _)| ObjectTypeName(c)))
     }
-
     fn can_read_observed_source_owners(&self) -> bool {
         true
     }
-
     fn observed_source_owner(
         &self,
         marker: &FactKey,
     ) -> Result<Option<norn_kernel::snapshot_observe::ObservedSourceOwner>, CellError> {
         self.0
             .object(MAIN_WORLD, marker.object_type.as_str(), &marker.key)?
-            .and_then(|record| record.values.get("owner").cloned())
-            .filter(|owner| !owner.is_null())
-            .map(|owner| norn_ir::runtime::decode(&owner).map_err(CellError::Encoding))
+            .and_then(|r| r.values.get("owner").cloned())
+            .filter(|o| !o.is_null())
+            .map(|o| from_runtime(&o))
             .transpose()
     }
-
     fn link_version(&self, key: &LinkKey) -> Result<FactVersion, CellError> {
         self.0
             .link_version(
@@ -776,43 +507,33 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
             )
             .map(FactVersion)
     }
-
     fn object_values(&self, key: &FactKey) -> Result<Option<norn_ir::RuntimeObject>, CellError> {
         Ok(self
             .0
             .object(MAIN_WORLD, key.object_type.as_str(), &key.key)?
-            .map(|record| record.values))
+            .map(|r| r.values))
     }
-
     fn bounded_links_of(
         &self,
         key: &FactKey,
         max_records: usize,
         max_bytes: usize,
     ) -> Result<Option<Vec<LinkKey>>, CellError> {
-        commit_links::bounded_links_of(self.0, key, max_records, max_bytes)
+        helpers::bounded_links_of(self.0, key, max_records, max_bytes)
     }
-
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, CellError> {
-        commit_links::links_of(self.0, key)
+        helpers::links_of(self.0, key)
     }
-
     fn predicate_members(
         &self,
         predicate: &PredicateQuery,
         limit: usize,
     ) -> Result<Option<Vec<PredicateReadMember>>, CellError> {
-        let Some(objects) =
+        Ok(
             predicate_objects(self.0, predicate, limit, predicate_scan::slice_bytes())?
-        else {
-            return Ok(None);
-        };
-        for object in &objects {
-            self.0.refuse_disputed_subject(&object.key)?;
-        }
-        Ok(Some(objects.iter().map(PredicateObject::member).collect()))
+                .map(|objs| objs.iter().map(PredicateObject::member).collect()),
+        )
     }
-
     fn has_link_target(
         &self,
         source: &FactKey,
@@ -821,7 +542,6 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     ) -> Result<Option<bool>, CellError> {
         crate::link_guard::has_link_target(self.0, source, link, excluded)
     }
-
     fn has_link_source(
         &self,
         source_type: &ObjectTypeName,
@@ -831,45 +551,26 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     ) -> Result<Option<bool>, CellError> {
         crate::link_guard::has_link_source(self.0, source_type, target, link, excluded)
     }
-
     fn link_targets(
         &self,
         source: &FactKey,
         link: &str,
     ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
-        let Some((source_type, _, _)) =
+        let Some((src_ty, _, _)) =
             self.0
                 .root_row(MAIN_WORLD, source.object_type.as_str(), &source.key)?
         else {
             return Ok(Some(Vec::new()));
         };
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
-        let targets = self.0.link_targets_with_versions(
-            MAIN_WORLD,
-            &source_type,
+        load_link_targets(
+            self.0,
+            source,
+            &src_ty,
             link,
-            &source.key,
-            usize::try_from(limits.max_records)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
+            usize::try_from(limits.max_records).unwrap_or(usize::MAX),
             limits.max_canonical_bytes,
-        )?;
-        let Some(targets) = targets else {
-            return Ok(None);
-        };
-        if targets.len() > usize::try_from(limits.max_records).unwrap_or(usize::MAX) {
-            return Ok(None);
-        }
-        let mut reads = Vec::with_capacity(targets.len());
-        for (target, target_type, version) in targets {
-            let key = LinkKey::new(source.clone(), link, FactKey::new(target_type, target));
-            reads.push(LinkReadTarget {
-                version: FactVersion(version),
-                key,
-            });
-        }
-        sort_link_read_targets(self.0, &mut reads);
-        Ok(Some(reads))
+        )
     }
 }
 
@@ -877,19 +578,21 @@ pub(crate) fn sort_link_read_targets<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     reads: &mut [LinkReadTarget],
 ) {
-    reads.sort_by(|left, right| {
-        let left_target_type = reader.canonical_type(left.key.target.object_type.as_str());
-        let right_target_type = reader.canonical_type(right.key.target.object_type.as_str());
-        (&left_target_type, &left.key.target.key).cmp(&(&right_target_type, &right.key.target.key))
+    reads.sort_by(|l, r| {
+        let (lt, rt) = (
+            reader.canonical_type(l.key.target.object_type.as_str()),
+            reader.canonical_type(r.key.target.object_type.as_str()),
+        );
+        (&lt, &l.key.target.key).cmp(&(&rt, &r.key.target.key))
     });
 }
 
 fn written_versions(body: &crate::store::ReceiptBody) -> Vec<WrittenVersion> {
     body.written
         .iter()
-        .map(|row| WrittenVersion {
-            key: FactKey::new(row.object_type.clone(), row.key.clone()),
-            version: FactVersion(row.version),
+        .map(|r| WrittenVersion {
+            key: FactKey::new(r.object_type.clone(), r.key.clone()),
+            version: FactVersion(r.version),
         })
         .collect()
 }
@@ -897,77 +600,103 @@ fn written_versions(body: &crate::store::ReceiptBody) -> Vec<WrittenVersion> {
 fn written_link_versions(body: &crate::store::ReceiptBody) -> Vec<WrittenLinkVersion> {
     body.linked
         .iter()
-        .map(|row| WrittenLinkVersion {
+        .map(|r| WrittenLinkVersion {
             key: LinkKey::new(
-                FactKey::new(row.object_type.clone(), row.source.clone()),
-                row.link.clone(),
-                FactKey::new(row.target_type.clone(), row.target.clone()),
+                FactKey::new(r.object_type.clone(), r.source.clone()),
+                r.link.clone(),
+                FactKey::new(r.target_type.clone(), r.target.clone()),
             ),
-            version: FactVersion(row.version),
+            version: FactVersion(r.version),
         })
         .collect()
 }
 
-impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
-where
-    E: Serialize,
-    C: Serialize,
-    I: Serialize,
-{
-    /// The store batch of one kernel commit, at the driver's time.
+fn single_read_budget(max_bytes: u64) -> DecodeBudget {
+    let mut limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
+    limits.max_candidate_bytes_per_commit = max_bytes;
+    limits.max_scan = 1;
+    DecodeBudget::new(&limits)
+}
+
+fn budgeted_to_bounded(version: FactVersion, read: BudgetedRead) -> Option<BoundedFact> {
+    match read {
+        BudgetedRead::Found(r) => Some(BoundedFact {
+            concrete_type: Some(ObjectTypeName(r.object_type)),
+            state: FactState {
+                version,
+                values: Some(r.values),
+            },
+        }),
+        BudgetedRead::Missing => Some(BoundedFact {
+            concrete_type: None,
+            state: FactState {
+                version,
+                values: None,
+            },
+        }),
+        BudgetedRead::Exhausted => None,
+    }
+}
+
+impl<E: Serialize, C: Serialize, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
     #[allow(
         clippy::too_many_lines,
-        reason = "one conversion retains kernel CAS separately from trusted historical Function lineage"
+        reason = "lowers CommitBatch writes, links, effects and lineage together"
     )]
     fn batch(&self, commit: &CellCommit<E, C, I>) -> Result<CommitBatch, CellError> {
-        let mut writes = Vec::with_capacity(commit.writes.len());
-        for write in &commit.writes {
-            let object_type = write.key.object_type.as_str().to_owned();
-            let key = write.key.key.clone();
-            writes.push(match &write.mutation {
-                FactMutation::Put { values } => FactWriteRow::Put {
-                    object_type,
-                    key,
-                    values: values.clone(),
-                },
-                FactMutation::Delete => FactWriteRow::Delete { object_type, key },
-            });
-        }
-        let mut effects = Vec::with_capacity(commit.effects.len());
-        for effect in &commit.effects {
-            effects.push(match effect {
-                Effect::Perform(command) => EffectRow::Enqueue {
+        let writes: Vec<_> = commit
+            .writes
+            .iter()
+            .map(|w| {
+                let (object_type, key) = (w.key.object_type.as_str().to_owned(), w.key.key.clone());
+                match &w.mutation {
+                    FactMutation::Put { values } => FactWriteRow::Put {
+                        object_type,
+                        key,
+                        values: values.clone(),
+                    },
+                    FactMutation::Delete => FactWriteRow::Delete { object_type, key },
+                }
+            })
+            .collect();
+        let effects: Vec<_> = commit
+            .effects
+            .iter()
+            .map(|e| match e {
+                Effect::Perform(c) => Ok(EffectRow::Enqueue {
                     command: OutboxCommand {
                         enqueue_position: None,
-                        command_id: command.id.0.clone(),
-                        generation: command.generation.0,
-                        idempotency_key: command.idempotency_key.0.clone(),
-                        deadline: command.deadline.map(LogicalTime::as_millis),
-                        command: to_runtime(command)?,
+                        command_id: c.id.0.clone(),
+                        generation: c.generation.0,
+                        idempotency_key: c.idempotency_key.0.clone(),
+                        deadline: c.deadline.map(LogicalTime::as_millis),
+                        command: to_runtime(c)?,
                     },
-                },
-                Effect::Schedule(timer) => EffectRow::Schedule {
+                }),
+                Effect::Schedule(t) => Ok(EffectRow::Schedule {
                     timer: TimerEntry {
-                        timer_id: timer.id.0.clone(),
-                        due: timer.due.as_millis(),
-                        timer: to_runtime(timer)?,
+                        timer_id: t.id.0.clone(),
+                        due: t.due.as_millis(),
+                        timer: to_runtime(t)?,
                     },
-                },
-                Effect::CancelTimer(id) => EffectRow::CancelTimer {
+                }),
+                Effect::CancelTimer(id) => Ok(EffectRow::CancelTimer {
                     timer_id: id.0.clone(),
-                },
-            });
-        }
-        let links: Vec<LinkChange> = commit
+                }),
+            })
+            .collect::<Result<_, CellError>>()?;
+        let links: Vec<_> = commit
             .links
             .iter()
-            .map(|write| {
-                let object_type = write.key.source.object_type.as_str().to_owned();
-                let link = write.key.link.clone();
-                let source = write.key.source.key.clone();
-                let target = write.key.target.key.clone();
-                let target_type = Some(write.key.target.object_type.as_str().to_owned());
-                match &write.mutation {
+            .map(|w| {
+                let (object_type, link, source, target, target_type) = (
+                    w.key.source.object_type.as_str().to_owned(),
+                    w.key.link.clone(),
+                    w.key.source.key.clone(),
+                    w.key.target.key.clone(),
+                    Some(w.key.target.object_type.as_str().to_owned()),
+                );
+                match &w.mutation {
                     LinkMutation::Add { values } => LinkChange::Add {
                         object_type,
                         link,
@@ -986,26 +715,32 @@ where
                 }
             })
             .collect();
-        let marking_value_reads = commit
+        let marking_value_reads: Vec<_> = commit
             .writes
             .iter()
-            .filter(|write| write.expected.0 != 0)
-            .map(|write| norn_kernel::FactExpectation {
-                key: write.key.clone(),
-                expected: write.expected,
+            .filter(|w| w.expected.0 != 0)
+            .map(|w| norn_kernel::FactExpectation {
+                key: w.key.clone(),
+                expected: w.expected,
             })
-            .collect::<Vec<_>>();
-        let marking_reads = [commit.reads.as_slice(), marking_value_reads.as_slice()].concat();
-        let marking_events = self.rule_event_reads(&writes)?;
-        let mut marking_reads =
-            Self::occurrence_reads(commit, &marking_reads, !marking_events.is_empty());
+            .collect();
+        let mut marking_events = self.rule_event_reads(&writes)?;
+        let mut marking_reads = if !marking_events.is_empty()
+            || commit
+                .writes
+                .iter()
+                .any(|w| w.key.object_type.as_str() == norn_kernel::ACTION_CALL_TYPE)
+        {
+            [commit.reads.as_slice(), marking_value_reads.as_slice()].concat()
+        } else {
+            commit.reads.clone()
+        };
         crate::link_guard::extend_predicate_marking_reads(
             &commit.predicate_reads,
             &mut marking_reads,
         );
         let marking_predicate_reads =
             crate::link_guard::predicate_marking_specs(&commit.predicate_reads);
-        let mut marking_events = marking_events;
         let mut marking_historical_reads = Vec::new();
         if let Some(Consumed::Result {
             command,
@@ -1016,8 +751,8 @@ where
         {
             self.dispatch_lineage(&pending, &mut marking_historical_reads, &mut marking_events)?;
         }
-        for effect in &effects {
-            if let EffectRow::Enqueue { command } = effect {
+        for eff in &effects {
+            if let EffectRow::Enqueue { command } = eff {
                 crate::function_receipt::collect_dispatch_lineage(
                     &command.command,
                     &commit.writes,
@@ -1026,9 +761,8 @@ where
                 );
             }
         }
-        marking_historical_reads.sort_unstable_by(|left, right| {
-            (&left.key, left.expected.0).cmp(&(&right.key, right.expected.0))
-        });
+        marking_historical_reads
+            .sort_unstable_by(|l, r| (&l.key, l.expected.0).cmp(&(&r.key, r.expected.0)));
         marking_historical_reads.dedup();
         marking_events.sort_unstable();
         marking_events.dedup();
@@ -1039,16 +773,10 @@ where
             consumes: commit.consumes.as_ref().map(consumption),
             writes,
             marking_reads,
-            marking_reference_reads: Vec::new(),
-            marking_property_reads: Vec::new(),
-            marking_write_reads: Vec::new(),
             marking_predicate_reads,
             marking_historical_reads,
             marking_value_reads,
-            marking_occurrence_reads: crate::store::OccurrenceReadOverrides::Default,
             marking_events,
-            marking_declassifications: Vec::new(),
-            facts: Vec::new(),
             links,
             events: commit
                 .events
@@ -1060,31 +788,14 @@ where
         })
     }
 
-    fn occurrence_reads(
-        commit: &CellCommit<E, C, I>,
-        marking_reads: &[norn_kernel::FactExpectation],
-        attributed_rule: bool,
-    ) -> Vec<norn_kernel::FactExpectation> {
-        if attributed_rule
-            || commit
-                .writes
-                .iter()
-                .any(|write| write.key.object_type.as_str() == norn_kernel::ACTION_CALL_TYPE)
-        {
-            marking_reads.to_vec()
-        } else {
-            commit.reads.clone()
-        }
-    }
-
     fn rule_event_reads(&self, writes: &[FactWriteRow]) -> Result<Vec<u64>, CellError> {
-        let mut marking_events = Vec::new();
-        for write in writes {
+        let mut out = Vec::new();
+        for w in writes {
             let FactWriteRow::Put {
                 object_type,
                 values,
                 ..
-            } = write
+            } = w
             else {
                 continue;
             };
@@ -1096,69 +807,31 @@ where
             let seq = values
                 .get("triggerSeq")
                 .and_then(Value::as_i64)
-                .and_then(|seq| u64::try_from(seq).ok())
-                .filter(|seq| *seq > 0);
+                .and_then(|s| u64::try_from(s).ok())
+                .filter(|s| *s > 0);
             let input = values
                 .get("detail")
-                .and_then(|detail| detail.get("inputs"))
-                .and_then(|inputs| inputs.get("event"));
+                .and_then(|d| d.get("inputs"))
+                .and_then(|i| i.get("event"));
             let mut attributed = None;
             if let Some(seq) = seq {
                 for entry in self.store.read().ledger_page(seq.saturating_sub(1), 1)? {
-                    let event = entry.rule_input();
-                    if entry.seq == seq && entry.world == MAIN_WORLD && input == Some(&event) {
+                    if entry.seq == seq
+                        && entry.world == MAIN_WORLD
+                        && input == Some(&entry.rule_input())
+                    {
                         attributed = Some(seq);
                     }
                 }
             }
-            marking_events.push(attributed.unwrap_or(0));
+            out.push(attributed.unwrap_or(0));
         }
-        Ok(marking_events)
+        Ok(out)
     }
 }
 
-fn build_settlement<E, C, I: Serialize>(
-    commit: &CellCommit<E, C, I>,
-    settlement: Settlement<I>,
-) -> Result<Option<crate::store::ParkedSettlement>, CommitError<CellError>> {
-    let Settlement::Record(input) = settlement else {
-        return Ok(None);
-    };
-    let Some(Consumed::Result {
-        command,
-        generation,
-    }) = &commit.consumes
-    else {
-        let reason = "a settlement needs a consumed result".to_owned();
-        return Err(CommitError::Host(CellError::Encoding(reason)));
-    };
-    Ok(Some(crate::store::ParkedSettlement {
-        command_id: command.0.clone(),
-        generation: generation.0,
-        outcome: to_runtime(&input).map_err(CommitError::Host)?,
-    }))
-}
-
-fn due_timer<I: DeserializeOwned>(pending: &PendingTimer) -> Result<DueTimer<I>, CellError> {
-    Ok(DueTimer {
-        timer: from_runtime(&pending.timer.timer)?,
-        incarnation: LedgerSeq(pending.commit_seq),
-    })
-}
-
-impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
-where
-    I: Serialize,
-{
+impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// Record the result of a previously claimed command generation.
-    ///
-    /// Returns `None` without writing when `command` is no longer the current
-    /// unperformed head, so a late completion can never be attributed to a
-    /// replacement generation.
-    ///
-    /// # Errors
-    ///
-    /// Serialization or SQLite errors.
     pub fn complete_perform(
         &mut self,
         command: &Command<C>,
@@ -1179,13 +852,12 @@ where
             .store
             .pending_late_dispatch_proof(&command.id.0, command.generation.0)?
         {
-            let ok = crate::outbox_ledger::outcome_is_ok(&runtime);
             self.store.record_late_outcome(
                 &self.scope,
                 self.now.as_millis(),
                 &command.id.0,
                 proof,
-                ok,
+                crate::outbox_ledger::outcome_is_ok(&runtime),
                 &runtime,
             )?;
         }
@@ -1199,62 +871,7 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    /// FORK-SIMULATE-1: in a fork, record `fixture`'s answer as the outbox
-    /// head command's simulated result, with no claim and no dispatch, and
-    /// return it for a commit to consume. A head that already has a result
-    /// returns `None` and writes nothing; [`CellHost::perform`] redelivers it.
-    ///
-    /// # Errors
-    ///
-    /// `core.world.simulation_forbidden` outside a fork; store or decode
-    /// errors.
-    pub fn simulate_perform(
-        &mut self,
-        fixture: impl FnOnce(&Command<C>) -> I,
-    ) -> Result<Option<Performed<I>>, CellError> {
-        if self.store.fork_pin().is_none() {
-            return Err(CellError::WorldSimulationForbidden);
-        }
-        let Some(head) = self.store.read().head_command()? else {
-            return Ok(None);
-        };
-        if head.result.is_some() {
-            return Ok(None);
-        }
-        let command: Command<C> = from_runtime(&head.command.command)?;
-        let input = fixture(&command);
-        if !self.store.record_simulated(
-            &command.id.0,
-            command.generation.0,
-            &to_runtime(&input)?,
-        )? {
-            return Ok(None);
-        }
-        Ok(Some(Performed {
-            command: command.id.clone(),
-            generation: command.generation,
-            input,
-        }))
-    }
-
-    /// FORK-SIMULATE-1 (single-head atomic variant): record an already-encoded
-    /// simulated result for the exact `(command_id, generation)` read by the
-    /// caller, without re-reading the outbox head.
-    pub(crate) fn record_simulated_head(
-        &mut self,
-        command_id: &str,
-        generation: u64,
-        outcome: &Value,
-    ) -> Result<bool, CellError> {
-        self.store.record_simulated(command_id, generation, outcome)
-    }
-
     /// Admit one domain-neutral proposal and its ordered partition postings.
-    /// All fact/link and quantity fences share one store transaction. Failure in
-    /// any partition publishes nothing. The trusted caller supplies authorization.
-    ///
-    /// # Errors
-    /// Shared commit admission, typed quantity refusals or changed-input reuse.
     pub fn commit_with_partition_postings(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -1267,150 +884,48 @@ where
         )
     }
 
-    /// Commit trusted adapter outputs that were recomputed from the declared
-    /// reads, including outputs equal to their prior serialized values.
-    /// Ordinary preserved values retain the ordinary commit semantics.
-    /// `derived` names properties of whole-object writes, never labels supplied
-    /// by an executor; the store resolves their trusted input classifications.
-    ///
-    /// # Errors
-    /// The ordinary commit refusals, or invalid derived-property attribution.
-    pub fn commit_derived(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        derived: &[(FactKey, Vec<String>)],
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                derived,
-                ..Default::default()
-            },
-        )
-    }
-
-    /// Commit a kernel-prepared turn that creates a flow's run object, and
-    /// record the run in the run ledger in the same transaction
-    /// (RUN-LEDGER-1). The commit must create `start.run_id` as a
-    /// `start.object_type` object; otherwise the store refuses
-    /// `run.start_invalid` and nothing commits. A run id already started in
-    /// this world refuses `run.exists`.
-    ///
-    /// # Errors
-    /// A [`CommitError`]; nothing was applied.
-    pub fn commit_run_start(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        start: &crate::flow_run::RunStart,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let event = start.event().map_err(CommitError::Host)?;
-        self.commit_admitted(commit, CommitOptions::default().with_bookkeeping(event))
-    }
-
-    /// Commit a kernel-prepared turn that consumes a parked decision's
-    /// recorded result, and record the decision's resolution in the decision
-    /// ledger in the same transaction (DECISION-LEDGER-1). The commit must
-    /// consume exactly `resolved`'s command and generation, and the decision
-    /// must be open; otherwise the store refuses (`decision.*`) and nothing
-    /// commits.
-    ///
-    /// # Errors
-    /// A [`CommitError`]; nothing was applied.
-    pub fn commit_decision_resolution(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        resolved: &crate::decision_ledger::DecisionResolved,
-        settlement: Settlement<I>,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let event = resolved.event().map_err(CommitError::Host)?;
-        let settling = build_settlement(&commit, settlement)?;
-        self.commit_admitted(
-            commit,
-            CommitOptions::default()
-                .with_bookkeeping(event)
-                .with_settling(settling),
-        )
-    }
-
-    /// PARKED-1 (P3): commit a turn consuming a parked command's result,
-    /// recording that result in the same transaction when `settlement` is
-    /// [`Settlement::Record`]: no result is ever durable without the commit
-    /// that consumes it.
-    ///
-    /// # Errors
-    /// A [`CommitError`]; nothing was applied. `CommitError::Host` of
-    /// `CellError::NotPending` when the parked result cannot be recorded.
-    pub fn commit_settled(
-        &mut self,
-        commit: CellCommit<E, C, I>,
-        settlement: Settlement<I>,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let settling = build_settlement(&commit, settlement)?;
-        self.commit_admitted(commit, CommitOptions::default().with_settling(settling))
-    }
-
-    /// S6c, S5a: run `act` with `events`, bookkeeping events, attached to
-    /// the first commit it makes that carries none of its own, so that
-    /// commit and its records are one transaction; detached afterwards on
-    /// every return, whether or not anything committed.
-    pub fn attributed<T>(
-        &mut self,
-        events: Vec<norn_ir::RuntimeValue>,
-        act: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+    pub fn attributed<T>(&mut self, events: Vec<Value>, act: impl FnOnce(&mut Self) -> T) -> T {
         self.attached = events;
         let answer = act(self);
         self.attached = Vec::new();
         answer
     }
 
-    /// APPROVAL-RECOVERY-1: commit the refusal an approved action call got,
-    /// alone, so the ledger records it and export replay rebuilds it. The
-    /// decision must have approved a call with no refusal recorded yet;
-    /// otherwise the store refuses (`approval.*`) and nothing commits.
-    ///
-    /// # Errors
-    /// A [`CommitError`]; nothing was applied.
-    pub fn commit_approval_refusal(
-        &mut self,
-        refused: &crate::decision_ledger::ApprovalRefused,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let event = refused.event().map_err(CommitError::Host)?;
-        self.commit_admitted(
-            CellCommit::empty(),
-            CommitOptions::default().with_bookkeeping(event),
-        )
-    }
-
-    pub(crate) fn commit_observed_evidence_with_fence(
-        &mut self,
-        mut commit: CellCommit<E, C, I>,
-        authorization: &ObservationAuthorization,
-        mapped: &[crate::mapping_bundle::MappingBundle],
-        source_fence: crate::source_cursor::SourceReportFence<'_>,
-    ) -> Result<CommitReceipt, CommitError<CellError>>
-    where
-        E: From<ObservationEvent>,
-    {
-        if !authorization.validates(&commit) {
-            return Err(CommitError::ObservationAuthorization);
-        }
-        let references = authorization.reference_reads(&commit).to_vec();
-        authorization.append_findings(&mut commit);
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                references: &references,
-                mapped,
-                source_fence,
-                ..Default::default()
+    fn normalize_commit_values(
+        &self,
+        commit: &mut CellCommit<E, C, I>,
+    ) -> Result<(), CommitError<CellError>> {
+        let catalog = self.store.model().type_catalog();
+        let (model, reader) = (CommitModel::new(&catalog), self.store.read());
+        let view = GuardView(&reader);
+        for w in &mut commit.writes {
+            if let FactMutation::Put { values } = &mut w.mutation {
+                *values = catalog
+                    .effective_object_values(&w.key.object_type, values)
+                    .map_err(|e| CommitError::EffectiveValues {
+                        key: w.key.clone(),
+                        reason: e.to_string(),
+                    })?;
             }
-            .with_authorization(authorization),
-        )
+        }
+        let link_vals = commit
+            .links
+            .iter()
+            .map(|w| match &w.mutation {
+                LinkMutation::Add { values } => model
+                    .effective_link_values(commit, &view, &w.key, values)
+                    .map(Some),
+                LinkMutation::Remove => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (w, vals) in commit.links.iter_mut().zip(link_vals) {
+            if let (LinkMutation::Add { values: stored }, Some(vals)) = (&mut w.mutation, vals) {
+                *stored = vals;
+            }
+        }
+        Ok(())
     }
 
-    /// Admit one commit in `options.mode`: [`crate::function_receipt::ReceiptCommitMode`]
-    /// decides how a consumed Function delivery is rechecked.
     #[allow(
         clippy::too_many_lines,
         reason = "shared admission and optional quantity data join one guarded transaction"
@@ -1439,66 +954,32 @@ where
             property_reads,
             write_lineage,
             cleared_link_markings,
-            mapped,
-            mode,
-            source_fence,
-            dispute_resolve,
             claim_fences,
         } = options;
         check_commit_identifiers(&commit)?;
         let submitted = quantity
-            .map(|(request, key)| {
+            .map(|(req, key)| {
                 to_runtime(&(
                     MAIN_WORLD,
                     &self.scope,
                     key,
-                    crate::store::QuantityBatch(request.to_vec()),
+                    crate::store::QuantityBatch(req.to_vec()),
                     &commit,
                 ))
             })
             .transpose()
             .map_err(CommitError::Host)?;
-        let prior = if let Some((_, key)) = quantity {
-            self.store
-                .read()
-                .receipt_by_idempotency_key(MAIN_WORLD, key)
-                .map_err(CommitError::Host)?
-        } else {
-            None
-        };
+        let prior = quantity
+            .map(|(_, key)| {
+                self.store
+                    .read()
+                    .receipt_by_idempotency_key(MAIN_WORLD, key)
+            })
+            .transpose()
+            .map_err(CommitError::Host)?
+            .flatten();
         if prior.is_none() {
-            let store_model = self.store.model();
-            let catalog = store_model.type_catalog();
-            let model = CommitModel::new(&catalog);
-            let reader = self.store.read();
-            let view = GuardView(&reader);
-            for write in &mut commit.writes {
-                if let FactMutation::Put { values } = &mut write.mutation {
-                    *values = catalog
-                        .effective_object_values(&write.key.object_type, values)
-                        .map_err(|error| CommitError::EffectiveValues {
-                            key: write.key.clone(),
-                            reason: error.to_string(),
-                        })?;
-                }
-            }
-            let link_values = commit
-                .links
-                .iter()
-                .map(|write| match &write.mutation {
-                    LinkMutation::Add { values } => model
-                        .effective_link_values(&commit, &view, &write.key, values)
-                        .map(Some),
-                    LinkMutation::Remove => Ok(None),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for (write, values) in commit.links.iter_mut().zip(link_values) {
-                if let (LinkMutation::Add { values: stored }, Some(values)) =
-                    (&mut write.mutation, values)
-                {
-                    *stored = values;
-                }
-            }
+            self.normalize_commit_values(&mut commit)?;
         }
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
         if let Some(proof) = &stamp {
@@ -1522,9 +1003,7 @@ where
             batch.events.append(&mut self.attached);
             None
         };
-        batch
-            .marking_reads
-            .retain(|read| !references.contains(read));
+        batch.marking_reads.retain(|r| !references.contains(r));
         batch.marking_reference_reads = references.to_vec();
         batch.marking_property_reads = property_reads.to_vec();
         if let Some(lineage) = write_lineage {
@@ -1533,7 +1012,7 @@ where
         }
         batch
             .marking_value_reads
-            .retain(|read| !property_reads.iter().any(|(source, _)| source == read));
+            .retain(|r| !property_reads.iter().any(|(src, _)| src == r));
         batch.marking_derived_properties = derived.to_vec();
         if let Some((request, key)) = quantity {
             batch.quantity = Some(crate::store::QuantityBatch(request.to_vec()));
@@ -1550,71 +1029,23 @@ where
                     "the cell changed during action timer evaluation".into(),
                 )));
             }
-            crate::mapping_conflict::verify_source_fence_in_tx(reader, source_fence)
-                .map_err(CommitError::Host)?;
-            let mapping_proof =
-                crate::link_guard::verify_links(reader, &commit, &batch, mapped, dispute_resolve)?;
-            if authorization.is_none() {
-                for key in commit
-                    .reads
-                    .iter()
-                    .map(|r| &r.key)
-                    .chain(commit.writes.iter().map(|w| &w.key))
-                    .chain(references.iter().map(|r| &r.key))
-                    .chain(property_reads.iter().map(|(r, _)| &r.key))
-                    .chain(
-                        commit
-                            .links
-                            .iter()
-                            .flat_map(|w| [&w.key.source, &w.key.target]),
-                    )
-                {
-                    reader
-                        .refuse_disputed_subject(key)
-                        .map_err(CommitError::Host)?;
-                }
-                for read in &commit.link_reads {
-                    reader
-                        .refuse_disputed_subject(&read.source)
-                        .map_err(CommitError::Host)?;
-                    for target in &read.targets {
-                        reader
-                            .refuse_disputed_subject(&target.key.target)
-                            .map_err(CommitError::Host)?;
-                    }
-                }
-                for member in commit.predicate_reads.iter().flat_map(|read| &read.members) {
-                    if reader
-                        .model()
-                        .object_types()
-                        .any(|defined| defined.name == member.key.object_type)
-                    {
-                        reader
-                            .refuse_disputed_subject(&member.key)
-                            .map_err(CommitError::Host)?;
-                    }
-                }
-            }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
             v2_commit::hold_claim_fences(reader, &commit, claim_fences)?;
             let model = reader.model();
             let catalog = model
                 .type_catalog()
                 .with_governing_laws(model.law_artifacts());
-            let observer = crate::action_observer::current();
-            let catalog = if let Some(observer) = observer.as_deref() {
-                catalog.with_decision_observer(observer)
-            } else {
-                catalog
-            };
-            let model = CommitModel::new(&catalog);
             let (seal, versions) = Proposed::new(&commit)
                 .authorize_with(authorization, owned_rows, stamp)?
-                .check(&model, &GuardView(reader))
+                .check(&CommitModel::new(&catalog), &GuardView(reader))
                 .map(Checked::seal)?;
-            let receipts = (&self.receipts, self.scope.as_str(), self.now, mode);
-            crate::function_receipt::check_consumption(reader, &commit, &batch, receipts)?;
-            Ok((seal, versions, mapping_proof))
+            crate::function_receipt::check_consumption(
+                reader,
+                &commit,
+                &batch,
+                (&self.receipts, self.scope.as_str(), self.now),
+            )?;
+            Ok((seal, versions))
         };
         match self.store.commit_guarded_submitted_with_fence(
             &batch,
@@ -1623,12 +1054,11 @@ where
             quantity_auto_fence,
             crate::link_lineage::HostLinkContext::new(cleared_link_markings, &commit.link_reads),
             guard,
-            &mut |_point| Ok(()),
+            &mut |_| Ok(()),
         ) {
             Ok((CommitVersions { written, linked }, outcome)) => {
-                let replayed = matches!(outcome, crate::store::CommitOutcome::Replayed(_));
                 let body = &outcome.receipt().body;
-                let (written, linked) = if replayed {
+                let (written, linked) = if matches!(outcome, CommitOutcome::Replayed(_)) {
                     (written_versions(body), written_link_versions(body))
                 } else {
                     (written, linked)
@@ -1655,12 +1085,16 @@ where
             &str,
             norn_kernel::QuantityFenceMode,
         )>,
+        fences: Option<&[norn_kernel::action_commit::v2_claims::ClaimFence]>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         if proof.is_some_and(|p| !p.validates(&commit)) {
             return Err(CommitError::ObservationAuthorization);
         }
         let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
         opts.apply_reference_proof(proof, self.store.model());
+        if let Some(fences) = fences {
+            opts.claim_fences = fences;
+        }
         self.commit_admitted(commit, opts)
     }
 }
@@ -1677,43 +1111,38 @@ where
     type Error = CellError;
 
     fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
-        let reader = self.store.read();
-        reader.refuse_disputed_subject(key)?;
-        let version = version_of(&reader, key)?;
-        let values = reader
-            .object(MAIN_WORLD, key.object_type.as_str(), &key.key)?
-            .map(|record| record.values);
-        Ok(FactState { version, values })
+        let r = self.store.read();
+        Ok(FactState {
+            version: version_of(&r, key)?,
+            values: r
+                .object(MAIN_WORLD, key.object_type.as_str(), &key.key)?
+                .map(|rec| rec.values),
+        })
     }
-
     fn supports_reference_reads(&self) -> bool {
         true
     }
+    fn supports_v2_commit(&self) -> bool {
+        true
+    }
 
-    fn supports_projected_read(
-        &self,
-        object_type: &norn_ir::ObjectTypeName,
-        properties: &[&str],
-    ) -> bool {
-        let model = self.store.model();
-        let mut found = false;
-        for def in model.object_types() {
-            if !model.is_a(def.name.as_str(), object_type.as_str()) {
-                continue;
-            }
+    fn supports_projected_read(&self, object_type: &ObjectTypeName, properties: &[&str]) -> bool {
+        let (model, mut found) = (self.store.model(), false);
+        for def in model
+            .object_types()
+            .filter(|d| model.is_a(d.name.as_str(), object_type.as_str()))
+        {
             found = true;
             let Ok(tables) = model.tables(def.name.as_str()) else {
                 return false;
             };
-            let physical = |property: &str| {
-                tables.iter().any(|table| {
-                    table
-                        .columns
+            if !properties.iter().all(|p| {
+                tables.iter().any(|t| {
+                    t.columns
                         .iter()
-                        .any(|col| col.property.as_str() == property && col.column.is_some())
+                        .any(|c| c.property.as_str() == *p && c.column.is_some())
                 })
-            };
-            if !properties.iter().all(|property| physical(property)) {
+            }) {
                 return false;
             }
         }
@@ -1725,28 +1154,20 @@ where
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, CellError> {
-        let reader = self.store.read();
-        let mut limits =
-            ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        limits.max_candidate_bytes_per_commit = max_bytes;
-        limits.max_scan = 1;
-        let mut budget = DecodeBudget::new(&limits);
+        let (reader, mut budget) = (self.store.read(), single_read_budget(max_bytes));
         let version = version_of(&reader, key)?;
-        let identity = reader.object_identity_with_budget(
+        let (concrete_type, values) = match reader.object_identity_with_budget(
             MAIN_WORLD,
             key.object_type.as_str(),
             &key.key,
             &mut budget,
-        )?;
-        let (concrete_type, values) = match identity {
-            crate::reactive::BudgetedIdentityRead::Found { object_type, .. } => (
-                Some(norn_ir::ObjectTypeName(object_type)),
-                Some(BTreeMap::new()),
-            ),
+        )? {
+            crate::reactive::BudgetedIdentityRead::Found { object_type, .. } => {
+                (Some(ObjectTypeName(object_type)), Some(BTreeMap::new()))
+            }
             crate::reactive::BudgetedIdentityRead::Missing => (None, None),
             crate::reactive::BudgetedIdentityRead::Exhausted => return Ok(None),
         };
-        reader.refuse_disputed_subject(key)?;
         Ok(Some(BoundedFact {
             concrete_type,
             state: FactState { version, values },
@@ -1762,38 +1183,17 @@ where
         if properties.is_empty() {
             return self.load_reference(key, max_bytes);
         }
-        let reader = self.store.read();
-        let profile = norn_ir::ResourceLimitProfile::norn_limits_v1();
-        let mut limits = ReactiveLimits::from_profile(&profile);
-        limits.max_candidate_bytes_per_commit = max_bytes;
-        limits.max_scan = 1;
-        let mut budget = DecodeBudget::new(&limits);
-        let version = version_of(&reader, key)?;
-        let state = match reader.object_properties_with_budget(
-            MAIN_WORLD,
-            key.object_type.as_str(),
-            &key.key,
-            properties,
-            &mut budget,
-        )? {
-            BudgetedRead::Found(record) => BoundedFact {
-                concrete_type: Some(norn_ir::ObjectTypeName(record.object_type)),
-                state: FactState {
-                    version,
-                    values: Some(record.values),
-                },
-            },
-            BudgetedRead::Missing => BoundedFact {
-                concrete_type: None,
-                state: FactState {
-                    version,
-                    values: None,
-                },
-            },
-            BudgetedRead::Exhausted => return Ok(None),
-        };
-        reader.refuse_disputed_subject(key)?;
-        Ok(Some(state))
+        let (reader, mut budget) = (self.store.read(), single_read_budget(max_bytes));
+        Ok(budgeted_to_bounded(
+            version_of(&reader, key)?,
+            reader.object_properties_with_budget(
+                MAIN_WORLD,
+                key.object_type.as_str(),
+                &key.key,
+                properties,
+                &mut budget,
+            )?,
+        ))
     }
 
     fn load_bounded(
@@ -1801,42 +1201,18 @@ where
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, CellError> {
-        let reader = self.store.read();
-        let profile = norn_ir::ResourceLimitProfile::norn_limits_v1();
-        let mut limits = ReactiveLimits::from_profile(&profile);
-        limits.max_candidate_bytes_per_commit = max_bytes;
-        limits.max_scan = 1;
-        let mut budget = DecodeBudget::new(&limits);
-        let version = version_of(&reader, key)?;
-        let state = match reader.object_with_budget(
-            MAIN_WORLD,
-            key.object_type.as_str(),
-            &key.key,
-            &mut budget,
-        )? {
-            BudgetedRead::Found(record) => BoundedFact {
-                concrete_type: Some(norn_ir::ObjectTypeName(record.object_type)),
-                state: FactState {
-                    version,
-                    values: Some(record.values),
-                },
-            },
-            BudgetedRead::Missing => BoundedFact {
-                concrete_type: None,
-                state: FactState {
-                    version,
-                    values: None,
-                },
-            },
-            BudgetedRead::Exhausted => return Ok(None),
-        };
-        reader.refuse_disputed_subject(key)?;
-        Ok(Some(state))
+        let (reader, mut budget) = (self.store.read(), single_read_budget(max_bytes));
+        Ok(budgeted_to_bounded(
+            version_of(&reader, key)?,
+            reader.object_with_budget(
+                MAIN_WORLD,
+                key.object_type.as_str(),
+                &key.key,
+                &mut budget,
+            )?,
+        ))
     }
 
-    /// RECEIPT-CONSUME-1: retained Function evidence, re-reconciled under
-    /// this cell's scope, `main`, current clock and installed command
-    /// authority ([`crate::function_receipt`]); unsupported without one.
     fn resolve_accepted_receipt(
         &self,
         reference: &norn_kernel::receipt_binding::ReceiptReference,
@@ -1847,30 +1223,22 @@ where
     > {
         crate::function_receipt::resolve(self, reference, manifest)
     }
-
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
-        self.store.read().refuse_disputed_subject(&key.source)?;
-        self.store.read().refuse_disputed_subject(&key.target)?;
         link_state(&self.store.read(), key)
     }
-
     fn read_predicate(
         &self,
         predicate: &PredicateQuery,
         max_members: usize,
         max_bytes: u64,
     ) -> Result<Option<Vec<PredicateObject>>, CellError> {
-        let reader = self.store.read();
-        let objects =
-            predicate_objects(&reader, predicate, max_members.saturating_add(1), max_bytes)?;
-        if let Some(objects) = &objects {
-            for object in objects {
-                reader.refuse_disputed_subject(&object.key)?;
-            }
-        }
-        Ok(objects)
+        predicate_objects(
+            &self.store.read(),
+            predicate,
+            max_members.saturating_add(1),
+            max_bytes,
+        )
     }
-
     fn read_predicate_for_action(
         &self,
         predicate: &PredicateQuery,
@@ -1887,7 +1255,6 @@ where
             predicate_objects,
         )
     }
-
     fn read_link_targets(
         &self,
         source: &FactKey,
@@ -1895,35 +1262,15 @@ where
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
-        let reader = self.store.read();
-        reader.refuse_disputed_subject(source)?;
-        let targets = reader.link_targets_with_versions(
-            MAIN_WORLD,
+        load_link_targets(
+            &self.store.read(),
+            source,
             source.object_type.as_str(),
             link,
-            &source.key,
-            max_targets.saturating_add(1),
+            max_targets,
             max_key_bytes,
-        )?;
-        let Some(targets) = targets else {
-            return Ok(None);
-        };
-        if targets.len() > max_targets {
-            return Ok(None);
-        }
-        let mut reads = Vec::with_capacity(targets.len());
-        for (target, target_type, version) in targets {
-            let key = LinkKey::new(source.clone(), link, FactKey::new(target_type, target));
-            reader.refuse_disputed_subject(&key.target)?;
-            reads.push(LinkReadTarget {
-                version: FactVersion(version),
-                key,
-            });
-        }
-        sort_link_read_targets(&reader, &mut reads);
-        Ok(Some(reads))
+        )
     }
-
     fn fact_property_markings(
         &self,
         key: &FactKey,
@@ -1932,11 +1279,6 @@ where
     ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
         crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
     }
-
-    fn supports_v2_commit(&self) -> bool {
-        true
-    }
-
     fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)
             .map(|m| m.map_or(LinkMarkingsLookup::Unavailable, LinkMarkingsLookup::Known))
@@ -1948,7 +1290,6 @@ where
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         self.commit_admitted(commit, CommitOptions::default())
     }
-
     fn commit_action_references(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -1960,9 +1301,9 @@ where
             None,
             Some(&proof),
             quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
+            None,
         )
     }
-
     fn commit_action_quantity(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -1971,7 +1312,6 @@ where
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         self.commit_with_partition_postings(commit, requests, idempotency_key)
     }
-
     fn commit_stamped(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -1984,9 +1324,9 @@ where
             Some(proof),
             references.as_ref(),
             quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
+            None,
         )
     }
-
     fn commit_action_with_quantity_mode(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -1998,13 +1338,8 @@ where
             norn_kernel::QuantityFenceMode,
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity)
+        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity, None)
     }
-
-    /// Holds every claim fence of `admitted` as a compare-and-swap in the same
-    /// transaction as the commit's writes. A refused fence writes nothing; the
-    /// caller re-runs the v2 checks, whose idempotent replay answers a retry
-    /// that lost the race to its own earlier commit.
     fn commit_v2(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -2017,17 +1352,14 @@ where
             norn_kernel::QuantityFenceMode,
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        if references.as_ref().is_some_and(|p| !p.validates(&commit)) {
-            return Err(CommitError::ObservationAuthorization);
-        }
-        let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
-        opts.apply_reference_proof(references.as_ref(), self.store.model());
-        opts.claim_fences = admitted.fences();
-        self.commit_admitted(commit, opts)
+        self.commit_action_with_proofs(
+            commit,
+            stamp,
+            references.as_ref(),
+            quantity,
+            Some(admitted.fences()),
+        )
     }
-
-    /// Holds every claim fence of `admitted` and admits the owned-row writes
-    /// `proof` prepared, with the turn's lineage, in one transaction.
     fn commit_v2_owned_rows(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -2038,27 +1370,23 @@ where
         if references.as_ref().is_some_and(|p| !p.validates(&commit)) {
             return Err(CommitError::ObservationAuthorization);
         }
-        let quantity = proof
-            .quantity()
-            .map(|(request, key)| (request.clone(), key.to_owned()));
+        let quantity = proof.quantity().map(|(r, k)| (r.clone(), k.to_owned()));
         let mut opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
         opts.apply_reference_proof(references.as_ref(), self.store.model());
         opts.claim_fences = admitted.fences();
         self.commit_admitted(commit, opts)
     }
-
     fn commit_owned_rows(
         &mut self,
         commit: CellCommit<E, C, I>,
         proof: OwnedRowsCommitProof,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let quantity = proof
-            .quantity()
-            .map(|(request, key)| (request.clone(), key.to_owned()));
-        let opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
-        self.commit_admitted(commit, opts)
+        let quantity = proof.quantity().map(|(r, k)| (r.clone(), k.to_owned()));
+        self.commit_admitted(
+            commit,
+            CommitOptions::for_owned_rows(proof, quantity.as_ref()),
+        )
     }
-
     fn commit_observed(
         &mut self,
         commit: CellCommit<E, C, I>,
@@ -2067,45 +1395,59 @@ where
     where
         E: From<ObservationEvent>,
     {
-        let fence = crate::source_cursor::SourceReportFence::default();
-        self.commit_observed_evidence_with_fence(commit, &authorization, &[], fence)
+        self.commit_admitted(
+            commit,
+            CommitOptions {
+                proofs: CommitProofs {
+                    authorization: Some(&authorization),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
     }
 
     fn perform(&mut self) -> Result<Option<Performed<I>>, CellError> {
         match self.claim_perform()? {
             ClaimOutcome::Empty | ClaimOutcome::HeadFenced { .. } => Ok(None),
             ClaimOutcome::Recorded { performed, .. } => Ok(Some(performed)),
-            ClaimOutcome::Fresh(command) => {
-                let input = (self.responder)(&command);
-                self.complete_perform(&command, input)
+            ClaimOutcome::Fresh(cmd) => {
+                let input = (self.responder)(&cmd);
+                self.complete_perform(&cmd, input)
             }
-            ClaimOutcome::OutcomeUnknown(command) => Err(CellError::PerformOutcomeUnknown {
-                command_id: command.id.0,
-                generation: command.generation.0,
+            ClaimOutcome::OutcomeUnknown(cmd) => Err(CellError::PerformOutcomeUnknown {
+                command_id: cmd.id.0,
+                generation: cmd.generation.0,
             }),
         }
     }
-
     fn observe(&mut self) -> Result<Option<Observed<I>>, CellError> {
         self.store
             .read()
             .pending_observations()?
             .into_iter()
             .next()
-            .map(|pending| from_runtime(&pending.observed))
+            .map(|p| from_runtime(&p.observed))
             .transpose()
     }
-
     fn clock(&mut self) -> Result<Option<DueTimer<I>>, CellError> {
         self.store
             .read()
             .due_timer(self.now.as_millis())?
-            .map(|pending| due_timer(&pending))
+            .map(|p| due_timer(&p))
             .transpose()
     }
-
     fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), CellError> {
         self.published.push(receipt.clone());
         Ok(())
     }
+}
+
+pub(super) fn due_timer<I: DeserializeOwned>(
+    pending: &crate::read::PendingTimer,
+) -> Result<DueTimer<I>, CellError> {
+    Ok(DueTimer {
+        timer: from_runtime(&pending.timer.timer)?,
+        incarnation: LedgerSeq(pending.commit_seq),
+    })
 }

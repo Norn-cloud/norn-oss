@@ -17,13 +17,6 @@ where
     I: Serialize + DeserializeOwned,
 {
     /// Wrap an already authorized local point read in snapshot evidence.
-    /// The server supplies the current PDP [`CommitBinding`] after authorization;
-    /// this method does not turn a supplied binding into permission to read.
-    /// The existing native load profile supports main only: a fork store is
-    /// refused ([`CellError::SnapshotWorldMismatch`]), never labelled `main`.
-    ///
-    /// # Errors
-    /// Resource binding mismatch, unqualified legacy cell, or a store read failure.
     pub fn read_envelope(
         &self,
         key: &FactKey,

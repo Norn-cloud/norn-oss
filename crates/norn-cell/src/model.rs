@@ -1,63 +1,243 @@
-//! The object model a store is opened with: the object types, their
-//! projected tables (`norn-projections` ), and the lookups the
-//! store needs (supertype chains, column owners, defaults, lifecycles).
-
-mod binding_index;
-mod export;
-mod retained;
-mod retained_install;
-
-pub use binding_index::{BindingIndexMode, BindingIndexSpec};
+//! The projected object model of a cell store.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
     effective_object_types,
 };
 use norn_ir::{
-    ArtifactEnvelope, InterfaceDef, Lifecycle, Link, ObjectTypeDef, Property, PropertyKind,
-    PropertyTypeDef,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, LawIR, Lifecycle, Link, ObjectTypeDef, Property,
+    PropertyKind, PropertyTypeDef,
 };
 use norn_projections::sqlite_ddl::{
-    ID_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
+    ID_COLUMN, LinkTable, ObjectTable, PropertyColumn, SCOPE_COLUMN, SqliteDdlInput, TYPE_COLUMN,
+    WORLD_COLUMN, quote_identifier,
 };
-use norn_projections::sqlite_ddl::{LinkTable, ObjectTable, PropertyColumn, SqliteDdlInput};
 use norn_projections::{SqliteSchema, project_logical_sqlite_ddl, project_sqlite_ddl};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IntoDeserializer};
 
 use crate::codec::hash_json;
-use crate::compute::freshness::MappingDatasetCache;
 use crate::error::CellError;
-use crate::identity::IdentityCache;
-use retained::{ReplayDefinitions, canonical_law_artifacts, canonical_setting_artifacts};
+
+/// Which index roles a binding requires on one stored property.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BindingIndexMode {
+    #[default]
+    None,
+    FilterOnly,
+    SortOnly,
+    SortAndFilter,
+}
+
+impl BindingIndexMode {
+    #[must_use]
+    pub const fn sorts(self) -> bool {
+        matches!(self, Self::SortOnly | Self::SortAndFilter)
+    }
+    #[must_use]
+    pub const fn filters(self) -> bool {
+        matches!(self, Self::FilterOnly | Self::SortAndFilter)
+    }
+    #[must_use]
+    pub const fn from_flags(sort: bool, filter: bool) -> Self {
+        match (sort, filter) {
+            (true, true) => Self::SortAndFilter,
+            (true, false) => Self::SortOnly,
+            (false, true) => Self::FilterOnly,
+            (false, false) => Self::None,
+        }
+    }
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self::from_flags(
+            self.sorts() || other.sorts(),
+            self.filters() || other.filters(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingIndexSpec {
+    pub object_type: String,
+    pub property_id: String,
+    pub mode: BindingIndexMode,
+}
+
+impl BindingIndexSpec {
+    #[must_use]
+    pub fn sort_and_filter(object_type: impl Into<String>, property_id: impl Into<String>) -> Self {
+        Self {
+            object_type: object_type.into(),
+            property_id: property_id.into(),
+            mode: BindingIndexMode::SortAndFilter,
+        }
+    }
+    #[must_use]
+    pub const fn sorts(&self) -> bool {
+        self.mode.sorts()
+    }
+    #[must_use]
+    pub const fn filters(&self) -> bool {
+        self.mode.filters()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireBindingIndexSpec {
+    object_type: String,
+    property_id: String,
+    sort: bool,
+    filter: bool,
+}
+
+impl Serialize for BindingIndexSpec {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        WireBindingIndexSpec {
+            object_type: self.object_type.clone(),
+            property_id: self.property_id.clone(),
+            sort: self.mode.sorts(),
+            filter: self.mode.filters(),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for BindingIndexSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = WireBindingIndexSpec::deserialize(d)?;
+        Ok(Self {
+            object_type: w.object_type,
+            property_id: w.property_id,
+            mode: BindingIndexMode::from_flags(w.sort, w.filter),
+        })
+    }
+}
+
+macro_rules! model_dto {
+    ($( $(#[derive($($d:path),+)])? $(#[serde($($s:meta),+)])? $vis:vis struct $n:ident $(<$lt:lifetime>)? { $( $(#[$fm:meta])* $fvis:vis $f:ident : $t:ty ),* $(,)? } )*) => {$(
+        $(#[derive($($d),+)])?
+        $(#[serde($($s),+)])?
+        $vis struct $n $(<$lt>)? { $( $(#[$fm])* $fvis $f: $t ),* }
+    )*};
+}
+
+model_dto! {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReplayDefinitions<'a> {
+        object_types: BTreeMap<&'a str, &'a ObjectTypeDef>,
+        property_types: BTreeMap<&'a str, &'a PropertyTypeDef>,
+        #[serde(skip_serializing_if = "Option::is_none")] interfaces: Option<BTreeMap<&'a str, &'a InterfaceDef>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] binding_indexes: Vec<BindingIndexSpec>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] law_artifacts: Vec<ArtifactEnvelope>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] setting_artifacts: Vec<ArtifactEnvelope>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")] path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ModelDefinitionSnapshot {
+        pub object_types: Vec<ObjectTypeDef>,
+        pub property_types: Vec<PropertyTypeDef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub interfaces: Vec<InterfaceDef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub binding_indexes: Vec<BindingIndexSpec>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub law_artifacts: Vec<ArtifactEnvelope>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub setting_artifacts: Vec<ArtifactEnvelope>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
+    }
+}
+
+fn canonical_artifacts(
+    artifacts: &[ArtifactEnvelope],
+    kind: &ArtifactKind,
+    include_version: bool,
+    dup_msg: &str,
+    validate: impl Fn(&ArtifactEnvelope) -> Result<(), CellError>,
+) -> Result<Vec<ArtifactEnvelope>, CellError> {
+    let mut out: Vec<_> = artifacts
+        .iter()
+        .filter(|a| &a.kind() == kind)
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        a.artifact_id.cmp(&b.artifact_id).then_with(|| {
+            if include_version {
+                a.version.cmp(&b.version)
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+    for a in &out {
+        validate(a)?;
+    }
+    if out.windows(2).any(|p| matches!(p, [a, b] if a.artifact_id == b.artifact_id && (!include_version || a.version == b.version))) {
+        return Err(CellError::DefinitionReceiptInvalid(dup_msg.to_owned()));
+    }
+    Ok(out)
+}
+
+fn canonical_law_artifacts(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Vec<ArtifactEnvelope>, CellError> {
+    canonical_artifacts(
+        artifacts,
+        &ArtifactKind::Law,
+        false,
+        "duplicate governing law artifact",
+        |a| {
+            let _: LawIR =
+                serde_json::from_value(serde_json::to_value(a.payload.to_json_value())?)?;
+            Ok(())
+        },
+    )
+}
+
+fn canonical_setting_artifacts(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Vec<ArtifactEnvelope>, CellError> {
+    canonical_artifacts(
+        artifacts,
+        &ArtifactKind::Setting,
+        true,
+        "duplicate setting artifact",
+        |a| {
+            let _: norn_ir::SettingRoot =
+                norn_ir::SettingRoot::deserialize(a.payload.to_json_value().into_deserializer())
+                    .map_err(|e: serde::de::value::Error| {
+                        CellError::DefinitionReceiptInvalid(e.to_string())
+                    })?;
+            Ok(())
+        },
+    )
+}
 
 fn type_chains(defs: &BTreeMap<String, &ObjectTypeDef>) -> BTreeMap<String, Vec<String>> {
-    let mut chains = BTreeMap::new();
-    for (name, def) in defs {
-        let mut chain = vec![name.clone()];
-        let mut current = *def;
-        while let Some(parent) = &current.extends {
-            chain.push(parent.as_str().to_owned());
-            match defs.get(parent.as_str()) {
-                Some(parent_def) => current = *parent_def,
-                None => break,
+    defs.iter()
+        .map(|(name, &def)| {
+            let (mut chain, mut cur) = (vec![name.clone()], def);
+            while let Some(parent) = &cur.extends {
+                chain.push(parent.as_str().to_owned());
+                match defs.get(parent.as_str()) {
+                    Some(&p) => cur = p,
+                    None => break,
+                }
             }
-        }
-        chain.reverse();
-        chains.insert(name.clone(), chain);
-    }
-    chains
+            chain.reverse();
+            (name.clone(), chain)
+        })
+        .collect()
 }
 
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
     let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
-    for index in indexes {
-        let entry = merged
-            .entry((index.object_type.clone(), index.property_id.clone()))
+    for idx in indexes {
+        let e = merged
+            .entry((idx.object_type.clone(), idx.property_id.clone()))
             .or_default();
-        *entry = entry.union(index.mode);
+        *e = e.union(idx.mode);
     }
     merged
         .into_iter()
@@ -69,86 +249,35 @@ fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSp
         .collect()
 }
 
-fn binding_property_index_name(table: &str, property: &str, direction: &str) -> String {
-    format!("{table}/binding-property/{property}/{direction}")
-}
-
-#[derive(Clone, Copy)]
-enum IndexDirection {
-    Asc,
-    Desc,
-}
-
-#[derive(Clone, Copy)]
-enum IndexOwnership {
-    RootOwned,
-    SubtypeOwned,
-}
-
-fn binding_property_index_statement(
-    table: &str,
-    property: &str,
-    column: &str,
-    direction: IndexDirection,
-    ownership: IndexOwnership,
-) -> String {
-    let (sql_dir, name_dir) = match direction {
-        IndexDirection::Asc => ("ASC", "asc"),
-        IndexDirection::Desc => ("DESC", "desc"),
-    };
-    let mut columns = vec![
-        quote_identifier(WORLD_COLUMN),
-        format!("{} {sql_dir}", quote_identifier(column)),
-        format!("{} ASC", quote_identifier(ID_COLUMN)),
-    ];
-    if matches!(ownership, IndexOwnership::RootOwned) {
-        columns.push(quote_identifier(TYPE_COLUMN));
-    }
-    columns.push(quote_identifier(SCOPE_COLUMN));
-    format!(
-        "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-        quote_identifier(&binding_property_index_name(table, property, name_dir)),
-        quote_identifier(table),
-        columns.join(", "),
-    )
-}
-
 fn append_binding_indexes(
     schema: &mut SqliteSchema,
     chains: &BTreeMap<String, Vec<String>>,
     indexes: &[BindingIndexSpec],
 ) -> Result<(), CellError> {
     let mut created = BTreeSet::new();
-    for index in indexes {
-        if !index.sorts() && !index.filters() {
-            continue;
-        }
+    for index in indexes.iter().filter(|i| i.sorts() || i.filters()) {
         let chain = chains
             .get(&index.object_type)
             .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
         let root = chain
             .first()
             .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
-        let mut owner = None;
-        for owner_name in chain.iter().rev() {
-            if let Some(table) = schema
+        let owner = chain.iter().rev().find_map(|owner_name| {
+            let table = schema
                 .object_tables
                 .iter()
-                .find(|table| table.object_type.as_str() == owner_name)
-                && let Some(column) = table
-                    .columns
-                    .iter()
-                    .find(|column| column.property.as_str() == index.property_id)
-            {
-                owner = Some((
-                    owner_name.as_str(),
-                    table.table.clone(),
-                    column.column.clone(),
-                    column.kind,
-                ));
-                break;
-            }
-        }
+                .find(|t| t.object_type.as_str() == owner_name)?;
+            let col = table
+                .columns
+                .iter()
+                .find(|c| c.property.as_str() == index.property_id)?;
+            Some((
+                owner_name.as_str(),
+                table.table.clone(),
+                col.column.clone(),
+                col.kind,
+            ))
+        });
         let Some((owner_name, table_name, column_name, kind)) = owner else {
             return Err(CellError::UnknownProperty {
                 object_type: index.object_type.clone(),
@@ -160,8 +289,9 @@ fn append_binding_indexes(
                 "binding property index requires a physical column",
             ));
         };
+        let is_root = owner_name == root;
         if index.sorts()
-            && (owner_name != root
+            && (!is_root
                 || !matches!(
                     kind,
                     PropertyKind::Text
@@ -173,56 +303,53 @@ fn append_binding_indexes(
         {
             return Err(CellError::OutOfRange("binding sort property index"));
         }
-
-        let ownership = if owner_name == root {
-            IndexOwnership::RootOwned
+        let dirs: &[bool] = if index.sorts() {
+            &[false, true]
         } else {
-            IndexOwnership::SubtypeOwned
+            &[false]
         };
-        let asc_key = (table_name.clone(), index.property_id.clone(), false);
-        if (index.filters() || index.sorts()) && created.insert(asc_key) {
-            let statement = binding_property_index_statement(
-                &table_name,
-                &index.property_id,
-                &column_name,
-                IndexDirection::Asc,
-                ownership,
+        for &desc in dirs {
+            if !created.insert((table_name.clone(), index.property_id.clone(), desc)) {
+                continue;
+            }
+            let (sql_dir, name_dir) = if desc {
+                ("DESC", "desc")
+            } else {
+                ("ASC", "asc")
+            };
+            let mut cols = vec![
+                quote_identifier(WORLD_COLUMN),
+                format!("{} {sql_dir}", quote_identifier(&column_name)),
+                format!("{} ASC", quote_identifier(ID_COLUMN)),
+            ];
+            if is_root {
+                cols.push(quote_identifier(TYPE_COLUMN));
+            }
+            cols.push(quote_identifier(SCOPE_COLUMN));
+            let stmt = format!(
+                "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+                quote_identifier(&format!(
+                    "{table_name}/binding-property/{}/{name_dir}",
+                    index.property_id
+                )),
+                quote_identifier(&table_name),
+                cols.join(", "),
             );
-            let table = schema
+            schema
                 .object_tables
                 .iter_mut()
-                .find(|table| table.table == table_name)
-                .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
-            table.statements.push(statement);
-        }
-        if index.sorts() {
-            let desc_key = (table_name.clone(), index.property_id.clone(), true);
-            if created.insert(desc_key) {
-                let statement = binding_property_index_statement(
-                    &table_name,
-                    &index.property_id,
-                    &column_name,
-                    IndexDirection::Desc,
-                    ownership,
-                );
-                let table = schema
-                    .object_tables
-                    .iter_mut()
-                    .find(|table| table.table == table_name)
-                    .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
-                table.statements.push(statement);
-            }
+                .find(|t| t.table == table_name)
+                .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?
+                .statements
+                .push(stmt);
         }
     }
     Ok(())
 }
 
-/// Where a stored property lives.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ColumnRef<'a> {
-    /// The table that holds it.
     pub(crate) table: &'a ObjectTable,
-    /// Its column (or overflow placement).
     pub(crate) column: &'a PropertyColumn,
 }
 
@@ -240,9 +367,6 @@ struct ModelInner {
     property_types: Vec<PropertyTypeDef>,
     interfaces: Vec<InterfaceDef>,
     binding_indexes: Vec<BindingIndexSpec>,
-    /// Checker-derived effective property contracts, cached in owned form so
-    /// store reads can normalize values without rebuilding or borrowing a
-    /// self-referential catalog.
     effective_objects: BTreeMap<String, EffectiveObjectType>,
     effective_links: BTreeMap<String, Vec<EffectiveLink>>,
     ddl_sql: String,
@@ -250,68 +374,31 @@ struct ModelInner {
     definitions_hash: String,
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
-    export_ddl: OnceLock<String>,
-    freshness: MappingDatasetCache,
-    identity: IdentityCache,
-    retained_install: Mutex<Option<retained_install::RetainedInstall>>,
-    export_context: Mutex<Option<Arc<crate::export_journal_residue::PreparedContext>>>,
     path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
-    /// ADMIT-CACHE-1: the kernel's definition work over this model's
-    /// object types, interfaces and property types, shared by every catalog
-    /// [`Self::type_catalog`] builds (and by clones of this model), so the
-    /// effective model and compiled invariants are derived once per model,
-    /// not once per commit.
-    definition_work: std::sync::Arc<norn_kernel::DefinitionWork>,
+    definition_work: Arc<norn_kernel::DefinitionWork>,
+}
+
+macro_rules! model_getters {
+    ($( $fn:ident -> $ret:ty : $field:ident ; )*) => {$(
+        #[must_use]
+        pub fn $fn(&self) -> $ret { &self.inner.$field }
+    )*};
 }
 
 impl Model {
     /// Project `input` and index it.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::Projection`] when the types do not project, and
-    /// [`CellError::EffectiveViewRefused`] when the effective view of the
-    /// types cannot be derived (more than 4,096 object types, or another
-    /// inheritance classification budget): the model is refused rather than
-    /// admitted with an empty view.
     pub fn new(input: &SqliteDdlInput<'_>) -> Result<Self, CellError> {
-        Self::new_with_interfaces(input, &[])
+        Self::build(input, &[], &[], &[], &[], &BTreeMap::new(), true)
     }
 
-    fn new_with_interfaces(
-        input: &SqliteDdlInput<'_>,
-        interfaces: &[InterfaceDef],
-    ) -> Result<Self, CellError> {
-        Self::new_with_binding_indexes(input, interfaces, &[], &[], &[], &BTreeMap::new())
-    }
-
-    fn new_with_binding_indexes(
+    fn build(
         input: &SqliteDdlInput<'_>,
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
         law_artifacts: &[ArtifactEnvelope],
         setting_artifacts: &[ArtifactEnvelope],
         path_equations: &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
-    ) -> Result<Self, CellError> {
-        let model = Self::project_with_binding_indexes(
-            input,
-            interfaces,
-            binding_indexes,
-            law_artifacts,
-            setting_artifacts,
-            path_equations,
-        )?;
-        crate::identity::validate_model(&model.inner.effective_objects, input.object_types)?;
-        Ok(model)
-    }
-
-    fn project_with_binding_indexes(
-        input: &SqliteDdlInput<'_>,
-        interfaces: &[InterfaceDef],
-        binding_indexes: &[BindingIndexSpec],
-        law_artifacts: &[ArtifactEnvelope],
-        setting_artifacts: &[ArtifactEnvelope],
-        path_equations: &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
+        validate_identity: bool,
     ) -> Result<Self, CellError> {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
         let setting_artifacts = canonical_setting_artifacts(setting_artifacts)?;
@@ -319,7 +406,7 @@ impl Model {
         let defs: BTreeMap<String, &ObjectTypeDef> = input
             .object_types
             .iter()
-            .map(|def| (def.name.as_str().to_owned(), def))
+            .map(|d| (d.name.as_str().to_owned(), d))
             .collect();
         let chains = type_chains(&defs);
         let binding_indexes = canonical_binding_indexes(binding_indexes);
@@ -328,32 +415,26 @@ impl Model {
         append_binding_indexes(&mut logical, &chains, &binding_indexes)?;
         let ddl_sql = logical.to_sql();
         let ddl_hash = hash_json(&ddl_sql)?;
+        let has_iface_inherit = interfaces.iter().any(|d| !d.extends.is_empty());
+        let inv_ifaces: BTreeMap<_, _> = interfaces
+            .iter()
+            .filter(|d| has_iface_inherit || !d.invariants.is_empty())
+            .map(|d| (d.name.as_str(), d))
+            .collect();
         let definitions_hash = hash_json(&ReplayDefinitions {
-            object_types: defs
-                .iter()
-                .map(|(name, def)| (name.as_str(), *def))
-                .collect(),
+            object_types: defs.iter().map(|(n, d)| (n.as_str(), *d)).collect(),
             property_types: input
                 .property_types
                 .iter()
-                .map(|def| (def.name.as_str(), def))
+                .map(|d| (d.name.as_str(), d))
                 .collect(),
-            interfaces: {
-                let has_interface_inheritance =
-                    interfaces.iter().any(|def| !def.extends.is_empty());
-                let invariant_interfaces: BTreeMap<_, _> = interfaces
-                    .iter()
-                    .filter(|def| has_interface_inheritance || !def.invariants.is_empty())
-                    .map(|def| (def.name.as_str(), def))
-                    .collect();
-                (!invariant_interfaces.is_empty()).then_some(invariant_interfaces)
-            },
+            interfaces: (!inv_ifaces.is_empty()).then_some(inv_ifaces),
             binding_indexes: binding_indexes.clone(),
             law_artifacts: law_artifacts.clone(),
             setting_artifacts: setting_artifacts.clone(),
             path_equations: path_equations.clone(),
         })?;
-        let registry = std::collections::BTreeSet::new();
+        let registry = BTreeSet::new();
         let entity_model = EntityModel {
             interfaces,
             object_types: input.object_types,
@@ -365,30 +446,24 @@ impl Model {
             base: EntityModel::EMPTY,
             tenant: None,
         };
-        let (effective_objects, effective_links) =
-            effective_object_types(&entity_model, &entity_context)?
-                .into_values()
-                .fold(
-                    (BTreeMap::new(), BTreeMap::new()),
-                    |(mut objects, mut links), (object_type, object_links)| {
-                        let name = object_type.name.as_str().to_owned();
-                        objects.insert(name.clone(), object_type);
-                        links.insert(name, object_links);
-                        (objects, links)
-                    },
-                );
-        let law_artifacts = Arc::from(law_artifacts);
-        let setting_artifacts = Arc::from(setting_artifacts);
+        let (mut effective_objects, mut effective_links) = (BTreeMap::new(), BTreeMap::new());
+        for (obj, links) in effective_object_types(&entity_model, &entity_context)?.into_values() {
+            let name = obj.name.as_str().to_owned();
+            effective_objects.insert(name.clone(), obj);
+            effective_links.insert(name, links);
+        }
+        if validate_identity {
+            crate::identity::validate_model(&effective_objects, input.object_types)?;
+        }
+        let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
+            (Arc::from(law_artifacts), Arc::from(setting_artifacts));
         let definition_work = Arc::new(norn_kernel::DefinitionWork::with_retained_laws(
             Arc::clone(&law_artifacts),
         ));
         Ok(Self {
             inner: Arc::new(ModelInner {
                 schema,
-                types: defs
-                    .into_iter()
-                    .map(|(name, def)| (name, def.clone()))
-                    .collect(),
+                types: defs.into_iter().map(|(n, d)| (n, d.clone())).collect(),
                 chains,
                 property_types: input.property_types.to_vec(),
                 interfaces: interfaces.to_vec(),
@@ -400,67 +475,37 @@ impl Model {
                 definitions_hash,
                 law_artifacts,
                 setting_artifacts,
-                export_ddl: OnceLock::new(),
-                freshness: MappingDatasetCache::default(),
-                identity: IdentityCache::default(),
-                retained_install: Mutex::default(),
-                export_context: Mutex::default(),
                 path_equations: path_equations.clone(),
                 definition_work,
             }),
         })
     }
 
-    /// Project `object_types` with the shared `property_types` their `ref`s
-    /// name (see [`Self::new`]).
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::Projection`] when the types do not project.
+    /// Project `object_types` with shared `property_types`.
     pub fn from_definitions(
         object_types: &[ObjectTypeDef],
-        property_types: &[norn_ir::PropertyTypeDef],
+        property_types: &[PropertyTypeDef],
     ) -> Result<Self, CellError> {
-        Self::from_definitions_with_interfaces(object_types, property_types, &[])
+        Self::from_definitions_with_binding_indexes(object_types, property_types, &[], &[])
     }
 
-    /// Project object and shared property definitions while retaining the
-    /// admitted interfaces used by kernel commit admission. Interfaces are
-    /// semantic model data and do not change the projected SQLite schema.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::Projection`] when the object and property definitions do
-    /// not project.
+    /// Project object, property, and interface definitions.
     pub fn from_definitions_with_interfaces(
         object_types: &[ObjectTypeDef],
         property_types: &[PropertyTypeDef],
         interfaces: &[InterfaceDef],
     ) -> Result<Self, CellError> {
-        Self::new_with_interfaces(
-            &SqliteDdlInput {
-                object_types,
-                property_types,
-            },
-            interfaces,
-        )
+        Self::from_definitions_with_binding_indexes(object_types, property_types, interfaces, &[])
     }
 
-    /// Project entity definitions and their declared binding query access
-    /// paths. The binding specs are retained in snapshots so restores rebuild
-    /// the same DDL and hashes.
-    ///
-    /// # Errors
-    /// A binding index names an unknown, computed, overflow, or unsupported
-    /// property; a sort property is not owned by the hierarchy root; or the
-    /// entity definitions do not project.
+    /// Project entity definitions and declared binding query indexes.
     pub fn from_definitions_with_binding_indexes(
         object_types: &[ObjectTypeDef],
         property_types: &[PropertyTypeDef],
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
     ) -> Result<Self, CellError> {
-        Self::new_with_binding_indexes(
+        Self::build(
             &SqliteDdlInput {
                 object_types,
                 property_types,
@@ -470,13 +515,10 @@ impl Model {
             &[],
             &[],
             &BTreeMap::new(),
+            true,
         )
     }
 
-    /// ADMIT-CACHE-1: the kernel catalog over this model's object
-    /// types, interfaces and property types, sharing this model's definition
-    /// work. Bind laws or action rules after it as needed; another
-    /// definition builder starts its own work.
     #[must_use]
     pub fn type_catalog(&self) -> norn_kernel::TypeCatalog<'_> {
         norn_kernel::TypeCatalog::from_indexed_types(&self.inner.types)
@@ -484,129 +526,118 @@ impl Model {
             .with_property_types(self.property_types())
             .with_path_equations(&self.inner.path_equations)
             .with_settings(&self.inner.setting_artifacts)
-            .with_definition_work(std::sync::Arc::clone(&self.inner.definition_work))
+            .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
 
-    /// LAW-COMPLETE-1 / LAW-SUPPORTED-1: CP2 resolves exact direct entity laws only.
-    ///
-    /// # Errors
-    /// Unknown type, malformed law, or applicable inherited/effective scope unsupported until B2.
-    pub fn governing_laws(&self, object_type: &str) -> Result<Vec<ArtifactEnvelope>, CellError> {
-        self.entry(object_type)?;
-        norn_kernel::TypeCatalog::new(self.object_types())
-            .with_interfaces(self.interfaces())
-            .with_governing_laws(&self.inner.law_artifacts)
-            .with_settings(&self.inner.setting_artifacts)
-            .governing_laws(&norn_ir::ObjectTypeName(object_type.to_owned()))
-            .map(|laws| laws.into_iter().cloned().collect())
-            .map_err(|error| match error {
-                norn_kernel::governing_laws::LawEvaluationError::UnsupportedUntilB2(law_id) => {
-                    CellError::UnsupportedLawScope { law_id }
-                }
-                other @ (norn_kernel::governing_laws::LawEvaluationError::Unsupported(_)
-                | norn_kernel::governing_laws::LawEvaluationError::PathEquation
-                | norn_kernel::governing_laws::LawEvaluationError::Invalid(_)
-                | norn_kernel::governing_laws::LawEvaluationError::BudgetExceeded
-                | norn_kernel::governing_laws::LawEvaluationError::Violated(_)
-                | norn_kernel::governing_laws::LawEvaluationError::LinkFanOutExceeded {
-                    ..
-                }) => CellError::DefinitionReceiptInvalid(other.to_string()),
-            })
+    model_getters! {
+        schema -> &SqliteSchema : schema;
+        ddl_sql -> &str : ddl_sql;
+        law_artifacts -> &[ArtifactEnvelope] : law_artifacts;
+        setting_artifacts -> &[ArtifactEnvelope] : setting_artifacts;
+        ddl_hash -> &str : ddl_hash;
+        model_hash -> &str : definitions_hash;
+        property_types -> &[PropertyTypeDef] : property_types;
     }
 
-    /// MANIFEST-LAWS-1: every invariant that applies to `object_type`, with
-    /// its owner, as the per-row evaluator checks them.
-    ///
-    /// # Errors
-    /// Unknown type, or an interface its lineage names is missing.
-    pub fn effective_invariants(
-        &self,
-        object_type: &str,
-    ) -> Result<Vec<(norn_ir::InvariantOwner, norn_ir::Invariant)>, CellError> {
-        self.entry(object_type)?;
-        norn_kernel::TypeCatalog::new(self.object_types())
-            .with_interfaces(self.interfaces())
-            .effective_invariants(&norn_ir::ObjectTypeName(object_type.to_owned()))
-            .map(|found| {
-                found
-                    .into_iter()
-                    .map(|(owner, invariant)| (owner, invariant.clone()))
-                    .collect()
-            })
-            .map_err(|missing| {
-                CellError::DefinitionReceiptInvalid(format!(
-                    "interface {} is missing",
-                    missing.as_str()
-                ))
-            })
-    }
-
-    /// The projected schema.
-    #[must_use]
-    pub fn schema(&self) -> &SqliteSchema {
-        &self.inner.schema
-    }
-
-    /// The logical DDL ([`project_logical_sqlite_ddl`] plus binding
-    /// indexes): the schema's identity, exported as `ddlSql`. Never executed;
-    /// [`Self::schema`] holds the physical statements.
-    #[must_use]
-    pub fn ddl_sql(&self) -> &str {
-        &self.inner.ddl_sql
-    }
-
-    pub(crate) fn freshness_mapping_datasets(&self) -> &MappingDatasetCache {
-        &self.inner.freshness
-    }
-
-    /// Norn1 hash of [`Self::ddl_sql`]; recorded in the file and checked on
-    /// reopen.
-    #[must_use]
-    pub fn ddl_hash(&self) -> &str {
-        &self.inner.ddl_hash
-    }
-
-    /// Norn1 hash of object, property-type, and invariant-bearing interface
-    /// definitions, indexed by name. Models using interface inheritance pin all
-    /// interfaces; flat models omit invariant-free interfaces to retain existing
-    /// history identities. All interfaces remain in snapshots. Includes semantics
-    /// absent from projected DDL. Definition-list order is irrelevant; order
-    /// within definitions is retained.
-    #[must_use]
-    pub fn model_hash(&self) -> &str {
-        &self.inner.definitions_hash
-    }
-
-    /// Whether `object_type` is in the model.
     #[must_use]
     pub fn has_type(&self, object_type: &str) -> bool {
         self.inner.types.contains_key(object_type)
     }
+    pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
+        self.inner.types.values()
+    }
+    pub fn interfaces(&self) -> impl Iterator<Item = &InterfaceDef> {
+        self.inner.interfaces.iter()
+    }
 
-    fn entry(&self, object_type: &str) -> Result<&ObjectTypeDef, CellError> {
+    /// Apply object-type extensions onto a set of object type definitions.
+    pub fn apply_extensions<'a>(
+        objects: impl IntoIterator<Item = &'a mut ObjectTypeDef>,
+        extensions: Vec<norn_ir::ObjectTypeExtension>,
+    ) -> Result<(), CellError> {
+        if extensions.is_empty() {
+            return Ok(());
+        }
+        let mut targets: BTreeMap<_, _> = objects
+            .into_iter()
+            .map(|ty| (ty.name.clone(), ty))
+            .collect();
+        for ext in extensions {
+            let Some(target) = targets.get_mut(&ext.target) else {
+                return Err(CellError::DefinitionReceiptInvalid(format!(
+                    "missing extension target {}",
+                    ext.target.as_str()
+                )));
+            };
+            target.properties.extend(ext.properties);
+            target.links.extend(ext.links);
+        }
+        Ok(())
+    }
+
+    /// Retain law and setting artifacts from an admitted artifact set.
+    pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
+        let object_types: Vec<_> = self.object_types().cloned().collect();
+        Self::build(
+            &SqliteDdlInput {
+                object_types: &object_types,
+                property_types: &self.inner.property_types,
+            },
+            &self.inner.interfaces,
+            &self.inner.binding_indexes,
+            artifacts,
+            artifacts,
+            &self.inner.path_equations,
+            true,
+        )
+    }
+
+    pub(crate) fn v2_write_laws(
+        canonical_set: &str,
+    ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
+        let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
+            .into_iter()
+            .filter(|a| a.kind() == ArtifactKind::Setting || matches!(&a.payload, norn_ir::ArtifactPayload::Entity(e) if e.extensions.as_ref().is_some_and(|x| x.contains_key(v2))))
+            .collect();
+        if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
+            return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());
+        }
+        norn_kernel::action_commit::v2_exec::V2Policy::from_artifacts(&artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)
+    }
+
+    pub(crate) fn check_governing_laws(&self, canonical_set: &str) -> Result<(), CellError> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(canonical_set)?;
+        let expected = canonical_law_artifacts(&artifacts)?;
+        if self.inner.law_artifacts.is_empty() && !expected.is_empty() {
+            return Err(CellError::LegacyLawSnapshot);
+        }
+        if self.law_artifacts() != expected {
+            return Err(CellError::DefinitionReceiptInvalid(
+                "retained governing laws differ from the installed artifact set".to_owned(),
+            ));
+        }
+        if self.setting_artifacts() != canonical_setting_artifacts(&artifacts)? {
+            return Err(CellError::DefinitionReceiptInvalid(
+                "retained setting artifacts differ from the installed artifact set".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn def(&self, object_type: &str) -> Result<&ObjectTypeDef, CellError> {
         self.inner
             .types
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
-
-    /// The definition of `object_type`.
-    pub(crate) fn def(&self, object_type: &str) -> Result<&ObjectTypeDef, CellError> {
-        self.entry(object_type)
-    }
-
-    pub(crate) fn identity_cache(&self) -> &IdentityCache {
-        &self.inner.identity
-    }
-
     pub(crate) fn identity_objects(&self) -> impl Iterator<Item = &EffectiveObjectType> {
         self.inner.effective_objects.values()
     }
-
     pub(crate) fn validate_identity_profile(&self) -> Result<(), CellError> {
         crate::identity::validate_model(&self.inner.effective_objects, self.object_types())
     }
-
     pub(crate) fn query_contract(&self, name: &str) -> Result<&EffectiveObjectType, CellError> {
         self.inner
             .effective_objects
@@ -614,12 +645,7 @@ impl Model {
             .ok_or_else(|| CellError::UnknownObjectType(name.to_owned()))
     }
 
-    /// The effective properties of `object_type`, inherited ones included,
-    /// in declaration order, each with its resolved local type (`None` for a
-    /// registry or unresolved type, whose definition is not available here).
-    ///
-    /// # Errors
-    /// The type is not in this model.
+    /// The effective properties of `object_type`, inherited ones included.
     pub fn effective_property_types(
         &self,
         object_type: &str,
@@ -628,46 +654,20 @@ impl Model {
             .query_contract(object_type)?
             .properties
             .iter()
-            .map(|property| {
-                let resolved = match &property.kind {
+            .map(|p| {
+                let resolved = match &p.kind {
                     norn_checker::entity_instance::EffectiveKind::Base(kind) => Some(kind.clone()),
                     norn_checker::entity_instance::EffectiveKind::Registry(_)
                     | norn_checker::entity_instance::EffectiveKind::Unresolved => None,
                 };
-                (property.id.as_str().to_owned(), resolved)
+                (p.id.as_str().to_owned(), resolved)
             })
             .collect())
     }
 
-    /// Every object type of the model (the kernel's `TypeCatalog`
-    /// over this store is built from them).
-    pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
-        self.inner.types.values()
-    }
-
-    /// The shared property types used to resolve exact runtime defaults.
-    #[must_use]
-    pub fn property_types(&self) -> &[PropertyTypeDef] {
-        &self.inner.property_types
-    }
-
-    /// The interface definitions retained with this model for shared kernel
-    /// admission.
-    pub fn interfaces(&self) -> impl Iterator<Item = &InterfaceDef> {
-        self.inner.interfaces.iter()
-    }
-
-    /// Effective declared markings for every property of `object_type`.
-    ///
-    /// Mapping provenance is persisted separately by the writer. This is the
-    /// model-owned declaration floor used to classify each new fact version.
     pub(crate) fn object_markings(&self, object_type: &str) -> Result<BTreeSet<String>, CellError> {
-        let object = self
-            .inner
-            .effective_objects
-            .get(object_type)
-            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        Ok(object
+        Ok(self
+            .query_contract(object_type)?
             .markings
             .iter()
             .map(|id| id.as_str().to_owned())
@@ -686,93 +686,60 @@ impl Model {
         Ok(markings)
     }
 
-    /// The declared markings of each property of `object_type`, from the
-    /// property, its type and the object type (MANIFEST-MARK-1 reads them for
-    /// a dataset's columns).
-    ///
-    /// # Errors
-    /// An unknown type.
+    /// The declared markings of each property of `object_type`.
     pub fn effective_property_markings(
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
-        let object = self
-            .inner
-            .effective_objects
-            .get(object_type)
-            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        Ok(object
+        Ok(self
+            .query_contract(object_type)?
             .properties
             .iter()
-            .map(|property| {
+            .map(|p| {
                 (
-                    property.id.as_str().to_owned(),
-                    property
-                        .markings
-                        .iter()
-                        .map(|marking| marking.as_str().to_owned())
-                        .collect(),
+                    p.id.as_str().to_owned(),
+                    p.markings.iter().map(|m| m.as_str().to_owned()).collect(),
                 )
             })
             .collect())
     }
 
-    /// Direct property dependencies used to close runtime markings. Computed
-    /// fields use direct typed snapshot reads, and naming-series key
-    /// components depend on their declared scope fields.
     pub(crate) fn computed_property_inputs(
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
-        let object = self
-            .inner
-            .effective_objects
-            .get(object_type)
-            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        let mut dependencies = object
+        let object = self.query_contract(object_type)?;
+        let mut deps: BTreeMap<String, BTreeSet<String>> = object
             .properties
             .iter()
-            .filter_map(|property| {
-                let ComputedInputs::Named(fields) = property.computed_inputs()?;
+            .filter_map(|p| {
+                let ComputedInputs::Named(fields) = p.computed_inputs()?;
                 Some((
-                    property.id.0.clone(),
+                    p.id.0.clone(),
                     fields.iter().map(|id| id.0.clone()).collect(),
                 ))
             })
-            .collect::<BTreeMap<String, BTreeSet<String>>>();
+            .collect();
         for key in &object.keys {
-            let Some(series) = &key.naming_series else {
-                continue;
-            };
-            let [generated] = key.components.as_slice() else {
-                continue;
-            };
-            dependencies
-                .entry(generated.as_str().to_owned())
-                .or_default()
-                .extend(
-                    series
-                        .scope_fields
-                        .iter()
-                        .map(|field| field.as_str().to_owned()),
-                );
+            if let (Some(series), [generated]) = (&key.naming_series, key.components.as_slice()) {
+                deps.entry(generated.as_str().to_owned())
+                    .or_default()
+                    .extend(series.scope_fields.iter().map(|f| f.as_str().to_owned()));
+            }
         }
-        Ok(dependencies)
+        Ok(deps)
     }
 
-    /// Close a trusted classification snapshot over checker-owned value dependencies.
     pub(crate) fn close_computed_markings(
         &self,
         object_type: &str,
         effective: &mut BTreeMap<String, BTreeSet<String>>,
     ) -> Result<BTreeSet<String>, CellError> {
-        let dependencies = self.computed_property_inputs(object_type)?;
-        let mut changed_properties = BTreeSet::new();
-        let max_rounds = dependencies.len().saturating_add(1);
-        for _ in 0..max_rounds {
-            let previous = effective.clone();
-            let mut changed = false;
-            for (property, inputs) in &dependencies {
+        let deps = self.computed_property_inputs(object_type)?;
+        let mut changed_props = BTreeSet::new();
+        for _ in 0..deps.len().saturating_add(1) {
+            let (previous, mut changed) = (effective.clone(), false);
+            for (prop, inputs) in &deps {
                 let mut inherited = BTreeSet::new();
                 for input in inputs {
                     if let Some(labels) = previous.get(input) {
@@ -781,96 +748,35 @@ impl Model {
                         inherited.insert("norn.unknown-lineage".to_owned());
                     }
                 }
-                if inherited.is_empty() {
-                    continue;
-                }
-                let target = effective.entry(property.clone()).or_default();
-                let before = target.len();
-                target.extend(inherited);
-                if target.len() != before {
-                    changed = true;
-                    changed_properties.insert(property.clone());
+                if !inherited.is_empty() {
+                    let target = effective.entry(prop.clone()).or_default();
+                    let before = target.len();
+                    target.extend(inherited);
+                    if target.len() != before {
+                        changed = true;
+                        changed_props.insert(prop.clone());
+                    }
                 }
             }
             if !changed {
                 break;
             }
         }
-        Ok(changed_properties)
+        Ok(changed_props)
     }
 
-    /// Return the static classification floor for a naming counter's exact
-    /// generated-key attribution. Descendants that share the declaring key
-    /// bucket contribute their effective generated and scope-property labels,
-    /// so a counter never understates a more strongly classified subtype.
-    pub(crate) fn naming_counter_markings(
-        &self,
-        object_type: &str,
-        key_name: &str,
-        generated_property: &str,
-        declaration: &norn_ir::NamingSeriesIR,
-    ) -> Option<BTreeSet<String>> {
-        let mut matched = false;
-        let mut markings = BTreeSet::new();
-        for object in self.inner.effective_objects.values() {
-            for key in &object.keys {
-                let [component] = key.components.as_slice() else {
-                    continue;
-                };
-                if key.declared_by.as_str() != object_type
-                    || key.name.as_str() != key_name
-                    || component.as_str() != generated_property
-                    || key.naming_series.as_ref() != Some(declaration)
-                {
-                    continue;
-                }
-                matched = true;
-                for property_id in std::iter::once(generated_property).chain(
-                    declaration
-                        .scope_fields
-                        .iter()
-                        .map(norn_ir::PropertyId::as_str),
-                ) {
-                    let property = object
-                        .properties
-                        .iter()
-                        .find(|property| property.id.as_str() == property_id)?;
-                    markings.extend(
-                        property
-                            .markings
-                            .iter()
-                            .map(|marking| marking.as_str().to_owned()),
-                    );
-                }
-            }
-        }
-        matched.then_some(markings)
-    }
-
-    /// Every declared identity-key component that can contribute to a public
-    /// object id. Callers hide the resource when any such property's marking
-    /// cannot be revealed; ids are not reversible projections.
     pub(crate) fn identity_properties(
         &self,
         object_type: &str,
-    ) -> Result<std::collections::BTreeSet<String>, CellError> {
-        let object = self
-            .inner
-            .effective_objects
-            .get(object_type)
-            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        Ok(object
+    ) -> Result<BTreeSet<String>, CellError> {
+        Ok(self
+            .query_contract(object_type)?
             .keys
             .iter()
-            .flat_map(|key| {
-                key.components
-                    .iter()
-                    .map(|property| property.as_str().to_owned())
-            })
+            .flat_map(|k| k.components.iter().map(|p| p.as_str().to_owned()))
             .collect())
     }
 
-    /// The typed entity definitions needed to reconstruct this projection.
     #[must_use]
     pub fn definitions_snapshot(&self) -> ModelDefinitionSnapshot {
         ModelDefinitionSnapshot {
@@ -884,82 +790,35 @@ impl Model {
         }
     }
 
-    /// Rebuild a model from an exported typed snapshot.
-    ///
-    /// # Errors
-    ///
-    /// [`CellError::Projection`] when the snapshot does not project.
-    pub fn from_snapshot(snapshot: &ModelDefinitionSnapshot) -> Result<Self, CellError> {
-        Self::new_with_binding_indexes(
+    fn build_snapshot(
+        s: &ModelDefinitionSnapshot,
+        validate_identity: bool,
+    ) -> Result<Self, CellError> {
+        Self::build(
             &SqliteDdlInput {
-                object_types: &snapshot.object_types,
-                property_types: &snapshot.property_types,
+                object_types: &s.object_types,
+                property_types: &s.property_types,
             },
-            &snapshot.interfaces,
-            &snapshot.binding_indexes,
-            &snapshot.law_artifacts,
-            &snapshot.setting_artifacts,
-            &snapshot.path_equations,
+            &s.interfaces,
+            &s.binding_indexes,
+            &s.law_artifacts,
+            &s.setting_artifacts,
+            &s.path_equations,
+            validate_identity,
         )
     }
 
-    /// ID-NORMALIZED-RETAINED: reconstruct pinned metadata without new admission.
+    /// Rebuild a model from an exported typed snapshot.
+    pub fn from_snapshot(snapshot: &ModelDefinitionSnapshot) -> Result<Self, CellError> {
+        Self::build_snapshot(snapshot, true)
+    }
+
     pub(crate) fn from_retained_snapshot(
         snapshot: &ModelDefinitionSnapshot,
     ) -> Result<Self, CellError> {
-        Self::project_with_binding_indexes(
-            &SqliteDdlInput {
-                object_types: &snapshot.object_types,
-                property_types: &snapshot.property_types,
-            },
-            &snapshot.interfaces,
-            &snapshot.binding_indexes,
-            &snapshot.law_artifacts,
-            &snapshot.setting_artifacts,
-            &snapshot.path_equations,
-        )
+        Self::build_snapshot(snapshot, false)
     }
 
-    /// The projected sort-index name for a root-owned direct stored property.
-    pub(crate) fn binding_sort_index_name(
-        &self,
-        object_type: &str,
-        property_id: &str,
-        descending: bool,
-    ) -> Result<String, CellError> {
-        if !self.inner.binding_indexes.iter().any(|index| {
-            index.object_type == object_type && index.property_id == property_id && index.sorts()
-        }) {
-            return Err(CellError::OutOfRange(
-                "binding sort property is not indexed",
-            ));
-        }
-        let chain = self.chain(object_type)?;
-        let root = chain
-            .first()
-            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        let column = self.column(root, property_id)?;
-        if column.table.object_type.as_str() != root
-            || column.column.column.is_none()
-            || !matches!(
-                column.column.kind,
-                PropertyKind::Text
-                    | PropertyKind::Enum
-                    | PropertyKind::Integer
-                    | PropertyKind::Boolean
-                    | PropertyKind::Date
-            )
-        {
-            return Err(CellError::OutOfRange("binding sort property index"));
-        }
-        Ok(binding_property_index_name(
-            &column.table.table,
-            property_id,
-            if descending { "desc" } else { "asc" },
-        ))
-    }
-
-    /// The supertype chain of `object_type`, root first, itself last.
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {
         self.inner
             .chains
@@ -968,37 +827,23 @@ impl Model {
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
 
-    /// Whether the admitted `object_type` is `ancestor` or a subtype of it.
-    ///
-    /// This schema query includes the type itself and transitive object-type
-    /// inheritance and interface ancestry. It returns `false` if either name is absent from the model,
-    /// including when both names are the same unknown type. Read projections
-    /// can use it to match declared type ranges against concrete record types;
-    /// it does not check record existence, scope, or authorization.
     #[must_use]
     pub fn is_a(&self, object_type: &str, ancestor: &str) -> bool {
         self.inner.chains.get(object_type).is_some_and(|chain| {
-            chain.iter().any(|name| name.as_str() == ancestor)
+            chain.iter().any(|n| n.as_str() == ancestor)
                 || self.interface_aliases(object_type).contains(&ancestor)
         })
     }
 
-    /// Interface aliases of the checker-admitted effective contract.
     pub(crate) fn interface_aliases(&self, object_type: &str) -> Vec<&str> {
         self.inner
             .effective_objects
             .get(object_type)
             .into_iter()
-            .flat_map(|definition| {
-                definition
-                    .interfaces
-                    .iter()
-                    .map(norn_ir::InterfaceName::as_str)
-            })
+            .flat_map(|d| d.interfaces.iter().map(norn_ir::InterfaceName::as_str))
             .collect()
     }
 
-    /// The table of `object_type`.
     pub(crate) fn table(&self, object_type: &str) -> Result<&ObjectTable, CellError> {
         self.inner
             .schema
@@ -1006,16 +851,13 @@ impl Model {
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
 
-    /// The tables of `object_type`'s chain, root first.
     pub(crate) fn tables(&self, object_type: &str) -> Result<Vec<&ObjectTable>, CellError> {
         self.chain(object_type)?
             .iter()
-            .map(|name| self.table(name))
+            .map(|n| self.table(n))
             .collect()
     }
 
-    /// Every stored property of `object_type` (inherited ones included), in
-    /// chain order.
     pub(crate) fn columns(&self, object_type: &str) -> Result<Vec<ColumnRef<'_>>, CellError> {
         Ok(self
             .tables(object_type)?
@@ -1029,7 +871,6 @@ impl Model {
             .collect())
     }
 
-    /// The stored property `property` of `object_type`.
     pub(crate) fn column(
         &self,
         object_type: &str,
@@ -1046,55 +887,49 @@ impl Model {
         }
         self.columns(object_type)?
             .into_iter()
-            .find(|column| column.column.property.as_str() == property)
+            .find(|c| c.column.property.as_str() == property)
             .ok_or_else(|| CellError::UnknownProperty {
                 object_type: object_type.to_owned(),
                 property: property.to_owned(),
             })
     }
 
-    /// The nearest declaration of `property` (this type first, then its
-    /// supertypes): the one whose default and `computed` apply.
     pub(crate) fn declaration(
         &self,
         object_type: &str,
         property: &str,
     ) -> Result<Option<&Property>, CellError> {
         for name in self.chain(object_type)?.iter().rev() {
-            if let Some(found) = self
+            if let Some(p) = self
                 .def(name)?
                 .properties
                 .iter()
-                .find(|candidate| candidate.id.as_str() == property)
+                .find(|p| p.id.as_str() == property)
             {
-                return Ok(Some(found));
+                return Ok(Some(p));
             }
         }
         Ok(None)
     }
 
-    /// The effective lifecycle of `property` (nearest declaration).
     pub(crate) fn lifecycle(
         &self,
         object_type: &str,
         property: &str,
     ) -> Result<Option<&Lifecycle>, CellError> {
         for name in self.chain(object_type)?.iter().rev() {
-            if let Some(found) = self
+            if let Some(l) = self
                 .def(name)?
                 .lifecycles
                 .iter()
-                .find(|lifecycle| lifecycle.property.as_str() == property)
+                .find(|l| l.property.as_str() == property)
             {
-                return Ok(Some(found));
+                return Ok(Some(l));
             }
         }
         Ok(None)
     }
 
-    /// Canonicalize one decoded value using the effective stored-property
-    /// contract. Invalid source strings remain intact for observation-quality
-    /// handling; admitted writes reject them before storage.
     pub(crate) fn canonicalize_object_value(
         &self,
         object_type: &str,
@@ -1104,16 +939,10 @@ impl Model {
         self.inner
             .effective_objects
             .get(object_type)
-            .and_then(|object_type| object_type.property(property))
-            .map_or_else(
-                || value.clone(),
-                |contract| contract.canonical_runtime_value(value),
-            )
+            .and_then(|o| o.property(property))
+            .map_or_else(|| value.clone(), |c| c.canonical_runtime_value(value))
     }
 
-    /// Canonicalize one decoded link-property value using the effective link
-    /// contract for its source type. Inherited links use the source type's
-    /// fully resolved contract.
     pub(crate) fn canonicalize_link_value(
         &self,
         object_type: &str,
@@ -1124,31 +953,18 @@ impl Model {
         self.inner
             .effective_links
             .get(object_type)
-            .and_then(|links| links.iter().find(|candidate| candidate.id.as_str() == link))
-            .and_then(|link| {
-                link.properties
-                    .iter()
-                    .find(|candidate| candidate.id.as_str() == property)
-            })
-            .map_or_else(
-                || value.clone(),
-                |contract| contract.canonical_runtime_value(value),
-            )
+            .and_then(|ls| ls.iter().find(|c| c.id.as_str() == link))
+            .and_then(|l| l.properties.iter().find(|p| p.id.as_str() == property))
+            .map_or_else(|| value.clone(), |c| c.canonical_runtime_value(value))
     }
 
-    /// The link `link` of `object_type` (declared or inherited) and the table
-    /// of its declaring type.
     pub(crate) fn link(
         &self,
         object_type: &str,
         link: &str,
     ) -> Result<(&Link, &LinkTable), CellError> {
         for name in self.chain(object_type)? {
-            let def = self.def(name)?;
-            if let Some(found) = def
-                .links
-                .iter()
-                .find(|candidate| candidate.id.as_str() == link)
+            if let Some(found) = self.def(name)?.links.iter().find(|c| c.id.as_str() == link)
                 && let Some(table) = self.inner.schema.link_table(name, link)
             {
                 return Ok((found, table));
@@ -1158,158 +974,5 @@ impl Model {
             object_type: object_type.to_owned(),
             link: link.to_owned(),
         })
-    }
-}
-
-/// The entity and governing-law portion of an admitted definition set needed by the cell
-/// store to rebuild historic projected models during export restore.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelDefinitionSnapshot {
-    /// Object type definitions.
-    pub object_types: Vec<ObjectTypeDef>,
-    /// Shared property type definitions.
-    pub property_types: Vec<PropertyTypeDef>,
-    /// Interface definitions used by shared commit admission. Missing values
-    /// in older snapshots mean no interface definitions were retained.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub interfaces: Vec<InterfaceDef>,
-    /// Widget binding access paths used to rebuild the same object indexes.
-    /// Older snapshots omit this because they had no binding property indexes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub binding_indexes: Vec<BindingIndexSpec>,
-    /// Exact governing `LawIR` artifacts; included in the model hash.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub law_artifacts: Vec<ArtifactEnvelope>,
-    /// Exact effective-dated `Setting` artifacts; included in the model hash when non-empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setting_artifacts: Vec<ArtifactEnvelope>,
-    /// Retained PATH-EQ-1 declarations, included in the definitions hash.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::hegel_support::{TestCase, cases, draw};
-    use std::collections::BTreeSet;
-
-    use serde_json::json;
-
-    use super::Model;
-    use norn_ir::ObjectTypeDef;
-
-    fn naming_model(label: &str) -> Model {
-        let object_types: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-            {
-                "name": "marking.Invoice",
-                "markings": ["pii.invoice"],
-                "properties": [
-                    {"id": "number", "type": {"kind": "text"}},
-                    {"id": "tenant", "type": {"kind": "text"}, "markings": ["pii.invoice_scope"]}
-                ],
-                "identity": [{
-                    "name": "business",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "INV-{tenant}-{#####}",
-                        "timezone": "Etc/UTC",
-                        "scopeFields": ["tenant"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
-            },
-            {
-                "name": "marking.SpecialInvoice",
-                "extends": "marking.Invoice",
-                "markings": ["pii.special_invoice"],
-                "properties": [{
-                    "id": "tenant",
-                    "type": {"kind": "text"},
-                    "markings": [label]
-                }]
-            },
-            {
-                "name": "marking.PublicInvoice",
-                "properties": [
-                    {"id": "number", "type": {"kind": "text"}},
-                    {"id": "tenant", "type": {"kind": "text"}}
-                ],
-                "identity": [{
-                    "name": "business",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "PUB-{tenant}-{#####}",
-                        "timezone": "Etc/UTC",
-                        "scopeFields": ["tenant"],
-                        "resetPolicy": "never",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
-            }
-        ]))
-        .expect("object types decode");
-        Model::from_definitions(&object_types, &[]).expect("model projects")
-    }
-
-    #[hegel::test(cases(5))]
-    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty(
-        tc: TestCase,
-    ) {
-        let label = draw(&tc, "pii[.]special_[a-z]{1,20}");
-        let model = naming_model(&label);
-        let invoice = model
-            .inner
-            .effective_objects
-            .get("marking.Invoice")
-            .expect("base invoice is projected");
-        let key = invoice
-            .keys
-            .iter()
-            .find(|key| key.name.as_str() == "business")
-            .expect("business key exists");
-        let declaration = key
-            .naming_series
-            .as_ref()
-            .expect("business key is generated")
-            .clone();
-
-        assert_eq!(
-            model.naming_counter_markings("marking.Invoice", "business", "number", &declaration,),
-            Some(BTreeSet::from([
-                "pii.invoice".to_owned(),
-                "pii.invoice_scope".to_owned(),
-                "pii.special_invoice".to_owned(),
-                label,
-            ])),
-            "base and descendant scope classifications protect the shared counter bucket"
-        );
-
-        let public = model
-            .inner
-            .effective_objects
-            .get("marking.PublicInvoice")
-            .expect("public invoice is projected");
-        let public_key = public.keys.first().expect("public key is projected");
-        let public_declaration = public_key
-            .naming_series
-            .as_ref()
-            .expect("public key is generated");
-        assert_eq!(
-            model.naming_counter_markings(
-                "marking.PublicInvoice",
-                "business",
-                "number",
-                public_declaration,
-            ),
-            Some(BTreeSet::new()),
-            "an unclassified generated key remains public"
-        );
-        assert!(
-            model
-                .naming_counter_markings("marking.Invoice", "other", "number", &declaration,)
-                .is_none()
-        );
     }
 }

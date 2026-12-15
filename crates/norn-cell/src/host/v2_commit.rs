@@ -1,13 +1,4 @@
 //! v2 commits: the claim fences a v2 admission returns ride the commit's own
-//! SQLite transaction as compare-and-swap expectations on each claimed key's
-//! retained high-water version.
-//!
-//! The store never reuses a version: a deleted row keeps its high-water
-//! version, so a produce fence (expected version 0) refuses any key ever
-//! written, and a consumed claim never comes back by delete and recreate. A
-//! consume or produce fence must be the commit's own write of that key at the
-//! fenced version, so the commit moves the version every later fence reads; a
-//! pin fence must leave its key unwritten.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,11 +87,6 @@ fn step<'a>(lifecycle: &'a Lifecycle, from: &str, to: &str) -> Option<&'a Transi
 }
 
 /// Hold every fence against the committed high-water versions `reader` sees
-/// inside the commit transaction, and against the commit's own writes.
-///
-/// # Errors
-/// [`CommitError::Conflict`] naming the first fenced key whose committed
-/// version or own write differs from its fence, or a store read failure.
 pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
     reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
