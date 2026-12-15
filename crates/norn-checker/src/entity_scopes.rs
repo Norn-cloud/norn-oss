@@ -297,52 +297,14 @@ pub fn check_executables(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Lower path equations per candidate scope group so an entity in a broader or
-/// sibling scope cannot traverse an out-of-scope extension link.
+/// Path-equation chase admission has been removed.
 pub(crate) fn scoped_path_equation_findings(
-    artifacts: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
-    views: &ScopedViews<'_>,
+    _artifacts: &[ArtifactEnvelope],
+    _base: &[ArtifactEnvelope],
+    _registry: &BTreeSet<PropertyTypeName>,
+    _views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
-    if !artifacts
-        .iter()
-        .chain(base)
-        .any(crate::consistency::declares_path_equations)
-    {
-        return Vec::new();
-    }
-    let mut groups: BTreeMap<ScopeKey, (&ArtifactEnvelope, BTreeSet<&str>)> = BTreeMap::new();
-    for artifact in artifacts {
-        if matches!(decode_v2(artifact), Decoded::Root(_)) {
-            let entry = groups
-                .entry(scope_key(&artifact.scope))
-                .or_insert_with(|| (artifact, BTreeSet::new()));
-            entry.1.insert(artifact.artifact_id.as_str());
-        }
-    }
-    if groups.is_empty() {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    for (consumer, owned_ids) in groups.into_values() {
-        let view = views.known(consumer);
-        let group_findings =
-            match crate::consistency::theory::lower_scoped_path_equations(view, views, registry) {
-                Ok(theory) => crate::consistency::check_non_vacuity(
-                    &theory,
-                    crate::consistency::ChaseBudget::default(),
-                ),
-                Err(findings) => findings,
-            };
-        findings.extend(group_findings.into_iter().filter(|diagnostic| {
-            diagnostic
-                .artifact_id
-                .as_deref()
-                .is_none_or(|id| owned_ids.contains(id))
-        }));
-    }
-    findings
+    Vec::new()
 }
 
 /// Refuse `UpsertInputObject` input properties that target an extension

@@ -4,18 +4,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use norn_checker::agent::{AgentContext, ToolBinding, agent_payload_syntax, check_agent};
-use norn_checker::function::{
-    admit_function_manifest, check_function_invocation, check_function_receipt,
-    decode_function_invocation, decode_function_manifest, decode_function_receipt,
-};
 use norn_checker::receipt::{CHECKER_VERSION, EXPR_PROFILE, RECEIPT_FORMAT};
 use norn_checker::{
     DIAGNOSTICS_FORMAT, Diagnostic, EntityArtifactSetContext, TenantLayer, declared_lifecycles,
     decode_artifact_json, diagnostics_to_json, entity_scopes::ScopedView,
 };
-use norn_ir::canonical::CanonicalJsonError;
-use norn_ir::function::Digest;
 use norn_ir::{
     ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, PropertyTypeName,
     ResourceLimitProfile,
@@ -36,12 +29,6 @@ pub const CHECK_FORMAT: &str = "norn-checker-abi/check@1";
 
 /// Format tag of the [`canonical_runtime_value_json`] document.
 pub const RUNTIME_VALUE_FORMAT: &str = "norn-checker-abi/runtime-value@1";
-
-/// Format tag of the [`function_contract_json`] document.
-pub const FUNCTION_FORMAT: &str = "norn-checker-abi/function@1";
-
-/// Format tag of the [`check_agent_json`] document.
-pub const AGENT_FORMAT: &str = "norn-checker-abi/agent@1";
 
 /// Format tag of the [`restate_question_json`] and [`restate_dashboard_json`]
 /// documents.
@@ -269,201 +256,6 @@ pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
         "format": RUNTIME_VALUE_FORMAT,
         "canonical": canonical,
         "sha256": sha256,
-    })))
-}
-
-/// Prefix every finding's pointer with the record it was found in.
-fn in_record(record: &str, findings: Vec<Diagnostic>, out: &mut Vec<Diagnostic>) {
-    out.extend(findings.into_iter().map(|mut finding| {
-        if let Some(span) = &mut finding.span {
-            span.pointer = format!("/{record}{}", span.pointer);
-        }
-        finding
-    }));
-}
-
-fn digest_text(digest: Result<Digest, CanonicalJsonError>) -> Value {
-    digest.map_or(Value::Null, |digest| Value::String(digest.0))
-}
-
-/// Admit a Function contract: a manifest, and optionally
-/// the invocation command dispatched under it and the receipt returned for
-/// that command (`norn_checker::function`), with every canonical identity.
-///
-/// Returns `{"format", "admitted", "manifest", "invocation", "receipt",
-/// "diagnostics"}`. `manifest` is `{"digest", "executionProfile"}`,
-/// `invocation` `{"digest", "inputIdentity", "dependencyToken",
-/// "actionKey"}`, and `receipt` `{"digest", "resultIdentity"}`; each is
-/// `null` when its record is absent or does not decode, and the invocation
-/// and receipt are checked only against an admitted manifest. Finding
-/// pointers are prefixed with `/manifest`, `/invocation`, or `/receipt`.
-/// The identities are Norn1 domain hashes, byte-identical natively and on
-/// `wasm32`.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when a receipt is supplied without the
-/// invocation it is checked against. Undecodable records are findings.
-pub fn function_contract_json(
-    manifest_json: &str,
-    invocation_json: Option<&str>,
-    receipt_json: Option<&str>,
-) -> Result<String, AbiError> {
-    if receipt_json.is_some() && invocation_json.is_none() {
-        return Err(invalid(
-            "receiptJson",
-            "a receipt is admitted only against the invocation it is bound to; pass invocationJson",
-        ));
-    }
-    let mut findings = Vec::new();
-    let manifest = match decode_function_manifest(manifest_json) {
-        Ok(manifest) => Some(manifest),
-        Err(decode) => {
-            in_record("manifest", decode, &mut findings);
-            None
-        }
-    };
-    let manifest_doc = manifest.as_ref().map_or(Value::Null, |manifest| {
-        json!({
-            "digest": digest_text(manifest.content_digest()),
-            "executionProfile": digest_text(manifest.execution_profile_digest()),
-        })
-    });
-    let admitted = manifest
-        .as_ref()
-        .and_then(|manifest| match admit_function_manifest(manifest) {
-            Ok(admitted) => Some(admitted),
-            Err(rejected) => {
-                in_record("manifest", rejected, &mut findings);
-                None
-            }
-        });
-    let invocation = invocation_json.and_then(|text| match decode_function_invocation(text) {
-        Ok(invocation) => Some(invocation),
-        Err(decode) => {
-            in_record("invocation", decode, &mut findings);
-            None
-        }
-    });
-    let invocation_doc = invocation.as_ref().map_or(Value::Null, |invocation| {
-        json!({
-            "digest": digest_text(invocation.content_digest()),
-            "inputIdentity": digest_text(invocation.input_identity()),
-            "dependencyToken": digest_text(invocation.dependency.digest()),
-            "actionKey": manifest
-                .as_ref()
-                .map_or(Value::Null, |manifest| digest_text(invocation.action_key(manifest))),
-        })
-    });
-    if let (Some(invocation), Some(admitted)) = (&invocation, &admitted) {
-        in_record(
-            "invocation",
-            check_function_invocation(invocation, admitted),
-            &mut findings,
-        );
-    }
-    let receipt = receipt_json.and_then(|text| match decode_function_receipt(text) {
-        Ok(receipt) => Some(receipt),
-        Err(decode) => {
-            in_record("receipt", decode, &mut findings);
-            None
-        }
-    });
-    let receipt_doc = receipt.as_ref().map_or(Value::Null, |receipt| {
-        json!({
-            "digest": digest_text(receipt.content_digest()),
-            "resultIdentity": digest_text(receipt.result_identity()),
-        })
-    });
-    if let (Some(receipt), Some(invocation), Some(admitted)) = (&receipt, &invocation, &admitted) {
-        in_record(
-            "receipt",
-            check_function_receipt(receipt, invocation, admitted),
-            &mut findings,
-        );
-    }
-    Ok(crate::abi_json(json!({
-        "format": FUNCTION_FORMAT,
-        "admitted": admitted.is_some() && !has_errors(&findings),
-        "manifest": manifest_doc,
-        "invocation": invocation_doc,
-        "receipt": receipt_doc,
-        "diagnostics": diagnostics_to_json(&findings),
-    })))
-}
-
-/// The `context` argument of [`check_agent_json`].
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AgentContextInput {
-    /// The model allowlist.
-    models: BTreeSet<String>,
-    /// The org's tool bindings, resolved by the host to installed connectors.
-    bindings: Vec<BindingInput>,
-    /// The admitted law ids.
-    laws: BTreeSet<String>,
-    /// The resource-limit profile; `norn.limits/1` when absent.
-    #[serde(default)]
-    limits: Option<ResourceLimitProfile>,
-}
-
-/// One `bindings` entry of [`check_agent_json`]'s context.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BindingInput {
-    id: String,
-    connector: String,
-    manifest_digest: Digest,
-}
-
-/// Admit an agent definition payload (decision,
-/// `norn_checker::agent::check_agent`).
-///
-/// `agent_json` is the payload's JSON text, read with exact numbers.
-/// `context_json` is host-supplied only: `{"models", "bindings", "laws",
-/// "limits"?}` — the model allowlist, the org's tool bindings as
-/// `{"id", "connector", "manifestDigest"}` resolved to installed connectors
-/// and their manifests by digest, the admitted law ids, and a resource-limit
-/// profile (default `norn.limits/1`). Registry-ready: the same function backs
-/// the `agent` validator of `/v1/definitions:admit`.
-///
-/// Returns `{"format", "admitted", "diagnostics"}`: `diagnostics` is the
-/// `norn-checker/diagnostics@1` document with `agent.validation.*` codes and
-/// pointers into the payload; `admitted` is true when no finding is an error.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when `agent_json` is not JSON or `context_json`
-/// is not a well-formed context (unknown members, a blank binding id or
-/// connector, a malformed `manifestDigest`, or an id bound twice). An invalid
-/// agent is a finding, never an error.
-pub fn check_agent_json(agent_json: &str, context_json: &str) -> Result<String, AbiError> {
-    agent_payload_syntax(agent_json).map_err(|detail| invalid("agent", detail))?;
-    let context: AgentContextInput = serde_json::from_value(parse_json("context", context_json)?)
-        .map_err(|error| invalid("context", error.to_string()))?;
-    let bindings = context
-        .bindings
-        .into_iter()
-        .map(|binding| ToolBinding {
-            id: binding.id,
-            connector: binding.connector,
-            manifest_digest: binding.manifest_digest,
-        })
-        .collect();
-    let context = AgentContext::new(
-        context.models,
-        bindings,
-        context.laws,
-        context
-            .limits
-            .unwrap_or_else(ResourceLimitProfile::norn_limits_v1),
-    )
-    .map_err(|detail| invalid("context", detail))?;
-    let findings = check_agent(agent_json, &context);
-    Ok(crate::abi_json(json!({
-        "format": AGENT_FORMAT,
-        "admitted": !has_errors(&findings),
-        "diagnostics": diagnostics_to_json(&findings),
     })))
 }
 

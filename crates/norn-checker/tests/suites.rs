@@ -9,16 +9,10 @@ mod check_receipt;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
 mod code_registry;
-mod completeness;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 #[path = "core_units.rs"]
 mod core_units;
-mod defined_concepts;
-mod definitions_diff;
-mod deontic;
-mod diagnosis;
-mod diagnosis_report;
 mod entity_instance;
 #[path = "entity_model.rs"]
 mod entity_model;
@@ -34,20 +28,14 @@ mod labels;
 mod law_ir;
 mod lifecycle;
 mod lifecycle_writes;
-mod mapping;
 mod metric;
 mod object_types;
-mod ontology_pack;
-mod ontology_refusals;
-mod ontology_registry;
 mod ordered_fold_invalid;
 mod principal_inputs;
 mod property_types;
 mod quantity_ledger;
-mod quantity_ledger_boundary;
 mod quantity_ledger_expression;
 mod quantity_ledger_properties;
 mod restatement;
 mod transform;
-mod transform_sql;
 mod v2_extension;

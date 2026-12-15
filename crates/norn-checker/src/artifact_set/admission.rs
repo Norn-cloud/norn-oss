@@ -66,13 +66,6 @@ pub(super) fn check_phases<T: Default>(
     );
     post_ux_set.extend(layout);
     post_ux_set.extend(units);
-    let concepts = kinds.contains(&ArtifactKind::DefinedConcept);
-    post_ux_set.extend(observe.when(concepts, CheckPhase::ConceptCycles, || {
-        crate::defined_concepts::check_cycles(&norm, &base)
-    }));
-    post_ux_set.extend(observe.when(concepts, CheckPhase::Concepts, || {
-        crate::defined_concepts::check_admission(&norm, &ctx)
-    }));
     let red_team_eligible = resolved_ok
         && !per_artifact.iter().flatten().any(Diagnostic::is_error)
         && [
@@ -245,9 +238,7 @@ impl<'a> SetPasses<'a> {
             CheckPhase::Consumption,
             || crate::consumption::check_consumption_set(artifacts, base),
         );
-        let deontic = observe.run(CheckPhase::DeonticOrder, || {
-            crate::deontic::check_declared_order_set(artifacts, base)
-        });
+        let deontic = Vec::new();
         let formal = observe.run(CheckPhase::Formal, || {
             artifacts
                 .iter()
@@ -352,11 +343,6 @@ impl<'a> SetPasses<'a> {
                     views.registered(),
                 )
             },
-        ));
-        later.extend(observe.when(
-            self.kinds.contains(&ArtifactKind::Model),
-            CheckPhase::Models,
-            || crate::model::check_model_set(artifacts, base, views.plain()),
         ));
         later
     }

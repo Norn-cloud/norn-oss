@@ -85,26 +85,11 @@ fn run(case: &Value) -> String {
         "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
-        "analyzeStructural" => w::analyze_structural_with_context_json(&arts(), &context()),
         "checkCoreProgram" => w::check_core_program_json(program()),
         "evaluateCoreProgram" => {
             w::evaluate_core_program_json(program(), case["inputsJson"].as_str().unwrap_or("{}"))
         }
         "canonicalRuntimeValue" => w::canonical_runtime_value_json(s("value")),
-        "functionContract" => w::function_contract_json(
-            &read(s("manifest")),
-            case["invocation"].as_str().map(read).as_deref(),
-            case["receipt"].as_str().map(read).as_deref(),
-        ),
-        "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
-        "compareClients" => {
-            let probe = read(s("probe"));
-            let rep = w::compare_completeness_json(&probe).expect("commerce projection");
-            let inp = format!(
-                r#"{{"probe":{probe},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{rep}}}}}]}}"#
-            );
-            return w::compare_clients_json(&inp).expect("commerce client comparison");
-        }
         "version" => Ok(w::version_json()),
         other => panic!("unknown call {other}"),
     };

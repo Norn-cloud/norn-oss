@@ -2157,19 +2157,12 @@ pub(crate) fn check_typed_root(
         ArtifactPayload::SourceSchema(_) | ArtifactPayload::Mapping(_) => {
             check_document_root(payload, &object, diagnostics, artifact_id);
         }
-        ArtifactPayload::DefinedConcept(_) => {
-            if let Err(error) = crate::defined_concepts::decode(payload) {
-                diagnostics.push(invalid_diagnostic(
-                    "defined_concept.validation.invalid_payload",
-                    error,
-                    "payload",
-                    artifact_id,
-                ));
-            }
-        }
         ArtifactPayload::Labels(_) => crate::labels::check_local(payload, diagnostics, artifact_id),
-        ArtifactPayload::Model(_) => crate::model::check_local(payload, diagnostics, artifact_id),
-        ArtifactPayload::Action(_) | ArtifactPayload::Rule(_) | ArtifactPayload::Law(_) => {}
+        ArtifactPayload::DefinedConcept(_)
+        | ArtifactPayload::Model(_)
+        | ArtifactPayload::Action(_)
+        | ArtifactPayload::Rule(_)
+        | ArtifactPayload::Law(_) => {}
     }
 }
 

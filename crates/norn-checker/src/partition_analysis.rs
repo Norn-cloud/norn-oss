@@ -1,6 +1,7 @@
+//! Minimal partition topology types retained for `norn-cell` federation.
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::ScopeRef;
 use norn_ir::cell_id::CellId;
 
 /// Kind of real-world authority that can own a partition.
@@ -28,7 +29,7 @@ pub struct AuthorityBoundary {
 }
 
 impl AuthorityBoundary {
-    pub(super) fn digest_key(&self) -> (&'static str, &str) {
+    fn digest_key(&self) -> (&'static str, &str) {
         let kind = match self.kind {
             AuthorityKind::Store => "store",
             AuthorityKind::Branch => "branch",
@@ -91,7 +92,7 @@ impl PartitionTopology {
     }
 
     /// Stable content digest used to bind a reviewed placement to its exact
-    /// candidate. The digest includes every authority boundary and cell id.
+    /// candidate.
     pub fn digest(&self) -> Result<String, String> {
         let placements: Vec<_> = self
             .placements
@@ -123,59 +124,14 @@ impl PartitionTopology {
         self.exchange_allowed.keys().collect()
     }
 
-    pub(super) fn permits_endpoint(&self, cell: &CellId) -> bool {
+    fn permits_endpoint(&self, cell: &CellId) -> bool {
         self.exchange_allowed.get(cell) == Some(&true)
     }
 
     /// A cell-wide message requires both endpoints to be declared and free of
-    /// local-only boundaries. It carries no more specific scope authority.
+    /// local-only boundaries.
     #[must_use]
     pub fn permits_exchange(&self, left: &CellId, right: &CellId) -> bool {
         left != right && self.permits_endpoint(left) && self.permits_endpoint(right)
     }
-}
-
-/// A durable review record for one exact topology transition in one cell scope.
-///
-/// The caller must load this record from its authenticated approval store. This
-/// type checks freshness and scope binding, but it does not authenticate a signer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TopologyApproval {
-    /// Organization, tenant, environment and optional narrower scope of review.
-    pub scope: ScopeRef,
-    /// Exact graph revision whose admitted dependencies were reviewed.
-    pub graph_digest: String,
-    /// Exact policy, flow, escrow and workload assumptions used by the review.
-    pub constraints_digest: String,
-    /// Exact currently installed topology digest.
-    pub from_topology_digest: String,
-    /// Exact proposed topology digest.
-    pub proposed_topology_digest: String,
-    /// Stable record identity from the approval store.
-    pub approval_id: String,
-}
-
-/// Why an approval record cannot authorize this proposed topology.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TopologyApprovalError {
-    /// The proposed placement violates a graph, law, flow or offline constraint.
-    UnsafeProposal(Vec<super::PlacementViolation>),
-    /// No approval record was supplied for a material placement change.
-    Missing,
-    /// A valid cell organization and environment scope are required.
-    IncompleteScope,
-    /// The approval belongs to another organization, tenant or environment.
-    ScopeMismatch,
-    /// The graph's admitted dependency closure changed after review.
-    StaleGraph,
-    /// Placement constraints or evidence changed after review.
-    StaleConstraints,
-    /// The installed topology changed after review.
-    StaleSourceTopology,
-    /// The candidate topology differs from the reviewed proposal.
-    StaleProposal,
-    /// Approval record identity is empty.
-    InvalidApprovalId,
-    /// Canonical digest calculation failed.
-    Digest(String),
 }
