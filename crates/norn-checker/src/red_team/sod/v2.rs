@@ -438,11 +438,8 @@ fn admit_v2_rule(rule: &RulePayloadV3, env: &CoreEnv, sys_ty: &CoreType) -> Opti
     let facts = ProgramFacts::admit_rule(rule, env).ok()?;
     let admitted = facts.admitted();
     let fp = &admitted.footprints().prefetch;
-    (facts.total()
-        && admitted.settings().is_empty()
-        && fp.whole_aliases.is_empty()
-        && fp.link_hops.is_empty())
-    .then_some(facts)
+    (admitted.settings().is_empty() && fp.whole_aliases.is_empty() && fp.link_hops.is_empty())
+        .then_some(facts)
 }
 
 fn is_exact_host_actor_let(program: &CoreProgram, sys_ty: &CoreType, entry: &Let) -> bool {
@@ -487,7 +484,8 @@ fn is_exact_host_actor_stamp_rule(
     matches!(rule.output, CoreType::Text { .. })
         && admit_v2_rule(&rule, &v2_core_env(parsed), &sys_ty).is_some_and(|facts| {
             let adm = facts.admitted();
-            matches!(adm.range(), Abs::Text { .. })
+            matches!(adm.totality(), norn_core::Totality::Total)
+                && matches!(adm.range(), Abs::Text { .. })
                 && adm.footprints().prefetch.by_source.is_empty()
                 && rule
                     .program
@@ -783,7 +781,8 @@ fn guard_rule_is_sound(
         })
         && admit_v2_rule(rule, env, sys_ty).is_some_and(|facts| {
             let adm = facts.admitted();
-            *adm.range() == Abs::Bool
+            facts.total()
+                && *adm.range() == Abs::Bool
                 && adm.footprints().prefetch.by_source.iter().all(|(src, fp)| {
                     *src == ReadSource::Snapshot
                         && fp.exists.is_empty()
