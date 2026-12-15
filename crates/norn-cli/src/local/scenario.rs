@@ -7,26 +7,19 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-mod connector_fault;
 mod reveal;
 pub(super) mod seed;
-mod upload;
 use clap::Args;
-use connector_fault::run_connector_fault_step;
-pub(super) use connector_fault::{ConnectorFaultExpect, ConnectorFaultStep};
 use norn_api::actions::ActionQuery;
-use norn_api::local_cell::{FixtureDispatch, LocalActor, LocalCell, ScenarioCell};
+use norn_api::local_cell::{LocalActor, LocalCell, ScenarioCell};
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
-use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::RuntimeValue;
 use reveal::run_reveal_step;
 pub(super) use reveal::{RevealExpect, RevealStep};
-use seed::run_seed_step;
-pub(super) use seed::{SeedLink, SeedStep};
+use seed::SeedStep;
 use serde_json::Value;
-use upload::run_upload_step;
 
 use crate::authoring::CommandOutput;
 
@@ -36,8 +29,8 @@ use super::pack::{
 };
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
-    check_get_object_result, check_list_objects_result, check_plan_result, check_receipt_result,
-    render_json_summary, render_text_summary, step_report_entry,
+    check_get_object_result, check_list_objects_result, check_plan_result, render_json_summary,
+    render_text_summary, step_report_entry,
 };
 use super::scenario_parse::parse_scenario;
 use super::scenario_schema::scenario_json_schema;
@@ -60,7 +53,6 @@ pub(super) struct Scenario {
     pub(super) clock_ms: Option<u64>,
     pub(super) pack: Option<PackInput>,
     pub(super) base_packs: Vec<PathBuf>,
-    pub(super) function_authorities: Vec<String>,
     pub(super) steps: Vec<ScenarioStep>,
     /// When set (MCP `norn.test`), every pack compiles confined inside this directory.
     pub(super) boundary_root: Option<PathBuf>,
@@ -116,31 +108,13 @@ pub(super) struct ActionStep {
 }
 
 #[derive(Debug)]
-pub(super) enum UploadFixture {
-    Text(String),
-    Base64(String),
-    File(PathBuf),
-}
+pub(super) struct UploadStep;
 
 #[derive(Debug)]
-pub(super) struct UploadStep {
-    pub(super) actor: Option<LocalActor>,
-    pub(super) scope: StepScope,
-    pub(super) fixture: UploadFixture,
-    pub(super) file_name: String,
-    pub(super) content_type: String,
-    pub(super) sha256: String,
-    pub(super) bind: Option<String>,
-    pub(super) ingest: Option<PinnedIngestRequest>,
-    pub(super) expect: StepExpect,
-}
+pub(super) struct RetainReceiptStep;
 
 #[derive(Debug)]
-pub(super) struct RetainReceiptStep {
-    pub(super) bind: Option<String>,
-    pub(super) dispatch: FixtureDispatch,
-    pub(super) expect: StepExpect,
-}
+pub(super) struct ConnectorFaultStep;
 
 #[derive(Debug)]
 pub(super) struct QuestionStep {
@@ -178,6 +152,10 @@ pub(super) struct ListObjectsStep {
 
 /// Payload for an `assert_quarantine` scenario step: a reviewed read as `actor`.
 #[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "kept for exhaustive match compatibility with unowned CLI modules"
+)]
 pub(super) struct AssertQuarantineStep {
     pub(super) object_type: String,
     pub(super) id: String,
@@ -189,6 +167,10 @@ pub(super) struct AssertQuarantineStep {
 
 /// One validated scenario step (boxed payloads keep every variant uniform in size).
 #[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "kept for exhaustive match compatibility with unowned CLI modules"
+)]
 pub(super) enum ScenarioStep {
     AdvanceClock {
         ms: u64,
@@ -589,10 +571,6 @@ pub(super) fn run_started_scenario(
         Err(BootFailure::Io(msg)) => return Err(msg),
     };
     let _stage = crate::cache::stage("scenario_steps");
-    if !scenario.function_authorities.is_empty() {
-        cell.grant_function_authorities(&scenario.function_authorities)
-            .map_err(|refusal| format!("{}: {}", scenario.name, super::format_refusal(&refusal)))?;
-    }
     let mut bindings = Bindings::default();
     let mut reports = Vec::with_capacity(scenario.steps.len());
     let mut all_ok = true;
@@ -665,26 +643,13 @@ fn execute_step(
     bindings: &mut Bindings,
 ) -> Result<Result<(), String>, String> {
     match step {
-        ScenarioStep::Observation {
-            observed,
-            mapping,
-            replayed,
-        } => Ok(run_observation_step(cell, observed, mapping, *replayed)),
-        ScenarioStep::AssertQuarantine(s) => Ok(run_assert_quarantine_step(cell, scenario, s)),
-        ScenarioStep::AssertInvariant {
-            program,
-            object_type,
-            holds,
-        } => {
-            let actual = cell
-                .explore_invariant_holds(program, object_type.as_deref())
-                .map_err(|refusal| super::format_refusal(&refusal))?;
-            Ok(if actual == *holds {
-                Ok(())
-            } else {
-                Err(format!("expected invariant holds={holds}, got {actual}"))
-            })
-        }
+        ScenarioStep::Observation { .. }
+        | ScenarioStep::AssertQuarantine(_)
+        | ScenarioStep::AssertInvariant { .. }
+        | ScenarioStep::Seed(_)
+        | ScenarioStep::RetainFunctionReceipt(_)
+        | ScenarioStep::ConnectorFault(_)
+        | ScenarioStep::Upload(_) => Ok(Err("legacy scenario step removed in v2".to_owned())),
 
         ScenarioStep::AdvanceClock { ms } => {
             let _next = cell.advance_clock(*ms);
@@ -715,26 +680,10 @@ fn execute_step(
         ScenarioStep::Plan(s) => run_plan_step(cell, base, scenario, s),
         ScenarioStep::Apply(s) => run_apply_step(cell, base, scenario, s),
         ScenarioStep::Action(s) => run_action_step(cell, scenario, s, bindings),
-        ScenarioStep::Seed(s) => run_seed_step(cell, scenario, s, step_idx),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
         ScenarioStep::Reveal(s) => Ok(run_reveal_step(cell, scenario, s, step_idx)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
-        ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, bindings)),
-        ScenarioStep::ConnectorFault(s) => Ok(run_connector_fault_step(cell, s)),
-        ScenarioStep::Upload(s) => Ok(run_upload_step(cell, scenario, s, bindings)),
     }
-}
-
-fn run_retain_step(
-    cell: &ScenarioCell,
-    step: &RetainReceiptStep,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    let retained = cell.retain_fixture_receipt(&step.dispatch);
-    if let (Ok(digest), Some(name)) = (&retained, &step.bind) {
-        bindings.receipts.insert(name.clone(), digest.clone());
-    }
-    check_receipt_result(retained, &step.expect)
 }
 
 fn with_bindings<'a>(
@@ -943,44 +892,6 @@ fn collect_scenario_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         return Err("no scenario JSON files found".to_owned());
     }
     Ok(files)
-}
-
-fn run_observation_step(
-    cell: &ScenarioCell,
-    observed: &RuntimeValue,
-    mapping: &RuntimeValue,
-    replayed: Option<bool>,
-) -> Result<(), String> {
-    let raw = norn_ir::runtime::decode(observed)?;
-    let input = norn_ir::runtime::decode(mapping)?;
-    let capture = cell
-        .capture_observation(&raw, &input)
-        .map_err(|refusal| super::format_refusal(&refusal))?;
-    if replayed.is_some_and(|expected| expected != capture.replayed) {
-        return Err(format!(
-            "expected replayed={replayed:?}, got {}",
-            capture.replayed
-        ));
-    }
-    Ok(())
-}
-
-fn run_assert_quarantine_step(
-    cell: &ScenarioCell,
-    scenario: &Scenario,
-    step: &AssertQuarantineStep,
-) -> Result<(), String> {
-    let sq = step_scope_query(scenario, &step.scope);
-    let quality = cell
-        .inspect_observation(&sq, step.actor.as_ref(), &step.object_type, &step.id)
-        .map_err(|refusal| super::format_refusal(&refusal))?;
-    if quality.quarantined != step.quarantined || quality.finding_count != step.finding_count {
-        return Err(format!(
-            "expected quarantined={}, findings={}; got quarantined={}, findings={}",
-            step.quarantined, step.finding_count, quality.quarantined, quality.finding_count
-        ));
-    }
-    Ok(())
 }
 
 fn run_question_step(

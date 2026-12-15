@@ -11,12 +11,11 @@ use norn_api::local_cell::ScenarioCell;
 use super::pack::{LoadedBaseLayers, LoadedPacks, MAX_PACK_BYTES, PackInput};
 use super::scenario::seed::{SeedTargetKey, collect_seed_targets};
 use super::scenario::{
-    Scenario, ScenarioOutcome, ScenarioStep, TestArgs, UploadFixture, render_test_outcomes,
-    run_started_scenario,
+    Scenario, ScenarioOutcome, ScenarioStep, TestArgs, render_test_outcomes, run_started_scenario,
 };
 use super::scenario_parse::parse_loaded_scenario;
 use super::{
-    BootFailure, SnapshotAccess, collect_referenced_questions, format_refusal, load_boot_app_layer,
+    BootFailure, SnapshotAccess, collect_referenced_questions, load_boot_app_layer,
     load_boot_base_layers, open_scenario_cell, scenario_snapshot, scenario_start_ms,
 };
 use crate::authoring::{
@@ -53,9 +52,7 @@ struct PreparedBoot {
     start_ms: u64,
     seed_targets: Vec<SeedTargetKey>,
     referenced_questions: BTreeSet<String>,
-    standalone_key: Vec<String>,
     snapshot: Option<SnapshotEntry>,
-    warmed: Option<Result<ScenarioCell, BootFailure>>,
 }
 
 impl PreparedBoot {
@@ -77,10 +74,10 @@ type BootPlan = Result<PreparedBoot, BootFailure>;
 type Outcome = Result<ScenarioOutcome, String>;
 
 fn scenario_has_external_step_io(scenario: &Scenario) -> bool {
-    scenario.steps.iter().any(|step| {
-        matches!(step, ScenarioStep::Plan(_) | ScenarioStep::Apply(_))
-            || matches!(step, ScenarioStep::Upload(upload) if matches!(upload.fixture, UploadFixture::File(_)))
-    })
+    scenario
+        .steps
+        .iter()
+        .any(|step| matches!(step, ScenarioStep::Plan(_) | ScenarioStep::Apply(_)))
 }
 
 /// A scenario's boot key includes scope, start time, and the compiled base/app/retained
@@ -158,7 +155,7 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
             let snapshot = snapshots_by_pack
                 .entry(key)
                 .or_default()
-                .entry((start_ms, seed_targets.clone(), standalone_key.clone()))
+                .entry((start_ms, seed_targets.clone(), standalone_key))
                 .or_insert_with(|| {
                     let _stage = cache::stage("scenario_setup");
                     scenario_snapshot(
@@ -175,9 +172,7 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
                 start_ms,
                 seed_targets,
                 referenced_questions,
-                standalone_key,
                 snapshot: snapshot.clone(),
-                warmed: None,
             })
         })
         .collect()
@@ -281,73 +276,11 @@ fn load_packs_parallel<'a>(
         .collect()
 }
 
-fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
-    let mut groups: BTreeMap<(PackKey<'_>, SnapshotKey), Vec<usize>> = BTreeMap::new();
-    for (idx, (scenario, plan)) in scenarios.iter().zip(plans.iter()).enumerate() {
-        let Ok(prepared) = plan else { continue };
-        let key = PackKey {
-            org: &scenario.org,
-            env: &scenario.env,
-            base: &scenario.base_packs,
-            app: scenario.pack.as_ref(),
-            boundary: scenario.boundary_root.as_deref(),
-        };
-        groups
-            .entry((
-                key,
-                (
-                    prepared.start_ms,
-                    prepared.seed_targets.clone(),
-                    prepared.standalone_key.clone(),
-                ),
-            ))
-            .or_default()
-            .push(idx);
-    }
-    for ((_, (start_ms, _, _)), indices) in groups {
-        let Some((&first, rest)) = indices.split_first() else {
-            continue;
-        };
-        if rest.is_empty() {
-            continue;
-        }
-        let template = match (plans.get(first), scenarios.get(first)) {
-            (Some(Ok(prepared)), Some(scenario)) => prepared.open(scenario, true),
-            _ => continue,
-        };
-        match template {
-            Ok(cell) => {
-                for &idx in rest {
-                    if let Some(Ok(prepared)) = plans.get_mut(idx) {
-                        let _stage = cache::stage("scenario_setup");
-                        let cloned = cell
-                            .clone_fresh_in_memory(start_ms)
-                            .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)));
-                        prepared.warmed = Some(cloned);
-                    }
-                }
-                if let Some(Ok(prepared)) = plans.get_mut(first) {
-                    prepared.warmed = Some(Ok(cell));
-                }
-            }
-            Err(failure) => {
-                for &idx in &indices {
-                    if let Some(Ok(prepared)) = plans.get_mut(idx) {
-                        prepared.warmed = Some(Err(failure.clone()));
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn run_chunk(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [Option<Outcome>]) {
     for ((scenario, plan), slot) in scenarios.iter().zip(plans).zip(outcomes) {
         let boot = match plan {
             Ok(prepared) => prepared
-                .warmed
-                .take()
-                .unwrap_or_else(|| prepared.open(scenario, false))
+                .open(scenario, false)
                 .map(|cell| (cell, prepared.packs.base.clone())),
             Err(failure) => Err(failure.clone()),
         };
@@ -370,7 +303,6 @@ pub(super) fn run_scenarios(scenarios: &[Scenario]) -> Result<Vec<ScenarioOutcom
         }
         entry
     };
-    warm_shared_snapshots(scenarios, &mut plans);
     let mut outcomes: Vec<Option<Outcome>> = (0..scenarios.len()).map(|_| None).collect();
     if scenarios.len() <= 1 {
         run_chunk(scenarios, &mut plans, &mut outcomes);

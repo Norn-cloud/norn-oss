@@ -553,10 +553,8 @@ pub fn provision_cell<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(HostStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
-    let model = crate::host::reopen_model(
-        &input.canonical_set,
-        crate::action_admission::Serving::ACTIONS,
-    )?;
+    let model =
+        crate::host::reopen_model(&input.canonical_set, crate::kernel_set::Serving::ACTIONS)?;
     let store =
         HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
             if matches!(error, CellError::IdempotencyConflict(_)) {
