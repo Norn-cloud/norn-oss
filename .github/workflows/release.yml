@@ -52,6 +52,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  performance:
+    needs: build
+    permissions:
+      contents: read # Check out the measured revision.
+      actions: read # Sample recent CI durations.
+    uses: ./.github/workflows/performance.yml
+    with:
+      from_release: true
+
   heavy-verify:
     name: Release heavy property, simulation, VOPR, and TS verification
     if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_heavy_verification != false) }}
