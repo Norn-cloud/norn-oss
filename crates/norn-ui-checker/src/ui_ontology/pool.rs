@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use norn_checker::consumption::ConsumptionIndex;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, ArtifactPayload, EntityRoot,
-    Property, PropertyType, PropertyTypeDef, ScopeRef, WidgetUx,
+    JsonValue, Property, PropertyType, PropertyTypeDef, ScopeRef, WidgetUx,
 };
 
 const MEASURE_ANCESTORS: &[&str] = &["core.Measure", "core.Money"];
@@ -40,53 +40,63 @@ impl OntologyPool {
     pub(super) fn build<'a>(pool: impl IntoIterator<Item = &'a ArtifactEnvelope>) -> Self {
         let pool: Vec<_> = pool.into_iter().collect();
         let consumption = ConsumptionIndex::from_artifacts(pool.iter().copied());
-        let mut object_by_artifact = BTreeMap::new();
-        let mut property_types = BTreeMap::new();
-        let mut actions_by_version = BTreeMap::new();
-        let mut actions = BTreeMap::new();
+        let (mut object_by_artifact, mut property_types) = (BTreeMap::new(), BTreeMap::new());
+        let (mut actions_by_version, mut actions) = (BTreeMap::new(), BTreeMap::new());
         let mut widgets = Vec::new();
         for artifact in pool {
-            if let ArtifactPayload::Entity(payload) = &artifact.payload
-                && let Ok(root) = serde_json::to_value(payload.to_json_value())
-                    .and_then(serde_json::from_value::<EntityRoot>)
-            {
-                match root {
-                    EntityRoot::V2(entity) => {
-                        object_by_artifact.insert(
-                            artifact.artifact_id.clone(),
-                            entity.object_type.name.as_str().to_owned(),
-                        );
-                    }
-                    EntityRoot::V2PropertyTypes(catalog) => {
-                        for def in catalog.property_types {
-                            property_types.insert(def.name.as_str().to_owned(), def);
+            match &artifact.payload {
+                ArtifactPayload::Entity(payload) => {
+                    if let Ok(root) = serde_json::to_value(payload.to_json_value())
+                        .and_then(serde_json::from_value::<EntityRoot>)
+                    {
+                        if let EntityRoot::V2(ent) = root {
+                            object_by_artifact.insert(
+                                artifact.artifact_id.clone(),
+                                ent.object_type.name.as_str().to_owned(),
+                            );
+                        } else if let EntityRoot::V2PropertyTypes(cat) = root {
+                            for def in cat.property_types {
+                                property_types.insert(def.name.as_str().to_owned(), def);
+                            }
                         }
                     }
-                    EntityRoot::V2Interface(_)
-                    | EntityRoot::V2Extension(_)
-                    | EntityRoot::V2Markings(_)
-                    | EntityRoot::V1(_) => {}
                 }
-            }
-            if let ArtifactPayload::Action(payload) = &artifact.payload
-                && let Ok(root) = serde_json::to_value(payload.to_json_value())
-                    .and_then(serde_json::from_value::<ActionRoot>)
-            {
-                actions_by_version.insert(
-                    (artifact.artifact_id.clone(), artifact.version.clone()),
-                    root.clone(),
-                );
-                actions.insert(artifact.artifact_id.clone(), root);
-            }
-            if let ArtifactPayload::Widget(payload) = &artifact.payload
-                && let Some(raw_ux) = payload.ux.as_value()
-                && let Ok(ux) =
-                    serde_json::to_value(raw_ux).and_then(serde_json::from_value::<WidgetUx>)
-            {
-                widgets.push(IndexedWidget {
-                    envelope: artifact.clone(),
-                    ux,
-                });
+                ArtifactPayload::Action(payload) => {
+                    if let Ok(root) = serde_json::to_value(payload.to_json_value())
+                        .and_then(serde_json::from_value::<ActionRoot>)
+                    {
+                        actions_by_version.insert(
+                            (artifact.artifact_id.clone(), artifact.version.clone()),
+                            root.clone(),
+                        );
+                        actions.insert(artifact.artifact_id.clone(), root);
+                    }
+                }
+                ArtifactPayload::Widget(payload) => {
+                    if let Some(raw_ux) = payload.ux.as_value()
+                        && let Ok(ux) = serde_json::to_value(raw_ux)
+                            .and_then(serde_json::from_value::<WidgetUx>)
+                    {
+                        widgets.push(IndexedWidget {
+                            envelope: artifact.clone(),
+                            ux,
+                        });
+                    }
+                }
+                ArtifactPayload::Relation(_)
+                | ArtifactPayload::Derived(_)
+                | ArtifactPayload::Rule(_)
+                | ArtifactPayload::Connector(_)
+                | ArtifactPayload::Customization(_)
+                | ArtifactPayload::Setting(_)
+                | ArtifactPayload::BusinessPack(_)
+                | ArtifactPayload::Policy(_)
+                | ArtifactPayload::SourceSchema(_)
+                | ArtifactPayload::Mapping(_)
+                | ArtifactPayload::Law(_)
+                | ArtifactPayload::DefinedConcept(_)
+                | ArtifactPayload::Labels(_)
+                | ArtifactPayload::Model(_) => {}
             }
         }
         Self {
@@ -115,41 +125,37 @@ impl OntologyPool {
         ux: &WidgetUx,
         action_id: &str,
     ) -> Option<&'a ActionRoot> {
-        if let Some(binding) = ux
+        if let Some(bnd) = ux
             .action_bindings
             .iter()
-            .find(|b| b.binding_id == action_id)
+            .find(|bn| bn.binding_id == action_id)
+            .or_else(|| {
+                ux.action_bindings
+                    .iter()
+                    .find(|bn| bn.action.id == action_id)
+            })
         {
             return self
                 .actions_by_version
-                .get(&(binding.action.id.clone(), binding.action.version.clone()));
-        }
-        if let Some(binding) = ux.action_bindings.iter().find(|b| b.action.id == action_id) {
-            return self
-                .actions_by_version
-                .get(&(binding.action.id.clone(), binding.action.version.clone()));
+                .get(&(bnd.action.id.clone(), bnd.action.version.clone()));
         }
         if let Some(dep) = owner
             .dependencies
             .iter()
-            .find(|d| d.kind == ArtifactKind::Action && d.artifact_id == action_id)
-            && let Some(version) = dep.version.as_deref()
+            .find(|dp| dp.kind == ArtifactKind::Action && dp.artifact_id == action_id)
+            && let Some(ver) = dep.version.as_deref()
         {
             return self
                 .actions_by_version
-                .get(&(action_id.to_owned(), version.to_owned()));
+                .get(&(action_id.to_owned(), ver.to_owned()));
         }
         self.actions.get(action_id)
     }
 
-    pub(super) fn resolve_action_by_ref(
-        &self,
-        action_id: &str,
-        version: &str,
-    ) -> Option<&ActionRoot> {
+    pub(super) fn resolve_action_by_ref(&self, id: &str, version: &str) -> Option<&ActionRoot> {
         self.actions_by_version
-            .get(&(action_id.to_owned(), version.to_owned()))
-            .or_else(|| self.actions.get(action_id))
+            .get(&(id.to_owned(), version.to_owned()))
+            .or_else(|| self.actions.get(id))
     }
 
     pub(super) fn action_root_target_object(&self, root: &ActionRoot) -> Option<String> {
@@ -162,7 +168,7 @@ impl OntologyPool {
             return Some(self.resolve_object_name(kind));
         }
         let kind = v2_action_target_kind(root)
-            .or_else(|| root.writes.first().map(|w| w.entity_kind.as_str()))?;
+            .or_else(|| root.writes.first().map(|wr| wr.entity_kind.as_str()))?;
         Some(self.resolve_object_name(kind))
     }
 
@@ -170,136 +176,93 @@ impl OntologyPool {
         self.consumption
             .object_lineage_names(candidate)
             .iter()
-            .any(|name| name == ancestor)
+            .any(|nm| nm == ancestor)
     }
 
-    pub(super) fn implements_or_extends(&self, object_type: &str, targets: &[&str]) -> bool {
+    /// Unified BFS over an object's `extends` chain and transitive `implements` interfaces.
+    fn lineage_chain(&self, object_type: &str) -> (Vec<String>, Vec<String>) {
         let resolved = self.resolve_object_name(object_type);
-        if targets.contains(&resolved.as_str()) {
-            return true;
-        }
-        let mut obj_seen = BTreeSet::new();
-        let mut iface_queue = VecDeque::new();
-        let mut cursor = Some(resolved);
-        while let Some(current) = cursor.take() {
-            if !obj_seen.insert(current.clone()) {
-                break;
-            }
-            if targets.contains(&current.as_str()) {
-                return true;
-            }
-            if let Some(def) = self.consumption.object(&current) {
-                for iface in &def.implements {
-                    iface_queue.push_back(iface.as_str().to_owned());
-                }
-                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
-            }
-        }
-        let mut iface_seen = BTreeSet::new();
-        while let Some(iface_name) = iface_queue.pop_front() {
-            if !iface_seen.insert(iface_name.clone()) {
-                continue;
-            }
-            if targets.contains(&iface_name.as_str()) {
-                return true;
-            }
-            if let Some(iface_def) = self.consumption.interface(&iface_name) {
-                for parent in &iface_def.extends {
-                    iface_queue.push_back(parent.as_str().to_owned());
-                }
-            }
-        }
-        false
-    }
-
-    pub(super) fn property_type_of(
-        &self,
-        object_type: &str,
-        property_id: &str,
-        consumer_scope: &ScopeRef,
-    ) -> Option<&PropertyType> {
-        let resolved = self.resolve_object_name(object_type);
-        let mut obj_seen = BTreeSet::new();
-        let mut iface_queue = VecDeque::new();
+        let (mut objs, mut ifaces, mut obj_seen, mut iface_seen) =
+            (Vec::new(), Vec::new(), BTreeSet::new(), BTreeSet::new());
+        let mut iface_q = VecDeque::new();
         let mut cursor = if self.consumption.object(&resolved).is_none()
             && self.consumption.interface(&resolved).is_some()
         {
-            iface_queue.push_back(resolved);
+            iface_q.push_back(resolved);
             None
         } else {
             Some(resolved)
         };
-        while let Some(current) = cursor.take() {
-            if !obj_seen.insert(current.clone()) {
+        while let Some(cur) = cursor.take() {
+            if !obj_seen.insert(cur.clone()) {
                 break;
             }
-            if let Some(def) = self.consumption.object(&current) {
-                if let Some(prop) = def.properties.iter().find(|p| p.id.as_str() == property_id) {
-                    return Some(&prop.property_type);
-                }
-                if let Some(prop) = self
-                    .consumption
-                    .extensions_for_scope(consumer_scope)
-                    .into_iter()
-                    .filter(|ext| ext.target.as_str() == current)
-                    .find_map(|ext| ext.properties.iter().find(|p| p.id.as_str() == property_id))
-                {
-                    return Some(&prop.property_type);
-                }
-                for iface in &def.implements {
-                    iface_queue.push_back(iface.as_str().to_owned());
-                }
-                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
+            if let Some(def) = self.consumption.object(&cur) {
+                iface_q.extend(def.implements.iter().map(|nm| nm.as_str().to_owned()));
+                cursor = def.extends.as_ref().map(|nm| nm.as_str().to_owned());
             }
+            objs.push(cur);
         }
-        let mut iface_seen = BTreeSet::new();
-        while let Some(iface_name) = iface_queue.pop_front() {
-            if !iface_seen.insert(iface_name.clone()) {
+        while let Some(iname) = iface_q.pop_front() {
+            if !iface_seen.insert(iname.clone()) {
                 continue;
             }
-            if let Some(iface_def) = self.consumption.interface(&iface_name) {
-                if let Some(prop) = iface_def
-                    .properties
-                    .iter()
-                    .find(|p| p.id.as_str() == property_id)
-                {
-                    return Some(&prop.property_type);
-                }
-                for parent in &iface_def.extends {
-                    iface_queue.push_back(parent.as_str().to_owned());
-                }
+            if let Some(def) = self.consumption.interface(&iname) {
+                iface_q.extend(def.extends.iter().map(|nm| nm.as_str().to_owned()));
             }
+            ifaces.push(iname);
         }
-        None
+        (objs, ifaces)
+    }
+
+    pub(super) fn implements_or_extends(&self, object_type: &str, targets: &[&str]) -> bool {
+        let target_set: BTreeSet<&str> = targets.iter().copied().collect();
+        let (objs, ifaces) = self.lineage_chain(object_type);
+        objs.iter()
+            .chain(&ifaces)
+            .any(|nm| BTreeSet::contains(&target_set, nm.as_str()))
     }
 
     pub(super) fn property_of(
         &self,
         object_type: &str,
         property_id: &str,
-        consumer_scope: &ScopeRef,
+        scope: &ScopeRef,
     ) -> Option<&Property> {
-        let resolved = self.resolve_object_name(object_type);
-        let mut obj_seen = BTreeSet::new();
-        let mut cursor = Some(resolved);
-        while let Some(current) = cursor.take() {
-            if !obj_seen.insert(current.clone()) {
-                break;
+        let (objs, _) = self.lineage_chain(object_type);
+        let exts = self.consumption.extensions_for_scope(scope);
+        for cur in &objs {
+            if let Some(def) = self.consumption.object(cur)
+                && let Some(prop) = find_prop(&def.properties, property_id)
+            {
+                return Some(prop);
             }
-            if let Some(def) = self.consumption.object(&current) {
-                if let Some(prop) = def.properties.iter().find(|p| p.id.as_str() == property_id) {
-                    return Some(prop);
-                }
-                if let Some(prop) = self
-                    .consumption
-                    .extensions_for_scope(consumer_scope)
-                    .into_iter()
-                    .filter(|ext| ext.target.as_str() == current)
-                    .find_map(|ext| ext.properties.iter().find(|p| p.id.as_str() == property_id))
+            for ext in &exts {
+                if ext.target.as_str() == cur
+                    && let Some(prop) = find_prop(&ext.properties, property_id)
                 {
                     return Some(prop);
                 }
-                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn property_type_of(
+        &self,
+        object_type: &str,
+        property_id: &str,
+        scope: &ScopeRef,
+    ) -> Option<&PropertyType> {
+        if let Some(prop) = self.property_of(object_type, property_id, scope) {
+            return Some(&prop.property_type);
+        }
+        let (_, ifaces) = self.lineage_chain(object_type);
+        for iname in &ifaces {
+            if let Some(def) = self.consumption.interface(iname)
+                && let Some(prop) = find_iface_prop(&def.properties, property_id)
+            {
+                return Some(&prop.property_type);
             }
         }
         None
@@ -308,73 +271,50 @@ impl OntologyPool {
     pub(super) fn object_measure_properties(
         &self,
         object_type: &str,
-        consumer_scope: &ScopeRef,
+        scope: &ScopeRef,
     ) -> BTreeSet<String> {
-        let resolved = self.resolve_object_name(object_type);
+        let (objs, ifaces) = self.lineage_chain(object_type);
+        let exts = self.consumption.extensions_for_scope(scope);
         let mut props = BTreeSet::new();
-        let mut obj_seen = BTreeSet::new();
-        let mut iface_queue = VecDeque::new();
-        let mut cursor = Some(resolved);
-        while let Some(current) = cursor.take() {
-            if !obj_seen.insert(current.clone()) {
-                break;
+        let mut scan = |list: &[Property]| {
+            for prop in list {
+                if self.prop_requires_unit(prop) {
+                    props.insert(prop.id.as_str().to_owned());
+                }
             }
-            if let Some(def) = self.consumption.object(&current) {
-                for prop in &def.properties {
-                    if prop.currency_field.is_some()
-                        || prop.semantic_unit.is_some()
-                        || self.type_has_unit_or_currency(&prop.property_type, &mut BTreeSet::new())
-                    {
-                        props.insert(prop.id.as_str().to_owned());
-                    }
+        };
+        for cur in &objs {
+            if let Some(def) = self.consumption.object(cur) {
+                scan(&def.properties);
+            }
+            for ext in &exts {
+                if ext.target.as_str() == cur {
+                    scan(&ext.properties);
                 }
-                for ext in self
-                    .consumption
-                    .extensions_for_scope(consumer_scope)
-                    .into_iter()
-                    .filter(|ext| ext.target.as_str() == current)
-                {
-                    for prop in &ext.properties {
-                        if prop.currency_field.is_some()
-                            || prop.semantic_unit.is_some()
-                            || self.type_has_unit_or_currency(
-                                &prop.property_type,
-                                &mut BTreeSet::new(),
-                            )
-                        {
-                            props.insert(prop.id.as_str().to_owned());
-                        }
-                    }
-                }
-                for iface in &def.implements {
-                    iface_queue.push_back(iface.as_str().to_owned());
-                }
-                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
             }
         }
-        let mut iface_seen = BTreeSet::new();
-        while let Some(iface_name) = iface_queue.pop_front() {
-            if !iface_seen.insert(iface_name.clone()) {
-                continue;
-            }
-            if let Some(iface_def) = self.consumption.interface(&iface_name) {
-                for prop in &iface_def.properties {
+        for iname in &ifaces {
+            if let Some(def) = self.consumption.interface(iname) {
+                for prop in &def.properties {
                     if self.type_has_unit_or_currency(&prop.property_type, &mut BTreeSet::new()) {
                         props.insert(prop.id.as_str().to_owned());
                     }
-                }
-                for parent in &iface_def.extends {
-                    iface_queue.push_back(parent.as_str().to_owned());
                 }
             }
         }
         props
     }
 
-    pub(super) fn is_measure_object(&self, object_type: &str, consumer_scope: &ScopeRef) -> bool {
+    fn prop_requires_unit(&self, prop: &Property) -> bool {
+        prop.currency_field.is_some()
+            || prop.semantic_unit.is_some()
+            || self.type_has_unit_or_currency(&prop.property_type, &mut BTreeSet::new())
+    }
+
+    pub(super) fn is_measure_object(&self, object_type: &str, scope: &ScopeRef) -> bool {
         self.implements_or_extends(object_type, MEASURE_ANCESTORS)
             || !self
-                .object_measure_properties(object_type, consumer_scope)
+                .object_measure_properties(object_type, scope)
                 .is_empty()
     }
 
@@ -382,120 +322,93 @@ impl OntologyPool {
         &self,
         object_type: &str,
         property_id: &str,
-        consumer_scope: &ScopeRef,
+        scope: &ScopeRef,
     ) -> MeasurePropertyStatus {
         if self.implements_or_extends(object_type, MEASURE_ANCESTORS) {
             return MeasurePropertyStatus::RequiresUnitOrCurrency;
         }
-        if let Some(prop) = self.property_of(object_type, property_id, consumer_scope)
+        if let Some(prop) = self.property_of(object_type, property_id, scope)
             && (prop.currency_field.is_some() || prop.semantic_unit.is_some())
         {
             return MeasurePropertyStatus::RequiresUnitOrCurrency;
         }
-        match self.property_type_of(object_type, property_id, consumer_scope) {
-            Some(prop_type) => {
-                if self.type_has_unit_or_currency(prop_type, &mut BTreeSet::new()) {
-                    MeasurePropertyStatus::RequiresUnitOrCurrency
-                } else {
-                    MeasurePropertyStatus::Unitless
-                }
+        match self.property_type_of(object_type, property_id, scope) {
+            Some(ty) if self.type_has_unit_or_currency(ty, &mut BTreeSet::new()) => {
+                MeasurePropertyStatus::RequiresUnitOrCurrency
             }
+            Some(_) => MeasurePropertyStatus::Unitless,
             None => MeasurePropertyStatus::UnknownProperty,
         }
     }
 
-    fn type_has_unit_or_currency(
-        &self,
-        prop_type: &PropertyType,
-        seen_refs: &mut BTreeSet<String>,
-    ) -> bool {
-        match prop_type {
-            PropertyType::Decimal {
-                unit,
-                currency_source,
-                per_unit,
-                unit_source,
-                ..
-            } => {
-                unit.is_some()
-                    || currency_source.is_some()
-                    || per_unit.is_some()
-                    || !unit_source.is_empty()
-            }
-            PropertyType::DecimalBinding { .. } => true,
-            PropertyType::Ref {
-                name, unit_source, ..
-            } => {
-                if !unit_source.is_empty() || MEASURE_REF_NAMES.contains(&name.as_str()) {
-                    return true;
-                }
-                if !seen_refs.insert(name.as_str().to_owned()) {
-                    return false;
-                }
-                self.property_types.get(name.as_str()).is_some_and(|def| {
-                    self.type_has_unit_or_currency(&def.property_type, seen_refs)
-                })
-            }
-            PropertyType::Text { .. }
-            | PropertyType::Integer { .. }
-            | PropertyType::Boolean {}
-            | PropertyType::Timestamp { .. }
-            | PropertyType::Date {}
-            | PropertyType::Duration {}
-            | PropertyType::Enum { .. }
-            | PropertyType::Record { .. }
-            | PropertyType::JsonExt { .. } => false,
+    fn type_has_unit_or_currency(&self, ty: &PropertyType, seen: &mut BTreeSet<String>) -> bool {
+        if let PropertyType::Decimal {
+            unit,
+            currency_source,
+            per_unit,
+            unit_source,
+            ..
+        } = ty
+        {
+            unit.is_some()
+                || currency_source.is_some()
+                || per_unit.is_some()
+                || !unit_source.is_empty()
+        } else if matches!(ty, PropertyType::DecimalBinding { .. }) {
+            true
+        } else if let PropertyType::Ref {
+            name, unit_source, ..
+        } = ty
+        {
+            !unit_source.is_empty()
+                || MEASURE_REF_NAMES.contains(&name.as_str())
+                || (seen.insert(name.as_str().to_owned())
+                    && self.property_types.get(name.as_str()).is_some_and(|def| {
+                        self.type_has_unit_or_currency(&def.property_type, seen)
+                    }))
+        } else {
+            false
         }
     }
 
-    fn is_temporal_endpoint_type(
-        &self,
-        prop_type: &PropertyType,
-        seen_refs: &mut BTreeSet<String>,
-    ) -> bool {
-        match prop_type {
-            PropertyType::Timestamp { .. } | PropertyType::Date {} => true,
-            PropertyType::Ref { name, .. } => {
-                if matches!(name.as_str(), "iso8601.timestamp" | "iso8601.date") {
-                    return true;
-                }
-                if !seen_refs.insert(name.as_str().to_owned()) {
-                    return false;
-                }
-                self.property_types.get(name.as_str()).is_some_and(|def| {
-                    self.is_temporal_endpoint_type(&def.property_type, seen_refs)
-                })
-            }
-            PropertyType::Text { .. }
-            | PropertyType::Integer { .. }
-            | PropertyType::Decimal { .. }
-            | PropertyType::DecimalBinding { .. }
-            | PropertyType::Boolean {}
-            | PropertyType::Duration {}
-            | PropertyType::Enum { .. }
-            | PropertyType::Record { .. }
-            | PropertyType::JsonExt { .. } => false,
+    fn is_temporal_endpoint_type(&self, ty: &PropertyType, seen: &mut BTreeSet<String>) -> bool {
+        if matches!(ty, PropertyType::Timestamp { .. } | PropertyType::Date {}) {
+            true
+        } else if let PropertyType::Ref { name, .. } = ty {
+            matches!(name.as_str(), "iso8601.timestamp" | "iso8601.date")
+                || (seen.insert(name.as_str().to_owned())
+                    && self.property_types.get(name.as_str()).is_some_and(|def| {
+                        self.is_temporal_endpoint_type(&def.property_type, seen)
+                    }))
+        } else {
+            false
         }
     }
 
-    pub(super) fn is_interval_object(&self, object_type: &str, consumer_scope: &ScopeRef) -> bool {
+    pub(super) fn is_interval_object(&self, object_type: &str, scope: &ScopeRef) -> bool {
         if self.implements_or_extends(object_type, INTERVAL_ANCESTORS) {
             return true;
         }
-        let has_starts_ends = self
-            .property_type_of(object_type, "starts_at", consumer_scope)
-            .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
-            && self
-                .property_type_of(object_type, "ends_at", consumer_scope)
-                .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()));
-        let has_start_end = self
-            .property_type_of(object_type, "start_at", consumer_scope)
-            .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
-            && self
-                .property_type_of(object_type, "end_at", consumer_scope)
-                .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()));
-        has_starts_ends || has_start_end
+        let has = |first, second| {
+            self.property_type_of(object_type, first, scope)
+                .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
+                && self
+                    .property_type_of(object_type, second, scope)
+                    .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
+        };
+        has("starts_at", "ends_at") || has("start_at", "end_at")
     }
+}
+
+fn find_prop<'a>(props: &'a [Property], id: &str) -> Option<&'a Property> {
+    props.iter().find(|pr| pr.id.as_str() == id)
+}
+
+fn find_iface_prop<'a>(
+    props: &'a [norn_ir::InterfaceProperty],
+    id: &str,
+) -> Option<&'a norn_ir::InterfaceProperty> {
+    props.iter().find(|pr| pr.id.as_str() == id)
 }
 
 fn v2_action_target_kind(root: &ActionRoot) -> Option<&str> {
@@ -508,23 +421,22 @@ fn v2_action_target_kind(root: &ActionRoot) -> Option<&str> {
         .as_object()?;
     if let Some(bindings) = act
         .get("contract")
-        .and_then(norn_ir::JsonValue::as_object)
-        .and_then(|c| c.get("bindings"))
-        .and_then(norn_ir::JsonValue::as_array)
+        .and_then(JsonValue::as_object)
+        .and_then(|ct| ct.get("bindings"))
+        .and_then(JsonValue::as_array)
     {
         let (mut consume, mut pin, mut produce) = (None, None, None);
-        for binding in bindings.iter().filter_map(norn_ir::JsonValue::as_object) {
-            let Some(object_type) = binding
-                .get("objectType")
-                .and_then(norn_ir::JsonValue::as_string)
-            else {
+        for bnd in bindings.iter().filter_map(JsonValue::as_object) {
+            let Some(ot) = bnd.get("objectType").and_then(JsonValue::as_string) else {
                 continue;
             };
-            match binding.get("mode").and_then(norn_ir::JsonValue::as_string) {
-                Some("consume") if consume.is_none() => consume = Some(object_type),
-                Some("pin") if pin.is_none() => pin = Some(object_type),
-                Some("produce") if produce.is_none() => produce = Some(object_type),
-                _ => {}
+            if let Some(mode) = bnd.get("mode").and_then(JsonValue::as_string) {
+                match mode {
+                    "consume" if consume.is_none() => consume = Some(ot),
+                    "pin" if pin.is_none() => pin = Some(ot),
+                    "produce" if produce.is_none() => produce = Some(ot),
+                    _ => {}
+                }
             }
         }
         if let Some(found) = consume.or(pin).or(produce) {
@@ -532,13 +444,7 @@ fn v2_action_target_kind(root: &ActionRoot) -> Option<&str> {
         }
     }
     act.get("writes")
-        .and_then(norn_ir::JsonValue::as_array)
-        .and_then(|writes| {
-            writes.iter().find_map(|write| {
-                write
-                    .as_object()
-                    .and_then(|obj| obj.get("objectType"))
-                    .and_then(norn_ir::JsonValue::as_string)
-            })
-        })
+        .and_then(JsonValue::as_array)?
+        .iter()
+        .find_map(|wr| wr.as_object()?.get("objectType")?.as_string())
 }

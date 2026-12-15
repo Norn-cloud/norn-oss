@@ -1,4 +1,7 @@
-mod facts;
+//! Unified declarative `norn-datalog` UI law engine (`ui.*`, `widget.interaction.*`,
+//! `widget.layer.*`, `widget.catalog.invalid_prop`, and declarative `widget.machine.*` rules).
+
+pub(crate) mod extract;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,30 +14,52 @@ use norn_datalog::{
 };
 use norn_ir::{ArtifactEnvelope, WidgetUx};
 
-pub(crate) use facts::confirmation;
+/// Deepest dialog nesting modeled by the renderer interaction statechart.
+pub const VERIFIED_MODAL_DEPTH: usize = 3;
 
-pub(crate) const UNMASKED_SECRET: &str = "ui.ifc.unmasked_secret";
-pub(crate) const RAW_CELL_FETCH: &str = "ui.authz.raw_cell_fetch";
-pub(crate) const UNWIRED: &str = "ui.action.unwired";
-pub(crate) const MISSING_REFUSAL_SURFACE: &str = "ui.action.missing_refusal_surface";
-pub(crate) const UNCONFIRMED_CONSUME: &str = "ui.claim.unconfirmed_consume";
-pub(crate) const NO_RAW_IDS: &str = "ui.copy.no_raw_ids";
-pub(crate) const DUP_FACT: &str = "ui.dup.fact";
-pub(crate) const NESTED_CARDS: &str = "ui.chrome.nested_cards";
-pub(crate) const MISSING_STATE: &str = "ui.empty.missing_state";
-pub(crate) const CUSTOM_CONTRACT: &str = "ui.tier.custom_contract";
+const WITNESS_LAWS: [&str; 10] = [
+    "ui.ifc.unmasked_secret",
+    "ui.authz.raw_cell_fetch",
+    "ui.action.unwired",
+    "ui.action.missing_refusal_surface",
+    "ui.claim.unconfirmed_consume",
+    "ui.copy.no_raw_ids",
+    "ui.dup.fact",
+    "ui.chrome.nested_cards",
+    "ui.empty.missing_state",
+    "ui.tier.custom_contract",
+];
 
-const LAWS: [&str; 10] = [
-    UNMASKED_SECRET,
-    RAW_CELL_FETCH,
-    UNWIRED,
-    MISSING_REFUSAL_SURFACE,
-    UNCONFIRMED_CONSUME,
-    NO_RAW_IDS,
-    DUP_FACT,
-    NESTED_CARDS,
-    MISSING_STATE,
-    CUSTOM_CONTRACT,
+const ALL_LAWS: [&str; 29] = [
+    "ui.ifc.unmasked_secret",
+    "ui.authz.raw_cell_fetch",
+    "ui.action.unwired",
+    "ui.action.missing_refusal_surface",
+    "ui.claim.unconfirmed_consume",
+    "ui.copy.no_raw_ids",
+    "ui.dup.fact",
+    "ui.chrome.nested_cards",
+    "ui.empty.missing_state",
+    "ui.tier.custom_contract",
+    "widget.interaction.nullable_without_clear",
+    "widget.interaction.unnamed_control",
+    "widget.interaction.dialog_no_keyboard_close",
+    "widget.interaction.dialog_no_restore_target",
+    "widget.interaction.dialog_depth_exceeds_verified_bound",
+    "widget.interaction.unreachable_page",
+    "widget.interaction.control_missing_for_transition",
+    "widget.interaction.control_without_legal_transition",
+    "widget.interaction.keyboard_unreachable_control",
+    "widget.layer.dismissal_refused_without_cause",
+    "widget.layer.notification_intrusive",
+    "widget.catalog.invalid_prop",
+    "widget.machine.initial_not_idle",
+    "widget.machine.terminal_has_transition",
+    "widget.machine.pending_without_await",
+    "widget.machine.pending_without_deadline",
+    "widget.machine.await_outside_pending",
+    "widget.machine.outcome_outside_pending",
+    "widget.machine.pending_abandoned",
 ];
 
 const RULES: &str = "
@@ -71,8 +96,56 @@ ui.chrome.nested_cards(S, K, P) :- nested(S, P, K), nested(P, Q, K).
 ui.empty.missing_state(S, B, X) :- list_view(G, B, S), reads(G, B), list_state_kind(X), !list_state(S, X).
 ui.tier.custom_contract(S, E, 'density') :- custom_entry(S, E), renders_data(E), !has_density(E).
 ui.tier.custom_contract(S, E, 'island') :- island_entry(S, E), renders_data(E).
+ancestor(N, A) :- parent(N, A).
+ancestor(N, A) :- parent(N, P), ancestor(P, A).
+dialog_nest(D, A) :- ancestor(D, A), dialog(D), dialog(A).
+widget.interaction.dialog_depth_exceeds_verified_bound(S, D, 'depth') :- dialog_nest(D, A), dialog_nest(A, B), dialog_nest(B, C), node_site(D, S).
+widget.interaction.unnamed_control(S, N, 'missing') :- interactive(N), !labelled(N), node_site(N, S).
+widget.interaction.unnamed_control(S, N, 'blank') :- interactive(N), bad_label(N), node_site(N, S).
+restore(D) :- action_id(N), ancestor(N, D), dialog(D).
+restore(D) :- dialog(D), ancestor(D, A), named_container(A).
+restore(D) :- dialog(D), ancestor(D, A), named_scope(A).
+restore(D) :- dialog(D), in_page(D, P), named_page(P).
+widget.interaction.dialog_no_restore_target(S, D, 'restore') :- dialog(D), !restore(D), node_site(D, S).
+pointer_only(D) :- dialog(D), dismissible(D), !key_close(D).
+widget.interaction.dialog_no_keyboard_close(S, D, 'keyboard') :- pointer_only(D), node_site(D, S).
+trapped(N) :- interactive(N), ancestor(N, D), pointer_only(D).
+nav_edge(P, Q) :- nav_link(N, I), in_page(N, P), nav_dest(I, Q), !hidden_item(I).
+page_reach(P) :- entry_page(P).
+page_reach(P) :- routed_page(P).
+page_reach(P) :- shell_item(I), nav_dest(I, P), !hidden_item(I).
+page_reach(Q) :- page_reach(P), nav_edge(P, Q).
+stranded_page(P) :- app_page(P), !page_reach(P).
+widget.interaction.unreachable_page(S, P, 'unreachable') :- stranded_page(P), page_site(P, S).
+widget.interaction.keyboard_unreachable_control(S, N, 'stranded') :- interactive(N), in_page(N, P), stranded_page(P), node_site(N, S).
+widget.interaction.keyboard_unreachable_control(S, N, 'trapped') :- trapped(N), node_site(N, S).
+rendered_item(I) :- nav_link(N, I), !hidden_item(I).
+rendered_item(I) :- shell_item(I), !hidden_item(I).
+widget.interaction.control_missing_for_transition(S, I, 'nav') :- declared_item(I), !rendered_item(I), item_site(I, S).
+widget.interaction.control_missing_for_transition(S, B, 'action') :- declared_action_binding(B), !used_action_binding(B), binding_site(B, S).
+outside_app(I) :- app_present('yes'), nav_dest(I, P), !app_page(P).
+widget.interaction.control_without_legal_transition(S, N, I) :- nav_link(N, I), outside_app(I), node_site(N, S).
+widget.interaction.control_without_legal_transition(S, I, 'shell') :- shell_item(I), outside_app(I), item_site(I, S).
+widget.interaction.nullable_without_clear(S, N, 'missing') :- nullable_field(N), !clear_capable(N), node_site(N, S).
+widget.interaction.nullable_without_clear(S, N, 'required') :- nullable_field(N), always_required(N), node_site(N, S).
+layer_way_out(L, X, F) :- layer_step(L, X, F, T), !layer_held(L, T).
+layer_way_out(L, X, F) :- layer_step(L, X, F, T), layer_held(L, T), layer_way_out(L, X, T).
+layer_missing_escape(L, F) :- layer_req_mode(L, F, X), !layer_way_out(L, X, F).
+widget.layer.dismissal_refused_without_cause(S, L, K) :- layer_direct_fault(S, L, K).
+widget.layer.dismissal_refused_without_cause(S, L, K) :- layer_held_site(L, F, S, K), layer_missing_escape(L, F).
+widget.layer.notification_intrusive(S, N, M) :- notification_fault(S, N, M).
+widget.catalog.invalid_prop(S, C, M) :- invalid_prop_fact(S, C, M).
+widget.machine.initial_not_idle(S, T, 'initial') :- initial_state(M, T, S), state_role(M, T, R), !state_role(M, T, 'idle').
+widget.machine.terminal_has_transition(S, F, 'terminal') :- edge(M, E, F, T, S), state_role(M, F, 'terminal').
+widget.machine.pending_without_await(S, F, 'await') :- state_site(M, F, S), state_role(M, F, 'pending'), !has_await(M, F).
+widget.machine.pending_without_deadline(S, F, 'deadline') :- state_site(M, F, S), state_role(M, F, 'pending'), !has_deadline(M, F).
+widget.machine.await_outside_pending(S, F, 'await') :- state_site(M, F, S), has_await(M, F), !state_role(M, F, 'pending').
+widget.machine.await_outside_pending(S, F, 'deadline') :- state_site(M, F, S), has_deadline(M, F), !state_role(M, F, 'pending').
+widget.machine.outcome_outside_pending(S, E, F) :- edge(M, E, F, T, S), outcome_event(M, E), state_role(M, F, R), !state_role(M, F, 'pending').
+widget.machine.pending_abandoned(S, F, E) :- edge_diff(M, E, F, T, S), state_role(M, F, 'pending'), !outcome_event(M, E).
 ";
 
+/// Base EDB facts fed to the unified `norn-datalog` UI law program.
 #[derive(Default)]
 pub(crate) struct LawFacts(BTreeMap<&'static str, BTreeSet<Vec<String>>>);
 
@@ -81,7 +154,7 @@ impl LawFacts {
         self.0
             .entry(predicate)
             .or_default()
-            .insert(row.iter().map(|value| (*value).to_owned()).collect());
+            .insert(row.iter().map(|v| (*v).to_owned()).collect());
     }
 }
 
@@ -97,41 +170,39 @@ impl Interner {
             return Value::Text(text.to_owned());
         }
         let next = self.texts.len();
-        let index = *self.index.entry(text.to_owned()).or_insert(next);
-        if index == next {
+        let idx = *self.index.entry(text.to_owned()).or_insert(next);
+        if idx == next {
             self.texts.push(text.to_owned());
         }
-        Value::Text(format!("#{index}"))
+        Value::Text(format!("#{idx}"))
     }
-
     fn text(&self, value: &Value) -> String {
         match value {
-            Value::Text(text) => text
+            Value::Text(t) => t
                 .strip_prefix('#')
-                .and_then(|index| index.parse::<usize>().ok())
-                .and_then(|index| self.texts.get(index))
-                .unwrap_or(text)
+                .and_then(|i| i.parse::<usize>().ok())
+                .and_then(|i| self.texts.get(i))
+                .unwrap_or(t)
                 .clone(),
-            Value::Bool(flag) => flag.to_string(),
+            Value::Bool(f) => f.to_string(),
             Value::Scope(_) => String::new(),
         }
     }
 }
 
-fn term(text: &str) -> Term {
-    let text = text.trim();
-    match text
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''))
-    {
-        Some(constant) => Term::Constant(Value::Text(constant.to_owned())),
-        None => Term::Variable(text.to_owned()),
-    }
-}
-
 fn atom(text: &str) -> Option<Atom> {
     let (predicate, rest) = text.trim().split_once('(')?;
-    let terms = rest.strip_suffix(')')?.split(',').map(term).collect();
+    let terms = rest
+        .strip_suffix(')')?
+        .split(',')
+        .map(|raw| {
+            let t = raw.trim();
+            match t.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+                Some(c) => Term::Constant(Value::Text(c.to_owned())),
+                None => Term::Variable(t.to_owned()),
+            }
+        })
+        .collect();
     Some(Atom {
         predicate: predicate.trim().to_owned(),
         terms,
@@ -139,16 +210,14 @@ fn atom(text: &str) -> Option<Atom> {
 }
 
 fn literals(body: &str) -> Option<Vec<Literal>> {
-    let mut out = Vec::new();
-    let mut depth = 0_usize;
-    let mut start = 0_usize;
-    for (index, character) in body.char_indices() {
-        match character {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0_usize, 0_usize);
+    for (idx, ch) in body.char_indices() {
+        match ch {
             '(' => depth = depth.saturating_add(1),
             ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                out.push(body.get(start..index)?);
-                start = index.saturating_add(1);
+                out.push(body.get(start..idx)?);
+                start = idx.saturating_add(1);
             }
             _ => {}
         }
@@ -158,36 +227,36 @@ fn literals(body: &str) -> Option<Vec<Literal>> {
         .map(|part| {
             let part = part.trim().trim_end_matches('.');
             match part.strip_prefix('!') {
-                Some(negated) => atom(negated).map(Literal::Negative),
+                Some(neg) => atom(neg).map(Literal::Negative),
                 None => atom(part).map(Literal::Positive),
             }
         })
         .collect()
 }
 
-fn program() -> Option<Program> {
+/// Compile a Datalog rules string into a [`norn_datalog::Program`].
+pub(crate) fn compile_program(rules_src: &str) -> Option<Program> {
     let mut rules = Vec::new();
     let mut arities: BTreeMap<String, (usize, RelationKind)> = BTreeMap::new();
-    for (index, line) in RULES
+    for (idx, line) in rules_src
         .lines()
-        .filter(|line| !line.trim().is_empty())
+        .filter(|l| !l.trim().is_empty())
         .enumerate()
     {
         let (head, body) = line.split_once(":-")?;
-        let head = atom(head)?;
-        let body = literals(body)?;
+        let (head, body) = (atom(head)?, literals(body)?);
         arities.insert(
             head.predicate.clone(),
             (head.terms.len(), RelationKind::Derived),
         );
-        for literal in &body {
-            let atom = literal.atom();
+        for lit in &body {
+            let a = lit.atom();
             arities
-                .entry(atom.predicate.clone())
-                .or_insert((atom.terms.len(), RelationKind::Input));
+                .entry(a.predicate.clone())
+                .or_insert((a.terms.len(), RelationKind::Input));
         }
         rules.push(Rule {
-            id: format!("{}.{index}", head.predicate),
+            id: format!("{}.{idx}", head.predicate),
             mode: Mode::Entailment,
             head,
             body,
@@ -203,65 +272,19 @@ fn program() -> Option<Program> {
     })
 }
 
-fn message(code: &str, subject: &str, detail: &str) -> String {
-    match (code, detail) {
-        (UNMASKED_SECRET, _) => format!(
-            "property `{subject}` is marked, so its value may arrive masked or withheld, but its renderer `{detail}` does not declare `handles: [\"masked\"]`"
-        ),
-        (RAW_CELL_FETCH, "commit-operation") => format!(
-            "operation `{subject}` commits to the cell outside a binding: declare an action binding and start `{{\"kind\": \"action\"}}`"
-        ),
-        (RAW_CELL_FETCH, "read-operation") => format!(
-            "operation `{subject}` reads cell objects outside a data binding: declare a data binding and start `{{\"kind\": \"read\"}}`"
-        ),
-        (RAW_CELL_FETCH, _) => {
-            format!("the machine's `{detail}` call names `{subject}`, which no binding declares")
-        }
-        (UNWIRED, "placement") => {
-            format!("action component names unknown placement `{subject}`")
-        }
-        (UNWIRED, _) => format!("action placement names unknown action binding `{subject}`"),
-        (MISSING_REFUSAL_SURFACE, _) => format!(
-            "a refusal of `{detail}` returns to idle state `{subject}`, where no surface on this page shows every refusal code it declares and the standard denials"
-        ),
-        (UNCONFIRMED_CONSUME, "none" | "click") => format!(
-            "a `{subject}` action with `{detail}` confirmation: confirm and destructive actions need click confirmation; irreversible actions need typed confirmation"
-        ),
-        (UNCONFIRMED_CONSUME, _) => format!(
-            "action {subject:?} is {detail} and its invocation lacks the confirmation that needs"
-        ),
-        (NO_RAW_IDS, "key") => {
-            format!("text `{subject}` is a key of this contract, not localized text")
-        }
-        (NO_RAW_IDS, _) => format!("text `{subject}` is a raw identifier, not localized text"),
-        (DUP_FACT, _) => {
-            format!("property `{subject}` is already presented on this page at {detail}")
-        }
-        (NESTED_CARDS, _) => format!(
-            "a {subject} inside a {subject} inside a {subject} (at {detail}): at most one well level"
-        ),
-        (MISSING_STATE, _) => format!(
-            "the list of binding `{subject}` is read by its page machine but declares no `{detail}` state"
-        ),
-        (CUSTOM_CONTRACT, "island") => {
-            format!("opaque island `{subject}` renders or handles field values")
-        }
-        _ => format!("custom entry `{subject}` renders field values without a declared density"),
-    }
-}
-
 fn finding(
     owner: &ArtifactEnvelope,
     code: &str,
     site: String,
     subject: &str,
-    message: String,
+    detail: &str,
+    witness: bool,
 ) -> Diagnostic {
     Diagnostic {
-        witness: Some(DiagnosticWitness::law_site(code, site.clone(), subject)),
+        witness: witness.then(|| DiagnosticWitness::law_site(code, site.clone(), subject)),
         code: DiagnosticCode::new(code),
         severity: DiagnosticSeverity::Error,
-        message,
+        message: format!("{code}: `{subject}` ({detail})"),
         span: Some(Span::pointer(site)),
         artifact_id: Some(owner.artifact_id.clone()),
         remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
@@ -271,42 +294,44 @@ fn finding(
 pub(crate) fn check(
     owner: &ArtifactEnvelope,
     ux: &WidgetUx,
+    nullable_inputs: &BTreeSet<(String, String)>,
     mut facts: LawFacts,
 ) -> Vec<Diagnostic> {
-    facts::collect(ux, &mut facts);
+    extract::collect(ux, nullable_inputs, &mut facts);
     let mut names = Interner::default();
     let input: Facts = facts
         .0
         .into_iter()
-        .map(|(predicate, rows)| {
-            let rows = rows
-                .iter()
-                .map(|row| row.iter().map(|value| names.value(value)).collect())
-                .collect();
-            (predicate.to_owned(), rows)
+        .map(|(pred, rows)| {
+            (
+                pred.to_owned(),
+                rows.iter()
+                    .map(|r| r.iter().map(|v| names.value(v)).collect())
+                    .collect(),
+            )
         })
         .collect();
-    let evaluation = program().ok_or(None).and_then(|program| {
-        evaluate(&program, &input, Budget::default(), ExecBudget::default()).map_err(Some)
-    });
-    let evaluation = match evaluation {
-        Ok(evaluation) => evaluation,
+    let eval = match compile_program(RULES)
+        .ok_or(None)
+        .and_then(|p| evaluate(&p, &input, Budget::default(), ExecBudget::default()).map_err(Some))
+    {
+        Ok(eval) => eval,
         Err(refusal) => {
-            let mut diagnostic = finding(
+            return vec![finding(
                 owner,
                 "verification.analysis.refused",
                 "/payload/ux".to_owned(),
-                "",
-                format!("the UI laws could not be evaluated: {refusal:?}"),
-            );
-            diagnostic.witness = None;
-            return vec![diagnostic];
+                "ui_laws",
+                &format!("{refusal:?}"),
+                false,
+            )];
         }
     };
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for law in LAWS {
-        for tuple in evaluation.tuples(law) {
+    let witness_set: BTreeSet<&str> = WITNESS_LAWS.into_iter().collect();
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    for law in ALL_LAWS {
+        let with_witness = BTreeSet::contains(&witness_set, law);
+        for tuple in eval.tuples(law) {
             let [site, subject, detail] = tuple.as_slice() else {
                 continue;
             };
@@ -314,13 +339,13 @@ pub(crate) fn check(
             if !seen.insert((law, site.clone())) {
                 continue;
             }
-            let (subject, detail) = (names.text(subject), names.text(detail));
             out.push(finding(
                 owner,
                 law,
                 site,
-                &subject,
-                message(law, &subject, &detail),
+                &names.text(subject),
+                &names.text(detail),
+                with_witness,
             ));
         }
     }

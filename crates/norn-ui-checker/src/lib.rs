@@ -1,33 +1,22 @@
 //! `norn-ui-checker`: Ring-1 UI and Widget UX admission diagnostics.
-//!
-//! Composes strictly above Ring-0 [`norn_checker`] semantic admission with
-//! Ring-1 UI/widget validation: widget artifact envelopes ([`envelope`]),
-//! typed Widget UX contracts ([`widget_ux`]), interaction rules
-//! ([`ui_interaction`]), page statecharts ([`ui_machine`]), semantic views
-//! ([`ui_view`]), catalog components ([`ui_catalog`]), page-to-lifecycle
-//! composition ([`ui_lifecycle`]), UI SDK layers and the authority split
-//! ([`ui_layer`]) over the pinned UI SDK catalog ([`ui_sdk`]).
 
+#![forbid(unsafe_code)]
 #![deny(clippy::disallowed_types)]
 
 pub mod envelope;
 pub mod locale_maps;
-pub mod ui_catalog;
-pub(crate) mod ui_core;
-pub mod ui_interaction;
-mod ui_laws;
-pub mod ui_layer;
-pub mod ui_lifecycle;
+pub mod ui_laws;
 pub mod ui_machine;
 pub mod ui_ontology;
 pub mod ui_sdk;
-pub mod ui_view;
 pub mod widget_ux;
+
+use std::collections::BTreeMap;
 
 use norn_checker::{
     CheckReceipt, CheckedArtifactSet, Diagnostic, DiagnosticCode, DiagnosticRemediation,
     DiagnosticSeverity, DiagnosticsDigest, EntityArtifactSetContext, IDENTIFIER_ADMISSION_PROFILE,
-    ReceiptError, ReceiptSources,
+    ReceiptError, ReceiptSources, RemediationHint,
 };
 use norn_ir::explain::{ExplainKind, ExplainReport};
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, FlowSourceMap, ResourceLimitProfile};
@@ -35,103 +24,98 @@ use norn_ir::{ArtifactEnvelope, ArtifactPayload, FlowSourceMap, ResourceLimitPro
 pub use ui_ontology::{
     UI_COMPOSITION_FORMAT, UiCheckReport, UiCompositionTelemetry, analyze_ui_composition,
 };
-pub use widget_ux::{
-    GeneratedTransitionEnabledWhenError, check_widget_ux_set, generated_transition_enabled_when,
-};
+pub use widget_ux::check_widget_ux_set;
 
-const fn severity_rank(severity: &DiagnosticSeverity) -> u8 {
-    match severity {
+const fn rank(sev: &DiagnosticSeverity) -> u8 {
+    match sev {
         DiagnosticSeverity::Info => 0,
         DiagnosticSeverity::Warning => 1,
         DiagnosticSeverity::Error => 2,
     }
 }
 
-fn merge_widget_entries<T>(
+fn err_diag(
+    code: &str,
+    message: String,
+    artifact_id: Option<String>,
+    remediation: RemediationHint,
+) -> Diagnostic {
+    Diagnostic {
+        witness: None,
+        code: DiagnosticCode::new(code),
+        severity: DiagnosticSeverity::Error,
+        message,
+        span: None,
+        artifact_id,
+        remediation,
+    }
+}
+
+fn merge_entries<T, K: Ord>(
     ring0: Vec<T>,
     extra: Vec<T>,
     is_marker: impl Fn(&T) -> bool,
-    same_key: impl Fn(&T, &T) -> bool,
-    severity: impl Fn(&T) -> &DiagnosticSeverity,
+    key_of: impl Fn(&T) -> K,
+    sev: impl Fn(&T) -> &DiagnosticSeverity,
 ) -> impl Iterator<Item = T> {
-    let mut out: Vec<(T, bool)> = Vec::with_capacity(ring0.len().saturating_add(extra.len()));
-    let push_extra = |out: &mut Vec<(T, bool)>, extras: Vec<T>| {
-        for finding in extras {
-            if let Some(index) = out
-                .iter()
-                .position(|(existing, _)| same_key(existing, &finding))
-            {
-                let Some((existing, from_ring0)) = out.get(index) else {
-                    continue;
-                };
-                let from_ring0 = *from_ring0;
-                let new_rank = severity_rank(severity(&finding));
-                let old_rank = severity_rank(severity(existing));
-                if new_rank > old_rank {
-                    if let Some(slot) = out.get_mut(index) {
-                        *slot = (finding, false);
+    let mut out: Vec<Option<(T, bool)>> =
+        Vec::with_capacity(ring0.len().saturating_add(extra.len()));
+    let mut by_key: BTreeMap<K, usize> = BTreeMap::new();
+    let push =
+        |out: &mut Vec<Option<(T, bool)>>, by_key: &mut BTreeMap<K, usize>, extras: Vec<T>| {
+            for item in extras {
+                let key = key_of(&item);
+                if let Some(&idx) = by_key.get(&key)
+                    && let Some(Some((ex, from0))) = out.get(idx)
+                {
+                    let (from0, nr, or) = (*from0, rank(sev(&item)), rank(sev(ex)));
+                    if nr > or {
+                        if let Some(slot) = out.get_mut(idx) {
+                            *slot = Some((item, false));
+                        }
+                    } else if from0 && nr == or {
+                        if let Some(slot) = out.get_mut(idx) {
+                            *slot = None;
+                        }
+                        by_key.insert(key, out.len());
+                        out.push(Some((item, false)));
                     }
-                } else if from_ring0 && new_rank == old_rank {
-                    out.remove(index);
-                    out.push((finding, false));
+                } else {
+                    by_key.insert(key, out.len());
+                    out.push(Some((item, false)));
                 }
-            } else {
-                out.push((finding, false));
             }
-        }
-    };
+        };
     let mut pending = Some(extra);
-    for finding in ring0 {
-        if is_marker(&finding) {
+    for item in ring0 {
+        if is_marker(&item) {
             if let Some(extras) = pending.take() {
-                push_extra(&mut out, extras);
+                push(&mut out, &mut by_key, extras);
             }
         } else {
-            out.push((finding, true));
+            by_key.entry(key_of(&item)).or_insert(out.len());
+            out.push(Some((item, true)));
         }
     }
     if let Some(extras) = pending {
-        push_extra(&mut out, extras);
+        push(&mut out, &mut by_key, extras);
     }
-    out.into_iter().map(|(diagnostic, _)| diagnostic)
-}
-
-fn merge_legacy_widget_diagnostics(
-    ring0: Vec<norn_ir::Diagnostic>,
-    extra: Vec<norn_ir::Diagnostic>,
-) -> Vec<norn_ir::Diagnostic> {
-    merge_widget_entries(
-        ring0,
-        extra,
-        |finding| finding.code == norn_checker::codes::WIDGET_RING1_REQUIRED,
-        |existing, finding| {
-            existing.code == finding.code
-                && existing.artifact_id == finding.artifact_id
-                && existing.path == finding.path
-        },
-        |finding| &finding.severity,
-    )
-    .collect()
+    out.into_iter().flatten().map(|(diag, _)| diag)
 }
 
 fn merge_widget_diagnostics(ring0: Vec<Diagnostic>, extra: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    norn_checker::entity_artifacts::dedupe_findings(merge_widget_entries(
+    norn_checker::entity_artifacts::dedupe_findings(merge_entries(
         ring0,
         extra,
-        |finding| finding.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED,
-        |existing, finding| {
-            existing.code == finding.code
-                && existing.artifact_id == finding.artifact_id
-                && existing
-                    .span
-                    .as_ref()
-                    .map_or("", |span| span.pointer.as_str())
-                    == finding
-                        .span
-                        .as_ref()
-                        .map_or("", |span| span.pointer.as_str())
+        |diag| diag.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED,
+        |diag| {
+            let ptr = diag
+                .span
+                .as_ref()
+                .map_or_else(String::new, |sp| sp.pointer.clone());
+            (diag.code.as_str().to_owned(), diag.artifact_id.clone(), ptr)
         },
-        |finding| &finding.severity,
+        |diag| &diag.severity,
     ))
 }
 
@@ -146,17 +130,15 @@ fn widget_extra_diagnostics(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         Some(artifact.artifact_id.as_str()),
     ));
     match serde_json::to_value(artifact) {
-        Ok(document) => legacy
+        Ok(doc) => legacy
             .into_iter()
-            .map(|diagnostic| Diagnostic::from_legacy_in(diagnostic, &document))
+            .map(|diag| Diagnostic::from_legacy_in(diag, &doc))
             .collect(),
-        Err(_unserializable) => legacy.into_iter().map(Diagnostic::from_legacy).collect(),
+        Err(_) => legacy.into_iter().map(Diagnostic::from_legacy).collect(),
     }
 }
 
-/// Validate one artifact envelope with Ring-0 checks completed first, then
-/// Ring-1 widget payload/dependency validation merged at the
-/// [`norn_checker::codes::WIDGET_RING1_REQUIRED`] marker.
+/// Validate one artifact envelope with Ring-0 checks followed by Ring-1 widget validation.
 ///
 /// # Errors
 ///
@@ -165,51 +147,56 @@ pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<norn_ir:
     if !matches!(artifact.payload, ArtifactPayload::Widget(_)) {
         return norn_checker::validate_artifact(artifact);
     }
-    let ring0 = match norn_checker::validate_artifact(artifact) {
-        Ok(()) => Vec::new(),
-        Err(findings) => findings,
-    };
+    let ring0 = norn_checker::validate_artifact(artifact)
+        .err()
+        .unwrap_or_default();
     let payload = norn_checker::envelope::validation_json_value(&artifact.payload);
-    let diagnostics =
-        merge_legacy_widget_diagnostics(ring0, envelope::validate_widget_extra(artifact, &payload));
-    if diagnostics
+    let diags: Vec<_> = merge_entries(
+        ring0,
+        envelope::validate_widget_extra(artifact, &payload),
+        |diag| diag.code == norn_checker::codes::WIDGET_RING1_REQUIRED,
+        |diag| {
+            (
+                diag.code.clone(),
+                diag.artifact_id.clone(),
+                diag.path.clone(),
+            )
+        },
+        |diag| &diag.severity,
+    )
+    .collect();
+    if diags
         .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .any(|diag| diag.severity == DiagnosticSeverity::Error)
     {
-        Err(diagnostics)
+        Err(diags)
     } else {
         Ok(())
     }
 }
 
-/// Check one artifact envelope with Ring-0 checks completed first, then Ring-1
-/// widget payload/dependency validation merged at the
-/// [`norn_checker::codes::WIDGET_RING1_REQUIRED`] marker.
+/// Check one artifact envelope with Ring-0 checks followed by Ring-1 widget validation.
 #[must_use]
 pub fn check_artifact(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let findings = norn_checker::check_artifact(artifact);
-    if !matches!(artifact.payload, ArtifactPayload::Widget(_)) {
-        return findings;
-    }
-    let had_ring1_marker = findings
-        .iter()
-        .any(|d| d.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED);
-    if !had_ring1_marker {
+    if !matches!(artifact.payload, ArtifactPayload::Widget(_))
+        || !findings
+            .iter()
+            .any(|diag| diag.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED)
+    {
         return findings;
     }
     merge_widget_diagnostics(findings, widget_extra_diagnostics(artifact))
 }
 
-/// Decode an artifact envelope from wire JSON and check it with Ring-0 checks
-/// completed first, then Ring-1 widget payload/dependency validation merged at
-/// the [`norn_checker::codes::WIDGET_RING1_REQUIRED`] marker.
+/// Decode an artifact envelope from wire JSON and run Ring-0 + Ring-1 widget checks.
 #[must_use]
 pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
     let findings = norn_checker::check_artifact_json(value);
-    let had_ring1_marker = findings
+    if !findings
         .iter()
-        .any(|d| d.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED);
-    if !had_ring1_marker {
+        .any(|diag| diag.code.as_str() == norn_checker::codes::WIDGET_RING1_REQUIRED)
+    {
         return findings;
     }
     if let Ok(artifact) = norn_checker::decode_artifact_json(value)
@@ -218,18 +205,14 @@ pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
         let payload = norn_checker::envelope::validation_json_value(&artifact.payload);
         let extra = envelope::validate_widget_extra(&artifact, &payload)
             .into_iter()
-            .map(|diagnostic| Diagnostic::from_legacy_in(diagnostic, value))
+            .map(|diag| Diagnostic::from_legacy_in(diag, value))
             .collect();
         return merge_widget_diagnostics(findings, extra);
     }
     findings
 }
 
-/// Resolve `artifacts` against `context.base` and run every Ring-0 set check
-/// to completion first, then merge each candidate widget's Ring-1 envelope
-/// findings in its exact per-artifact slot and insert set-level Widget UX / UI
-/// law checks between the pre-UX and post-UX Ring-0 phases with
-/// higher-severity-wins deduplication.
+/// Resolve `artifacts` against `context.base` and run Ring-0 + Ring-1 UI/Widget checks.
 #[must_use]
 pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
@@ -255,61 +238,52 @@ fn check_phases(
     norn_checker::artifact_set::check_artifact_set_ring0_phases_with(
         artifacts,
         context,
-        |normalized, context, views, clean| {
-            let findings = widget_ux::check_widget_ux_set_in(normalized, context, views);
+        |normalized, ctx, views, clean| {
+            let findings = widget_ux::check_widget_ux_set_in(normalized, ctx, views);
             let env = limits
-                .filter(|_| clean && is_clean(&findings))
-                .map(|limits| views.receipt_type_env(limits));
+                .filter(|_| clean && !findings.iter().any(Diagnostic::is_error))
+                .map(|lim| views.receipt_type_env(lim));
             (findings, env)
         },
     )
-}
-
-fn is_clean(findings: &[Diagnostic]) -> bool {
-    !findings.iter().any(Diagnostic::is_error)
 }
 
 fn merge_phases(
     phases: norn_checker::Ring0ArtifactSetPhases,
     ux_findings: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    let merged_per_artifact = phases
+    let per_art = phases
         .normalized_artifacts
         .iter()
         .zip(phases.per_artifact)
-        .flat_map(|(artifact, ring0_local)| {
-            if matches!(artifact.payload, ArtifactPayload::Widget(_)) {
-                merge_widget_diagnostics(ring0_local, widget_extra_diagnostics(artifact))
+        .flat_map(|(art, local)| {
+            if matches!(art.payload, ArtifactPayload::Widget(_)) {
+                merge_widget_diagnostics(local, widget_extra_diagnostics(art))
             } else {
-                ring0_local
+                local
             }
         });
-
     norn_checker::entity_artifacts::dedupe_findings(
-        merged_per_artifact
+        per_art
             .chain(phases.pre_ux_set)
             .chain(ux_findings)
             .chain(phases.post_ux_set),
     )
 }
 
-/// Run [`check_artifact_set`] and attach deterministic UI composition ratio
-/// telemetry (`tier1CatalogRatio`, `traitGenericScreenRatio`,
-/// `boundTraitCoverage`, `waivedEscapeHatches`).
+/// Run [`check_artifact_set`] and attach deterministic UI composition telemetry.
 #[must_use]
 pub fn check_artifact_set_report(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> UiCheckReport {
-    let diagnostics = check_artifact_set(artifacts, context);
-    let telemetry = analyze_ui_composition(artifacts, context.base);
     UiCheckReport {
-        diagnostics,
-        telemetry,
+        diagnostics: check_artifact_set(artifacts, context),
+        telemetry: analyze_ui_composition(artifacts, context.base),
     }
 }
 
-fn check_artifact_set_with_receipt_inner(
+fn check_with_receipt_inner(
     sources: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
@@ -320,54 +294,46 @@ fn check_artifact_set_with_receipt_inner(
     let limit_profile = limits.reference()?;
     let (phases, (ux_findings, env)) = check_phases(artifacts, &context, Some(limits));
     let mut diagnostics = merge_phases(phases, ux_findings);
-    for artifact in artifacts {
-        if matches!(
-            &artifact.payload,
-            ArtifactPayload::Setting(s)
-                if s.setting_version.as_value()
-                    != Some(&norn_ir::JsonValue::String(
-                        norn_checker::receipt::CURRENT_SETTING_VERSION.into()
-                    ))
-        ) {
-            diagnostics.push(Diagnostic {
-                witness: None,
-                code: DiagnosticCode::new("setting.validation.invalid_payload"),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "new setting admissions require settingVersion {}; retained value profiles require their verified receipt",
-                    norn_checker::receipt::CURRENT_SETTING_VERSION
-                ),
-                span: None,
-                artifact_id: Some(artifact.artifact_id.clone()),
-                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-            });
+    let current_ver =
+        norn_ir::JsonValue::String(norn_checker::receipt::CURRENT_SETTING_VERSION.into());
+    for art in artifacts {
+        if matches!(&art.payload, ArtifactPayload::Setting(st) if st.setting_version.as_value() != Some(&current_ver))
+        {
+            let msg = format!(
+                "new setting admissions require settingVersion {}",
+                norn_checker::receipt::CURRENT_SETTING_VERSION
+            );
+            diagnostics.push(err_diag(
+                "setting.validation.invalid_payload",
+                msg,
+                Some(art.artifact_id.clone()),
+                RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+            ));
         }
     }
-    if let Some(flow_source_map) = flow_source_map {
+    if let Some(map) = flow_source_map {
         diagnostics.extend(norn_checker::validate_flow_source_map(
-            flow_source_map,
+            map,
             artifacts,
             context.base,
         ));
     }
     let mut type_env = None;
     if !diagnostics.iter().any(Diagnostic::is_error) {
-        match env.unwrap_or_else(|| {
+        let resolved = env.unwrap_or_else(|| {
             norn_checker::entity_scopes::receipt_type_env(artifacts, context.base, limits)
-        }) {
+        });
+        match resolved {
             Ok(env_ref) => type_env = Some(env_ref),
-            Err(Ok(errors)) => diagnostics.extend(errors.iter().map(|error| Diagnostic {
-                witness: None,
-                code: DiagnosticCode::new(norn_checker::receipt::codes::ENVIRONMENT_UNDERIVABLE),
-                severity: DiagnosticSeverity::Error,
-                message: format!(
-                    "the ZEN Expression type environment of the artifact set cannot be derived: {error}"
-                ),
-                span: None,
-                artifact_id: None,
-                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+            Err(Ok(errs)) => diagnostics.extend(errs.iter().map(|err| {
+                err_diag(
+                    norn_checker::receipt::codes::ENVIRONMENT_UNDERIVABLE,
+                    format!("ZEN Expression type environment cannot be derived: {err}"),
+                    None,
+                    RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
+                )
             })),
-            Err(Err(error)) => return Err(error.into()),
+            Err(Err(err)) => return Err(err.into()),
         }
     }
     let has_errors = diagnostics.iter().any(Diagnostic::is_error);
@@ -394,9 +360,7 @@ fn check_artifact_set_with_receipt_inner(
     })
 }
 
-/// Re-check a retained set under its verified receipt (Ring-0 + Ring-1 UI checks), as a cell
-/// does before it acts on the set: a widget it holds is judged by the laws it was admitted under,
-/// never refused because Ring-0 alone cannot judge it.
+/// Re-check a retained set under its verified receipt (Ring-0 + Ring-1 UI checks).
 ///
 /// # Errors
 ///
@@ -416,8 +380,7 @@ pub fn check_artifact_set_with_verified_receipt(
     )
 }
 
-/// Check `artifacts` against `context` (Ring-0 + Ring-1 UI checks) under
-/// `limits` and issue the [`norn_checker::CheckReceipt`].
+/// Check `artifacts` against `context` (Ring-0 + Ring-1 UI checks) under `limits`.
 ///
 /// # Errors
 ///
@@ -427,11 +390,10 @@ pub fn check_artifact_set_with_receipt(
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_with_receipt_inner(artifacts, context, limits, None)
+    check_with_receipt_inner(artifacts, context, limits, None)
 }
 
-/// Check `artifacts` with an optional flow source map (Ring-0 + Ring-1 UI
-/// checks) under `limits` and issue the [`norn_checker::CheckReceipt`].
+/// Check `artifacts` with an optional flow source map (Ring-0 + Ring-1 UI checks).
 ///
 /// # Errors
 ///
@@ -442,11 +404,10 @@ pub fn check_artifact_set_with_flow_source_map(
     limits: &ResourceLimitProfile,
     flow_source_map: Option<&FlowSourceMap>,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
-    check_artifact_set_with_receipt_inner(artifacts, context, limits, flow_source_map)
+    check_with_receipt_inner(artifacts, context, limits, flow_source_map)
 }
 
-/// EXPLAIN-CLOSURE-1 composed strictly above Ring-0 + Ring-1 UI/widget
-/// admission checks.
+/// EXPLAIN-CLOSURE-1 composed strictly above Ring-0 + Ring-1 UI/widget admission checks.
 ///
 /// # Errors
 ///
@@ -458,15 +419,12 @@ pub fn explain(
     id: &str,
 ) -> Result<ExplainReport, Vec<Diagnostic>> {
     if artifacts.len().saturating_add(context.base.len()) > 16_384 {
-        return Err(vec![Diagnostic {
-            witness: None,
-            code: DiagnosticCode::new(norn_checker::verification::codes::CLOSURE_REFUSED),
-            severity: DiagnosticSeverity::Error,
-            message: "definition count exceeds the graph node budget".to_owned(),
-            span: None,
-            artifact_id: None,
-            remediation: norn_checker::RemediationHint::None,
-        }]);
+        return Err(vec![err_diag(
+            norn_checker::verification::codes::CLOSURE_REFUSED,
+            "definition count exceeds the graph node budget".to_owned(),
+            None,
+            RemediationHint::None,
+        )]);
     }
     let diagnostics = check_artifact_set(artifacts, context);
     if diagnostics.iter().any(Diagnostic::is_error) {
