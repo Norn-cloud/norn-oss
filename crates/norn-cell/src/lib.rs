@@ -25,6 +25,7 @@ pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
 pub mod function_receipt;
+pub mod git_lake;
 mod history;
 #[allow(
     dead_code,
