@@ -509,13 +509,12 @@ impl JoinGraph {
                 .object_type_named(name)
                 .and_then(Result::ok)
                 .and_then(|effective| effective.keys.first())
-                .map(|key| {
+                .map_or_else(Vec::new, |key| {
                     key.components
                         .iter()
                         .map(|prop| prop.as_str().to_owned())
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             graph.add_node(JoinNode::new(name, primary_key));
         }
 
