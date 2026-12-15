@@ -1,19 +1,31 @@
-//! `norn serve`: thin BYOC wrapper over [`norn_api::http_server`].
+//! `norn serve`: durable BYOC cell host with environment-scoped auth,
+//! `norn.live.v1` WebSocket live reads, and bounded periodic WAL checkpointing.
 
 use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use clap::{Args, Subcommand};
-use norn_api::http_server::{ServerState, serve_blocking};
 use norn_api::local_cell::LocalCell;
+use serde_json::json;
 
 use crate::authoring::CommandOutput;
 
-use super::dev_server::{DevPackArgs, parse_bind};
+use super::dev_server::{
+    DevPackArgs, RoutedResponse, ServeHooks, parse_bind, route_request_outcome, serve_listener,
+    wall_clock_ms,
+};
+use super::http_wire::{HttpRequest, HttpResponse, method_not_allowed};
 use super::pack::PackInput;
-use super::serve_auth::{HOST_AUDIENCE, HostTokens, ServeAuth, StaticToken, check_auth_config};
+use super::serve_auth::{
+    HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_auth_config,
+};
+use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
+use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
 /// The default loopback listen address.
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
@@ -94,6 +106,73 @@ struct ServeAuthArgs {
     audience: String,
 }
 
+/// Shared runtime state for `norn serve` request auth, SIGHUP reload, and shutdown.
+pub(super) struct ServeState {
+    resolver: PrincipalResolver,
+    ready: AtomicBool,
+    stop: AtomicBool,
+    #[cfg_attr(
+        not(any(unix, test)),
+        allow(dead_code, reason = "signal wake socket is used on Unix and tests")
+    )]
+    wake: SocketAddr,
+}
+
+impl ServeState {
+    fn from_resolver(resolver: PrincipalResolver, bound: SocketAddr) -> Self {
+        let wake = match bound.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bound.port())
+            }
+            IpAddr::V6(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), bound.port())
+            }
+            IpAddr::V4(_) | IpAddr::V6(_) => bound,
+        };
+        Self {
+            resolver,
+            ready: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            wake,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(auth: ServeAuth, bound: SocketAddr) -> Self {
+        let resolver = auth
+            .into_resolver()
+            .unwrap_or_else(|_| PrincipalResolver::dev(String::new()));
+        Self::from_resolver(resolver, bound)
+    }
+
+    /// Flip readiness to draining, latch the stop, and wake the accept loop.
+    /// Idempotent: subsequent calls leave the latch set without opening extra
+    /// wake sockets.
+    #[cfg(any(unix, test))]
+    pub(super) fn begin_shutdown(&self) {
+        self.ready.store(false, Ordering::Release);
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            let _woken = TcpStream::connect_timeout(&self.wake, Duration::from_secs(1));
+        }
+    }
+
+    #[cfg(unix)]
+    fn reload(&self) {
+        if let Some(token) = &self.resolver.static_token {
+            if let Err(err) = token.reload() {
+                log(&format!("token reload failed: {err}"));
+            } else {
+                log("reloaded token file");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn stop_flag(&self) -> &AtomicBool {
+        &self.stop
+    }
+}
+
 /// Write one diagnostic line to stderr.
 pub(super) fn log(line: &str) {
     let mut stderr = std::io::stderr().lock();
@@ -112,50 +191,36 @@ pub(super) fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(data_dir.join(CELL_DB))
 }
 
-/// Execute `norn serve` via the unified [`norn_api::http_server`] Axum server.
-pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
-    if let Some(action) = &args.action {
-        return match action {
-            ServeAction::InitSystemd(init) => execute_init_systemd(init),
-            ServeAction::Backup(backup) => execute_backup(backup),
-        };
-    }
-    let run = &args.run;
-    let (Some(org), Some(env), Some(data_dir)) = (&run.org, &run.env, &run.storage.data_dir) else {
-        return CommandOutput::usage_or_io_error("--org, --env, and --data-dir are required");
-    };
-    let addr = match parse_bind(&run.bind, run.allow_non_loopback) {
-        Ok(addr) => addr,
-        Err(err) => return CommandOutput::usage_or_io_error(&err),
-    };
-    if let Err(err) = check_auth_config(
-        run.auth.token_file.is_some(),
-        run.auth.jwks_url.as_deref(),
-        run.auth.issuer.as_deref(),
-        run.auth.oidc_issuer.as_deref(),
-    ) {
-        return CommandOutput::usage_or_io_error(&err);
-    }
-    let token = match &run.auth.token_file {
-        Some(path) => match StaticToken::load(path) {
-            Ok(tok) => Some(tok),
-            Err(err) => return CommandOutput::usage_or_io_error(&err),
-        },
-        None => None,
-    };
-    let host = if let Some(oidc_issuer) = &run.auth.oidc_issuer {
-        match HostTokens::from_oidc_issuer(oidc_issuer.clone(), run.auth.audience.clone()) {
-            Ok(jwks) => Some(jwks),
-            Err(err) => return CommandOutput::usage_or_io_error(&err),
-        }
+fn wall_clock_secs() -> u64 {
+    wall_clock_ms().map_or(u64::MAX, |ms| Duration::from_millis(ms).as_secs())
+}
+
+fn configure_auth(
+    args: &ServeAuthArgs,
+    scope: &norn_api::scope::CellScope,
+) -> Result<PrincipalResolver, String> {
+    check_auth_config(
+        args.token_file.is_some(),
+        args.jwks_url.as_deref(),
+        args.issuer.as_deref(),
+        args.oidc_issuer.as_deref(),
+    )?;
+    let token = args
+        .token_file
+        .as_deref()
+        .map(|path| StaticToken::load_scoped(path, scope.clone()))
+        .transpose()?;
+    let host = if let Some(oidc_issuer) = &args.oidc_issuer {
+        Some(
+            HostTokens::from_oidc_issuer(oidc_issuer.clone(), args.audience.clone())
+                .map(HostTokens::with_environment_scope)?,
+        )
     } else {
-        match (&run.auth.jwks_url, &run.auth.issuer) {
-            (Some(url), Some(issuer)) => {
-                match HostTokens::new(url.clone(), issuer.clone(), run.auth.audience.clone()) {
-                    Ok(jwks) => Some(jwks),
-                    Err(err) => return CommandOutput::usage_or_io_error(&err),
-                }
-            }
+        match (&args.jwks_url, &args.issuer) {
+            (Some(url), Some(issuer)) => Some(
+                HostTokens::new(url.clone(), issuer.clone(), args.audience.clone())
+                    .map(HostTokens::with_environment_scope)?,
+            ),
             _ => None,
         }
     };
@@ -164,8 +229,31 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
             "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url",
         );
     }
-    let resolver = match (ServeAuth { token, host }).into_resolver() {
-        Ok(resolver) => Arc::new(resolver),
+    (ServeAuth { token, host }).into_resolver()
+}
+
+/// Execute `norn serve` over the durable WAL-backed cell and HTTP/1.1 + WS server.
+pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
+    if let Some(action) = &args.action {
+        return match action {
+            ServeAction::InitSystemd(init) => execute_init_systemd(init),
+            ServeAction::Backup(backup) => execute_backup(backup),
+        };
+    }
+    run_serve(&args.run)
+}
+
+fn run_serve(run: &ServeRunArgs) -> CommandOutput {
+    let (Some(org), Some(env), Some(data_dir)) = (&run.org, &run.env, &run.storage.data_dir) else {
+        return CommandOutput::usage_or_io_error("--org, --env, and --data-dir are required");
+    };
+    let addr = match parse_bind(&run.bind, run.allow_non_loopback) {
+        Ok(addr) => addr,
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    };
+    let scope = super::local_scope(org, env);
+    let resolver = match configure_auth(&run.auth, &scope) {
+        Ok(resolver) => resolver,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
     let db_path = match prepare_data_dir(data_dir) {
@@ -192,18 +280,36 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         app_pack.as_ref(),
         seal,
     ) {
-        Ok(cell) => Arc::new(cell),
+        Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
-    let state = Arc::new(ServerState::new(Arc::clone(&cell), resolver, true));
+    let listener = match TcpListener::bind(addr) {
+        Ok(listener) => listener,
+        Err(err) => {
+            return CommandOutput::usage_or_io_error(&format!("failed to bind {addr}: {err}"));
+        }
+    };
+    let bound = listener.local_addr().unwrap_or(addr);
+    let state = Arc::new(ServeState::from_resolver(resolver, bound));
     #[cfg(unix)]
     if let Err(err) = signals::spawn_handler(Arc::clone(&state)) {
         return CommandOutput::usage_or_io_error(&err);
     }
     log(&format!(
-        "norn serve listening on http://{addr} (org={org}, env={env})"
+        "norn serve listening on http://{bound} (org={org}, env={env})"
     ));
-    if let Err(err) = serve_blocking(addr, state) {
+    let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
+    let dispatch = |req: &HttpRequest| dispatch_serve_outcome(&cell, &state, req);
+    let live_auth = |req: &HttpRequest| authenticate_serve_live(&cell, &state, req);
+    let hooks = ServeHooks {
+        dispatch: &dispatch,
+        live_auth: &live_auth,
+        wal: Some(&wal),
+    };
+    let served = serve_listener(&listener, &cell, true, &hooks, &state.stop);
+    state.ready.store(false, Ordering::Release);
+    drop(listener);
+    if let Err(err) = served {
         return CommandOutput::usage_or_io_error(&err);
     }
     match finish(&cell) {
@@ -219,15 +325,80 @@ pub(super) fn finish(cell: &LocalCell) -> Result<CommandOutput, String> {
     Ok(CommandOutput::ok(String::new()))
 }
 
+/// Authenticate a `norn.live.v1` WebSocket upgrade before sending `101`.
+///
+/// Only populates `jwt_authorization` when the caller authenticated via a
+/// verified JWKS JWT credential so static tokens containing `.` characters
+/// never trigger JWT expiry closure.
+pub(super) fn authenticate_serve_live(
+    cell: &LocalCell,
+    state: &ServeState,
+    req: &HttpRequest,
+) -> Result<LiveCaller, HttpResponse> {
+    let resolved = state
+        .resolver
+        .resolve_caller(req, cell.scope(), wall_clock_secs())
+        .map_err(|refusal| HttpResponse::refusal(&refusal))?;
+    let jwt_authorization = resolved
+        .via_jwt
+        .then(|| req.header("authorization").map(str::to_owned))
+        .flatten();
+    Ok(LiveCaller {
+        actor: resolved.actor,
+        jwt_authorization,
+    })
+}
+
+/// Answer probes unauthenticated; authenticate everything else before routing,
+/// reporting whether a cell commit landed independently of HTTP status.
+pub(super) fn dispatch_serve_outcome(
+    cell: &LocalCell,
+    state: &ServeState,
+    req: &HttpRequest,
+) -> RoutedResponse {
+    let probe_path = matches!(req.path.as_str(), "/healthz" | "/readyz");
+    if probe_path && req.method != "GET" {
+        return RoutedResponse::plain(method_not_allowed("GET"));
+    }
+    if req.path == "/healthz" {
+        return RoutedResponse::plain(cell.dispatch(req, None));
+    }
+    if req.path == "/readyz" {
+        if !state.ready.load(Ordering::Acquire) {
+            return RoutedResponse::plain(HttpResponse::json(
+                503,
+                json!({ "ready": false, "reason": "shutting_down" }).to_string(),
+            ));
+        }
+        return RoutedResponse::plain(cell.dispatch(req, None));
+    }
+    match state
+        .resolver
+        .resolve_caller(req, cell.scope(), wall_clock_secs())
+    {
+        Ok(caller) => route_request_outcome(cell, req, caller.actor.as_ref()),
+        Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn dispatch_serve(
+    cell: &LocalCell,
+    state: &ServeState,
+    req: &HttpRequest,
+) -> HttpResponse {
+    dispatch_serve_outcome(cell, state, req).response
+}
+
 #[cfg(unix)]
 mod signals {
     use std::sync::Arc;
 
     use nix::sys::signal::{SigSet, Signal};
-    use norn_api::http_server::ServerState;
-    use norn_api::local_cell::NativeEngine;
 
-    pub(super) fn spawn_handler(state: Arc<ServerState<NativeEngine>>) -> Result<(), String> {
+    use super::ServeState;
+
+    pub(super) fn spawn_handler(state: Arc<ServeState>) -> Result<(), String> {
         let mut set = SigSet::empty();
         for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
             set.add(signal);
@@ -238,65 +409,11 @@ mod signals {
             .name("norn-serve-signals".to_owned())
             .spawn(move || {
                 while set.wait() == Ok(Signal::SIGHUP) {
-                    if let Some(token) = &state.resolver.static_token {
-                        if let Err(err) = token.reload() {
-                            super::log(&format!("token reload failed: {err}"));
-                        } else {
-                            super::log("reloaded token file");
-                        }
-                    }
+                    state.reload();
                 }
                 state.begin_shutdown();
             })
             .map_err(|err| format!("failed to start signal thread: {err}"))?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-pub(super) struct ServeState {
-    resolver: norn_api::http_server::PrincipalResolver,
-    ready: std::sync::atomic::AtomicBool,
-}
-
-#[cfg(test)]
-impl ServeState {
-    pub(super) fn new(auth: ServeAuth, _bound: std::net::SocketAddr) -> Self {
-        Self {
-            resolver: auth
-                .into_resolver()
-                .unwrap_or_else(|_| norn_api::http_server::PrincipalResolver::dev(String::new())),
-            ready: std::sync::atomic::AtomicBool::new(true),
-        }
-    }
-
-    pub(super) fn begin_shutdown(&self) {
-        self.ready
-            .store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
-#[cfg(test)]
-pub(super) fn dispatch_serve(
-    cell: &LocalCell,
-    state: &ServeState,
-    req: &norn_api::HttpRequest,
-) -> norn_api::HttpResponse {
-    if req.path == "/healthz" {
-        return cell.dispatch(req, None);
-    }
-    if req.path == "/readyz" {
-        if !state.ready.load(std::sync::atomic::Ordering::Acquire) {
-            return norn_api::HttpResponse::json(
-                503,
-                serde_json::json!({ "ready": false, "reason": "shutting_down" }).to_string(),
-            );
-        }
-        return cell.dispatch(req, None);
-    }
-    let now_secs = std::time::Duration::from_millis(cell.clock_ms()).as_secs();
-    match state.resolver.resolve(req, cell.scope(), now_secs) {
-        Ok(actor) => cell.dispatch(req, actor.as_ref()),
-        Err(refusal) => norn_api::HttpResponse::refusal(&refusal),
     }
 }

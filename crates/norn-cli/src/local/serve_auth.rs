@@ -1,10 +1,10 @@
 //! Thin `norn serve` auth wrapper over [`norn_api::http_server`].
 
-#[cfg(test)]
-pub(super) use norn_api::http_server::read_token_file;
 pub(super) use norn_api::http_server::{
     HOST_AUDIENCE, JwksVerifier as HostTokens, PrincipalResolver, StaticToken,
 };
+#[cfg(test)]
+pub(super) use norn_api::http_server::{read_scoped_token_file, read_token_file};
 
 /// Authentication configuration for `norn serve`.
 pub(super) struct ServeAuth {

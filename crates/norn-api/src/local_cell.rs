@@ -4,6 +4,7 @@
 use std::ops::Deref;
 use std::path::Path;
 
+pub use norn_cell::WalCheckpoint;
 pub use norn_cell::engine::NativeEngine;
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};

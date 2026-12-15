@@ -107,6 +107,8 @@ pub struct Principal {
     pub actor_kind: ActorKind,
     /// The organization the request is scoped to; always the cell's.
     pub org_id: String,
+    /// Optional environment the token is pinned to; when present, always the cell's.
+    pub environment_id: Option<String>,
     /// Norn roles from the declared table, followed by verified non-escalating domain roles.
     pub roles: Vec<String>,
     /// `password`, `magic_link`, `oauth` or `api_key`.
@@ -184,10 +186,11 @@ impl VerifyingKeyKind {
 /// Where tokens come from and which keys may sign them.
 #[derive(Clone)]
 pub struct TokenVerifier {
-    issuer: String,
-    audience: String,
+    issuer: Box<str>,
+    audience: Box<str>,
     keys: BTreeMap<String, VerifyingKeyKind>,
     roles: &'static RoleTable,
+    require_env: bool,
 }
 
 /// Strict RFC 8032 Ed25519 `jwt-compact` algorithm pinned to `"EdDSA"`.
@@ -350,6 +353,8 @@ enum ClaimAttribute {
 struct NornClaims {
     kind: String,
     org: String,
+    #[serde(default)]
+    env: Option<String>,
     role: String,
     amr: String,
     #[serde(default, rename = "accountablePerson")]
@@ -497,7 +502,17 @@ impl TokenVerifier {
             audience: audience.into(),
             keys,
             roles,
+            require_env: false,
         })
+    }
+
+    /// Require every verified host token to pin `norn.env` to the target cell's
+    /// environment (`cell.environment_id`), refusing org-wide tokens without an
+    /// explicit environment claim.
+    #[must_use]
+    pub const fn with_environment_scope(mut self) -> Self {
+        self.require_env = true;
+        self
     }
 
     /// Verify one bearer token for this cell at `now` (Unix seconds).
@@ -542,18 +557,33 @@ impl TokenVerifier {
             Some(ts) => Some(u64::try_from(ts.timestamp()).ok()?),
             None => None,
         };
-        let custom = &claims.custom;
+        if !claims_fresh(exp, iat, nbf, now) {
+            return None;
+        }
+        self.principal_from_claims(&claims.custom, cell)
+    }
+
+    fn principal_from_claims(&self, custom: &CustomClaims, cell: &CellScope) -> Option<Principal> {
         let audience_ok = match &custom.aud {
-            Audience::One(aud) => *aud == self.audience,
-            Audience::Many(auds) => auds.contains(&self.audience),
+            Audience::One(aud) => aud.as_str() == self.audience.as_ref(),
+            Audience::Many(auds) => auds
+                .iter()
+                .any(|aud| aud.as_str() == self.audience.as_ref()),
         };
-        let fresh = claims_fresh(exp, iat, nbf, now);
-        if custom.iss != self.issuer || !audience_ok || !fresh || custom.sub.trim().is_empty() {
+        if custom.iss.as_str() != self.issuer.as_ref()
+            || !audience_ok
+            || custom.sub.trim().is_empty()
+        {
             return None;
         }
         let norn = &custom.norn;
         if norn.org != cell.org_id {
             return None;
+        }
+        match norn.env.as_deref() {
+            Some(env) if env != cell.environment_id => return None,
+            None if self.require_env => return None,
+            Some(_) | None => {}
         }
         let (actor_kind, prefix) = match norn.kind.as_str() {
             "user" => (ActorKind::User, "user"),
@@ -600,6 +630,7 @@ impl TokenVerifier {
             subject_id,
             actor_kind,
             org_id: norn.org.clone(),
+            environment_id: norn.env.clone(),
             roles,
             auth_method: norn.amr.clone(),
             role_table: self.roles.version,
@@ -639,6 +670,57 @@ impl TokenVerifier {
                 .entries
                 .iter()
                 .any(|(key, mapped, _)| *key == role || mapped.contains(&role))
+    }
+}
+
+/// Deterministic Ed25519 host-token issuer for local CLI and integration tests.
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+pub struct TestHostIssuer {
+    key: SigningKey,
+    kid: String,
+}
+
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+impl TestHostIssuer {
+    /// Build an issuer from a 32-byte Ed25519 seed and key id.
+    #[must_use]
+    pub fn from_seed(seed: [u8; 32], kid: impl Into<String>) -> Self {
+        Self {
+            key: SigningKey::from_bytes(&seed),
+            kid: kid.into(),
+        }
+    }
+
+    /// Render the issuer's single-key Ed25519 JWKS JSON document.
+    #[must_use]
+    pub fn jwks_json(&self) -> String {
+        let x = URL_SAFE_NO_PAD.encode(self.key.verifying_key().as_bytes());
+        serde_json::json!({
+            "keys": [{
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "alg": "EdDSA",
+                "kid": self.kid,
+                "x": x,
+            }]
+        })
+        .to_string()
+    }
+
+    /// Sign `claims` as a compact `EdDSA` JWT carrying this issuer's `kid`.
+    #[must_use]
+    pub fn sign_jwt(&self, claims: &serde_json::Value) -> String {
+        self.sign_jwt_with_kid(&self.kid, claims)
+    }
+
+    /// Sign `claims` as a compact `EdDSA` JWT carrying an explicit `kid`.
+    #[must_use]
+    pub fn sign_jwt_with_kid(&self, kid: &str, claims: &serde_json::Value) -> String {
+        let head =
+            URL_SAFE_NO_PAD.encode(serde_json::json!({ "alg": "EdDSA", "kid": kid }).to_string());
+        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let sig = self.key.sign(format!("{head}.{body}").as_bytes());
+        format!("{head}.{body}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 }
 

@@ -14,6 +14,8 @@ pub mod disclosure;
 pub use disclosure::CellStore;
 pub mod due_retry;
 pub mod engine;
+#[cfg(feature = "native")]
+pub use engine::WalCheckpoint;
 pub mod engine_release;
 pub mod error;
 pub mod export;

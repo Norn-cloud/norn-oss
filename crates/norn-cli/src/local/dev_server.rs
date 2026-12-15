@@ -1,22 +1,36 @@
-//! `norn dev`: thin wrapper launching [`norn_api::http_server`] over `LocalCell`.
+//! `norn dev` and shared HTTP/1.1 + `norn.live.v1` WebSocket server loop over `LocalCell`.
 
-use std::io::Write as _;
-use std::net::SocketAddr;
+use std::io::{BufReader, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use clap::Args;
-use norn_api::http_server::{ServerState, serve_blocking};
-#[cfg(test)]
-use norn_api::{HttpRequest, HttpResponse, local_cell::LocalCell};
+use norn_api::local_cell::{LocalActor, LocalCell};
+use norn_api::route_table::RouteEffect;
 
 use crate::authoring::CommandOutput;
 
 use super::boot_local_cell;
 use super::dev_auth::DevAuth;
+use super::http_wire::{
+    HttpRequest, HttpResponse, method_not_allowed, read_http_request, write_http_response,
+};
 use super::pack::PackInput;
+use super::serve_live::{
+    LiveCaller, LiveHub, LiveRuntime, SUBSCRIBE_PATH, complete_handshake, is_websocket_upgrade,
+    prepare_upgrade, serve_live_socket, upgrade_required_response,
+};
+use super::serve_wal::WalCheckpointer;
 
 pub(super) use norn_api::http_server::wall_clock_ms;
+
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const MAINT_POLL_CAP: Duration = Duration::from_secs(1);
+const DEV_WORKERS: usize = 8;
+const MAX_PENDING_CONNECTIONS: usize = 128;
 
 /// Optional app pack source/artifacts for `norn dev`.
 #[derive(Debug, Args)]
@@ -83,7 +97,319 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
         .then(|| PackInput::Source(dir.to_path_buf()))
 }
 
-/// Execute `norn dev` via the unified [`norn_api::http_server`] Axum server.
+/// Result of routing one HTTP request, including whether any cell commit landed
+/// (independently of the final HTTP status code).
+pub(super) struct RoutedResponse {
+    pub(super) response: HttpResponse,
+    pub(super) committed: bool,
+}
+
+impl RoutedResponse {
+    pub(super) const fn plain(response: HttpResponse) -> Self {
+        Self {
+            response,
+            committed: false,
+        }
+    }
+}
+
+/// Dispatch, live-WebSocket authentication, and optional periodic WAL
+/// maintenance hooks shared by `norn dev` and `norn serve`.
+pub(super) struct ServeHooks<'a> {
+    pub(super) dispatch: &'a (dyn Fn(&HttpRequest) -> RoutedResponse + Sync),
+    pub(super) live_auth: &'a (dyn Fn(&HttpRequest) -> Result<LiveCaller, HttpResponse> + Sync),
+    pub(super) wal: Option<&'a WalCheckpointer>,
+}
+
+enum MaintenanceEvent {
+    Checkpoint,
+    Stop,
+}
+
+struct ConnectionCtx<'env, 'scope> {
+    cell: &'env LocalCell,
+    live_clock: bool,
+    hooks: &'env ServeHooks<'env>,
+    live_hub: Arc<LiveHub>,
+    maint_sender: mpsc::SyncSender<MaintenanceEvent>,
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    stop: &'env AtomicBool,
+}
+
+fn publish_commit(
+    live_hub: &LiveHub,
+    wal: Option<&WalCheckpointer>,
+    maint_sender: &mpsc::SyncSender<MaintenanceEvent>,
+) {
+    live_hub.notify_commit();
+    if let Some(wal) = wal
+        && wal.record_write()
+    {
+        let _triggered = maint_sender.try_send(MaintenanceEvent::Checkpoint);
+    }
+}
+
+fn record_committed_write(ctx: &ConnectionCtx<'_, '_>) {
+    publish_commit(&ctx.live_hub, ctx.hooks.wal, &ctx.maint_sender);
+}
+
+fn run_maintenance_loop(
+    cell: &LocalCell,
+    wal: Option<&WalCheckpointer>,
+    maint_receiver: &mpsc::Receiver<MaintenanceEvent>,
+) {
+    loop {
+        if let Some(wal) = wal {
+            let _checked = wal.maybe_checkpoint(cell);
+        }
+        match maint_receiver.recv_timeout(MAINT_POLL_CAP) {
+            Ok(MaintenanceEvent::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(MaintenanceEvent::Checkpoint) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// Serve `listener` on a bounded worker pool with a WAL-maintenance thread and
+/// scoped `norn.live.v1` WebSocket threads until `stop` is set (and a connection
+/// wakes the accept loop); queued, in-flight, and live connections drain before
+/// this returns. Fails closed before serving if WAL maintenance is configured
+/// and its background thread cannot start.
+pub(super) fn serve_listener(
+    listener: &TcpListener,
+    cell: &LocalCell,
+    live_clock: bool,
+    hooks: &ServeHooks<'_>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(MAX_PENDING_CONNECTIONS);
+    let (maint_sender, maint_receiver) = mpsc::sync_channel::<MaintenanceEvent>(4);
+    let live_hub = Arc::new(LiveHub::default());
+    let rx = Mutex::new(rx);
+    std::thread::scope(|scope| {
+        let maint_spawn = std::thread::Builder::new()
+            .name("norn-serve-wal".to_owned())
+            .spawn_scoped(scope, move || {
+                run_maintenance_loop(cell, hooks.wal, &maint_receiver);
+            });
+        if let Err(err) = maint_spawn
+            && hooks.wal.is_some()
+        {
+            return Err(format!("failed to start WAL maintenance thread: {err}"));
+        }
+        let mut spawned = 0_usize;
+        for idx in 0..DEV_WORKERS {
+            let rx = &rx;
+            let ctx = ConnectionCtx {
+                cell,
+                live_clock,
+                hooks,
+                live_hub: Arc::clone(&live_hub),
+                maint_sender: maint_sender.clone(),
+                scope,
+                stop,
+            };
+            if std::thread::Builder::new()
+                .name(format!("norn-dev-http-{idx}"))
+                .spawn_scoped(scope, move || {
+                    loop {
+                        let next = rx.lock().ok().and_then(|guard| guard.recv().ok());
+                        let Some((stream, deadline)) = next else {
+                            break;
+                        };
+                        let _handled = handle_connection_by_deadline(stream, &ctx, deadline);
+                    }
+                })
+                .is_ok()
+            {
+                spawned = spawned.saturating_add(1);
+            }
+        }
+        let inline_ctx = ConnectionCtx {
+            cell,
+            live_clock,
+            hooks,
+            live_hub: Arc::clone(&live_hub),
+            maint_sender: maint_sender.clone(),
+            scope,
+            stop,
+        };
+        for stream in listener.incoming().flatten() {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(deadline) = Instant::now().checked_add(IO_TIMEOUT) else {
+                continue;
+            };
+            if spawned == 0 {
+                let _handled = handle_connection_by_deadline(stream, &inline_ctx, deadline);
+            } else {
+                let _queued = tx.try_send((stream, deadline));
+            }
+        }
+        drop(tx);
+        drop(inline_ctx);
+        let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);
+        drop(maint_sender);
+        Ok(())
+    })
+}
+
+fn handle_connection_by_deadline(
+    stream: TcpStream,
+    ctx: &ConnectionCtx<'_, '_>,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return Ok(());
+    };
+    stream.set_read_timeout(Some(remaining))?;
+    stream.set_write_timeout(Some(remaining))?;
+    stream.set_nodelay(true)?;
+    let (parsed, leftover) = {
+        let mut reader = BufReader::new(&stream);
+        let parsed = read_http_request(&mut reader, deadline);
+        let leftover = reader.buffer().to_vec();
+        (parsed, leftover)
+    };
+    let request = match parsed {
+        Ok(request) => request,
+        Err(resp) => return write_http_response(&stream, &resp),
+    };
+    if ctx.live_clock
+        && let Some(now_ms) = wall_clock_ms()
+    {
+        let _advanced = ctx.cell.advance_clock_to(now_ms);
+    }
+    if request.path == SUBSCRIBE_PATH
+        && request.method == "GET"
+        && is_websocket_upgrade(&request.headers)
+    {
+        return handle_live_upgrade(stream, leftover, &request, ctx);
+    }
+    let routed = (ctx.hooks.dispatch)(&request);
+    if routed.committed {
+        record_committed_write(ctx);
+    }
+    write_http_response(&stream, &routed.response)
+}
+
+fn handle_live_upgrade(
+    mut stream: TcpStream,
+    initial_bytes: Vec<u8>,
+    request: &HttpRequest,
+    ctx: &ConnectionCtx<'_, '_>,
+) -> std::io::Result<()> {
+    let caller = match (ctx.hooks.live_auth)(request) {
+        Ok(caller) => caller,
+        Err(resp) => return write_http_response(&stream, &resp),
+    };
+    let (accept, echo_protocol) = match prepare_upgrade(ctx.cell, request) {
+        Ok(pair) => pair,
+        Err(resp) => return write_http_response(&stream, &resp),
+    };
+    let permit = match complete_handshake(&mut stream, &ctx.live_hub, &accept, echo_protocol) {
+        Ok(permit) => permit,
+        Err(resp) => return write_http_response(&stream, &resp),
+    };
+    let cell = ctx.cell;
+    let hub = Arc::clone(&ctx.live_hub);
+    let wal = ctx.hooks.wal;
+    let maint_sender = ctx.maint_sender.clone();
+    let stop = ctx.stop;
+    let _spawned = std::thread::Builder::new()
+        .name("norn-live-ws".to_owned())
+        .spawn_scoped(ctx.scope, move || {
+            let on_commit = || publish_commit(&hub, wal, &maint_sender);
+            let runtime = LiveRuntime {
+                cell,
+                hub: &hub,
+                stop,
+                on_commit: &on_commit,
+            };
+            serve_live_socket(&runtime, stream, initial_bytes, &caller, permit);
+        });
+    Ok(())
+}
+
+/// Determine whether a routed request committed durable cell state.
+///
+/// Observes `head_commit_seq` and `active_definitions_version` advancement
+/// independently of HTTP response status so that an action or definition commit
+/// still advances live subscribers and WAL checkpoint accounting even if a
+/// subsequent receipt/read step fails.
+pub(super) fn commit_observed(
+    before_commit: Option<u64>,
+    after_commit: Option<u64>,
+    before_defs: Option<u64>,
+    after_defs: Option<u64>,
+    status: u16,
+    route_commits: bool,
+) -> bool {
+    let seq_advanced = matches!(
+        (before_commit, after_commit),
+        (Some(before), Some(after)) if after > before
+    );
+    let defs_advanced = match (before_defs, after_defs) {
+        (Some(before), Some(after)) => after > before,
+        (None, Some(_)) => true,
+        (Some(_) | None, None) => false,
+    };
+    let ok_mutating = route_commits && (200..300).contains(&status);
+    seq_advanced || defs_advanced || ok_mutating
+}
+
+fn route_may_commit(req: &HttpRequest) -> bool {
+    norn_api::route_table::effect(&req.method, &req.path) == Some(RouteEffect::Commits)
+        || !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+}
+
+/// Route one validated, authenticated request against `cell` as `actor`
+/// (shared by `norn dev`, `norn serve`, and `norn.live.v1`), reporting whether
+/// any durable commit landed independently of HTTP response status.
+pub(super) fn route_request_outcome(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    actor: Option<&LocalActor>,
+) -> RoutedResponse {
+    if req.path == SUBSCRIBE_PATH {
+        if req.method != "GET" {
+            return RoutedResponse::plain(method_not_allowed("GET"));
+        }
+        return RoutedResponse::plain(upgrade_required_response());
+    }
+    let may_commit = route_may_commit(req);
+    let (before_commit, before_defs) = if may_commit {
+        (
+            cell.head_commit_seq(),
+            cell.active_definitions_version().ok().flatten(),
+        )
+    } else {
+        (None, None)
+    };
+    let response = cell.dispatch(req, actor);
+    let committed = if may_commit {
+        let after_commit = cell.head_commit_seq();
+        let after_defs = cell.active_definitions_version().ok().flatten();
+        let route_commits =
+            norn_api::route_table::effect(&req.method, &req.path) == Some(RouteEffect::Commits);
+        commit_observed(
+            before_commit,
+            after_commit,
+            before_defs,
+            after_defs,
+            response.status,
+            route_commits,
+        )
+    } else {
+        false
+    };
+    RoutedResponse {
+        response,
+        committed,
+    }
+}
+
+/// Execute `norn dev` over the local HTTP/1.1 + `norn.live.v1` WebSocket server.
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     let addr = match parse_bind(&args.bind, false) {
         Ok(addr) => addr,
@@ -110,6 +436,13 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
+    let listener = match TcpListener::bind(addr) {
+        Ok(listener) => listener,
+        Err(err) => {
+            return CommandOutput::usage_or_io_error(&format!("failed to bind {addr}: {err}"));
+        }
+    };
+    let bound = listener.local_addr().unwrap_or(addr);
     let mut stderr = std::io::stderr().lock();
     let kind = if auth.is_ephemeral() {
         "ephemeral"
@@ -118,18 +451,45 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     };
     let _written = writeln!(
         stderr,
-        "norn dev listening on http://{addr} (org={}, env={}, {kind} token={})",
+        "norn dev listening on http://{bound} (org={}, env={}, {kind} token={})",
         args.org,
         args.env,
         auth.token()
     );
     drop(stderr);
-    let state = Arc::new(ServerState::new(
-        Arc::new(cell),
-        Arc::new(auth.into_resolver()),
+    let resolver = auth.into_resolver();
+    let dispatch = |req: &HttpRequest| {
+        if req.path == "/healthz" || req.path == "/readyz" {
+            return RoutedResponse::plain(cell.dispatch(req, None));
+        }
+        let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
+        match resolver.resolve_caller(req, cell.scope(), now_secs) {
+            Ok(caller) => route_request_outcome(&cell, req, caller.actor.as_ref()),
+            Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
+        }
+    };
+    let live_auth = |req: &HttpRequest| {
+        let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
+        let caller = resolver
+            .resolve_caller(req, cell.scope(), now_secs)
+            .map_err(|refusal| HttpResponse::refusal(&refusal))?;
+        Ok(LiveCaller {
+            actor: caller.actor,
+            jwt_authorization: None,
+        })
+    };
+    let hooks = ServeHooks {
+        dispatch: &dispatch,
+        live_auth: &live_auth,
+        wal: None,
+    };
+    match serve_listener(
+        &listener,
+        &cell,
         args.clock_ms.is_none(),
-    ));
-    match serve_blocking(addr, state) {
+        &hooks,
+        &AtomicBool::new(false),
+    ) {
         Ok(()) => CommandOutput::ok(String::new()),
         Err(err) => CommandOutput::usage_or_io_error(&err),
     }
@@ -145,9 +505,9 @@ pub(super) fn dispatch_http_request(
         return cell.dispatch(req, None);
     }
     let resolver = auth.to_resolver();
-    let now_secs = std::time::Duration::from_millis(cell.clock_ms()).as_secs();
-    match resolver.resolve(req, cell.scope(), now_secs) {
-        Ok(actor) => cell.dispatch(req, actor.as_ref()),
+    let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
+    match resolver.resolve_caller(req, cell.scope(), now_secs) {
+        Ok(caller) => route_request_outcome(cell, req, caller.actor.as_ref()).response,
         Err(refusal) => HttpResponse::refusal(&refusal),
     }
 }

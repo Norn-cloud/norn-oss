@@ -88,6 +88,7 @@ fn signed_tokens_match_the_role_and_accountability_model(tc: hegel::TestCase) {
             subject_id: format!("{kind}:u1"),
             actor_kind,
             org_id: "org_a".into(),
+            environment_id: None,
             roles: vec![role],
             auth_method: method,
             role_table: "studio-roles/1",
@@ -127,6 +128,12 @@ fn tampered_claims_and_signatures_are_indistinguishable(tc: hegel::TestCase) {
         *mutated.pointer_mut(path).unwrap() = value;
         cases.push(token(&mutated));
     }
+    let mut wrong_env = admin.clone();
+    wrong_env["norn"]["env"] = json!(other);
+    cases.push(token(&wrong_env));
+    let mut empty_env = admin.clone();
+    empty_env["norn"]["env"] = json!("");
+    cases.push(token(&empty_env));
     let mut future = admin.clone();
     future["nbf"] = json!(NOW + drift);
     cases.push(token(&future));
@@ -247,7 +254,6 @@ fn claim_limits_and_reserved_names_are_enforced(tc: hegel::TestCase) {
         );
     }
 }
-
 #[test]
 fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
     use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Sk, signature::Signer as _};
@@ -328,4 +334,32 @@ fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
             codes::AUTHZ_DENIED
         );
     }
+}
+
+#[test]
+fn environment_scoped_verifier_requires_matching_env_claim() {
+    let scoped = verifier().with_environment_scope();
+    let org_wide = claims("user", "admin", "password");
+    assert_eq!(
+        scoped
+            .principal(&token(&org_wide), &cell(), NOW)
+            .unwrap_err()
+            .code,
+        codes::AUTHZ_DENIED
+    );
+    let mut matching_env = org_wide.clone();
+    matching_env["norn"]["env"] = json!("preview");
+    let principal = scoped
+        .principal(&token(&matching_env), &cell(), NOW)
+        .unwrap();
+    assert_eq!(principal.environment_id.as_deref(), Some("preview"));
+    let mut foreign_env = org_wide;
+    foreign_env["norn"]["env"] = json!("prod");
+    assert_eq!(
+        scoped
+            .principal(&token(&foreign_env), &cell(), NOW)
+            .unwrap_err()
+            .code,
+        codes::AUTHZ_DENIED
+    );
 }

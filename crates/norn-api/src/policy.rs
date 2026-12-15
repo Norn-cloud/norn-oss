@@ -597,6 +597,20 @@ impl Authorizer for PolicyEngine {
         }
         Ok(())
     }
+
+    fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
+        if crate::principal::is_reserved_principal(actor) {
+            return None;
+        }
+        let caller = current_actor(actor)?;
+        Some(norn_cell::flow_run::RunStarter {
+            accountable_person: Some(caller.user_id.clone()),
+            subject: caller.user_id,
+            actor_kind: "user".to_owned(),
+            roles: caller.roles,
+            role_table: String::new(),
+        })
+    }
 }
 
 /// Default [`ObjectAccess`] implementation backed by the active [`LocalActor`].
