@@ -1,3 +1,6 @@
+pub(crate) mod native;
+mod output;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +47,7 @@ fn original_receipt<E: SqlEngine>(
 
 #[derive(Default)]
 pub struct Mount {
+    native: Option<Arc<super::timers::RetainedActions>>,
     pinned: Option<Arc<HostedCell>>,
     derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
     key: Option<SigningKey>,
@@ -97,6 +101,16 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     hosted
 }
 
+/// Keep the selected cell alive throughout dispatch even if another mount is installed.
+pub(crate) fn pinned<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<Option<Arc<HostedCell>>, crate::refusal::Refusal> {
+    host.hosted_v2
+        .lock()
+        .map(|mount| mount.pinned.clone())
+        .map_err(|_poisoned| crate::refusal::Refusal::host("the hosted cell is unavailable"))
+}
+
 pub fn serve<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -104,7 +118,7 @@ pub fn serve<E: SqlEngine>(
     (method, path, body): (&str, &str, &str),
     now_ms: u64,
 ) -> Option<(StatusCode, Value)> {
-    path.strip_prefix(ROUTE_PREFIX)?;
+    let tail = path.strip_prefix(ROUTE_PREFIX)?;
     if method != "POST" {
         let refused = refusal(
             "route.method_not_allowed",
@@ -113,14 +127,32 @@ pub fn serve<E: SqlEngine>(
         );
         return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
     }
-    let hosted = match mounted(host) {
-        Ok(hosted) => hosted,
-        Err(reason) => {
-            return Some(refused(&refusal(
-                "route.v2_not_mounted",
-                RefusalCategory::Visibility,
-                &format!("this host serves no v2 actions: {reason}"),
-            )));
+    let (action, verb) = tail.split_once('/').unwrap_or((tail, ""));
+    let hosted = if matches!(verb, "" | "preflight") {
+        match pinned(host) {
+            Ok(Some(hosted)) => hosted,
+            Ok(None) => {
+                return Some(native::http(
+                    host,
+                    actor,
+                    action,
+                    body,
+                    now_ms,
+                    verb == "preflight",
+                ));
+            }
+            Err(_error) => return Some(refused(&internal())),
+        }
+    } else {
+        match mounted(host) {
+            Ok(hosted) => hosted,
+            Err(reason) => {
+                return Some(refused(&refusal(
+                    "route.v2_not_mounted",
+                    RefusalCategory::Visibility,
+                    &format!("this host serves no v2 actions: {reason}"),
+                )));
+            }
         }
     };
     let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
@@ -196,14 +228,18 @@ struct Body {
     idempotency_key: Option<String>,
 }
 
+fn handle_key(key: &SigningKey) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"norn.v2.receipt-handle/1\0")
+        .chain_update(key.as_bytes())
+        .finalize()
+        .into()
+}
+
 impl HostedCell {
     #[must_use]
     pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
-        let handle = Sha256::new()
-            .chain_update(b"norn.v2.receipt-handle/1\0")
-            .chain_update(key.to_bytes())
-            .finalize()
-            .into();
+        let handle = handle_key(&key);
         Self {
             definitions: Value::Null,
             defs,
@@ -340,6 +376,16 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<Committed, Box<RefusalV2>> {
+        self.commit_with_receipt(cell, caller, msg)
+            .map(|(done, _, _)| done)
+    }
+
+    fn commit_with_receipt<S: SqlEngine>(
+        &self,
+        cell: &mut Cell<S>,
+        caller: &Caller<'_, S>,
+        msg: &ActionMsg,
+    ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
         let decided = self.decide(cell, caller, msg)?;
         if let Some(recorded) = decided.replayed {
             return self.replayed(cell, &recorded, msg);
@@ -379,11 +425,15 @@ impl HostedCell {
             .receipt_at(receipt.seq.0)
             .ok()
             .flatten()
-            .ok_or_else(internal)?;
-        Ok(Committed {
-            output: preview.output,
-            receipt_hash: self.receipt_handle(&stored.hash),
-        })
+            .ok_or_else(receipt_unavailable)?;
+        Ok((
+            Committed {
+                output: preview.output,
+                receipt_hash: self.receipt_handle(&stored.hash),
+            },
+            stored,
+            super::ActionCallOutcome::Committed,
+        ))
     }
 
     fn receipt_handle(&self, hash: &str) -> String {
@@ -395,9 +445,9 @@ impl HostedCell {
         cell: &Cell<S>,
         recorded: &ActionCallRecord,
         msg: &ActionMsg,
-    ) -> Result<Committed, Box<RefusalV2>> {
+    ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
         let receipt = original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
-            .map_err(|_refusal| internal())?;
+            .map_err(|_refusal| receipt_unavailable())?;
         let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
         for derived in &recorded.derived_values {
             let field = derived.field.trim_start_matches('/');
@@ -408,10 +458,14 @@ impl HostedCell {
                     .insert(property.to_owned(), derived.value.clone());
             }
         }
-        Ok(Committed {
-            output,
-            receipt_hash: self.receipt_handle(&receipt.hash),
-        })
+        Ok((
+            Committed {
+                output,
+                receipt_hash: self.receipt_handle(&receipt.hash),
+            },
+            receipt,
+            super::ActionCallOutcome::Replayed,
+        ))
     }
 
     fn bound(&self, msg: &ActionMsg) -> Vec<FactKey> {
@@ -637,7 +691,19 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
     })
 }
 
+fn receipt_unavailable() -> Box<RefusalV2> {
+    let error = native::receipt_unavailable();
+    let mut result = refusal(&error.code, RefusalCategory::Internal, &error.message);
+    result.explanation = error.explanation;
+    result.retryable = true;
+    result
+}
+
 fn status(refusal: &RefusalV2) -> StatusCode {
+    if refusal.code == "action.receipt_unavailable" && refusal.category == RefusalCategory::Internal
+    {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     match refusal.category {
         RefusalCategory::Visibility => StatusCode::NOT_FOUND,
         RefusalCategory::Permission => StatusCode::FORBIDDEN,

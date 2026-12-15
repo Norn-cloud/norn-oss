@@ -79,7 +79,7 @@ pub fn opaque_receipt(
     }
 }
 
-fn confidential_outcome_markings(action: &ActionRoot) -> Option<Vec<MarkingId>> {
+pub(super) fn confidential_outcome_markings(action: &ActionRoot) -> Option<Vec<MarkingId>> {
     if action.effect_program.is_some() || action.synchronous_rule.is_some() {
         return None;
     }

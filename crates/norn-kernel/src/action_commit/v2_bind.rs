@@ -346,6 +346,35 @@ pub(super) fn resolve_clearance<X>(
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 
+/// Preserve the submitted input for idempotency. The primary target is already
+/// recorded, so only generated secondary bindings require a resolved input.
+pub(super) fn resolved_series_input(
+    input: &JsonObject,
+    allocations: &[V2SeriesAllocation],
+    primary: &str,
+) -> Option<JsonObject> {
+    if allocations
+        .iter()
+        .all(|allocation| allocation.binding == primary)
+    {
+        return None;
+    }
+    let mut resolved = input.clone();
+    let ids = resolved
+        .entry("ids".to_owned())
+        .or_insert_with(|| RuntimeValue::Object(JsonObject::new()));
+    let RuntimeValue::Object(ids) = ids else {
+        return None;
+    };
+    for allocation in allocations {
+        ids.insert(
+            allocation.binding.clone(),
+            RuntimeValue::String(allocation.candidate.target.key.clone()),
+        );
+    }
+    Some(resolved)
+}
+
 /// Build the idempotency call record for a bound v2 call.
 pub(super) fn record<X>(
     call: &ActionCall<'_>,

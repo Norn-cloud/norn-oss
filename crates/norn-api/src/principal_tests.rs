@@ -254,6 +254,18 @@ fn claim_limits_and_reserved_names_are_enforced(tc: hegel::TestCase) {
         );
     }
 }
+
+#[test]
+fn subject_id_attribute_is_accepted_as_legacy_data() {
+    let mut body = claims("user", "member", "password");
+    body["norn"]["attributes"] = json!({"subject_id":"another-user"});
+    let principal = resolve(&token(&body)).unwrap();
+    assert_eq!(principal.subject_id, "user:u1");
+    assert_eq!(
+        principal.attributes.get("subject_id"),
+        Some(&AttrValue::String("another-user".into()))
+    );
+}
 #[test]
 fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
     use p256::ecdsa::{Signature as P256Sig, SigningKey as P256Sk, signature::Signer as _};

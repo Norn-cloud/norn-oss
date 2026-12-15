@@ -262,7 +262,15 @@ where
         (&log, (policy, labels, clearance)),
     )? {
         bind::SeriesBind::Replayed(record) => {
-            return Ok(Some(ActionOutcome::Replayed { record: *record }));
+            return Ok(Some(confidential::project_replay(
+                &*host,
+                record_key,
+                ActionOutcome::Replayed { record: *record },
+                outcome_clearance,
+                &confidential::outcome_marking_ids(decl),
+                None,
+                &ext.refusals,
+            )?));
         }
         bind::SeriesBind::Bound {
             bound,
@@ -303,8 +311,10 @@ where
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
-    let record = record(call, &bound, trigger, decl, &writes, inputs, &delta)?;
+    let mut record = record(call, &bound, trigger, decl, &writes, inputs, &delta)?;
     let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
+    record.effective_input =
+        bind::resolved_series_input(&call.input, &allocations, &trigger_row.name);
     let trigger_generated = allocations
         .iter()
         .any(|alloc| alloc.binding == trigger_row.name);
@@ -330,9 +340,13 @@ where
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
             authorize(&record).map_err(denied)?;
-            return Ok(Some(confidential::replay_for_caller(
+            return Ok(Some(confidential::project_replay(
+                &*host,
+                record_key,
                 outcome,
                 outcome_clearance,
+                &confidential::outcome_marking_ids(decl),
+                Some(recorded.version),
                 &ext.refusals,
             )?));
         }
@@ -840,9 +854,13 @@ where
             &error,
         )? {
             super::series::V2CommitRetry::Replayed(record) => {
-                Ok(Some(confidential::replay_for_caller(
+                Ok(Some(confidential::project_replay(
+                    &*host,
+                    record_key,
                     ActionOutcome::Replayed { record: *record },
                     outcome_clearance,
+                    &confidential::outcome_marking_ids(decl),
+                    None,
                     &ext.refusals,
                 )?))
             }
