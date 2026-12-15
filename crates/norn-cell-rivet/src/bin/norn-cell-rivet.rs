@@ -1,5 +1,7 @@
-//! `norn-cell-rivet`: ultra-thin Rivet runner process over [`norn_api::CellRuntime`].
+//! `norn-cell-rivet`: unified `RivetKit` runner process hosting `CellActor`,
+//! `AnalyticsActor`, `SearchActor`, and `GitRepoActor`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,6 +10,8 @@ use norn_api::http_server::{
     HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken, install_post_quantum_tls_provider,
 };
 use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
+use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
@@ -38,6 +42,35 @@ async fn shutdown_signal() {
     }
 }
 
+fn build_principal_resolver() -> PrincipalResolver {
+    let audience = std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
+    let jwks = if let Ok(oidc_issuer) = std::env::var("NORN_OIDC_ISSUER") {
+        JwksVerifier::from_oidc_issuer(oidc_issuer, audience).ok()
+    } else {
+        match (
+            std::env::var("NORN_JWKS_URL").ok(),
+            std::env::var("NORN_JWT_ISSUER").ok(),
+        ) {
+            (Some(url), Some(issuer)) => JwksVerifier::new(url, issuer, audience).ok(),
+            _ => None,
+        }
+    };
+    let static_token = std::env::var("NORN_TOKEN_FILE")
+        .ok()
+        .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
+    if static_token.is_some() && jwks.is_none() {
+        tracing::warn!(
+            "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
+        );
+    }
+    let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
+    PrincipalResolver {
+        dev_token,
+        static_token,
+        jwks,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -63,32 +96,7 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    let audience = std::env::var("NORN_JWT_AUDIENCE").unwrap_or_else(|_| HOST_AUDIENCE.to_owned());
-    let jwks = if let Ok(oidc_issuer) = std::env::var("NORN_OIDC_ISSUER") {
-        JwksVerifier::from_oidc_issuer(oidc_issuer, audience).ok()
-    } else {
-        match (
-            std::env::var("NORN_JWKS_URL").ok(),
-            std::env::var("NORN_JWT_ISSUER").ok(),
-        ) {
-            (Some(url), Some(issuer)) => JwksVerifier::new(url, issuer, audience).ok(),
-            _ => None,
-        }
-    };
-    let static_token = std::env::var("NORN_TOKEN_FILE")
-        .ok()
-        .and_then(|path| StaticToken::load(std::path::Path::new(&path)).ok());
-    if static_token.is_some() && jwks.is_none() {
-        tracing::warn!(
-            "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
-        );
-    }
-    let dev_token = std::env::var("NORN_DEV_TOKEN").ok();
-    install_resolver(Arc::new(PrincipalResolver {
-        dev_token,
-        static_token,
-        jwks,
-    }));
+    install_resolver(Arc::new(build_principal_resolver()));
     let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
         .ok()
         .as_deref()
@@ -96,12 +104,20 @@ async fn main() -> Result<()> {
         .transpose()
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
+    if let Ok(lake_dir) = std::env::var("NORN_LAKE_DIR")
+        && !lake_dir.trim().is_empty()
+    {
+        let store = LocalFsBlobStore::open(PathBuf::from(&lake_dir))
+            .with_context(|| format!("open NORN_LAKE_DIR `{lake_dir}`"))?;
+        install_blob_store(Arc::new(store));
+    }
+    let client = Client::new(ClientConfig::new(endpoint));
+    install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
     let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone()));
-    let client = Client::new(ClientConfig::new(endpoint));
     let router = Arc::new(Router::new(client, allowed_origins));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

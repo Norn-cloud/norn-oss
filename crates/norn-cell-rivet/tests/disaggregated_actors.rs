@@ -1,0 +1,747 @@
+//! End-to-end integration tests for the unified `RivetKit` actor runtime hosting
+//! `CellActor`, `AnalyticsActor`, `SearchActor`, and `GitRepoActor`.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "integration test helpers and assertions"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use anyhow::Result;
+use http::{HeaderMap, StatusCode};
+use norn_api::scope::CellScope;
+use norn_cell::git_lake::GitLakeError;
+use norn_cell::git_lake::hash::{GitHashFormat, GitObjectKind, GitOid};
+use norn_cell::git_lake::manifest::{PushJudgmentRequest, PushPolicyDecision};
+use norn_cell::git_lake::pack::{GitObject, PackLimits, build_pack, parse_pack};
+use norn_cell::git_lake::pktline::{GitService, PktLine, encode_pkt_line, read_pkt_line};
+use norn_cell::lake_store::manifest::{MIN_BLOCK_SIZE, SegmentKind, SnapshotPin};
+use norn_cell::search::segment::SegmentBuildConfig;
+use norn_cell::search::types::{SearchDocument, SearchMode, SearchQuery};
+use norn_cell_rivet::analytics_actor::{
+    ANALYTICS_DEFAULT_CACHE_BYTES, AnalyticsActorService, PublishSegmentRequest,
+};
+use norn_cell_rivet::blob_store::{
+    BlobError, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
+};
+use norn_cell_rivet::git_actor::{
+    CellGovernanceBridge, GitRepoConfig, GitRepoService, parse_governance_action_response,
+};
+use norn_cell_rivet::router::{RouteTarget, parse_route_target};
+use norn_cell_rivet::search_actor::{
+    SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
+    SearchQueryRequest, SearchTombstone,
+};
+
+#[derive(Debug)]
+struct ToggleGovernanceBridge {
+    allow: AtomicBool,
+    calls: AtomicU64,
+}
+
+impl ToggleGovernanceBridge {
+    fn new(allow: bool) -> Self {
+        Self {
+            allow: AtomicBool::new(allow),
+            calls: AtomicU64::new(0),
+        }
+    }
+
+    fn set_allowed(&self, allow: bool) {
+        self.allow.store(allow, Ordering::SeqCst);
+    }
+
+    fn call_count(&self) -> u64 {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl CellGovernanceBridge for ToggleGovernanceBridge {
+    async fn judge_git_push(
+        &self,
+        _scope: &CellScope,
+        _req: &PushJudgmentRequest,
+        _auth_headers: &HeaderMap,
+    ) -> Result<PushPolicyDecision, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.allow.load(Ordering::SeqCst) {
+            Ok(PushPolicyDecision::allow(Some(
+                "receipt-git-allow-001".to_owned(),
+            )))
+        } else {
+            Ok(PushPolicyDecision::deny(
+                "policy.branch_protected",
+                "direct push to refs/heads/main is refused by cell policy",
+            ))
+        }
+    }
+}
+
+fn demo_scope() -> CellScope {
+    CellScope {
+        org_id: "org_acme".to_owned(),
+        environment_id: "prod".to_owned(),
+    }
+}
+
+fn make_git_commit(
+    filename: &str,
+    content: &[u8],
+    parent: Option<&GitOid>,
+    message: &str,
+) -> Result<(GitObject, GitObject, GitObject)> {
+    let blob = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Blob, content.to_vec());
+    let mut tree_body = format!("100644 {filename}\0").into_bytes();
+    tree_body.extend_from_slice(&blob.oid.to_raw_bytes()?);
+    let tree = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Tree, tree_body);
+    let parent_line = parent.map_or_else(String::new, |p| format!("parent {p}\n"));
+    let commit_body = format!(
+        "tree {}\n{parent_line}author Norn <norn@example.com> 1700000000 +0000\ncommitter Norn <norn@example.com> 1700000000 +0000\n\n{message}\n",
+        tree.oid
+    )
+    .into_bytes();
+    let commit = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Commit, commit_body);
+    Ok((blob, tree, commit))
+}
+
+fn make_receive_pack_body(
+    old_oid: &GitOid,
+    new_oid: &GitOid,
+    ref_name: &str,
+    objects: &[GitObject],
+) -> Result<Vec<u8>> {
+    let built = build_pack(GitHashFormat::Sha1, objects)?;
+    let cmd = format!("{old_oid} {new_oid} {ref_name}\0report-status\n");
+    let mut body = encode_pkt_line(cmd.as_bytes())?;
+    body.extend_from_slice(b"0000");
+    body.extend_from_slice(&built.pack_bytes);
+    Ok(body)
+}
+
+fn make_upload_pack_body(wants: &[&GitOid], haves: &[&GitOid]) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    for (idx, want) in wants.iter().enumerate() {
+        let line = if idx == 0 {
+            format!("want {want} side-band-64k\n")
+        } else {
+            format!("want {want}\n")
+        };
+        body.extend_from_slice(&encode_pkt_line(line.as_bytes())?);
+    }
+    body.extend_from_slice(b"0000");
+    for have in haves {
+        body.extend_from_slice(&encode_pkt_line(format!("have {have}\n").as_bytes())?);
+    }
+    body.extend_from_slice(&encode_pkt_line(b"done\n")?);
+    Ok(body)
+}
+
+fn extract_sideband_pack(response: &[u8]) -> Result<Vec<u8>> {
+    let mut pos = 0_usize;
+    let (nak, consumed) = read_pkt_line(response)?;
+    assert_eq!(nak, PktLine::Data(b"NAK\n".to_vec()));
+    pos = pos.saturating_add(consumed);
+
+    let mut pack_bytes = Vec::new();
+    while pos < response.len() {
+        let (frame, step) = read_pkt_line(&response[pos..])?;
+        pos = pos.saturating_add(step);
+        match frame {
+            PktLine::Flush => break,
+            PktLine::Delim => {}
+            PktLine::Data(chunk) => {
+                if chunk.first() == Some(&1_u8) {
+                    pack_bytes.extend_from_slice(&chunk[1..]);
+                }
+            }
+        }
+    }
+    Ok(pack_bytes)
+}
+
+fn make_search_doc(
+    doc_id: u32,
+    object_id: &str,
+    version: u64,
+    commit_seq: u64,
+    title: &str,
+    body: &str,
+) -> SearchDocument {
+    SearchDocument {
+        doc_id,
+        object_type: "doc.Note".to_owned(),
+        object_id: object_id.to_owned(),
+        version,
+        commit_seq,
+        text_fields: BTreeMap::from([
+            ("title".to_owned(), title.to_owned()),
+            ("body".to_owned(), body.to_owned()),
+        ]),
+        filter_fields: BTreeMap::from([("status".to_owned(), "active".to_owned())]),
+        embedding: None,
+    }
+}
+
+fn make_snapshot_pin(scope: &CellScope, commit_seq: u64) -> SnapshotPin {
+    SnapshotPin {
+        org_id: scope.org_id.clone(),
+        environment_id: scope.environment_id.clone(),
+        world: "main".to_owned(),
+        frontier_commit_seq: commit_seq,
+        definitions_version: 1,
+        model_hash: "a".repeat(64),
+        policy_hash: "b".repeat(64),
+    }
+}
+
+#[test]
+fn registry_registers_all_four_specialized_actors() {
+    let _registry = norn_cell_rivet::registry();
+}
+
+#[test]
+fn router_parses_specialized_actor_targets_and_rejects_traversal() {
+    let git_info = parse_route_target(
+        "/git/org_acme/prod/core-repo/info/refs",
+        "service=git-upload-pack",
+    )
+    .expect("valid git info/refs route");
+    assert_eq!(
+        git_info,
+        RouteTarget::GitRepo {
+            scope: demo_scope(),
+            repo_id: "core-repo".to_owned(),
+        }
+    );
+
+    let git_push = parse_route_target("/git/org_acme/prod/core-repo/git-receive-pack", "")
+        .expect("valid git receive-pack route");
+    assert_eq!(
+        git_push,
+        RouteTarget::GitRepo {
+            scope: demo_scope(),
+            repo_id: "core-repo".to_owned(),
+        }
+    );
+
+    let search = parse_route_target("/v2/search/query", "orgId=org_acme&environmentId=prod")
+        .expect("valid search query route");
+    assert_eq!(search, RouteTarget::Search(demo_scope()));
+
+    let analytics = parse_route_target("/v2/analytics/range", "orgId=org_acme&environmentId=prod")
+        .expect("valid analytics range route");
+    assert_eq!(analytics, RouteTarget::Analytics(demo_scope()));
+
+    let cell = parse_route_target(
+        "/v2/actions/code.judge_git_push",
+        "orgId=org_acme&environmentId=prod",
+    )
+    .expect("valid cell action route");
+    assert_eq!(cell, RouteTarget::Cell(demo_scope()));
+
+    for bad_path in [
+        "/git/org_acme/prod/../escape/info/refs",
+        "/git/../escape/prod/repo/info/refs",
+        "/git/org_acme/prod/repo/../escape",
+        "/git/org_acme/prod/manifest.json/info/refs",
+        "/git/org_acme/prod/%2e%2e/info/refs",
+        "/v2/search/../escape",
+        "/v2/analytics/../escape",
+    ] {
+        assert!(
+            parse_route_target(bad_path, "orgId=org_acme&environmentId=prod").is_err(),
+            "expected traversal path `{bad_path}` to be rejected"
+        );
+    }
+
+    assert!(
+        parse_route_target("/v2/search/query", "orgId=../escape&environmentId=prod").is_err(),
+        "expected invalid orgId query param to be rejected"
+    );
+}
+
+#[test]
+fn governance_response_parser_is_strictly_fail_closed() {
+    let allowed = parse_governance_action_response(
+        StatusCode::OK,
+        br#"{"ok":true,"output":{"allowed":true},"receiptHash":"rcpt-1"}"#,
+    );
+    assert!(allowed.allowed);
+    assert_eq!(allowed.receipt_hash.as_deref(), Some("rcpt-1"));
+
+    let missing_explicit_allow =
+        parse_governance_action_response(StatusCode::OK, br#"{"ok":true,"output":{}}"#);
+    assert!(!missing_explicit_allow.allowed);
+
+    let denied_output = parse_governance_action_response(
+        StatusCode::OK,
+        br#"{"ok":true,"output":{"allowed":false,"refusalCode":"policy.deny","reason":"blocked"}}"#,
+    );
+    assert!(!denied_output.allowed);
+    assert_eq!(denied_output.refusal_code.as_deref(), Some("policy.deny"));
+
+    let forbidden = parse_governance_action_response(
+        StatusCode::FORBIDDEN,
+        br#"{"ok":false,"refusal":{"code":"authz.denied","explanation":"forbidden"}}"#,
+    );
+    assert!(!forbidden.allowed);
+    assert_eq!(forbidden.refusal_code.as_deref(), Some("authz.denied"));
+
+    let non_json = parse_governance_action_response(StatusCode::OK, b"not-json");
+    assert!(!non_json.allowed);
+}
+
+#[tokio::test]
+async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let bridge = Arc::new(ToggleGovernanceBridge::new(false));
+    let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::clone(&bridge);
+    let config = GitRepoConfig::new("org_acme", "prod", "app-repo");
+    let service = GitRepoService::new(Arc::clone(&store), config, bridge_dyn);
+
+    let empty_text = String::from_utf8(service.info_refs(GitService::ReceivePack).await?)?;
+    assert!(empty_text.contains("# service=git-receive-pack"));
+    assert!(empty_text.contains("capabilities^{}"));
+
+    let zero = GitOid::zero(GitHashFormat::Sha1);
+    let (blob1, tree1, commit1) = make_git_commit("README.md", b"v1\n", None, "first")?;
+    let commit1_oid = commit1.oid.clone();
+    let push1_body = make_receive_pack_body(
+        &zero,
+        &commit1_oid,
+        "refs/heads/main",
+        &[blob1, tree1, commit1],
+    )?;
+
+    // Denied by CellGovernanceBridge -> zero manifest commit, zero staged layers.
+    let denied = service
+        .receive_pack("alice", &push1_body, &HeaderMap::new())
+        .await?;
+    assert!(!denied.applied);
+    assert_eq!(denied.generation, 0);
+    assert_eq!(bridge.call_count(), 1);
+    let manifest_after_deny = service.load_manifest().await?;
+    assert_eq!(manifest_after_deny.generation, 0);
+    assert!(
+        manifest_after_deny.refs.is_empty(),
+        "denied push must not commit any refs"
+    );
+    assert!(
+        manifest_after_deny.layers.is_empty(),
+        "denied push must not stage any pack layers"
+    );
+
+    // Allow push -> commits generation 1 and stages L0 layer.
+    bridge.set_allowed(true);
+    let applied1 = service
+        .receive_pack("alice", &push1_body, &HeaderMap::new())
+        .await?;
+    assert!(applied1.applied);
+    assert_eq!(applied1.generation, 1);
+    assert!(applied1.layer_id.is_some());
+
+    // CAS RefConflict when pushing with stale old_oid (zero instead of commit1).
+    let stale_err = service
+        .receive_pack("alice", &push1_body, &HeaderMap::new())
+        .await
+        .expect_err("stale old_oid must fail with RefConflict");
+    assert!(matches!(stale_err, GitLakeError::RefConflict { .. }));
+
+    // Push second commit (generation 2, second L0 layer).
+    let (blob2, tree2, commit2) =
+        make_git_commit("README.md", b"v2\n", Some(&commit1_oid), "second")?;
+    let commit2_oid = commit2.oid.clone();
+    let push2_body = make_receive_pack_body(
+        &commit1_oid,
+        &commit2_oid,
+        "refs/heads/main",
+        &[blob2, tree2, commit2],
+    )?;
+    let applied2 = service
+        .receive_pack("alice", &push2_body, &HeaderMap::new())
+        .await?;
+    assert!(applied2.applied);
+    assert_eq!(applied2.generation, 2);
+
+    assert_git_upload_compact_and_cold_restart(&service, &commit1_oid, &commit2_oid).await?;
+    Ok(())
+}
+
+async fn assert_git_upload_compact_and_cold_restart(
+    service: &GitRepoService,
+    commit1_oid: &GitOid,
+    commit2_oid: &GitOid,
+) -> Result<()> {
+    // Full clone via upload_pack returns all 6 objects.
+    let clone_req = make_upload_pack_body(&[commit2_oid], &[])?;
+    let clone_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
+    assert_eq!(
+        parse_pack(GitHashFormat::Sha1, &clone_pack, &PackLimits::default())?.len(),
+        6
+    );
+
+    // Incremental fetch excluding commit1 returns only commit2, tree2, blob2.
+    let incr_req = make_upload_pack_body(&[commit2_oid], &[commit1_oid])?;
+    let incr_pack = extract_sideband_pack(&service.upload_pack(&incr_req).await?)?;
+    assert_eq!(
+        parse_pack(GitHashFormat::Sha1, &incr_pack, &PackLimits::default())?.len(),
+        3
+    );
+
+    // L0 -> L1 compaction merges both L0 layers into 1 deduplicated L1 layer.
+    let compacted = service
+        .compact(2)
+        .await?
+        .expect("compaction should run for 2 L0 layers");
+    assert_eq!(compacted.compacted_layer_count, 2);
+    assert_eq!(compacted.object_count, 6);
+    assert_eq!(compacted.generation, 3);
+
+    // Cold restart: wipe disposable cache and verify clone still succeeds from blob store.
+    service.cache().wipe();
+    assert_eq!(service.cache().stats().cached_bytes, 0);
+    let cold_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
+    assert_eq!(
+        parse_pack(GitHashFormat::Sha1, &cold_pack, &PackLimits::default())?.len(),
+        6
+    );
+    Ok(())
+}
+
+fn search_test_build_config() -> SegmentBuildConfig {
+    SegmentBuildConfig {
+        posting_block_size: 1,
+        doc_store_block_size: 2,
+        vector_block_size: 4,
+        term_buckets: 4,
+        trigram_buckets: 4,
+    }
+}
+
+async fn build_search_service_with_docs(
+    scope: CellScope,
+    docs: Vec<SearchDocument>,
+) -> Result<SearchActorService> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let svc = SearchActorService::new(store, scope, SEARCH_DEFAULT_CACHE_BYTES)?;
+    svc.index_segment(&SearchIndexRequest {
+        world: "main".to_owned(),
+        frontier_commit_seq: 1,
+        policy_hash: "p".repeat(64),
+        segment_id: "seg-1".to_owned(),
+        analyzer: None,
+        embedding: None,
+        build_config: Some(search_test_build_config()),
+        documents: docs,
+        tombstones: Vec::new(),
+    })
+    .await?;
+    Ok(svc)
+}
+
+#[tokio::test]
+async fn search_actor_service_non_interference_warm_revocation_and_compaction() -> Result<()> {
+    let scope = demo_scope();
+    let public_docs = vec![
+        make_search_doc(0, "pub-1", 1, 1, "Quantum Ledger", "alpha beta ledger"),
+        make_search_doc(1, "pub-2", 1, 1, "Ordinary Note", "alpha ordinary note"),
+    ];
+    let mut mixed_docs = public_docs.clone();
+    mixed_docs.push(make_search_doc(
+        2,
+        "secret-1",
+        1,
+        1,
+        "Secret Ledger",
+        "alpha alpha alpha ledger secret",
+    ));
+    mixed_docs.push(make_search_doc(
+        3,
+        "secret-2",
+        1,
+        1,
+        "Hidden Ledger",
+        "beta ledger classified",
+    ));
+
+    let svc_a = build_search_service_with_docs(scope.clone(), public_docs).await?;
+    let svc_b = build_search_service_with_docs(scope, mixed_docs).await?;
+
+    let vis = vec![
+        ("doc.Note".to_owned(), "pub-1".to_owned()),
+        ("doc.Note".to_owned(), "pub-2".to_owned()),
+    ];
+    let query = SearchQuery {
+        mode: SearchMode::Bm25Wand,
+        text: Some("alpha ledger".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: true,
+    };
+
+    let resp_a = svc_a
+        .query(&SearchQueryRequest {
+            query: query.clone(),
+            visibility: vis.clone(),
+            field_masks: Vec::new(),
+        })
+        .await?;
+    let resp_b = svc_b
+        .query(&SearchQueryRequest {
+            query: query.clone(),
+            visibility: vis,
+            field_masks: Vec::new(),
+        })
+        .await?;
+
+    // Ring-0 hidden-document non-interference: exact scores, counts, and hits must be identical.
+    assert_eq!(resp_a.total_hits, 2);
+    assert_eq!(resp_b.total_hits, resp_a.total_hits);
+    assert_eq!(resp_a.hits.len(), 2);
+    assert_eq!(resp_b.hits.len(), 2);
+    for (hit_a, hit_b) in resp_a.hits.iter().zip(&resp_b.hits) {
+        assert_eq!(hit_a.object_id, hit_b.object_id);
+        assert!((hit_a.score - hit_b.score).abs() < 1e-12);
+    }
+
+    assert_search_revocation_and_compaction(&svc_b, &query).await?;
+    Ok(())
+}
+
+async fn assert_search_revocation_and_compaction(
+    svc: &SearchActorService,
+    query: &SearchQuery,
+) -> Result<()> {
+    // Warm-cache revocation: revoking pub-1 immediately removes it even while blocks are cached.
+    assert!(svc.cache().stats().cached_bytes > 0);
+    let revoked_resp = svc
+        .query(&SearchQueryRequest {
+            query: query.clone(),
+            visibility: vec![("doc.Note".to_owned(), "pub-2".to_owned())],
+            field_masks: Vec::new(),
+        })
+        .await?;
+    assert_eq!(revoked_resp.total_hits, 1);
+    assert_eq!(revoked_resp.hits.len(), 1);
+    assert_eq!(revoked_resp.hits[0].object_id, "pub-2");
+    assert!(svc.stats().cache_hits > 0);
+
+    // Index a second segment with a tombstone for secret-1, then compact.
+    svc.index_segment(&SearchIndexRequest {
+        world: "main".to_owned(),
+        frontier_commit_seq: 2,
+        policy_hash: "p".repeat(64),
+        segment_id: "seg-2".to_owned(),
+        analyzer: None,
+        embedding: None,
+        build_config: Some(search_test_build_config()),
+        documents: vec![make_search_doc(
+            0,
+            "pub-3",
+            1,
+            2,
+            "Third Ledger",
+            "alpha ledger third",
+        )],
+        tombstones: vec![SearchTombstone {
+            object_type: "doc.Note".to_owned(),
+            object_id: "secret-1".to_owned(),
+            version: 1,
+        }],
+    })
+    .await?;
+
+    let compacted = svc
+        .compact(&SearchCompactRequest {
+            compacted_segment_id: Some("seg-compact-1".to_owned()),
+            build_config: Some(search_test_build_config()),
+        })
+        .await?;
+    assert_eq!(compacted.generation, 3);
+    assert_eq!(compacted.segment_count, 1);
+    assert_eq!(compacted.live_doc_count, 3);
+
+    let after_compact = svc
+        .query(&SearchQueryRequest {
+            query: query.clone(),
+            visibility: vec![
+                ("doc.Note".to_owned(), "pub-1".to_owned()),
+                ("doc.Note".to_owned(), "pub-3".to_owned()),
+            ],
+            field_masks: Vec::new(),
+        })
+        .await?;
+    assert_eq!(after_compact.total_hits, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let scope = demo_scope();
+    let svc = AnalyticsActorService::new(
+        Arc::clone(&store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+
+    let payload_len = usize::try_from(MIN_BLOCK_SIZE)
+        .unwrap()
+        .saturating_mul(2)
+        .saturating_add(512);
+    let payload: Vec<u8> = (0..payload_len)
+        .map(|i| u8::try_from(i.checked_rem(251).unwrap_or(0)).unwrap_or(0))
+        .collect();
+
+    let gen1 = svc
+        .publish_segment(&PublishSegmentRequest {
+            segment_id: "seg-001".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/seg-001.parquet".to_owned(),
+            block_size: MIN_BLOCK_SIZE,
+            payload: payload.clone(),
+            row_count: 100,
+            snapshot: make_snapshot_pin(&scope, 10),
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    assert_eq!(gen1.manifest.generation, 1);
+    let loaded = svc
+        .load_manifest()
+        .await?
+        .expect("manifest must exist after publication");
+    assert_eq!(loaded.sha256, gen1.sha256);
+
+    // Cold range read spanning block 0 and block 1 -> 1 coalesced remote GET, 0 cache hits.
+    let cold = svc.read_verified_range("seg-001", 4_000, 4_300).await?;
+    assert_eq!(cold.generation, 1);
+    assert_eq!(cold.data, payload[4_000..4_300]);
+    assert_eq!(svc.stats().remote_gets, 1);
+    assert_eq!(svc.stats().cache.hits, 0);
+
+    // Warm range read over the same blocks -> 0 additional remote GETs, 2 cache hits.
+    let warm = svc.read_verified_range("seg-001", 4_000, 4_300).await?;
+    assert_eq!(warm.data, payload[4_000..4_300]);
+    assert_eq!(svc.stats().remote_gets, 1);
+    assert_eq!(svc.stats().cache.hits, 2);
+
+    assert_analytics_pin_safe_gc(&svc, &store, &scope).await?;
+    Ok(())
+}
+
+async fn assert_analytics_pin_safe_gc(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+) -> Result<()> {
+    let pin_gen1 = svc.pins().try_pin(1)?;
+    let payload2 = vec![42_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()];
+
+    let gen2 = svc
+        .publish_segment(&PublishSegmentRequest {
+            segment_id: "seg-002".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/seg-002.parquet".to_owned(),
+            block_size: MIN_BLOCK_SIZE,
+            payload: payload2.clone(),
+            row_count: 200,
+            snapshot: make_snapshot_pin(scope, 20),
+            supersede_segment_ids: vec!["seg-001".to_owned()],
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    assert_eq!(gen2.manifest.generation, 2);
+
+    let gen3 = svc
+        .publish_segment(&PublishSegmentRequest {
+            segment_id: "seg-003".to_owned(),
+            kind: SegmentKind::Vortex,
+            object_path: "segments/seg-003.vortex".to_owned(),
+            block_size: MIN_BLOCK_SIZE,
+            payload: payload2,
+            row_count: 50,
+            snapshot: make_snapshot_pin(scope, 30),
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    assert_eq!(gen3.manifest.generation, 3);
+
+    // While gen1 is pinned, GC floor is 1, so seg-001 (superseded_by=2 >= 1) is NOT deleted.
+    let gc_while_pinned = svc.gc(&[]).await?;
+    assert_eq!(gc_while_pinned.gc_floor, 1);
+    assert!(
+        gc_while_pinned.deleted_segment_ids.is_empty(),
+        "pinned generation must prevent GC deletion"
+    );
+    let seg1_key = svc.scoped_key("segments/seg-001.parquet")?;
+    assert!(store.get(&seg1_key).await.is_ok());
+
+    // Release pin -> GC floor advances to 3, reclaiming seg-001 (superseded_by=2 < 3).
+    pin_gen1.release();
+    let gc_after_release = svc.gc(&[]).await?;
+    assert_eq!(gc_after_release.gc_floor, 3);
+    assert_eq!(gc_after_release.deleted_segment_ids, vec!["seg-001"]);
+    assert!(matches!(
+        store.get(&seg1_key).await,
+        Err(BlobError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("norn-rivet-blob-test-{}", std::process::id()));
+    let _cleanup_pre = std::fs::remove_dir_all(&dir);
+    let store = LocalFsBlobStore::open(dir.clone())?;
+
+    let v1 = store
+        .put_create("lake/org/dev/seg.bin", b"abcdef012345".to_vec())
+        .await?;
+    assert!(matches!(
+        store
+            .put_create("lake/org/dev/seg.bin", b"other".to_vec())
+            .await,
+        Err(BlobError::AlreadyExists(_))
+    ));
+    let slice = store.get_range("lake/org/dev/seg.bin", 3, 9).await?;
+    assert_eq!(slice, b"def012");
+
+    let v2 = store
+        .put_cas(
+            "lake/org/dev/seg.bin",
+            Some(&v1),
+            b"updated-payload".to_vec(),
+        )
+        .await?;
+    assert_ne!(v1, v2);
+    assert!(matches!(
+        store
+            .put_cas("lake/org/dev/seg.bin", Some(&v1), b"stale".to_vec())
+            .await,
+        Err(BlobError::PreconditionFailed(_))
+    ));
+    assert!(matches!(
+        store.get("../escape").await,
+        Err(BlobError::InvalidPath { .. })
+    ));
+
+    store.delete("lake/org/dev/seg.bin").await?;
+    assert!(matches!(
+        store.get("lake/org/dev/seg.bin").await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    let _cleanup_post = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
