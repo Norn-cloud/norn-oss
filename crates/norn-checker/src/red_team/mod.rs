@@ -136,7 +136,7 @@ pub enum SodClassification {
 }
 
 impl SodClassification {
-    /// Canonical snake_case wire label.
+    /// Canonical `snake_case` wire label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

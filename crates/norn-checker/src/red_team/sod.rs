@@ -181,14 +181,14 @@ fn collect_sod_entity_facts(
     }
 }
 
-pub(super) struct SodCollection {
-    pub(super) facts: Facts,
-    pub(super) ambiguous: BTreeSet<String>,
-    pub(super) v2_creators: V2CreatorAnalysis,
-    pub(super) emergency_stops: EmergencyStopAnalysis,
-    pub(super) prior_approvals: PriorApprovalAnalysis,
-    pub(super) independent_decls: BTreeSet<(String, String)>,
-    pub(super) policy_sod_subjects: BTreeMap<String, BTreeSet<String>>,
+struct SodCollection {
+    facts: Facts,
+    ambiguous: BTreeSet<String>,
+    v2_creators: V2CreatorAnalysis,
+    emergency_stops: EmergencyStopAnalysis,
+    prior_approvals: PriorApprovalAnalysis,
+    independent_decls: BTreeSet<(String, String)>,
+    policy_sod_subjects: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
@@ -208,9 +208,9 @@ fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
         create_actions: BTreeMap::new(),
         transition_actions: BTreeMap::new(),
         direct: DirectSodFacts {
-            action_independent: BTreeSet::new(),
-            action_has_sod: BTreeSet::new(),
-            action_transition_sod: BTreeSet::new(),
+            independent: BTreeSet::new(),
+            has_sod: BTreeSet::new(),
+            transition_sod: BTreeSet::new(),
         },
         facts,
     };
@@ -229,7 +229,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
         &acc.subjects,
         &acc.create_actions,
         &acc.transition_actions,
-        &mut acc.direct.action_has_sod,
+        &mut acc.direct.has_sod,
         &mut acc.facts,
     );
     let prior_approvals = analyze_prior_approvals(set, &ambiguous, &v2_creators, &acc.direct);
@@ -270,9 +270,7 @@ fn collect_action_sod_facts<'a>(
             "action_independent",
             vec![s(&action.action_id)],
         );
-        acc.direct
-            .action_independent
-            .insert(action.action_id.clone());
+        acc.direct.independent.insert(action.action_id.clone());
     }
     match &action.effect_program {
         Some(ActionEffectProgram::UpsertInputObject {
@@ -327,7 +325,7 @@ fn collect_action_sod_facts<'a>(
             unique.then_some(immutable_creator_props),
             &mut acc.create_actions,
             &mut acc.transition_actions,
-            &mut acc.direct.action_transition_sod,
+            &mut acc.direct.transition_sod,
             &mut acc.facts,
         ),
     }

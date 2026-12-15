@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
@@ -202,7 +202,7 @@ fn resolve_sod_binding<'a>(
     action: &'a ActionDecl,
     resource_type: &norn_ir::ObjectTypeName,
     binding: Option<&str>,
-) -> Option<&'a super::model::ResourceBinding> {
+) -> Option<&'a ResourceBinding> {
     match binding {
         Some(name) => action
             .contract

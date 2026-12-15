@@ -121,7 +121,11 @@ pub(super) fn check_prop_immutable_post_approval(
                 &parsed,
                 target,
                 (lc_prop, term),
-                (&is_related, pre_approval_states, allow_pre_approval_edits),
+                &TermWriteCheck {
+                    is_related: &is_related,
+                    pre_approval_states,
+                    allow_pre_approval_edits,
+                },
             )?;
         } else if non_v2_action_may_mutate_prop(act, term, &is_related)
             || action_v2_decl(act).is_some()
@@ -135,19 +139,24 @@ pub(super) fn check_prop_immutable_post_approval(
     Ok(())
 }
 
+struct TermWriteCheck<'a> {
+    is_related: &'a dyn Fn(&str) -> bool,
+    pre_approval_states: &'a BTreeMap<String, Vec<String>>,
+    allow_pre_approval_edits: bool,
+}
+
 fn check_v2_action_term_writes(
     act: &ActionRoot,
     v2_action: &norn_ir::JsonValue,
     parsed: &ParsedBindings,
     target: &TermTarget<'_>,
     field: (&str, &str),
-    check: (&dyn Fn(&str) -> bool, &BTreeMap<String, Vec<String>>, bool),
+    check: &TermWriteCheck<'_>,
 ) -> Result<(), SodRejection> {
     let (lc_prop, term) = field;
-    let (is_related, pre_approval_states, allow_pre_approval_edits) = check;
     let mut mutating_bindings =
-        collect_v2_mutating_bindings(act, v2_action, parsed, term, is_related)?;
-    if v2_owned_rows_may_mutate(v2_action, is_related) {
+        collect_v2_mutating_bindings(act, v2_action, parsed, term, check.is_related)?;
+    if v2_owned_rows_may_mutate(v2_action, check.is_related) {
         return Err(violation(format!(
             "ownedRows replacement in `{}` can mutate `{}.{term}` post-approval",
             act.action_id, target.resource_type
@@ -165,9 +174,12 @@ fn check_v2_action_term_writes(
                 act.action_id, target.resource_type
             )));
         }
-        let restricted_pre = allow_pre_approval_edits
+        let restricted_pre = check.allow_pre_approval_edits
             && v2_required_enum_states(act, b_name, lc_prop).is_some_and(|allowed| {
-                !allowed.is_empty() && allowed.iter().all(|s| pre_approval_states.contains_key(s))
+                !allowed.is_empty()
+                    && allowed
+                        .iter()
+                        .all(|s| check.pre_approval_states.contains_key(s))
             });
         if !restricted_pre {
             return Err(violation(format!(

@@ -167,10 +167,10 @@ fn eval_resource_cond(res: &ResourceCondition, state: &str) -> StateMatch {
         },
         ResourceCompareOp::Ne => match &res.value {
             ResourceOperand::Literal(AccessLiteral::String(val)) => {
-                if val != state {
-                    StateMatch::Admits
-                } else {
+                if val == state {
                     StateMatch::Denies
+                } else {
+                    StateMatch::Admits
                 }
             }
             ResourceOperand::Literal(AccessLiteral::Bool(_) | AccessLiteral::Long(_)) => {

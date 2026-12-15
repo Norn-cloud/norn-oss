@@ -782,7 +782,7 @@ fn push_marking_rules(
     dimensions: &[&str],
     prefix: &str,
     action: &str,
-    entries: &BTreeMap<String, Vec<String>>,
+    entries: &BTreeMap<String, Vec<norn_ir::MarkingId>>,
 ) {
     for (role, markings) in entries {
         rules.push(json!({

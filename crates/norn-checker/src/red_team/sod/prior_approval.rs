@@ -35,20 +35,18 @@ use super::v2_creators::{
 use super::v2_guard::v2_guarded_bindings_for_action;
 use super::v2_predicates::{v2_refuses_binding_field_ne, v2_required_enum_states};
 
-/// Direct (non-prior-approval) SoD facts already proven for the artifact set.
+/// Direct (non-prior-approval) `SoD` facts already proven for the artifact set.
 pub(super) struct DirectSodFacts {
-    pub(super) action_independent: BTreeSet<String>,
-    pub(super) action_has_sod: BTreeSet<(String, String)>,
-    pub(super) action_transition_sod: BTreeSet<(String, String, String, String)>,
+    pub(super) independent: BTreeSet<String>,
+    pub(super) has_sod: BTreeSet<(String, String)>,
+    pub(super) transition_sod: BTreeSet<(String, String, String, String)>,
 }
 
 impl DirectSodFacts {
     fn covers_transition(&self, action: &str, ty: &str, lc: &str, tr: &str) -> bool {
-        self.action_independent.contains(action)
-            || self
-                .action_has_sod
-                .contains(&(action.to_owned(), ty.to_owned()))
-            || self.action_transition_sod.contains(&(
+        self.independent.contains(action)
+            || self.has_sod.contains(&(action.to_owned(), ty.to_owned()))
+            || self.transition_sod.contains(&(
                 action.to_owned(),
                 ty.to_owned(),
                 lc.to_owned(),
@@ -73,7 +71,7 @@ struct PriorApprovalCtx<'a> {
     related: BTreeMap<String, BTreeSet<String>>,
 }
 
-impl<'a> PriorApprovalCtx<'a> {
+impl PriorApprovalCtx<'_> {
     fn term_ctx(&self) -> TermContext<'_> {
         TermContext {
             set: self.set,
@@ -595,9 +593,9 @@ fn verify_two_object_approvals(
                 )));
             }
         }
-        let target_guarded = BTreeSet::contains(&ctx.direct.action_independent, app_id)
+        let target_guarded = BTreeSet::contains(&ctx.direct.independent, app_id)
             || BTreeSet::contains(
-                &ctx.direct.action_has_sod,
+                &ctx.direct.has_sod,
                 &(app_id.clone(), spec.resource_type.to_owned()),
             )
             || action_guards_resource_binding(ctx, app_action, spec.resource_type);
