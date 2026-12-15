@@ -369,21 +369,18 @@ impl<E: SqlEngine> Projection<'_, E> {
         if !self.authority.permits_scope(self.role, &rec.scope) {
             return Ok(None);
         }
-        let Some(occ) =
-            self.reader
-                .fact_occurrence_markings(MAIN_WORLD, &rec.object_type, &rec.id, None)?
+        let Some((markings, occ)) = self.reader.effective_and_occurrence_markings(
+            MAIN_WORLD,
+            &rec.object_type,
+            &rec.id,
+            None,
+        )?
         else {
             return Ok(None);
         };
         if !self.permits(occ.iter().map(String::as_str)) {
             return Ok(None);
         }
-        let Some(markings) =
-            self.reader
-                .effective_markings(MAIN_WORLD, &rec.object_type, &rec.id, None)?
-        else {
-            return Ok(None);
-        };
         let visible =
             |f: &str| self.permits(markings.get(f).into_iter().flatten().map(String::as_str));
         if (rec.object_type == norn_kernel::ACTION_CALL_TYPE

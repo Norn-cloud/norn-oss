@@ -17,18 +17,14 @@ use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 
 pub(crate) mod install;
 mod replay;
-pub(crate) use replay::verify as verify_projections;
+pub(crate) use replay::QuantityReplay;
 
 pub(crate) const EXPIRY_TIMER_PREFIX: &str = "norn.quantity.expiry/";
 const MAX_RECORD_BYTES: usize = norn_kernel::quantity::MAX_QUANTITY_RECORD_BYTES;
 
-const BOUNDARY_SQL: &str = r#"SELECT * FROM (
-  SELECT json_extract("receipt", '$.firstEventSeq') AS first_seq, "commit_seq" FROM "_norn_receipt" WHERE json_extract("receipt", '$.quantity.version')='norn.quantity.commit/2'
-  UNION ALL
-  SELECT json_extract("receipt", '$.firstEventSeq'), "commit_seq" FROM "_norn_receipt" WHERE json_type("receipt", '$.quantity')='array'
-) WHERE first_seq>0 ORDER BY first_seq LIMIT 1"#;
-const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND json_extract("event", '$.request.ledgerId')=?2 AND json_extract("event", '$.type')='quantity.transition' AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND json_type(r."receipt", '$.quantity') IN ('object','array')) AND "seq">?3 ORDER BY "seq" DESC LIMIT 1"#;
-const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND json_extract("event", '$.request.ledgerId')=?2 AND json_extract("event", '$.request.operation.original_id')=?3 AND json_extract("event", '$.type')='quantity.transition' AND json_extract("event", '$.request.operation.kind')='reverse' AND "seq">?4 AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND json_type(r."receipt", '$.quantity') IN ('object','array')) LIMIT 2"#;
+const BOUNDARY_SQL: &str = r#"SELECT "first_event_seq", "commit_seq" FROM "_norn_receipt" WHERE "has_quantity"=1 AND "first_event_seq">0 ORDER BY "first_event_seq" LIMIT 1"#;
+const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "event_kind" IN (1, 2) AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND r."has_quantity"=1) AND "seq">?3 ORDER BY "seq" DESC LIMIT 1"#;
+const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "qty_original_id"=?3 AND "event_kind"=2 AND "seq">?4 AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND r."has_quantity"=1) LIMIT 2"#;
 
 fn corrupt() -> CellError {
     QuantityError::Corrupt.into()
@@ -60,9 +56,11 @@ pub(crate) fn clock_floor<S: SqlEngine>(engine: &S) -> Result<u64, CellError> {
         &[],
         |row| {
             let projected = (to_u64(row.get(0)?, "cell clock")?, to_u64(row.get(1)?, "clock commit")?, row.get::<String>(2)?);
-            let Some(record) = row.get::<Option<String>>(6)? else {
+            let record_val = row.get_ref(6)?;
+            if matches!(record_val, SqlValue::Null) {
                 return if projected == (0, 0, String::new()) { Ok(0) } else { Err(corrupt()) };
-            };
+            }
+            let record = crate::compression::decode_payload(engine, record_val)?;
             let body: ReceiptBody = serde_json::from_str(&record)?;
             let (world, seq, hash): (String, u64, String) = (row.get(3)?, to_u64(row.get(4)?, "clock receipt")?, row.get(5)?);
             if body.world != world || body.commit_seq != seq || hash_json(&body)? != hash || projected != (body.logical_time, seq, hash) {
@@ -176,7 +174,15 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
     let ev = engine.query_optional(
         r#"SELECT "world", "event", "prev_hash", "hash", "commit_seq" FROM "_norn_ledger" WHERE "seq"=?1"#,
         params![to_i64(boundary.seq, "quantity boundary")?],
-        |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<String>(3)?, r.get::<i64>(4)?)),
+        |r| {
+            Ok((
+                r.get::<String>(0)?,
+                crate::compression::decode_payload(engine, r.get_ref(1)?)?,
+                r.get::<String>(2)?,
+                r.get::<String>(3)?,
+                r.get::<i64>(4)?,
+            ))
+        },
     )?.ok_or_else(corrupt)?;
     let event = norn_ir::RuntimeValue::from_json_text(&ev.1)?;
     let receipt = receipt_evidence(engine, &ev.0, boundary.commit_seq)?;
@@ -367,7 +373,7 @@ fn receipt_evidence<S: SqlEngine>(
     let (text, hash): (String, String) = engine.query_optional(
         r#"SELECT "receipt", "receipt_hash" FROM "_norn_receipt" WHERE "commit_seq"=?1 AND "world"=?2"#,
         params![to_i64(commit_seq, "quantity receipt")?, world],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((crate::compression::decode_payload(engine, row.get_ref(0)?)?, row.get(1)?)),
     )?.ok_or_else(corrupt)?;
     let body: ReceiptBody = serde_json::from_str(&text)?;
     if body.commit_seq != commit_seq || body.world != world || hash_json(&body)? != hash {
@@ -1016,7 +1022,7 @@ fn transition_requests<S: SqlEngine>(
         let (event_raw, prev, hash): (String, String, String) = engine.query_optional(
             r#"SELECT "event", "prev_hash", "hash" FROM "_norn_ledger" WHERE "seq"=?1 AND "commit_seq"=?2 AND "world"=?3"#,
             params![to_i64(seq, "quantity transition seq")?, commit_seq, world],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((crate::compression::decode_payload(engine, r.get_ref(0)?)?, r.get(1)?, r.get(2)?)),
         )?.ok_or_else(corrupt)?;
         let event = norn_ir::RuntimeValue::from_json_text(&event_raw)?;
         if event != transition_event(request)?

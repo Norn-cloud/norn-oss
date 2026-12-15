@@ -550,11 +550,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         let recreated = self
             .conn
-            .query_optional(
+            .query_optional_ref(
                 &format!(
-                    r#"SELECT 1 FROM "{LEDGER}" WHERE "world"=?1 AND "commit_seq">?2 AND json_extract("event", '$.op') IN ('created', 'deleted') AND json_extract("event", '$.key.objectType')=?3 AND json_extract("event", '$.key.key')=?4 LIMIT 1"#
+                    r#"SELECT 1 FROM "{LEDGER}" WHERE "world"=?1 AND "commit_seq">?2 AND "event_kind" IN (3, 4) AND "fact_type"=?3 AND "fact_key"=?4 LIMIT 1"#
                 ),
-                params![MAIN_WORLD, seq, object_type, object_id],
+                crate::engine::params_ref![MAIN_WORLD, seq, object_type, object_id],
                 |row| row.get::<i64>(0),
             )?
             .is_some();

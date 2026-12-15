@@ -68,25 +68,43 @@ pub(crate) fn check_export_record_identity(
     federation::verify_export_record(record, current)
 }
 
-pub(crate) fn verify_all_records(engine: &impl SqlEngine) -> Result<(), CellError> {
+pub(crate) fn verify_records_after(
+    engine: &impl SqlEngine,
+    after_commit: u64,
+) -> Result<(), CellError> {
     let current = read(engine)?;
-    let mut next = engine.query_optional(
-        "SELECT commit_seq FROM _norn_export_journal ORDER BY commit_seq LIMIT 1",
-        params![],
-        |r| r.get::<i64>(0),
-    )?;
-    while let Some(sequence) = next {
-        let seq = crate::read::to_u64(sequence, "commit sequence")?;
-        let record = crate::export_journal::read_record(engine, seq)?.ok_or_else(|| {
-            CellError::LedgerCorrupt {
+    let mut ctx_cache = std::collections::BTreeMap::new();
+    let mut cursor = crate::read::to_i64(after_commit, "commit sequence")?;
+    loop {
+        let rows = engine.query_ref(
+            r#"SELECT "commit_seq", "hash", "record" FROM "_norn_export_journal" WHERE "commit_seq" > ?1 ORDER BY "commit_seq" LIMIT 64"#,
+            crate::engine::params_ref![cursor],
+        )?;
+        if rows.is_empty() {
+            break;
+        }
+        for values in rows {
+            let row = crate::engine::SqlRow(values);
+            let seq_i64: i64 = row.get(0)?;
+            let seq = crate::read::to_u64(seq_i64, "commit sequence")?;
+            let stored_hash: String = row.get(1)?;
+            let raw_record = row.get_ref(2)?;
+            let record = crate::export_journal::decode_stored_record(
+                engine,
                 seq,
-                reason: "retained journal record disappeared during admission".to_owned(),
-            }
-        })?;
-        check_export_record_identity(&record, current.as_ref())?;
-        next = engine.query_optional("SELECT commit_seq FROM _norn_export_journal WHERE commit_seq>?1 ORDER BY commit_seq LIMIT 1", params![sequence], |r| r.get::<i64>(0))?;
+                &stored_hash,
+                raw_record,
+                Some(&mut ctx_cache),
+            )?;
+            check_export_record_identity(&record, current.as_ref())?;
+            cursor = seq_i64;
+        }
     }
     Ok(())
+}
+
+pub(crate) fn verify_all_records(engine: &impl SqlEngine) -> Result<(), CellError> {
+    verify_records_after(engine, 0)
 }
 
 pub(crate) fn generate(engine: &impl SqlEngine) -> Result<CellId, CellError> {

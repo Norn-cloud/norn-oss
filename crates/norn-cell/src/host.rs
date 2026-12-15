@@ -899,8 +899,6 @@ where
         commit: &mut CellCommit<E, C, I>,
     ) -> Result<(), CommitError<CellError>> {
         let catalog = self.store.model().type_catalog();
-        let (model, reader) = (CommitModel::new(&catalog), self.store.read());
-        let view = GuardView(&reader);
         for w in &mut commit.writes {
             if let FactMutation::Put { values } = &mut w.mutation {
                 *values = catalog
@@ -911,7 +909,6 @@ where
                     })?;
             }
         }
-        let _ = (&model, &view);
         Ok(())
     }
 
@@ -1390,6 +1387,11 @@ where
             .transpose()
     }
     fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), CellError> {
+        const MAX_PUBLISHED_RECEIPTS: usize = 4_096;
+        if self.published.len() >= MAX_PUBLISHED_RECEIPTS {
+            let drain = self.published.len() / 2;
+            self.published.drain(..drain);
+        }
         self.published.push(receipt.clone());
         Ok(())
     }

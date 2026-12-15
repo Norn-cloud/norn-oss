@@ -1,8 +1,11 @@
 //! Pure bounded quantity admission. Hosts load only touched normalized heads
 //! and apply this plan inside their existing commit transaction.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use norn_checker::quantity_ledger::{compile_ledger_pack, evaluate_ledger_template};
+use norn_checker::quantity_ledger::{
+    CompiledLedgerPack, compile_ledger_pack, evaluate_ledger_template,
+};
 use norn_ir::quantity_ledger::{
     EvaluatedLedgerLeg, LedgerPackIr, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
     QuantityResolution,
@@ -250,8 +253,35 @@ pub fn check_quantity_pack_bounds(pack: &LedgerPackIr) -> Result<(), QuantityErr
     {
         return Err(QuantityError::InvalidContract);
     }
-    compile_ledger_pack(pack).map_err(|_diagnostics| QuantityError::InvalidContract)?;
+    cached_compiled_pack(pack, QuantityError::InvalidContract)?;
     Ok(())
+}
+
+const COMPILED_PACK_CACHE_CAP: usize = 64;
+
+type CompiledPackEntry = (LedgerPackIr, Arc<CompiledLedgerPack>);
+
+fn cached_compiled_pack(
+    pack: &LedgerPackIr,
+    on_err: QuantityError,
+) -> Result<Arc<CompiledLedgerPack>, QuantityError> {
+    static CACHE: OnceLock<Mutex<Vec<CompiledPackEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((_, compiled)) = guard.iter().find(|(p, _)| p == pack)
+    {
+        return Ok(Arc::clone(compiled));
+    }
+    let compiled = Arc::new(compile_ledger_pack(pack).map_err(|_diagnostics| on_err)?);
+    if let Ok(mut guard) = cache.lock()
+        && !guard.iter().any(|(p, _)| p == pack)
+    {
+        if guard.len() >= COMPILED_PACK_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push((pack.clone(), Arc::clone(&compiled)));
+    }
+    Ok(compiled)
 }
 
 fn number(value: &str) -> Result<i128, QuantityError> {
@@ -341,8 +371,7 @@ pub fn quantity_legs(
             if parameters.len() > 16 {
                 return Err(QuantityError::InvalidContract);
             }
-            let compiled =
-                compile_ledger_pack(pack).map_err(|_diagnostics| QuantityError::Corrupt)?;
+            let compiled = cached_compiled_pack(pack, QuantityError::Corrupt)?;
             let evaluation = evaluate_ledger_template(&compiled, template_id, parameters).map_err(
                 |diagnostics| {
                     if diagnostics.iter().any(|d| d.code.contains("overflow")) {

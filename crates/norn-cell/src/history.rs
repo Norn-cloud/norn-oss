@@ -48,7 +48,12 @@ history_types! {
     #[derive(Debug)]
     pub enum HistoricalEvidence { Found(Box<FactVersionEvidence>), Missing, Exhausted }
     #[derive(Debug, Default)]
-    pub(crate) struct VerifiedReceipts { revision: Option<(u64, u64)>, receipts: BTreeMap<u64, Arc<Receipt>> }
+    pub(crate) struct VerifiedReceipts {
+        revision: Option<(u64, u64)>,
+        tick: u64,
+        bytes: usize,
+        receipts: BTreeMap<u64, (Arc<Receipt>, usize, u64)>,
+    }
 }
 
 impl FactVersionEvidence {
@@ -67,6 +72,33 @@ impl FactVersionEvidence {
 }
 
 const VERIFIED_RECEIPTS: usize = 1_024;
+const VERIFIED_RECEIPTS_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn estimate_receipt_bytes(receipt: &Receipt) -> usize {
+    let body = &receipt.body;
+    let written_bytes = body
+        .written
+        .iter()
+        .map(|w| w.object_type.len().saturating_add(w.key.len()).saturating_add(96))
+        .fold(0_usize, usize::saturating_add);
+    let linked_bytes = body.linked.len().saturating_mul(128);
+    let effect_bytes = body
+        .enqueued
+        .len()
+        .saturating_add(body.scheduled.len())
+        .saturating_mul(64);
+    let qty_bytes = body
+        .quantity
+        .as_ref()
+        .map_or(0, |q| q.len().saturating_mul(512));
+    256_usize
+        .saturating_add(body.world.len())
+        .saturating_add(body.idempotency_key.as_ref().map_or(0, String::len))
+        .saturating_add(written_bytes)
+        .saturating_add(linked_bytes)
+        .saturating_add(effect_bytes)
+        .saturating_add(qty_bytes)
+}
 
 fn unproven(msg: &str) -> CellError {
     CellError::HistoricalValueUnproven(msg.to_owned())
@@ -104,11 +136,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }
         };
         if let Some((c, rev, _)) = cache {
-            let g = c.borrow();
-            if g.revision == Some(rev)
-                && let Some(hit) = g.receipts.get(&commit)
-            {
-                return Ok(Some(Arc::clone(hit)));
+            let mut g = c.borrow_mut();
+            if g.revision == Some(rev) {
+                let next_tick = g.tick.wrapping_add(1);
+                if let Some((hit, _, last_used)) = g.receipts.get_mut(&commit) {
+                    *last_used = next_tick;
+                    let cloned = Arc::clone(hit);
+                    g.tick = next_tick;
+                    return Ok(Some(cloned));
+                }
             }
         }
         let Some(receipt) = self.receipt_at(commit)? else {
@@ -117,16 +153,43 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if hash_json(&receipt.body)? != receipt.hash {
             return Err(unproven_snapshot());
         }
+        let entry_bytes = estimate_receipt_bytes(&receipt);
         let receipt = Arc::new(receipt);
         if let Some((c, rev, in_tx)) = cache
             && (in_tx || self.conn.read_cache_revision()? == Some(rev))
         {
             let mut g = c.borrow_mut();
-            if g.revision != Some(rev) || g.receipts.len() >= VERIFIED_RECEIPTS {
+            if g.revision != Some(rev) {
                 g.revision = Some(rev);
                 g.receipts.clear();
+                g.bytes = 0;
+                g.tick = 0;
             }
-            g.receipts.insert(commit, Arc::clone(&receipt));
+            if entry_bytes <= VERIFIED_RECEIPTS_MAX_BYTES {
+                while g.receipts.len() >= VERIFIED_RECEIPTS
+                    || g.bytes.saturating_add(entry_bytes) > VERIFIED_RECEIPTS_MAX_BYTES
+                {
+                    let Some(oldest_key) = g
+                        .receipts
+                        .iter()
+                        .min_by_key(|(_, (_, _, used))| *used)
+                        .map(|(&k, _)| k)
+                    else {
+                        break;
+                    };
+                    if let Some((_, evicted_bytes, _)) = g.receipts.remove(&oldest_key) {
+                        g.bytes = g.bytes.saturating_sub(evicted_bytes);
+                    }
+                }
+                g.tick = g.tick.wrapping_add(1);
+                let tick = g.tick;
+                if let Some((_, prev_bytes, _)) =
+                    g.receipts.insert(commit, (Arc::clone(&receipt), entry_bytes, tick))
+                {
+                    g.bytes = g.bytes.saturating_sub(prev_bytes);
+                }
+                g.bytes = g.bytes.saturating_add(entry_bytes);
+            }
         }
         Ok(Some(receipt))
     }
@@ -144,7 +207,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .query_optional(
                 &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
                 params![world, root, key, to_i64(version, "fact version")?],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        crate::compression::decode_payload(self.conn, r.get_ref(1)?)?,
+                        r.get(2)?,
+                    ))
+                },
             )?
             .ok_or_else(unproven_snapshot)?;
         let commit = to_u64(commit_seq, "fact commit")?;
