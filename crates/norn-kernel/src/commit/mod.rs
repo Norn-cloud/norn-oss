@@ -408,17 +408,27 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     Ok(CommitVersions { written, linked })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks link endpoints, target types, deleted-object dangling links, and cardinality"
+)]
 fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
 ) -> Result<(), CommitError<V::Error>> {
-    if commit.links.is_empty() {
-        return Ok(());
-    }
     let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
     for write in &commit.writes {
         let canonical = model.canonical(&write.key);
+        if let FactMutation::Put { .. } = &write.mutation
+            && let Some(live) = view.concrete(&canonical).map_err(CommitError::Host)?
+            && live != write.key.object_type
+        {
+            return Err(CommitError::TypeMismatch {
+                key: write.key.clone(),
+                concrete: live,
+            });
+        }
         let ty = match &write.mutation {
             FactMutation::Put { .. } => Some(write.key.object_type.clone()),
             FactMutation::Delete => None,
@@ -426,10 +436,32 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         post_types.insert(canonical, ty);
     }
     let mut post_changes: Vec<(LinkKey, bool)> = Vec::with_capacity(commit.links.len());
+    let mut removed_links: BTreeSet<LinkKey> = BTreeSet::new();
     for link in &commit.links {
         let key = model.canonical_link(&link.key);
         let is_add = matches!(link.mutation, LinkMutation::Add { .. });
+        if !is_add {
+            removed_links.insert(key.clone());
+        }
         post_changes.push((key, is_add));
+    }
+    for write in &commit.writes {
+        if !matches!(write.mutation, FactMutation::Delete) {
+            continue;
+        }
+        let canonical = model.canonical(&write.key);
+        for existing in view.links_of(&canonical).map_err(CommitError::Host)? {
+            let canonical_edge = model.canonical_link(&existing);
+            if !removed_links.contains(&canonical_edge) {
+                return Err(CommitError::DanglingLink {
+                    key: Box::new(existing),
+                    missing: write.key.clone(),
+                });
+            }
+        }
+    }
+    if commit.links.is_empty() {
+        return Ok(());
     }
     let resolve_type =
         |canonical: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
@@ -442,10 +474,29 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         if !*is_add {
             continue;
         }
-        let source_type =
-            resolve_type(&key.source)?.unwrap_or_else(|| link.key.source.object_type.clone());
-        let Some(decl) = model.link(&source_type, &key.link) else {
-            continue;
+        let Some(source_type) = resolve_type(&key.source)?
+            .filter(|concrete| model.is_a(concrete, &link.key.source.object_type))
+        else {
+            return Err(CommitError::DanglingLink {
+                key: Box::new(link.key.clone()),
+                missing: link.key.source.clone(),
+            });
+        };
+        let Some(target_type) = resolve_type(&key.target)?
+            .filter(|concrete| model.is_a(concrete, &link.key.target.object_type))
+        else {
+            return Err(CommitError::DanglingLink {
+                key: Box::new(link.key.clone()),
+                missing: link.key.target.clone(),
+            });
+        };
+        let Some(decl) = model
+            .link(&source_type, &key.link)
+            .filter(|declared| model.is_a(&target_type, &declared.target))
+        else {
+            return Err(CommitError::LinkTarget {
+                key: Box::new(link.key.clone()),
+            });
         };
         let Some(owner) = model.link_owner(&source_type, &key.link) else {
             continue;

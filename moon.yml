@@ -59,12 +59,12 @@ tasks:
   native:
     script: |
       set -euo pipefail
-      bun scripts/ci/task-env.ts set-compiler-report native cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+      bun scripts/ci/task-env.ts set-compiler-report native cargo build --locked -p norn-cli --bin norn
       mkdir -p target/moon/native
       # Only trim the exported CI copies. Keep Cargo's originals for diagnostics.
-      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
+      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn target/moon/native/
       if [[ ${CI:-} == true && $(uname -s) == Linux ]]; then
-        strip --strip-unneeded target/moon/native/norn target/moon/native/norn-dev-host
+        strip --strip-unneeded target/moon/native/norn
       fi
     inputs:
       - "group://rust-shared"
@@ -86,7 +86,6 @@ tasks:
       - "~:refresh"
     outputs:
       - "target/moon/native/norn"
-      - "target/moon/native/norn-dev-host"
     options:
       mutex: native-cargo
       priority: high

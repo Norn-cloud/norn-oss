@@ -7,11 +7,7 @@ use crate::hegel_support::{TestCase, cases, draw, gs};
 use std::path::Path;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::store::QuantityBatch;
-use norn_cell::test_door::TestCommit as _;
-use norn_cell::{
-    CellError, CommitBatch, CommitOutcome, HostStore, Model, SqliteCell, StoreOptions,
-};
+use norn_cell::{CellError, CommitOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::quantity_ledger::{
     LedgerFundingPolicy::Net, LedgerPackIr, QuantityOperation as Op, QuantityRequest as Request,
     QuantityResolution as Resolution, QuantitySlice,
@@ -420,28 +416,14 @@ fn quantity_boundaries_netting_and_restore_replay_hold() -> Result {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("src.sqlite");
     let dst = dir.path().join("dst.sqlite");
-    let mut store = open(&src)?;
-    store.bind("scope", SCOPE)?;
-    store.commit(&CommitBatch {
-        world: WORLD.into(),
-        scope: SCOPE.into(),
-        idempotency_key: Some("grp-def".into()),
-        quantity: Some(QuantityBatch(vec![define()])),
-        ..CommitBatch::default()
-    })?;
-    store.commit(&CommitBatch {
-        world: WORLD.into(),
-        scope: SCOPE.into(),
-        idempotency_key: Some("grp-post".into()),
-        quantity: Some(QuantityBatch(vec![post(0, "p1", "fund", 25)])),
-        ..CommitBatch::default()
-    })?;
+    let mut src_cell = host(open(&src)?)?;
+    fund(&mut src_cell, define(), 25)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(async {
         let mut exp = norn_cell::export::Exporter::local(&dir.path().join("exp"))?;
-        super::common::export_all(&store, &mut exp).await;
+        super::common::export_all(src_cell.owner(), &mut exp).await;
         super::common::restore_with_source_identity(&mut exp, &dst, model(), SCOPE).await?;
         let restored = host(open(&dst)?)?;
         assert_eq!(balance(&restored, "lot")?, (25, 0));
