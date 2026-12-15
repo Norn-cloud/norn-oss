@@ -17,11 +17,20 @@ import {
 import { emitEvent, formatFailureMessage, type ApplyResourceStatus } from "./events.ts"
 import { findCycles, sameStringSet, type FQN } from "./fqn.ts"
 import {
+  ArtifactStore,
   collectUpstream,
+  effectExprCacheKey,
   evaluateAvailable,
-  evaluateOutputs,
+  InvalidReferenceError,
+  isExpr,
   isResolved,
+  LookupNotFoundError,
+  makeArtifactStore,
+  matchesManagedResourceAttr,
+  unwrapOutputExpr,
   UnresolvedOutputError,
+  type ArtifactStoreShape,
+  type OutputExpr,
 } from "./output.ts"
 import {
   isUnowned,
@@ -33,6 +42,7 @@ import {
 } from "./policies.ts"
 import {
   DeleteInProgress,
+  LookupOfManagedResourceError,
   missingProviderError,
   ProviderRegistry,
   type AnyProviderService,
@@ -42,6 +52,7 @@ import {
   collectOldChain,
   generateDistinctInstanceId,
   generateInstanceId,
+  isActionState,
   isResourceState,
   nextOldGeneration,
   stampedMode,
@@ -52,6 +63,7 @@ import {
   type CreatedResourceState,
   type CreatingResourceState,
   type DeletingResourceState,
+  type ProviderMode,
   type RanActionState,
   type ReplacedResourceState,
   type ReplacementOldResourceState,
@@ -129,6 +141,7 @@ function sanitizeResourceState<S extends ResourceState>(state: S): S {
     kind: "resource",
     props: cleanProps,
     bindings: cleanBindings,
+    storedInOldForm: undefined,
     ...(incomplete === true ? { propsIncomplete: true as const } : { propsIncomplete: undefined }),
   }
 }
@@ -182,31 +195,6 @@ function observeResolved(
   return Effect.succeed(undefined)
 }
 
-function evaluateStrictly<T>(
-  value: T,
-  outputs: ReadonlyMap<FQN, unknown>,
-): Effect.Effect<T, UnresolvedOutputError> {
-  const res = evaluateOutputs(value, outputs)
-  if (!res.ok) {
-    return Effect.fail(
-      new UnresolvedOutputError({
-        fqn: res.missingFqn,
-        message: `Cannot evaluate output: dependency '${res.missingFqn}' has not produced attributes.`,
-      }),
-    )
-  }
-  return Effect.succeed(res.value)
-}
-
-function evalBindings(
-  bindings: readonly BindingEntry[],
-  outputs: ReadonlyMap<FQN, unknown>,
-): Effect.Effect<readonly BindingEntry[], UnresolvedOutputError> {
-  return Effect.forEach(bindings, (b) =>
-    evaluateStrictly(b.data, outputs).pipe(Effect.map((data): BindingEntry => ({ ...b, data }))),
-  )
-}
-
 // ---------------------------------------------------------------------------
 // Main Apply Entry Point
 // ---------------------------------------------------------------------------
@@ -222,6 +210,11 @@ export function applyPlan(
   return Effect.gen(function* () {
     const stateStore = yield* StateStore
     const registry = yield* ProviderRegistry
+    const artifactStoreOpt = yield* Effect.serviceOption(ArtifactStore)
+    const artifactStore: ArtifactStoreShape =
+      artifactStoreOpt._tag === "Some"
+        ? artifactStoreOpt.value
+        : (plan.artifactStore ?? (yield* makeArtifactStore).store)
     const scope = { stack: plan.stack, stage: plan.stage }
     const retry = options.retry
 
@@ -236,7 +229,7 @@ export function applyPlan(
       stateStore.set({
         ...scope,
         fqn: state.fqn,
-        value: state,
+        value: { ...state, storedInOldForm: undefined },
       })
 
     // -----------------------------------------------------------------------
@@ -364,6 +357,242 @@ export function applyPlan(
       ).pipe(Effect.asVoid)
     }
 
+    const resolveApplyResourceFqn = (
+      ownerFqn: FQN | undefined,
+      targetFqn: FQN,
+    ): Effect.Effect<unknown, unknown> =>
+      Effect.gen(function* () {
+        if (outputsMap.has(targetFqn)) {
+          return outputsMap.get(targetFqn)
+        }
+        if (targetFqn !== ownerFqn && readyMap.has(targetFqn)) {
+          const scc = ownerFqn !== undefined ? plan.cycles.get(ownerFqn) : undefined
+          const sameCycle = scc !== undefined && scc.has(targetFqn)
+          const target = sameCycle ? readyMap.get(targetFqn) : readyStableMap.get(targetFqn)
+          if (target !== undefined) {
+            return yield* Deferred.await(target)
+          }
+        }
+        return yield* Effect.fail(
+          new UnresolvedOutputError({
+            fqn: targetFqn,
+            message: `Cannot evaluate output: dependency '${targetFqn}' has not produced attributes.`,
+          }),
+        )
+      })
+
+    const evalApplyExpr = (
+      ownerFqn: FQN | undefined,
+      rawExpr: OutputExpr<unknown>,
+    ): Effect.Effect<unknown, unknown> => {
+      const expr = unwrapOutputExpr(rawExpr)
+      switch (expr.kind) {
+        case "literal":
+          return evaluateForApply(ownerFqn, expr.value)
+        case "resource":
+          return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+        case "ref": {
+          if (expr.bound === true) {
+            return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+          }
+          const targetStack = expr.stack ?? plan.stack
+          const targetStage = expr.stage ?? plan.stage
+          if (
+            targetStack === plan.stack &&
+            targetStage === plan.stage &&
+            (outputsMap.has(expr.fqn) || readyMap.has(expr.fqn))
+          ) {
+            return resolveApplyResourceFqn(ownerFqn, expr.fqn)
+          }
+          return stateStore
+            .get({ stack: targetStack, stage: targetStage, fqn: expr.fqn })
+            .pipe(
+              Effect.flatMap((row) => {
+                if (row === undefined) {
+                  return Effect.fail(
+                    new InvalidReferenceError({
+                      fqn: expr.fqn,
+                      stack: targetStack,
+                      stage: targetStage,
+                      message: `Reference to '${expr.fqn}' in ${targetStack}/${targetStage} was not found in state.`,
+                    }),
+                  )
+                }
+                if (isActionState(row)) {
+                  return Effect.succeed(row.status === "ran" ? row.output : undefined)
+                }
+                return Effect.succeed(row.attr)
+              }),
+            )
+        }
+        case "stackRef": {
+          const targetStage = expr.stage ?? plan.stage
+          return stateStore.getOutput({ stack: expr.stack, stage: targetStage }).pipe(
+            Effect.flatMap((out) =>
+              out === undefined
+                ? Effect.fail(
+                    new InvalidReferenceError({
+                      fqn: `stack:${expr.stack}`,
+                      stack: expr.stack,
+                      stage: targetStage,
+                      message: `Stack output for '${expr.stack}/${targetStage}' was not found in state.`,
+                    }),
+                  )
+                : Effect.succeed(out),
+            ),
+          )
+        }
+        case "prop":
+          return evalApplyExpr(ownerFqn, expr.base).pipe(
+            Effect.map((base) =>
+              base !== null && typeof base === "object"
+                ? (base as Record<string, unknown>)[expr.key]
+                : undefined,
+            ),
+          )
+        case "apply":
+          return evalApplyExpr(ownerFqn, expr.base).pipe(Effect.map((base) => expr.fn(base)))
+        case "flatMap":
+          return evalApplyExpr(ownerFqn, expr.base).pipe(
+            Effect.flatMap((base) => evaluateForApply(ownerFqn, expr.fn(base))),
+          )
+        case "effect":
+          return (
+            expr.base === undefined
+              ? Effect.succeed(undefined)
+              : evalApplyExpr(ownerFqn, expr.base)
+          ).pipe(
+            Effect.flatMap((baseVal) =>
+              artifactStore.getOrCompute(effectExprCacheKey(expr, baseVal), () =>
+                expr.effect(baseVal),
+              ),
+            ),
+          )
+        case "lookup":
+          return Effect.gen(function* () {
+            const resolvedQuery = yield* evaluateForApply(ownerFqn, expr.query)
+            const regOpt = registry.findRegistration(expr.resourceType)
+            if (Option.isNone(regOpt)) {
+              return yield* Effect.fail(
+                missingProviderError(expr.resourceType, `lookup:${expr.resourceType}`),
+              )
+            }
+            const effectiveMode: ProviderMode | undefined =
+              regOpt.value.modes !== undefined ? (expr.mode ?? plan.defaultMode) : undefined
+            const concreteOpt = yield* registry.find(expr.resourceType, effectiveMode)
+            if (Option.isNone(concreteOpt)) {
+              return yield* Effect.fail(
+                missingProviderError(expr.resourceType, `lookup:${expr.resourceType}`),
+              )
+            }
+            const provider = concreteOpt.value
+            if (provider.lookup === undefined) {
+              return yield* Effect.fail(
+                new LookupNotFoundError({
+                  resourceType: expr.resourceType,
+                  query: resolvedQuery,
+                  message: `Provider '${provider.type}' does not implement read-only lookup().`,
+                }),
+              )
+            }
+            const lookupFn = provider.lookup
+            const cacheKey = `lookup:${provider.type}:${effectiveMode ?? "any"}:${hashInput(resolvedQuery)}`
+            const found = yield* artifactStore.getOrCompute(cacheKey, () =>
+              lookupFn(resolvedQuery),
+            )
+            if (found === undefined) {
+              return yield* Effect.fail(
+                new LookupNotFoundError({
+                  resourceType: expr.resourceType,
+                  query: resolvedQuery,
+                  message: `Lookup for '${expr.resourceType}' returned no matching external resource.`,
+                }),
+              )
+            }
+            const matchingTypes = new Set<string>([
+              expr.resourceType,
+              provider.type,
+              ...(regOpt.value.aliases ?? []),
+            ])
+            const fqns = yield* stateStore.list(scope)
+            const rows = yield* Effect.forEach(
+              fqns,
+              (f) => stateStore.get({ ...scope, fqn: f }),
+              { concurrency: "unbounded" },
+            )
+            for (const row of rows) {
+              if (row === undefined || !isResourceState(row) || row.attr === undefined) continue
+              if (!matchingTypes.has(row.resourceType)) continue
+              if (matchesManagedResourceAttr(row.attr, found, expr.identityKeys)) {
+                return yield* Effect.fail(
+                  new LookupOfManagedResourceError({
+                    fqn: row.fqn,
+                    resourceType: row.resourceType,
+                    message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${plan.stack}/${plan.stage}'. Use refOutput('${row.fqn}') instead.`,
+                  }),
+                )
+              }
+            }
+            return found
+          })
+        case "all":
+          return Effect.forEach(expr.items, (item) => evalApplyExpr(ownerFqn, item))
+      }
+    }
+
+    const evaluateForApply = <T>(
+      ownerFqn: FQN | undefined,
+      value: T,
+      ancestors: ReadonlySet<object> = new Set(),
+    ): Effect.Effect<T, unknown> => {
+      if (value === null || value === undefined || typeof value !== "object") {
+        return Effect.succeed(value)
+      }
+      if (isExpr(value)) {
+        return evalApplyExpr(ownerFqn, value) as Effect.Effect<T, unknown>
+      }
+      if (
+        value instanceof Date ||
+        value instanceof Uint8Array ||
+        (Object.getPrototypeOf(value) !== Object.prototype &&
+          Object.getPrototypeOf(value) !== null &&
+          !Array.isArray(value))
+      ) {
+        return Effect.succeed(value)
+      }
+      if (ancestors.has(value)) {
+        return Effect.succeed(undefined as T)
+      }
+      const nextAncestors = new Set(ancestors)
+      nextAncestors.add(value)
+      if (Array.isArray(value)) {
+        return Effect.forEach(value, (item) =>
+          evaluateForApply(ownerFqn, item, nextAncestors),
+        ) as Effect.Effect<T, unknown>
+      }
+      return Effect.gen(function* () {
+        const out: Record<string, unknown> = {}
+        for (const [k, item] of Object.entries(value)) {
+          const resolved = yield* evaluateForApply(ownerFqn, item, nextAncestors)
+          Object.defineProperty(out, k, {
+            value: resolved,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        }
+        return out as T
+      })
+    }
+
+    const evalBindingsForApply = (
+      ownerFqn: FQN | undefined,
+      bindings: readonly BindingEntry[],
+    ): Effect.Effect<readonly BindingEntry[], unknown> =>
+      Effect.forEach(bindings, (b) =>
+        evaluateForApply(ownerFqn, b.data).pipe(Effect.map((data): BindingEntry => ({ ...b, data }))),
+      )
+
     // Helper: delete old generation chain synchronously for delete-first replacements,
     // splicing and checkpointing each deleted generation so crashes never re-delete.
     const deleteOldGenerationsInline = (
@@ -407,7 +636,8 @@ export function applyPlan(
           s.resourceType !== node.resourceType ||
           s.removalPolicy !== node.removalPolicy ||
           !sameStringSet(s.downstream, node.downstream) ||
-          !deepEqual(s.refs, node.refs)
+          !deepEqual(s.refs, node.refs) ||
+          s.storedInOldForm === true
 
         if (metadataChanged) {
           if (s.removalPolicy !== node.removalPolicy) {
@@ -567,8 +797,8 @@ export function applyPlan(
           status: "creating",
         })
 
-        const news = yield* evaluateStrictly(node.props, outputsMap)
-        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+        const news = yield* evaluateForApply(fqn, node.props)
+        const bindingOutputs = yield* evalBindingsForApply(fqn, node.bindings)
 
         // Deferred admission once all props are resolved
         if (!admitted && node.deferredAdoption !== undefined) {
@@ -700,8 +930,8 @@ export function applyPlan(
         })
         yield* waitForDeps(fqn, allDeps)
 
-        const news = yield* evaluateStrictly(node.props, outputsMap)
-        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+        const news = yield* evaluateForApply(fqn, node.props)
+        const bindingOutputs = yield* evalBindingsForApply(fqn, node.bindings)
         const adopting =
           node.adopting === true ||
           (state.status === "updating" && state.adopting === true)
@@ -1038,8 +1268,8 @@ export function applyPlan(
           status: "creating replacement",
         })
 
-        const news = yield* evaluateStrictly(node.props, outputsMap)
-        const bindingOutputs = yield* evalBindings(node.bindings, outputsMap)
+        const news = yield* evaluateForApply(fqn, node.props)
+        const bindingOutputs = yield* evalBindingsForApply(fqn, node.bindings)
 
         if (!admitted) {
           yield* admit(news)
@@ -1122,7 +1352,7 @@ export function applyPlan(
       Effect.gen(function* () {
         const fqn = node.fqn
         if (node.action === "noop") {
-          if (!sameStringSet(node.state.downstream, node.downstream)) {
+          if (!sameStringSet(node.state.downstream, node.downstream) || node.state.storedInOldForm === true) {
             yield* commitAction({ ...node.state, downstream: node.downstream })
           }
           actionTracker.set(fqn, {
@@ -1147,7 +1377,7 @@ export function applyPlan(
           status: "pending",
         })
         yield* waitForDeps(fqn, collectUpstream(node.input), true)
-        const resolvedInput = yield* evaluateStrictly(node.input, outputsMap)
+        const resolvedInput = yield* evaluateForApply(fqn, node.input)
         const digest = hashInput(resolvedInput)
 
         // Late skip if resolved input hash matches prior ran action and not forced
@@ -1699,8 +1929,8 @@ export function applyPlan(
         const tracked = tracker.get(fqn)
         if (tracked === undefined) continue
 
-        const nextProps = yield* evaluateStrictly(node.props, outputsMap)
-        const nextBindings = yield* evalBindings(node.bindings, outputsMap)
+        const nextProps = yield* evaluateForApply(fqn, node.props)
+        const nextBindings = yield* evalBindingsForApply(fqn, node.bindings)
         const propsChanged = havePropsChanged(tracked.props, nextProps)
         const bindingsChanged = !deepEqual(
           stripUnresolved(tracked.bindings),
@@ -1846,7 +2076,7 @@ export function applyPlan(
         if (act === undefined || act.action !== "run") continue
         const tracked = actionTracker.get(fqn)
         if (tracked === undefined) continue
-        const nextInput = yield* evaluateStrictly(act.input, outputsMap)
+        const nextInput = yield* evaluateForApply(fqn, act.input)
         const nextHash = hashInput(nextInput)
         if (nextHash === tracked.inputHash) continue
         roundUpdatedFqns.push(fqn)
@@ -1921,7 +2151,7 @@ export function applyPlan(
         )
       }
     } else if (plan.selectedFqns === undefined && plan.output !== undefined) {
-      stackOutput = yield* evaluateStrictly(plan.output, outputsMap)
+      stackOutput = yield* evaluateForApply(undefined, plan.output)
       yield* stateStore.setOutput({ ...scope, value: stackOutput })
     }
 

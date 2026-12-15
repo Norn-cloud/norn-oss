@@ -36,6 +36,8 @@ export interface ResourceStateBase {
   readonly providerMode?: ProviderMode | undefined
   /** Persisted upstream reference paths used by `Drift` to patch recreated references. */
   readonly refs?: PersistedRefs | undefined
+  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
+  readonly storedInOldForm?: true | undefined
 }
 
 export interface UpdatingOldSnapshot {
@@ -115,6 +117,8 @@ export interface ActionStateBase {
   readonly downstream: readonly FQN[]
   readonly inputHash: string
   readonly input: unknown
+  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
+  readonly storedInOldForm?: true | undefined
 }
 
 export interface RunningActionState extends ActionStateBase {

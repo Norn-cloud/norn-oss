@@ -26,19 +26,30 @@ import {
   type NamespaceNode,
 } from "./fqn.ts"
 import {
+  ArtifactStore,
   collectReferences,
   collectRefs,
   collectUpstream,
+  effectExprCacheKey,
   InvalidReferenceError,
   isExpr,
   isResolved,
+  literalOutput,
+  LookupNotFoundError,
+  makeArtifactStore,
+  matchesManagedResourceAttr,
   materializeStableRefs,
   rebindSameStackRefs,
   resourceOutput,
+  unwrapOutputExpr,
+  type ArtifactStoreShape,
+  type EffectExpr,
+  type LookupExpr,
   type OutputExpr,
   type PersistedRefs,
   type RecordedRef,
   type RefExpr,
+  type StackRefExpr,
 } from "./output.ts"
 import {
   currentAdoptPolicy,
@@ -58,6 +69,7 @@ import {
 } from "./policies.ts"
 import {
   currentDefaultProviderMode,
+  LookupOfManagedResourceError,
   missingProviderError,
   MissingProviderError,
   ProviderRegistry,
@@ -143,6 +155,8 @@ export type PlanError =
   | RenameCycleError
   | RenameTypeMismatchError
   | InvalidReferenceError
+  | LookupOfManagedResourceError
+  | LookupNotFoundError
   | unknown
 
 // ---------------------------------------------------------------------------
@@ -321,6 +335,8 @@ export interface Plan {
   readonly cycles: ReadonlyMap<FQN, ReadonlySet<FQN>>
   readonly defaultMode: ProviderMode
   readonly destroy?: boolean | undefined
+  /** Per-deploy memo store shared between `makePlan` and `applyPlan` for `EffectExpr` and `LookupExpr`. */
+  readonly artifactStore?: ArtifactStoreShape | undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -420,24 +436,38 @@ function extractPersistedRefs(
 // Input resolution with Exposure lookup
 // ---------------------------------------------------------------------------
 
+interface ExposureResolveContext {
+  readonly resolveResource: (fqn: FQN) => Effect.Effect<unknown, PlanError>
+  readonly resolveUnboundRef: (ref: RefExpr<unknown>) => Effect.Effect<unknown, PlanError>
+  readonly resolveStackRef: (ref: StackRefExpr<unknown>) => Effect.Effect<unknown, PlanError>
+  readonly resolveEffect: (
+    expr: EffectExpr<unknown, unknown>,
+    resolvedBase: unknown,
+  ) => Effect.Effect<unknown, PlanError>
+  readonly resolveLookup: (
+    expr: LookupExpr<unknown>,
+    resolvedQuery: unknown,
+  ) => Effect.Effect<unknown, PlanError>
+  readonly rebindDynamic?: (<T>(value: T) => T) | undefined
+}
+
 function resolveValueWithExposures(
   value: unknown,
-  resolveResource: (fqn: FQN) => Effect.Effect<unknown, PlanError>,
-  resolveUnboundRef: (ref: RefExpr<unknown>) => Effect.Effect<unknown, PlanError>,
+  ctx: ExposureResolveContext,
   ancestors: ReadonlySet<object> = new Set(),
 ): Effect.Effect<unknown, PlanError> {
   if (value === null || value === undefined || typeof value !== "object") {
     return Effect.succeed(value)
   }
   if (isExpr(value)) {
-    return resolveExprWithExposures(value, resolveResource, resolveUnboundRef)
+    return resolveExprWithExposures(value, ctx)
   }
   if (
     value instanceof Date ||
     value instanceof Uint8Array ||
-    Object.getPrototypeOf(value) !== Object.prototype &&
+    (Object.getPrototypeOf(value) !== Object.prototype &&
       Object.getPrototypeOf(value) !== null &&
-      !Array.isArray(value)
+      !Array.isArray(value))
   ) {
     return Effect.succeed(value)
   }
@@ -449,51 +479,55 @@ function resolveValueWithExposures(
 
   if (Array.isArray(value)) {
     return Effect.forEach(value, (item) =>
-      resolveValueWithExposures(item, resolveResource, resolveUnboundRef, nextAncestors),
+      resolveValueWithExposures(item, ctx, nextAncestors),
     )
   }
 
   return Effect.gen(function* () {
     const out: Record<string, unknown> = {}
     for (const [k, item] of Object.entries(value)) {
-      out[k] = yield* resolveValueWithExposures(
-        item,
-        resolveResource,
-        resolveUnboundRef,
-        nextAncestors,
-      )
+      const resolvedItem = yield* resolveValueWithExposures(item, ctx, nextAncestors)
+      Object.defineProperty(out, k, {
+        value: resolvedItem,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     }
     return out
   })
 }
 
 function resolveExprWithExposures(
-  expr: OutputExpr<unknown>,
-  resolveResource: (fqn: FQN) => Effect.Effect<unknown, PlanError>,
-  resolveUnboundRef: (ref: RefExpr<unknown>) => Effect.Effect<unknown, PlanError>,
+  rawExpr: OutputExpr<unknown>,
+  ctx: ExposureResolveContext,
 ): Effect.Effect<unknown, PlanError> {
+  const expr = unwrapOutputExpr(rawExpr)
   switch (expr.kind) {
     case "literal":
-      return resolveValueWithExposures(expr.value, resolveResource, resolveUnboundRef)
+      return resolveValueWithExposures(expr.value, ctx)
     case "resource":
-      return resolveResource(expr.fqn)
+      return ctx.resolveResource(expr.fqn)
     case "ref":
       if (expr.bound === true) {
-        return resolveResource(expr.fqn)
+        return ctx.resolveResource(expr.fqn)
       }
-      return resolveUnboundRef(expr)
+      return ctx.resolveUnboundRef(expr)
+    case "stackRef":
+      return ctx.resolveStackRef(expr)
     case "prop":
-      return resolveExprWithExposures(expr.base, resolveResource, resolveUnboundRef).pipe(
+      return resolveExprWithExposures(expr.base, ctx).pipe(
         Effect.map((base) => {
           if (isExpr(base)) {
+            const rawBase = unwrapOutputExpr(base)
             if (
-              base.kind === "resource" &&
-              base.stables !== undefined &&
-              expr.key in base.stables
+              rawBase.kind === "resource" &&
+              rawBase.stables !== undefined &&
+              expr.key in rawBase.stables
             ) {
-              return base.stables[expr.key]
+              return rawBase.stables[expr.key]
             }
-            return { ...expr, base }
+            return { ...expr, base: rawBase }
           }
           if (base !== null && typeof base === "object") {
             return (base as Record<string, unknown>)[expr.key]
@@ -502,19 +536,53 @@ function resolveExprWithExposures(
         }),
       )
     case "apply":
-      return resolveExprWithExposures(expr.base, resolveResource, resolveUnboundRef).pipe(
-        Effect.map((base) => (isExpr(base) ? { ...expr, base } : expr.fn(base))),
+      return resolveExprWithExposures(expr.base, ctx).pipe(
+        Effect.map((base) =>
+          isExpr(base) ? { ...expr, base: unwrapOutputExpr(base) } : expr.fn(base),
+        ),
+      )
+    case "flatMap":
+      return resolveExprWithExposures(expr.base, ctx).pipe(
+        Effect.flatMap((base) => {
+          if (isExpr(base)) {
+            return Effect.succeed({ ...expr, base: unwrapOutputExpr(base) })
+          }
+          const produced = expr.fn(base)
+          const rebound = ctx.rebindDynamic !== undefined ? ctx.rebindDynamic(produced) : produced
+          return resolveValueWithExposures(rebound, ctx)
+        }),
+      )
+    case "effect":
+      if (expr.base === undefined) {
+        return ctx.resolveEffect(expr, undefined)
+      }
+      return resolveExprWithExposures(expr.base, ctx).pipe(
+        Effect.flatMap((base) => {
+          if (isExpr(base)) {
+            return Effect.succeed({ ...expr, base: unwrapOutputExpr(base) })
+          }
+          return ctx.resolveEffect(expr, base)
+        }),
+      )
+    case "lookup":
+      return resolveValueWithExposures(expr.query, ctx).pipe(
+        Effect.flatMap((resolvedQuery) => {
+          if (!isResolved(resolvedQuery)) {
+            return Effect.succeed({ ...expr, query: resolvedQuery })
+          }
+          return ctx.resolveLookup(expr, resolvedQuery)
+        }),
       )
     case "all":
       return Effect.forEach(expr.items, (item) =>
-        resolveExprWithExposures(item, resolveResource, resolveUnboundRef),
+        resolveExprWithExposures(item, ctx),
       ).pipe(
         Effect.map((resolvedItems) => {
           if (resolvedItems.some((item) => isExpr(item))) {
             return {
               ...expr,
               items: resolvedItems.map((item) =>
-                isExpr(item) ? item : { ...expr, kind: "literal" as const, value: item },
+                isExpr(item) ? unwrapOutputExpr(item) : literalOutput(item),
               ),
             }
           }
@@ -540,6 +608,11 @@ export function makePlan(
     const registry = yield* ProviderRegistry
     const globalAdopt = yield* currentAdoptPolicy
     const runDefaultMode = yield* currentDefaultProviderMode
+    const artifactStoreOpt = yield* Effect.serviceOption(ArtifactStore)
+    const artifactStore: ArtifactStoreShape =
+      artifactStoreOpt._tag === "Some"
+        ? artifactStoreOpt.value
+        : (yield* makeArtifactStore).store
     const force = options.force === true
 
     // -----------------------------------------------------------------------
@@ -1070,6 +1143,98 @@ export function makePlan(
         return row.attr
       })
 
+    const resolveStackRef = (ref: StackRefExpr<unknown>): Effect.Effect<unknown, PlanError> =>
+      Effect.gen(function* () {
+        const targetStage = ref.stage ?? spec.stage
+        const output = yield* stateStore.getOutput({
+          stack: ref.stack,
+          stage: targetStage,
+        })
+        if (output === undefined) {
+          return yield* Effect.fail(
+            new InvalidReferenceError({
+              fqn: `stack:${ref.stack}`,
+              stack: ref.stack,
+              stage: targetStage,
+              message: `Stack output for '${ref.stack}/${targetStage}' was not found in state.`,
+            }),
+          )
+        }
+        return output
+      })
+
+    const resolveEffectExpr = (
+      expr: EffectExpr<unknown, unknown>,
+      resolvedBase: unknown,
+    ): Effect.Effect<unknown, PlanError> =>
+      artifactStore.getOrCompute(effectExprCacheKey(expr, resolvedBase), () =>
+        expr.effect(resolvedBase),
+      )
+
+    const resolveLookupExpr = (
+      expr: LookupExpr<unknown>,
+      resolvedQuery: unknown,
+    ): Effect.Effect<unknown, PlanError> =>
+      Effect.gen(function* () {
+        const regOpt = registry.findRegistration(expr.resourceType)
+        if (Option.isNone(regOpt)) {
+          return yield* Effect.fail(
+            missingProviderError(expr.resourceType, `lookup:${expr.resourceType}`),
+          )
+        }
+        const effectiveMode: ProviderMode | undefined =
+          regOpt.value.modes !== undefined ? (expr.mode ?? runDefaultMode) : undefined
+        const concreteOpt = yield* registry.find(expr.resourceType, effectiveMode)
+        if (Option.isNone(concreteOpt)) {
+          return yield* Effect.fail(
+            missingProviderError(expr.resourceType, `lookup:${expr.resourceType}`),
+          )
+        }
+        const provider = concreteOpt.value
+        if (provider.lookup === undefined) {
+          return yield* Effect.fail(
+            new LookupNotFoundError({
+              resourceType: expr.resourceType,
+              query: resolvedQuery,
+              message: `Provider '${provider.type}' does not implement read-only lookup().`,
+            }),
+          )
+        }
+        const lookupFn = provider.lookup
+        const cacheKey = `lookup:${provider.type}:${effectiveMode ?? "any"}:${hashInput(resolvedQuery)}`
+        const found = yield* artifactStore.getOrCompute(cacheKey, () => lookupFn(resolvedQuery))
+        if (found === undefined) {
+          return yield* Effect.fail(
+            new LookupNotFoundError({
+              resourceType: expr.resourceType,
+              query: resolvedQuery,
+              message: `Lookup for '${expr.resourceType}' returned no matching external resource.`,
+            }),
+          )
+        }
+
+        // Reject lookup of a physical resource already managed by this stack/stage
+        const matchingTypes = new Set<string>([
+          expr.resourceType,
+          provider.type,
+          ...(regOpt.value.aliases ?? []),
+        ])
+        for (const row of persistedRows.values()) {
+          if (!isResourceState(row) || row.attr === undefined) continue
+          if (!matchingTypes.has(row.resourceType)) continue
+          if (matchesManagedResourceAttr(row.attr, found, expr.identityKeys)) {
+            return yield* Effect.fail(
+              new LookupOfManagedResourceError({
+                fqn: row.fqn,
+                resourceType: row.resourceType,
+                message: `Read-only lookup for '${expr.resourceType}' matched resource '${row.fqn}' already managed by stack '${spec.stack}/${spec.stage}'. Use refOutput('${row.fqn}') instead.`,
+              }),
+            )
+          }
+        }
+        return found
+      })
+
     const exposureCache = new Map<FQN, Exposure>()
     const firstPassReplaces = new Map<FQN, ReplaceDiff>()
     const settledActionReruns = new Set<FQN>()
@@ -1198,9 +1363,8 @@ export function makePlan(
       peerExposures: ReadonlyMap<FQN, Exposure> | undefined,
       blind: boolean,
     ): Effect.Effect<unknown, PlanError> =>
-      resolveValueWithExposures(
-        value,
-        (targetFqn) => {
+      resolveValueWithExposures(value, {
+        resolveResource: (targetFqn) => {
           if (selectedFqns !== undefined && !selectedFqns.has(targetFqn)) {
             return Effect.fail(
               new UnsafeSelectionBoundary({
@@ -1218,7 +1382,18 @@ export function makePlan(
           return getExposure(targetFqn).pipe(Effect.map((exp) => exp.value))
         },
         resolveUnboundRef,
-      )
+        resolveStackRef,
+        resolveEffect: resolveEffectExpr,
+        resolveLookup: resolveLookupExpr,
+        rebindDynamic: <T>(v: T): T =>
+          rebindSameStackRefs(
+            v,
+            (ref) =>
+              (ref.stack ?? spec.stack) === spec.stack &&
+              (ref.stage ?? spec.stage) === spec.stage &&
+              allDeclaredFqns.has(ref.fqn),
+          ),
+      })
 
     const sccInFlight = new Map<ReadonlySet<FQN>, Deferred.Deferred<void, PlanError>>()
     const exposureInFlight = new Map<FQN, Deferred.Deferred<Exposure, PlanError>>()
@@ -1520,7 +1695,7 @@ export function makePlan(
           }
         }
 
-        const refs = extractPersistedRefs(res.rawProps, res.rawBindings)
+        const refs = extractPersistedRefs(res.props, res.bindings)
         const adoptionBlocked: "migrated-fqn" | undefined = reusesMigratedFqn
           ? "migrated-fqn"
           : undefined
@@ -2020,6 +2195,7 @@ export function makePlan(
       cycleMembers: applyCycleMembers,
       cycles: applyCycles,
       defaultMode: runDefaultMode,
+      artifactStore,
     }
   }).pipe(Effect.provide(StateAccessLayer("read-only")))
 }
