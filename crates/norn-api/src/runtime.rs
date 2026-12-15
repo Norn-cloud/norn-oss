@@ -357,6 +357,26 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.clock.now().as_millis()
     }
 
+    /// Earliest timestamp (in epoch ms) at which any pending v2 action timer is
+    /// eligible to fire, or `None` when none is pending.
+    ///
+    /// # Errors
+    /// Store or lock failure.
+    pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        crate::actions::timers::next_due(&self.host)
+    }
+
+    /// Deliver up to a bounded batch of eligible due v2 action timers at the
+    /// runtime's current logical clock.
+    ///
+    /// # Errors
+    /// Store or lock failure outside individual timer delivery refusals.
+    pub fn run_due_timers(&self) -> Result<crate::actions::timers::DueWork, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        crate::actions::timers::run_due(&self.host, self.clock.now())
+    }
+
     /// Active installed definitions version, if any.
     ///
     /// # Errors

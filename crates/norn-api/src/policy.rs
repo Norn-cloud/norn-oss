@@ -13,17 +13,21 @@ use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
 };
 
+#[path = "policy_actions.rs"]
+mod actions;
+
+use crate::actions::timers::TIMER_PRINCIPAL;
 use crate::authz::{
     AccessRequest, Authorizer, Operation, ReadCapability, ReadRequest, read_denied,
 };
 use crate::declared_reads::{
-    DeclaredReads, READ_ACTION, ReadCaller, read_capability_name, row_attributes,
+    DeclaredReads, READ_ACTION, ReadCaller, ReadStage, read_capability_name, row_attributes,
 };
 use crate::kernel_set;
 use crate::object_routes::ObjectAccess;
 use crate::principal::{
-    AttrValue, MAX_PRINCIPAL_ATTRIBUTES, Principal, is_valid_principal_attribute_name,
-    is_valid_principal_attribute_value,
+    AttrValue, MAX_PRINCIPAL_ATTRIBUTES, Principal, TIMER_ROLE, is_reserved_principal,
+    is_valid_principal_attribute_name, is_valid_principal_attribute_value,
 };
 use crate::refusal::{Refusal, codes};
 use crate::scope::CellScope;
@@ -115,6 +119,7 @@ impl LocalActor {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !matches!(self.user_id.trim(), "" | "*")
+            && !is_reserved_principal(&self.user_id)
             && self.represents.as_ref().is_none_or(|resource| {
                 !resource.object_type.as_str().trim().is_empty() && !resource.key.trim().is_empty()
             })
@@ -138,11 +143,17 @@ impl LocalActor {
     }
 }
 
-thread_local! {
-    static ACTIVE_ACTOR: RefCell<Option<LocalActor>> = const { RefCell::new(None) };
+#[derive(Clone)]
+struct ActiveCaller {
+    actor: LocalActor,
+    internal_timer: bool,
 }
 
-struct ActorGuard(Option<LocalActor>);
+thread_local! {
+    static ACTIVE_ACTOR: RefCell<Option<ActiveCaller>> = const { RefCell::new(None) };
+}
+
+struct ActorGuard(Option<ActiveCaller>);
 
 impl Drop for ActorGuard {
     fn drop(&mut self) {
@@ -152,7 +163,21 @@ impl Drop for ActorGuard {
 
 /// Bind `actor` as the active caller for the duration of `run`.
 pub fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
-    let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(actor.cloned()));
+    let next = actor.map(|caller| ActiveCaller {
+        actor: caller.clone(),
+        internal_timer: false,
+    });
+    let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(next));
+    let _guard = ActorGuard(previous);
+    run()
+}
+
+fn with_internal_timer_actor<T>(run: impl FnOnce() -> T) -> T {
+    let timer = ActiveCaller {
+        actor: LocalActor::new(TIMER_PRINCIPAL, vec![TIMER_ROLE.to_owned()]),
+        internal_timer: true,
+    };
+    let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(Some(timer)));
     let _guard = ActorGuard(previous);
     run()
 }
@@ -167,19 +192,38 @@ impl<T> ReplaceOpt<T> for Option<T> {
     }
 }
 
-fn current_actor(expected_subject: &str) -> Option<LocalActor> {
+fn current_caller(expected_subject: &str) -> Option<ActiveCaller> {
     ACTIVE_ACTOR.with(|slot| {
         slot.borrow()
             .as_ref()
-            .filter(|actor| actor.user_id == expected_subject && actor.is_valid())
+            .filter(|entry| {
+                if entry.actor.user_id != expected_subject {
+                    return false;
+                }
+                if entry.internal_timer {
+                    entry.actor.user_id == TIMER_PRINCIPAL
+                        && entry.actor.roles.len() == 1
+                        && entry.actor.roles.first().map(String::as_str) == Some(TIMER_ROLE)
+                } else {
+                    entry.actor.is_valid()
+                }
+            })
             .cloned()
     })
+}
+
+fn current_actor(expected_subject: &str) -> Option<LocalActor> {
+    current_caller(expected_subject)
+        .filter(|entry| !entry.internal_timer)
+        .map(|entry| entry.actor)
 }
 
 /// Compiled policy state for one definitions revision.
 pub struct PolicySnapshot {
     /// Compiled Cedar/`AccessIR` read policy evaluator.
     pub declared_reads: DeclaredReads,
+    /// Compiled Cedar/`AccessIR` action policy evaluator.
+    declared_actions: actions::DeclaredActions,
     /// Explicit `norn.reveal` permit rules from installed `AccessIR` policies.
     pub reveal_rules: Vec<AccessRule>,
     /// Whether policy compilation failed (always denies when `true`).
@@ -190,6 +234,7 @@ impl Default for PolicySnapshot {
     fn default() -> Self {
         Self {
             declared_reads: DeclaredReads::none(),
+            declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             fail_closed: false,
         }
@@ -211,6 +256,7 @@ impl PolicySnapshot {
         let Ok(declared_reads) = DeclaredReads::compile_model(store.model(), &artifacts) else {
             return Self::failed();
         };
+        let declared_actions = actions::DeclaredActions::compile_model(store.model(), &artifacts);
         let mut reveal_rules = Vec::new();
         for artifact in &artifacts {
             if artifact.kind() != ArtifactKind::Policy {
@@ -228,6 +274,7 @@ impl PolicySnapshot {
         }
         Self {
             declared_reads,
+            declared_actions,
             reveal_rules,
             fail_closed: false,
         }
@@ -236,6 +283,7 @@ impl PolicySnapshot {
     fn failed() -> Self {
         Self {
             declared_reads: DeclaredReads::none(),
+            declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             fail_closed: true,
         }
@@ -318,13 +366,43 @@ impl PolicyEngine {
 }
 
 impl Authorizer for PolicyEngine {
+    fn with_timer_principal(
+        &self,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        with_internal_timer_actor(deliver)
+    }
+
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         let Some(subject) = request.actor else {
             return Err(read_denied());
         };
-        let Some(actor) = current_actor(subject) else {
+        let Some(caller) = current_caller(subject) else {
             return Err(read_denied());
         };
+        if caller.internal_timer {
+            let snapshot = self.snapshot();
+            if snapshot.fail_closed {
+                return Err(read_denied());
+            }
+            return match &request.operation {
+                Operation::CallAction(action_id)
+                    if snapshot.declared_actions.has_policy_for(action_id) =>
+                {
+                    Ok(())
+                }
+                Operation::ReadDefinitions
+                | Operation::CallAction(_)
+                | Operation::WriteDefinitions
+                | Operation::StartRun(_)
+                | Operation::ProvisionCell
+                | Operation::SyncSource(_)
+                | Operation::ManageConnection(_)
+                | Operation::RevokeConnectionGrant(_)
+                | Operation::Decide { .. } => Err(read_denied()),
+            };
+        }
+        let actor = &caller.actor;
         let allowed = match &request.operation {
             Operation::ReadDefinitions => actor.has_any(&["viewer", "member", "admin", "owner"]),
             Operation::WriteDefinitions
@@ -388,12 +466,55 @@ impl Authorizer for PolicyEngine {
     }
 
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        let Some(actor) = current_actor(request.actor) else {
+        let Some(caller) = current_caller(request.actor) else {
             return Err(ActionDenial::Forbidden {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         };
-        if actor.has_any(&["member", "admin", "owner"]) {
+        if caller.internal_timer {
+            let snapshot = self.snapshot();
+            if snapshot.fail_closed {
+                return Err(ActionDenial::Forbidden {
+                    reason: codes::AUTHZ_DENIED.into(),
+                });
+            }
+            let Some(scope) = actions::scope_key_from_map(request.scope) else {
+                return Err(ActionDenial::Forbidden {
+                    reason: codes::AUTHZ_DENIED.into(),
+                });
+            };
+            let read_caller = ReadCaller {
+                subject_id: &caller.actor.user_id,
+                roles: &caller.actor.roles,
+                actor_kind: "service",
+                attributes: &caller.actor.attributes,
+            };
+            let object_type = request.target.object_type.as_str();
+            if snapshot.declared_reads.governs(object_type) {
+                let row_attrs = request.target_values.map(row_attributes);
+                let stage = row_attrs
+                    .as_ref()
+                    .map_or(ReadStage::Collection, ReadStage::Row);
+                let visible = snapshot.declared_reads.permits_slice(
+                    &read_caller,
+                    Some(&scope),
+                    (object_type, &request.target.key, &scope),
+                    read_capability_name(ReadCapability::Values),
+                    stage,
+                );
+                if !visible {
+                    return Err(ActionDenial::Invisible);
+                }
+            }
+            return if snapshot.declared_actions.permits(&read_caller, request) {
+                Ok(())
+            } else {
+                Err(ActionDenial::Forbidden {
+                    reason: codes::AUTHZ_DENIED.into(),
+                })
+            };
+        }
+        if caller.actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
@@ -406,19 +527,75 @@ impl Authorizer for PolicyEngine {
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
-        if current_actor(request.actor).is_some() {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
+        let Some(caller) = current_caller(request.actor) else {
+            return Err(ActionDenial::Invisible);
+        };
+        if caller.internal_timer {
+            let snapshot = self.snapshot();
+            let Some(scope) = actions::scope_key_from_map(request.scope) else {
+                return Err(ActionDenial::Invisible);
+            };
+            let read_caller = ReadCaller {
+                subject_id: &caller.actor.user_id,
+                roles: &caller.actor.roles,
+                actor_kind: "service",
+                attributes: &caller.actor.attributes,
+            };
+            let object_type = request.object_type.as_str();
+            let allowed = !snapshot.fail_closed
+                && snapshot.declared_reads.governs(object_type)
+                && snapshot.declared_reads.permits_slice(
+                    &read_caller,
+                    Some(&scope),
+                    (object_type, object_type, &scope),
+                    read_capability_name(ReadCapability::Population),
+                    ReadStage::Collection,
+                );
+            return if allowed {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
         }
+        Ok(())
     }
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if current_actor(request.actor).is_some() {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
+        let Some(caller) = current_caller(request.actor) else {
+            return Err(ActionDenial::Invisible);
+        };
+        if caller.internal_timer {
+            let snapshot = self.snapshot();
+            let Some(scope) = actions::scope_key_from_map(request.scope) else {
+                return Err(ActionDenial::Invisible);
+            };
+            let read_caller = ReadCaller {
+                subject_id: &caller.actor.user_id,
+                roles: &caller.actor.roles,
+                actor_kind: "service",
+                attributes: &caller.actor.attributes,
+            };
+            let object_type = request.target.object_type.as_str();
+            let row_attrs = request.target_values.map(row_attributes);
+            let stage = row_attrs
+                .as_ref()
+                .map_or(ReadStage::Collection, ReadStage::Row);
+            let allowed = !snapshot.fail_closed
+                && snapshot.declared_reads.governs(object_type)
+                && snapshot.declared_reads.permits_slice(
+                    &read_caller,
+                    Some(&scope),
+                    (object_type, &request.target.key, &scope),
+                    read_capability_name(ReadCapability::Values),
+                    stage,
+                );
+            return if allowed {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
         }
+        Ok(())
     }
 }
 

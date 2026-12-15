@@ -22,9 +22,13 @@ pub mod temporal {
 
     pub use norn_core::temporal::{
         NAMING_SERIES_TZDB_VERSION, NamingSeriesDate, TemporalError, canonical_timestamp,
-        naming_series_date_at, timestamp_ordering_key, validate_date, validate_timezone,
+        naming_series_date_at, resolve_next_local_day_start_millis,
+        resolve_next_local_day_start_millis_in, timestamp_ordering_key, validate_date,
+        validate_timezone,
     };
 }
 
 pub use norn_core::fuel::{EvaluationBudget, FuelExhausted, TurnFuel, sort_cost};
-pub use norn_core::temporal::{naming_series_date_at, validate_timezone};
+pub use norn_core::temporal::{
+    naming_series_date_at, resolve_next_local_day_start_millis, validate_timezone,
+};

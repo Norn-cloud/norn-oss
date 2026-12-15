@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -525,6 +525,7 @@ pub struct ServerState<E: SqlEngine> {
     pub shutdown: Arc<tokio::sync::Notify>,
     /// Whether live wall clock advances the cell clock on each request.
     pub live_clock: bool,
+    timer_wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl<E: SqlEngine> ServerState<E> {
@@ -541,6 +542,7 @@ impl<E: SqlEngine> ServerState<E> {
             ready: AtomicBool::new(true),
             shutdown: Arc::new(tokio::sync::Notify::new()),
             live_clock,
+            timer_wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
     }
 
@@ -548,6 +550,7 @@ impl<E: SqlEngine> ServerState<E> {
     pub fn begin_shutdown(&self) {
         self.ready.store(false, Ordering::Release);
         self.shutdown.notify_waiters();
+        self.timer_wake.1.notify_all();
     }
 
     /// Dispatch a transport-free [`HttpRequest`] through auth + [`CellRuntime::dispatch`].
@@ -570,12 +573,25 @@ impl<E: SqlEngine> ServerState<E> {
             }
             return self.runtime.dispatch(req, None);
         }
+        if self
+            .runtime
+            .next_due_timer()
+            .ok()
+            .flatten()
+            .is_some_and(|due| due <= self.runtime.clock_ms())
+        {
+            let _work = self.runtime.run_due_timers();
+        }
         let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
         let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
             Ok(actor) => actor,
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
-        self.runtime.dispatch(req, actor.as_ref())
+        let response = self.runtime.dispatch(req, actor.as_ref());
+        if req.method != "GET" && req.method != "HEAD" {
+            self.timer_wake.1.notify_all();
+        }
+        response
     }
 }
 
@@ -673,14 +689,55 @@ pub async fn serve_async<E: SqlEngine + Send + 'static>(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| format!("failed to bind {addr}: {err}"))?;
+    let wake_task = state.live_clock.then(|| {
+        let wake_state = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || run_timer_wake_loop(&wake_state))
+    });
     let app = router(Arc::clone(&state));
     let shutdown = Arc::clone(&state.shutdown);
-    axum::serve(listener, app)
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.notified().await;
         })
         .await
-        .map_err(|err| format!("HTTP server error: {err}"))
+        .map_err(|err| format!("HTTP server error: {err}"));
+    state.begin_shutdown();
+    if let Some(handle) = wake_task {
+        let _joined = handle.await;
+    }
+    served
+}
+
+fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
+    const IDLE_POLL: Duration = Duration::from_secs(1);
+    while state.ready.load(Ordering::Acquire) {
+        if let Some(now_ms) = wall_clock_ms() {
+            let _advanced = state.runtime.advance_clock_to(now_ms);
+        }
+        let now_ms = state.runtime.clock_ms();
+        let next = match state.runtime.next_due_timer() {
+            Ok(Some(due)) if due <= now_ms => state
+                .runtime
+                .run_due_timers()
+                .ok()
+                .and_then(|work| work.next),
+            Ok(next) => next,
+            Err(_) => None,
+        };
+        let wait = next.map_or(IDLE_POLL, |due| {
+            Duration::from_millis(due.saturating_sub(state.runtime.clock_ms())).min(IDLE_POLL)
+        });
+        if wait.is_zero() {
+            continue;
+        }
+        let Ok(guard) = state.timer_wake.0.lock() else {
+            break;
+        };
+        if !state.ready.load(Ordering::Acquire) {
+            break;
+        }
+        let _waited = state.timer_wake.1.wait_timeout(guard, wait);
+    }
 }
 
 /// Current wall-clock epoch milliseconds (host boundary only).

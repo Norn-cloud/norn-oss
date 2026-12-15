@@ -10,9 +10,12 @@
 //!   member is `input.<declared field>` or `ids.<binding>`, both already known
 //!   to the caller, and its identity derives from the action call, so a
 //!   retried call can never enqueue a second copy.
-//! - `timers`: each schedules the named action after an ISO 8601 duration of
-//!   weeks, days, hours, minutes and seconds, carrying the call's bound ids.
-//!   Its id derives from the action call, so a retry replaces it.
+//! - `timers`: each schedules the named action either `after` an ISO 8601
+//!   duration of weeks, days, hours, minutes and seconds, or `at` a typed
+//!   deadline derived from a bound record (such as `nextLocalDayStart`,
+//!   resolved atomically against the pinned offline IANA timezone database and
+//!   pinned to that bound instance), carrying the call's bound ids. Its id
+//!   derives from the action call, so a retry replaces it.
 //! - `acceptReceipt`: the host authenticates the receipt `referenceField`
 //!   names against the admitted Function manifest and the bound object; its
 //!   digest and result members are written onto the binding and its delivery
@@ -29,6 +32,10 @@ use norn_ir::v2::connector_function::{
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
+use norn_ir::v2::timer::{
+    ACTION_TIMER_PAYLOAD_TYPE as TIMER_TYPE, ActionTimerDeadline, ActionTimerSchedule,
+    ActionTimerScheduleError, ActionTimerSpec,
+};
 use norn_ir::{
     FactChange, LinkId, ObjectTypeName, PropertyId, ReceiptAcceptance, RuntimeValue,
     SliceDeclaration, SliceKey,
@@ -52,7 +59,6 @@ use super::super::{ActionCall, BindingMode, Bound, Refused, invalid, stopped, ty
 use super::{SYSTEM_PREFIX, SystemDecl, binding};
 
 const COMMAND_TYPE: &str = CONNECTOR_COMMAND_PAYLOAD_TYPE;
-const TIMER_TYPE: &str = "norn.action.timer/v1";
 
 /// One conserved move of `amount` between two bindings of a ledger's type.
 #[derive(Debug, Deserialize)]
@@ -80,13 +86,17 @@ pub(super) struct ActionCommand {
     function_binding: Option<ConnectorFunctionSpec>,
 }
 
-/// One follow-up action scheduled `after` an ISO 8601 duration.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ActionTimer {
-    id: String,
-    after: String,
-    action: String,
+/// One follow-up action scheduled either `after` an ISO 8601 duration or `at`
+/// a typed deadline derived from a bound record.
+pub(super) type ActionTimer = ActionTimerSpec;
+
+enum PlannedTimerSchedule<'c> {
+    After(u64),
+    NextLocalDayStart {
+        binding: &'c str,
+        property: &'c str,
+        timezone: &'c str,
+    },
 }
 
 /// The host-authenticated Function receipt an action accepts.
@@ -106,7 +116,7 @@ pub(super) struct Receipt {
 pub(super) struct Planned<'c> {
     transfers: Vec<(&'c Transfer, Rule)>,
     commands: &'c [ActionCommand],
-    timers: Vec<(&'c ActionTimer, u64)>,
+    timers: Vec<(&'c ActionTimer, PlannedTimerSchedule<'c>)>,
     receipt: Option<(&'c Receipt, ReceiptAcceptance)>,
 }
 
@@ -155,17 +165,7 @@ pub(super) fn plan<'c, X>(
     let timers = action
         .timers
         .iter()
-        .map(|timer| {
-            if timer.id.is_empty() || !timer_ids.insert(timer.id.as_str()) {
-                return Err(unwired(&format!(
-                    "timer id {:?} must be non-empty and unique",
-                    timer.id
-                )));
-            }
-            duration_millis(&timer.after)
-                .map(|after| (timer, after))
-                .ok_or_else(|| unwired(&format!("timer {} waits {}", timer.id, timer.after)))
-        })
+        .map(|timer| plan_timer(timer, action.timezone.as_deref(), &mut timer_ids))
         .collect::<Result<_, _>>()?;
     let receipt = action
         .accept_receipt
@@ -178,6 +178,67 @@ pub(super) fn plan<'c, X>(
         timers,
         receipt,
     })
+}
+
+fn plan_timer<'c, X>(
+    timer: &'c ActionTimer,
+    action_tz: Option<&'c str>,
+    timer_ids: &mut BTreeSet<&'c str>,
+) -> Result<(&'c ActionTimer, PlannedTimerSchedule<'c>), Refused<X>> {
+    if timer.id.trim().is_empty() || !timer_ids.insert(timer.id.as_str()) {
+        return Err(unwired(&format!(
+            "timer id {:?} must be non-empty and unique",
+            timer.id
+        )));
+    }
+    if timer.action.trim().is_empty() {
+        return Err(unwired(&format!(
+            "timer {} must name a target action",
+            timer.id
+        )));
+    }
+    let schedule = match timer.schedule() {
+        Err(ActionTimerScheduleError::MissingSchedule) => {
+            return Err(unwired(&format!(
+                "timer {} requires either after or at",
+                timer.id
+            )));
+        }
+        Err(ActionTimerScheduleError::AmbiguousSchedule) => {
+            return Err(unwired(&format!(
+                "timer {} declares both after and at",
+                timer.id
+            )));
+        }
+        Ok(ActionTimerSchedule::After(after)) => duration_millis(after)
+            .map(PlannedTimerSchedule::After)
+            .ok_or_else(|| unwired(&format!("timer {} waits {after}", timer.id)))?,
+        Ok(ActionTimerSchedule::At(ActionTimerDeadline::NextLocalDayStart {
+            binding,
+            property,
+            timezone,
+        })) => {
+            if binding.trim().is_empty() || property.as_str().trim().is_empty() {
+                return Err(unwired(&format!(
+                    "timer {} nextLocalDayStart requires binding and property",
+                    timer.id
+                )));
+            }
+            let tz = timezone.as_deref().or(action_tz).unwrap_or("UTC");
+            norn_expr::temporal::validate_timezone(tz).map_err(|_error| {
+                unwired(&format!(
+                    "timer {} timezone {tz:?} is not in the pinned IANA timezone database",
+                    timer.id
+                ))
+            })?;
+            PlannedTimerSchedule::NextLocalDayStart {
+                binding: binding.as_str(),
+                property: property.as_str(),
+                timezone: tz,
+            }
+        }
+    };
+    Ok((timer, schedule))
 }
 
 impl Receipt {
@@ -260,13 +321,15 @@ impl Planned<'_> {
         names
     }
 
-    /// Link-derivation paths for every emitted binding, to snapshot before IFC.
+    /// Link-derivation paths for every emitted binding and deadline property
+    /// reads for day-boundary timers, to snapshot before IFC.
     pub(super) fn egress_paths(
         &self,
         slice: &[SliceDeclaration],
         bound: &[Bound],
     ) -> Vec<ReadPath> {
-        self.emitted_bindings(bound)
+        let mut paths: Vec<ReadPath> = self
+            .emitted_bindings(bound)
             .into_iter()
             .filter_map(|name| {
                 let (root, hops, _) = link_chain(slice, name);
@@ -276,7 +339,20 @@ impl Planned<'_> {
                     property: PropertyId(String::new()),
                 })
             })
-            .collect()
+            .collect();
+        for (_, schedule) in &self.timers {
+            if let PlannedTimerSchedule::NextLocalDayStart {
+                binding, property, ..
+            } = schedule
+            {
+                paths.push(ReadPath {
+                    alias: (*binding).to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId((*property).to_owned()),
+                });
+            }
+        }
+        paths
     }
 
     /// Verify outbound `commands`/`timers` flow only public, non-`local_only`
@@ -335,6 +411,12 @@ impl Planned<'_> {
                 label: LabelExpr::Join { parts },
             });
         }
+        self.append_timer_egress(
+            (view, snapshot, catalog),
+            &egress_ty,
+            &mut writes,
+            &mut sinks,
+        )?;
         let summary = IfcSummary {
             commit_pc: main.commit_pc.clone(),
             write_set_pc: main.write_set_pc.clone(),
@@ -352,6 +434,50 @@ impl Planned<'_> {
             &sinks,
         )
         .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+        Ok(())
+    }
+
+    fn append_timer_egress<H: CellHost + ?Sized>(
+        &self,
+        (view, snapshot, catalog): (&View<'_, H>, &Snapshot, &LabelCatalog),
+        egress_ty: &ObjectTypeName,
+        writes: &mut Vec<WriteSite>,
+        sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+    ) -> Result<(), Refused<H::Error>> {
+        for (timer, schedule) in &self.timers {
+            if let PlannedTimerSchedule::NextLocalDayStart {
+                binding: binding_name,
+                property,
+                ..
+            } = schedule
+            {
+                let Some(object_type) = view.types.get(binding_name) else {
+                    return Err(unwired(&format!(
+                        "timer {} binding {binding_name} is not a bound object",
+                        timer.id
+                    )));
+                };
+                let mut parts = vec![LabelExpr::Static {
+                    label: view.policy.label(catalog, object_type, property),
+                }];
+                let prop_path = ReadPath {
+                    alias: (*binding_name).to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId((*property).to_owned()),
+                };
+                if snapshot.0.contains_key(&prop_path) {
+                    parts.push(LabelExpr::RowMarkings { path: prop_path });
+                }
+                let prop = PropertyId(format!("timer.{}.deadline", timer.id));
+                sinks.insert((egress_ty.clone(), prop.clone()), LabelSet::default());
+                writes.push(WriteSite {
+                    object_type: egress_ty.clone(),
+                    property: prop,
+                    value: ValueId::from_raw(0),
+                    label: LabelExpr::Join { parts },
+                });
+            }
+        }
         Ok(())
     }
 
@@ -436,20 +562,109 @@ impl Planned<'_> {
             .iter()
             .map(|row| (row.name.clone(), RuntimeValue::String(row.key.key.clone())))
             .collect();
-        for (timer, after) in &self.timers {
+        for (timer, schedule) in &self.timers {
+            effects.push(stage_timer(
+                timer,
+                schedule,
+                call,
+                &action_call,
+                (bound, pending),
+                &ids,
+            )?);
+        }
+        Ok(())
+    }
+}
+
+fn stage_timer<X>(
+    timer: &ActionTimer,
+    schedule: &PlannedTimerSchedule<'_>,
+    call: &ActionCall<'_>,
+    action_call: &str,
+    (bound, pending): (&[Bound], &BTreeMap<FactKey, JsonObject>),
+    ids: &JsonObject,
+) -> Result<Effect<JsonObject, JsonObject>, Refused<X>> {
+    let (due, instance_pin) = match schedule {
+        PlannedTimerSchedule::After(after) => {
             let due = call
                 .turn
                 .now
                 .checked_add_millis(*after)
                 .ok_or_else(|| invalid("after"))?;
-            effects.push(Effect::Schedule(Timer {
-                id: TimerId(format!("{action_call}/timer/{}", timer.id)),
-                due,
-                payload: timer.payload(call, &action_call, &ids),
-            }));
+            (due, None)
         }
-        Ok(())
-    }
+        PlannedTimerSchedule::NextLocalDayStart {
+            binding: binding_name,
+            property,
+            timezone,
+        } => {
+            let row = binding(bound, binding_name)?;
+            if row.mode == BindingMode::Consume {
+                return Err(unwired(&format!(
+                    "timer {} cannot bind consumed resource {binding_name}",
+                    timer.id
+                )));
+            }
+            let values = pending
+                .get(&row.key)
+                .or(row.state.values.as_ref())
+                .ok_or_else(|| {
+                    unwired(&format!(
+                        "timer {} binding {binding_name} has no post-state",
+                        timer.id
+                    ))
+                })?;
+            let date = values
+                .get(*property)
+                .and_then(RuntimeValue::as_str)
+                .ok_or_else(|| invalid(property))?;
+            let due_millis =
+                norn_expr::temporal::resolve_next_local_day_start_millis(date, timezone)
+                    .map_err(|_error| invalid(property))?;
+            let post_version = if pending.contains_key(&row.key) {
+                row.state
+                    .version
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| invalid(property))?
+            } else {
+                row.state.version.0
+            };
+            let pin = JsonObject::from([
+                (
+                    "binding".to_owned(),
+                    RuntimeValue::String((*binding_name).to_owned()),
+                ),
+                (
+                    "objectType".to_owned(),
+                    RuntimeValue::String(row.key.object_type.0.clone()),
+                ),
+                (
+                    "objectId".to_owned(),
+                    RuntimeValue::String(row.key.key.clone()),
+                ),
+                (
+                    "property".to_owned(),
+                    RuntimeValue::String((*property).to_owned()),
+                ),
+                ("date".to_owned(), RuntimeValue::String(date.to_owned())),
+                (
+                    "timezone".to_owned(),
+                    RuntimeValue::String((*timezone).to_owned()),
+                ),
+                (
+                    "objectVersion".to_owned(),
+                    RuntimeValue::Number(norn_ir::Decimal::from(post_version)),
+                ),
+            ]);
+            (LogicalTime::from_millis(due_millis), Some(pin))
+        }
+    };
+    Ok(Effect::Schedule(Timer {
+        id: TimerId(format!("{action_call}/timer/{}", timer.id)),
+        due,
+        payload: timer_payload(timer, call, action_call, ids, instance_pin),
+    }))
 }
 
 impl Transfer {
@@ -552,18 +767,26 @@ impl ActionCommand {
     }
 }
 
-impl ActionTimer {
-    fn payload(&self, call: &ActionCall<'_>, action_call: &str, ids: &JsonObject) -> JsonObject {
-        let text = |value: &str| RuntimeValue::String(value.to_owned());
-        JsonObject::from([
-            ("type".to_owned(), text(TIMER_TYPE)),
-            ("timer".to_owned(), text(&self.id)),
-            ("action".to_owned(), text(&self.action)),
-            ("sourceAction".to_owned(), text(&call.action.action_id)),
-            ("actionCall".to_owned(), text(action_call)),
-            ("ids".to_owned(), RuntimeValue::Object(ids.clone())),
-        ])
+fn timer_payload(
+    timer: &ActionTimer,
+    call: &ActionCall<'_>,
+    action_call: &str,
+    ids: &JsonObject,
+    instance_pin: Option<JsonObject>,
+) -> JsonObject {
+    let text = |value: &str| RuntimeValue::String(value.to_owned());
+    let mut payload = JsonObject::from([
+        ("type".to_owned(), text(TIMER_TYPE)),
+        ("timer".to_owned(), text(&timer.id)),
+        ("action".to_owned(), text(&timer.action)),
+        ("sourceAction".to_owned(), text(&call.action.action_id)),
+        ("actionCall".to_owned(), text(action_call)),
+        ("ids".to_owned(), RuntimeValue::Object(ids.clone())),
+    ]);
+    if let Some(pin) = instance_pin {
+        payload.insert("instancePin".to_owned(), RuntimeValue::Object(pin));
     }
+    payload
 }
 
 /// `P[nW][nD][T[nH][nM][nS]]` in milliseconds; calendar years and months,
@@ -615,6 +838,32 @@ fn tenant_scope<X>(scope: &BTreeMap<String, String>) -> Result<String, Refused<X
     }
 }
 
+fn collect_fact_pins<X>(
+    pin_bindings: &[String],
+    bound: &[Bound],
+    pending: &BTreeMap<FactKey, JsonObject>,
+) -> Result<Vec<FactPin>, Refused<X>> {
+    let mut facts = Vec::with_capacity(pin_bindings.len());
+    for name in pin_bindings {
+        let row = binding(bound, name)?;
+        let version = if pending.contains_key(&row.key) {
+            row.state
+                .version
+                .0
+                .checked_add(1)
+                .ok_or_else(|| unwired("pinned fact version overflow"))?
+        } else {
+            row.state.version.0
+        };
+        facts.push(FactPin {
+            object_type: row.key.object_type.0.clone(),
+            key: row.key.key.clone(),
+            version,
+        });
+    }
+    Ok(facts)
+}
+
 fn bind_function<H: CellHost + ?Sized>(
     spec: &ConnectorFunctionSpec,
     call: &ActionCall<'_>,
@@ -634,24 +883,7 @@ fn bind_function<H: CellHost + ?Sized>(
         .as_millis()
         .checked_add(deadline_offset)
         .ok_or_else(|| invalid("deadlineAfter"))?;
-    let mut facts = Vec::with_capacity(spec.pin_bindings.len());
-    for name in &spec.pin_bindings {
-        let row = binding(bound, name)?;
-        let version = if pending.contains_key(&row.key) {
-            row.state
-                .version
-                .0
-                .checked_add(1)
-                .ok_or_else(|| unwired("pinned fact version overflow"))?
-        } else {
-            row.state.version.0
-        };
-        facts.push(FactPin {
-            object_type: row.key.object_type.0.clone(),
-            key: row.key.key.clone(),
-            version,
-        });
-    }
+    let facts = collect_fact_pins(&spec.pin_bindings, bound, pending)?;
     let pinned = PinnedConnectorFunctionBinding {
         tenant,
         world: crate::result_reconciliation::MAIN_WORLD.to_owned(),
@@ -784,4 +1016,108 @@ pub(super) fn conserved(
     };
     let delta = at(moved)?.checked_mul(sign)?;
     Some(at(before)?.checked_add(delta)? == at(after)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use norn_core::CoreEnv;
+    use norn_ir::PropertyId;
+    use norn_ir::v2::timer::{ActionTimerDeadline, ActionTimerSpec};
+
+    use super::{PlannedTimerSchedule, SystemDecl, plan};
+
+    fn decl_with(timers: Vec<ActionTimerSpec>, timezone: Option<&str>) -> SystemDecl {
+        SystemDecl {
+            timezone: timezone.map(str::to_owned),
+            timers,
+            ..SystemDecl::default()
+        }
+    }
+
+    fn day_timer(id: &str, after: Option<&str>, timezone: Option<&str>) -> ActionTimerSpec {
+        ActionTimerSpec {
+            id: id.to_owned(),
+            after: after.map(str::to_owned),
+            at: Some(ActionTimerDeadline::NextLocalDayStart {
+                binding: "pass".to_owned(),
+                property: PropertyId("valid_through".to_owned()),
+                timezone: timezone.map(str::to_owned),
+            }),
+            action: "passes.expire".to_owned(),
+        }
+    }
+
+    #[test]
+    fn plan_validates_fixed_delay_and_day_boundary_timer_schedules() {
+        let env = CoreEnv::default();
+        let ok = decl_with(
+            vec![
+                ActionTimerSpec {
+                    id: "fixed".to_owned(),
+                    after: Some("PT1H".to_owned()),
+                    at: None,
+                    action: "passes.expire".to_owned(),
+                },
+                day_timer("inherited_tz", None, None),
+                day_timer("override_tz", None, Some("America/Havana")),
+            ],
+            Some("America/New_York"),
+        );
+        let planned = plan::<()>(&ok, &env).unwrap();
+        assert_eq!(planned.timers.len(), 3);
+        assert!(matches!(
+            planned.timers[0].1,
+            PlannedTimerSchedule::After(3_600_000)
+        ));
+        assert!(matches!(
+            planned.timers[1].1,
+            PlannedTimerSchedule::NextLocalDayStart {
+                binding: "pass",
+                property: "valid_through",
+                timezone: "America/New_York",
+            }
+        ));
+        assert!(matches!(
+            planned.timers[2].1,
+            PlannedTimerSchedule::NextLocalDayStart {
+                binding: "pass",
+                property: "valid_through",
+                timezone: "America/Havana",
+            }
+        ));
+
+        let bad_specs = [
+            // Whitespace-only id
+            ActionTimerSpec {
+                id: "   ".to_owned(),
+                after: Some("PT1H".to_owned()),
+                at: None,
+                action: "passes.expire".to_owned(),
+            },
+            // Both after and at
+            day_timer("both", Some("PT1H"), None),
+            // Neither after nor at
+            ActionTimerSpec {
+                id: "neither".to_owned(),
+                after: None,
+                at: None,
+                action: "passes.expire".to_owned(),
+            },
+            // Unknown timezone
+            day_timer("bad_tz", None, Some("Mars/Olympus")),
+            // Forbidden Factory timezone
+            day_timer("factory_tz", None, Some("Factory")),
+            // Calendar-year duration
+            ActionTimerSpec {
+                id: "cal_year".to_owned(),
+                after: Some("P1Y".to_owned()),
+                at: None,
+                action: "passes.expire".to_owned(),
+            },
+        ];
+        for spec in bad_specs {
+            let decl = decl_with(vec![spec], Some("UTC"));
+            assert!(plan::<()>(&decl, &env).is_err());
+        }
+    }
 }

@@ -35,6 +35,7 @@ pub mod matching;
 pub mod owa;
 pub mod proof;
 pub mod row;
+pub mod timer;
 pub mod ty;
 pub mod view;
 

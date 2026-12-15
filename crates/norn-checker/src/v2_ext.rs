@@ -9,6 +9,7 @@
 //! `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited
 //! action; `Norn.view` (`view`) requires `reveal` grants only.
 
+mod action_timers;
 mod confidential_outcome;
 mod connector_binding;
 pub mod coverage;
@@ -182,6 +183,7 @@ struct World {
     /// Every declared marking: the fail-closed label of a path no schema resolves.
     every: LabelSet,
     objects: BTreeMap<String, Value>,
+    actions: BTreeMap<String, Value>,
     /// Every v2 invariant, law and ledger law of each object type.
     governed: BTreeMap<String, Vec<Value>>,
     /// The markings each access policy lets some role reveal, with those roles.
@@ -240,6 +242,7 @@ impl World {
     fn new(pool: &[&ArtifactEnvelope]) -> Self {
         let markings = crate::markings::marking_catalog(pool.iter().copied());
         let mut objects = BTreeMap::new();
+        let mut actions = BTreeMap::new();
         let mut governed = BTreeMap::new();
         let mut policies = BTreeMap::new();
         let mut declassifies = BTreeMap::new();
@@ -259,6 +262,12 @@ impl World {
                     governed.entry(name).or_insert(rules);
                 }
             }
+            if let Some(ext) = payload.pointer(EXT)
+                && let Some(action) = ext.get("action")
+                && let Some(id) = at(action, "/contract/actionId").as_str()
+            {
+                actions.insert(id.to_owned(), action.clone());
+            }
             if let Some(id) = at(&payload, "/policyId").as_str()
                 && let Ok(mut rules) = decode_policy_reveal_rules(artifact)
             {
@@ -275,6 +284,7 @@ impl World {
             catalog,
             every,
             objects,
+            actions,
             governed,
             policies,
             declassifies,
@@ -442,6 +452,7 @@ impl World {
             .ok()
             .flatten();
         let writes = self.writes(action, &core_env, &audit);
+        action_timers::check(self, site, action_id, action, &writes);
         let (governing, laws) = self.governing(action, &writes);
         let mut state = confidential_outcome::ActionIfc::default();
         for program in programs(action) {

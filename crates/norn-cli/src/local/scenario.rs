@@ -652,8 +652,26 @@ fn execute_step(
         | ScenarioStep::Upload(_) => Ok(Err("legacy scenario step removed in v2".to_owned())),
 
         ScenarioStep::AdvanceClock { ms } => {
-            let _next = cell.advance_clock(*ms);
-            Ok(Ok(()))
+            let target_ms = cell.advance_clock(*ms);
+            for _ in 0..16 {
+                match cell.next_due_timer() {
+                    Ok(Some(due)) if due <= target_ms => {}
+                    Ok(Some(_) | None) => break,
+                    Err(refusal) => return Ok(Err(super::format_refusal(&refusal))),
+                }
+                match cell.run_due_timers() {
+                    Ok(work) if work.timers > 0 || !work.failed.is_empty() => {}
+                    Ok(_) => break,
+                    Err(refusal) => return Ok(Err(super::format_refusal(&refusal))),
+                }
+            }
+            match cell.next_due_timer() {
+                Ok(Some(due)) if due <= target_ms => Ok(Err(
+                    "advanceClock left eligible action timers pending after 16 batches".to_owned(),
+                )),
+                Ok(Some(_) | None) => Ok(Ok(())),
+                Err(refusal) => Ok(Err(super::format_refusal(&refusal))),
+            }
         }
         ScenarioStep::Question(s) => Ok(run_question_step(cell, scenario, s)),
         ScenarioStep::Fork {
