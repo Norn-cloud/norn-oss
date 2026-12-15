@@ -28,16 +28,7 @@ pub struct Grant<'a> {
     pub key: &'a SigningKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueError(pub String);
-
-impl fmt::Display for IssueError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for IssueError {}
+crate::string_error!(IssueError);
 
 impl Policies {
     pub fn compile(

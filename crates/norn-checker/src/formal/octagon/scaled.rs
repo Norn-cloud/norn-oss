@@ -1,8 +1,4 @@
-//! Embed rational octagonal comparisons on a common integer grid. After clearing
-//! literal denominators, a simple cycle of the signed-variable DBM has at most
-//! 2n edges. Replacing a strict edge by a decrement of two grid units preserves
-//! the sign of every cycle when the grid exceeds 4n. Even grid bounds leave
-//! room for the half-integral models of closed octagons.
+//! Embed rational octagonal comparisons on a common integer grid (`> 4n`).
 
 use super::MAX_OCTAGON_VARS;
 
@@ -14,19 +10,17 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 }
 
 fn literal(text: &str) -> Option<(i128, i128)> {
-    let (n, d) = if let Some((whole, fraction)) = text.split_once('.') {
-        if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+    let (n, d) = if let Some((whole, frac)) = text.split_once('.') {
+        if frac.is_empty() || !frac.bytes().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        let d = 10_i128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
-        (
-            whole
-                .parse::<i128>()
-                .ok()?
-                .checked_mul(d)?
-                .checked_add(fraction.parse().ok()?)?,
-            d,
-        )
+        let d = 10_i128.checked_pow(u32::try_from(frac.len()).ok()?)?;
+        let n = whole
+            .parse::<i128>()
+            .ok()?
+            .checked_mul(d)?
+            .checked_add(frac.parse().ok()?)?;
+        (n, d)
     } else if let Some((n, d)) = text.split_once('/') {
         (n.parse().ok()?, d.parse().ok()?)
     } else {
@@ -44,10 +38,9 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
         return None;
     }
     let mut parts = Vec::new();
-    let mut rest = source;
-    let mut denominator = 1_i128;
+    let (mut rest, mut denom) = (source, 1_i128);
     while let Some(first) = rest.chars().next() {
-        let length = if first.is_ascii_digit() {
+        let len = if first.is_ascii_digit() {
             rest.bytes()
                 .take_while(|c| c.is_ascii_digit() || matches!(c, b'.' | b'/'))
                 .count()
@@ -58,12 +51,10 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
         } else {
             first.len_utf8()
         };
-        let (part, tail) = rest.split_at_checked(length)?;
+        let (part, tail) = rest.split_at_checked(len)?;
         let value = if first.is_ascii_digit() {
             let (n, d) = literal(part)?;
-            denominator = denominator
-                .checked_div(gcd(denominator, d))?
-                .checked_mul(d)?;
+            denom = denom.checked_div(gcd(denom, d))?.checked_mul(d)?;
             Some((n, d))
         } else {
             None
@@ -75,14 +66,12 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
         .ok()?
         .checked_mul(8)?
         .checked_add(8)?;
-    let mut output = String::new();
+    let max_scaled = i128::MAX.checked_div(grid.checked_mul(grid)?)?;
+    let mut output = String::with_capacity(source.len());
     for (part, value) in parts {
         if let Some((n, d)) = value {
-            let scaled = denominator
-                .checked_div(d)?
-                .checked_mul(n)?
-                .checked_mul(grid)?;
-            if scaled > i128::MAX.checked_div(grid.checked_mul(grid)?)? {
+            let scaled = denom.checked_div(d)?.checked_mul(n)?.checked_mul(grid)?;
+            if scaled > max_scaled {
                 return None;
             }
             output.push_str(&scaled.to_string());

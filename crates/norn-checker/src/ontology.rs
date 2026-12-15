@@ -56,6 +56,7 @@ struct RegistryTerm {
 #[derive(Debug, Default)]
 struct OntologyRegistryIndex {
     terms: BTreeMap<String, RegistryTerm>,
+    shapes: BTreeMap<String, (usize, usize)>,
 }
 
 impl OntologyRegistryIndex {
@@ -136,15 +137,21 @@ pub fn validate_ontology_instance(
 /// # Errors
 /// Returns pack diagnostics or registry diagnostics for duplicate terms and unresolved cross-pack references.
 pub fn validate_ontology_registry(pack_payloads: &[JsonValue]) -> Result<(), Vec<Diagnostic>> {
+    validated_registry_index(pack_payloads).map(drop)
+}
+
+fn validated_registry_index(
+    pack_payloads: &[JsonValue],
+) -> Result<OntologyRegistryIndex, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     for pack in pack_payloads {
         if let Err(pack_diagnostics) = validate_ontology_pack(pack) {
             diagnostics.extend(pack_diagnostics);
         }
     }
-    build_registry_index(pack_payloads, &mut diagnostics, true);
+    let registry = build_registry_index(pack_payloads, &mut diagnostics, true);
     if diagnostics.is_empty() {
-        Ok(())
+        Ok(registry)
     } else {
         Err(diagnostics)
     }
@@ -158,9 +165,8 @@ pub fn validate_ontology_instance_in_registry(
     pack_payloads: &[JsonValue],
     instance: &JsonValue,
 ) -> Result<(), Vec<Diagnostic>> {
-    validate_ontology_registry(pack_payloads)?;
+    let registry = validated_registry_index(pack_payloads)?;
     let mut diagnostics = Vec::new();
-    let registry = build_registry_index(pack_payloads, &mut diagnostics, false);
 
     let term_id = as_object(instance).and_then(|value| string_field(value, "termId"));
     let owning_pack = term_id
@@ -192,9 +198,7 @@ pub fn ontology_term_is_a(
     term_id: &str,
     target_term_id: &str,
 ) -> Result<bool, Vec<Diagnostic>> {
-    validate_ontology_registry(pack_payloads)?;
-    let mut diagnostics = Vec::new();
-    let registry = build_registry_index(pack_payloads, &mut diagnostics, false);
+    let registry = validated_registry_index(pack_payloads)?;
     Ok(registry.is_active_member_of(term_id, target_term_id))
 }
 
@@ -259,9 +263,12 @@ fn validate_instance_payload(
         return;
     };
 
-    let active_term = term_id
-        .as_deref()
-        .is_some_and(|wanted| find_term_status(pack, wanted) == Some("active"));
+    let active_term = term_id.as_deref().is_some_and(|wanted| {
+        registry
+            .terms
+            .get(wanted)
+            .is_some_and(|term| term.status == "active")
+    });
     if term_id.is_some() && !active_term {
         diagnostics.push(diagnostic(
             INSTANCE_CODE,
@@ -273,7 +280,13 @@ fn validate_instance_payload(
     let shape = term_id
         .as_deref()
         .filter(|_| active_term)
-        .and_then(|wanted| find_shape(pack, wanted));
+        .and_then(|wanted| registry.shapes.get(wanted))
+        .and_then(|&(_, shape_index)| {
+            pack.get("shapes")
+                .and_then(as_array)
+                .and_then(|shapes| shapes.get(shape_index))
+                .and_then(as_object)
+        });
     let Some(shape) = shape else {
         if active_term {
             diagnostics.push(diagnostic(
@@ -346,6 +359,16 @@ fn build_registry_index(
                     format!("registry.packs[{pack_index}].terms[{term_index}].termId"),
                     None,
                 ));
+            }
+        }
+        if let Some(shapes) = pack.get("shapes").and_then(as_array) {
+            for (shape_index, shape) in shapes.iter().enumerate() {
+                if let Some(term_id) = as_object(shape).and_then(|s| string_field(s, "termId")) {
+                    registry
+                        .shapes
+                        .entry(term_id.to_string())
+                        .or_insert((pack_index, shape_index));
+                }
             }
         }
     }
@@ -1332,29 +1355,6 @@ fn validate_instance_provenance(value: Option<&JsonValue>, diagnostics: &mut Vec
         None,
         INSTANCE_CODE,
     );
-}
-
-fn find_shape<'a>(
-    pack: &'a BTreeMap<String, JsonValue>,
-    term_id: &str,
-) -> Option<&'a BTreeMap<String, JsonValue>> {
-    pack.get("shapes").and_then(as_array).and_then(|shapes| {
-        shapes.iter().find_map(|shape| {
-            let shape = as_object(shape)?;
-            (string_field(shape, "termId") == Some(term_id)).then_some(shape)
-        })
-    })
-}
-
-fn find_term_status<'a>(pack: &'a BTreeMap<String, JsonValue>, term_id: &str) -> Option<&'a str> {
-    pack.get("terms").and_then(as_array).and_then(|terms| {
-        terms.iter().find_map(|term| {
-            let term = as_object(term)?;
-            (string_field(term, "termId") == Some(term_id))
-                .then(|| string_field(term, "status"))
-                .flatten()
-        })
-    })
 }
 
 fn validate_instance_values(

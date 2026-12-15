@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use mail_parser::{MessageParser, PartKind};
 use serde::{Deserialize, Serialize};
 
-use super::{Attachment, html, text::TextEncoding};
+use super::{Attachment, html};
 use crate::{EvidenceProvenance, LossKind, Parsed, Result, invalid, limit_input, loss};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,11 +38,15 @@ pub fn eml(bytes: &[u8]) -> Result<Parsed<Email>> {
     for part in message.text_body() {
         let Some(text) = part.text() else { continue };
         if matches!(part.kind(), PartKind::Html) {
-            let parsed = html::parse(text.as_bytes(), TextEncoding::Utf8)?;
-            losses.extend(parsed.losses);
-            paragraphs.push(parsed.value);
+            let (value, html_losses) = html::extract(&text, Vec::new())?;
+            losses.extend(html_losses);
+            paragraphs.push(value);
         } else {
-            let text = text.replace("\r\n", "\n");
+            let text = if text.contains("\r\n") {
+                Cow::Owned(text.replace("\r\n", "\n"))
+            } else {
+                text
+            };
             paragraphs.extend(
                 text.split("\n\n")
                     .map(str::trim)

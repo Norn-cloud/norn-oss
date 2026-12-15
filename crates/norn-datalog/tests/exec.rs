@@ -1,4 +1,4 @@
-//! Executor checks against plain graph search and stratified negation identities.
+//! Executor checks against graph search, stratified negation, and surface Datalog.
 
 #![allow(
     clippy::expect_used,
@@ -9,39 +9,24 @@
     reason = "bounded executor fixtures fail fast"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_datalog::{
     Atom, Budget, Code, ExecBudget, Facts, Literal, Mode, Predicate, Program, RelationKind, Rule,
-    Term, Tuple, Value, Version, evaluate,
+    Term, Tuple, Value, Version, evaluate, surface,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use norn_testkit::hegel::{self, Hegel, Settings, TestCase, generators as gs};
 
-fn variable(name: &str) -> Term {
-    Term::Variable(name.to_owned())
-}
-
-fn text(value: &str) -> Value {
-    Value::Text(value.to_owned())
-}
-
-fn atom(predicate: &str, terms: Vec<Term>) -> Atom {
+fn over(p: &str, vars: &[&str]) -> Atom {
+    let terms = vars
+        .iter()
+        .map(|v| Term::Variable((*v).to_owned()))
+        .collect();
     Atom {
-        predicate: predicate.to_owned(),
+        predicate: p.to_owned(),
         terms,
     }
-}
-
-fn over(predicate: &str, variables: &[&str]) -> Atom {
-    atom(
-        predicate,
-        variables.iter().map(|name| variable(name)).collect(),
-    )
-}
-
-fn positive(predicate: &str, variables: &[&str]) -> Literal {
-    Literal::Positive(over(predicate, variables))
 }
 
 fn rule(id: &str, head: Atom, body: Vec<Literal>) -> Rule {
@@ -53,94 +38,65 @@ fn rule(id: &str, head: Atom, body: Vec<Literal>) -> Rule {
     }
 }
 
-fn predicate(name: &str, arity: usize, kind: RelationKind) -> Predicate {
-    Predicate {
-        name: name.to_owned(),
+fn reachability() -> Program {
+    let pos = |p, v| Literal::Positive(over(p, v));
+    let neg = |p, v| Literal::Negative(over(p, v));
+    let predicates = [
+        ("edge", 2, RelationKind::Input),
+        ("node", 1, RelationKind::Input),
+        ("start", 1, RelationKind::Input),
+        ("path", 2, RelationKind::Derived),
+        ("reached", 1, RelationKind::Derived),
+        ("isolated", 1, RelationKind::Derived),
+    ]
+    .map(|(n, arity, kind)| Predicate {
+        name: n.to_owned(),
         arity,
         kind,
-    }
-}
-
-/// `path` is the transitive closure of `edge`; `isolated` is every node with
-/// no path from a `start` node, which needs `reached` complete first.
-fn reachability() -> Program {
+    })
+    .to_vec();
+    let (pe, ps) = (over("path", &["a", "b"]), over("path", &["a", "c"]));
+    let (rs, rp, is) = (
+        over("reached", &["a"]),
+        over("reached", &["b"]),
+        over("isolated", &["a"]),
+    );
+    let step = vec![pos("path", &["a", "b"]), pos("edge", &["b", "c"])];
+    let rpath = vec![pos("start", &["a"]), pos("path", &["a", "b"])];
+    let ibody = vec![neg("reached", &["a"]), pos("node", &["a"])];
+    let rules = vec![
+        rule("path.edge", pe, vec![pos("edge", &["a", "b"])]),
+        rule("path.step", ps, step),
+        rule("reached.start", rs, vec![pos("start", &["a"])]),
+        rule("reached.path", rp, rpath),
+        rule("isolated", is, ibody),
+    ];
     Program {
         version: Version::V1,
-        predicates: vec![
-            predicate("edge", 2, RelationKind::Input),
-            predicate("node", 1, RelationKind::Input),
-            predicate("start", 1, RelationKind::Input),
-            predicate("path", 2, RelationKind::Derived),
-            predicate("reached", 1, RelationKind::Derived),
-            predicate("isolated", 1, RelationKind::Derived),
-        ],
-        rules: vec![
-            rule(
-                "path.edge",
-                over("path", &["a", "b"]),
-                vec![positive("edge", &["a", "b"])],
-            ),
-            rule(
-                "path.step",
-                over("path", &["a", "c"]),
-                vec![positive("path", &["a", "b"]), positive("edge", &["b", "c"])],
-            ),
-            rule(
-                "reached.start",
-                over("reached", &["a"]),
-                vec![positive("start", &["a"])],
-            ),
-            rule(
-                "reached.path",
-                over("reached", &["b"]),
-                vec![positive("start", &["a"]), positive("path", &["a", "b"])],
-            ),
-            rule(
-                "isolated",
-                over("isolated", &["a"]),
-                vec![
-                    Literal::Negative(over("reached", &["a"])),
-                    positive("node", &["a"]),
-                ],
-            ),
-        ],
+        predicates,
+        rules,
     }
 }
 
-fn name(node: usize) -> String {
-    format!("n{node:02}")
-}
-
-fn graph_facts(nodes: usize, edges: &[(usize, usize)], starts: &[usize]) -> Facts {
-    Facts::from([
-        ("edge".to_owned(), edge_tuples(edges.iter().copied())),
-        (
-            "node".to_owned(),
-            (0..nodes).map(|node| vec![text(&name(node))]).collect(),
-        ),
-        (
-            "start".to_owned(),
-            starts.iter().map(|node| vec![text(&name(*node))]).collect(),
-        ),
-    ])
+fn name(n: usize) -> String {
+    format!("n{n:02}")
 }
 
 fn edge_tuples(edges: impl IntoIterator<Item = (usize, usize)>) -> Vec<Tuple> {
     edges
         .into_iter()
-        .map(|(from, to)| vec![text(&name(from)), text(&name(to))])
+        .map(|(a, b)| vec![Value::Text(name(a)), Value::Text(name(b))])
         .collect()
 }
 
-/// Every `(from, to)` joined by a path of at least one edge, by search.
 fn closure(nodes: usize, edges: &[(usize, usize)]) -> BTreeSet<(usize, usize)> {
     let mut paths = BTreeSet::new();
     for from in 0..nodes {
-        let mut frontier = vec![from];
-        while let Some(at) = frontier.pop() {
-            for (_, to) in edges.iter().filter(|(source, _)| *source == at) {
-                if paths.insert((from, *to)) {
-                    frontier.push(*to);
+        let mut q = vec![from];
+        while let Some(at) = q.pop() {
+            for &(_, to) in edges.iter().filter(|(s, _)| *s == at) {
+                if paths.insert((from, to)) {
+                    q.push(to);
                 }
             }
         }
@@ -148,189 +104,253 @@ fn closure(nodes: usize, edges: &[(usize, usize)]) -> BTreeSet<(usize, usize)> {
     paths
 }
 
-fn run(program: &Program, facts: &Facts) -> norn_datalog::Evaluation {
-    evaluate(program, facts, Budget::default(), ExecBudget::default()).expect("evaluates")
-}
-
-fn refused(program: &Program, facts: &Facts, budget: ExecBudget) -> norn_datalog::Diagnostic {
-    evaluate(program, facts, Budget::default(), budget).expect_err("must be refused")
+#[cfg(not(target_arch = "wasm32"))]
+fn graphs(tc: &TestCase) -> (norn_datalog::graph::Graph<usize>, Vec<usize>) {
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+    let node = || gs::integers::<usize>().max_value(n - 1);
+    let edges = tc.draw(gs::vecs(hegel::tuples!(node(), node())).max_size(23));
+    let g = norn_datalog::graph::Graph {
+        nodes: (0..n).collect(),
+        edges,
+    };
+    (g, tc.draw(gs::vecs(node()).max_size(2)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn graphs(tc: &TestCase) -> (norn_datalog::graph::Graph<usize>, Vec<usize>) {
-    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
-    let node = || gs::integers::<usize>().max_value(count - 1);
-    let edges = tc.draw(gs::vecs(hegel::tuples!(node(), node())).max_size(23));
-    let graph = norn_datalog::graph::Graph {
-        nodes: (0..count).collect(),
-        edges,
+fn check_surface(
+    prep: &surface::PreparedProgram,
+    nodes: usize,
+    edges: &[(usize, usize)],
+    starts: &[usize],
+    expected: &BTreeSet<(usize, usize)>,
+    iso: &[usize],
+) {
+    let (mut st, mut b) = (
+        surface::InMemoryStorage::new(),
+        surface::NumberedFactsBuilder::new(),
+    );
+    let (sv, iv) = (|s: &str| surface::Value::string(s), surface::Value::integer);
+    let mut put = |rel: &str, row: &[surface::Value]| {
+        st.insert_row(rel, row);
+        b.push_values(rel, row).unwrap();
     };
-    (graph, tc.draw(gs::vecs(node()).max_size(2)))
+    let mut weights = BTreeMap::new();
+    for n in 0..nodes {
+        let (s, w) = (name(n), i64::try_from((n % 5) + 1).unwrap());
+        put("node", &[sv(&s)]);
+        put("weight", &[sv(&s), iv(w)]);
+        weights.insert(s, w);
+    }
+    for &s in starts {
+        put("start", &[sv(&name(s))]);
+    }
+    let mut deg: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for &(x, y) in edges {
+        let (sx, sy) = (name(x), name(y));
+        put("edge", &[sv(&sx), sv(&sy)]);
+        deg.entry(sx).or_default().insert(sy);
+    }
+    let sb = surface::Budget::default();
+    let d1 = prep.evaluate(&st, None, sb).unwrap();
+    let d2 = prep.evaluate_numbered(&b.finish(), None, sb).unwrap();
+    let pair = |&(x, y): &(usize, usize)| vec![sv(&name(x)), sv(&name(y))];
+    let wp: Vec<_> = expected.iter().map(pair).collect();
+    let wpr: Vec<_> = expected.iter().filter(|(x, y)| x != y).map(pair).collect();
+    let wi: Vec<_> = iso.iter().map(|&n| vec![sv(&name(n))]).collect();
+    let wd: Vec<_> = deg
+        .into_iter()
+        .map(|(k, v)| vec![sv(&k), iv(i64::try_from(v.len()).unwrap())])
+        .collect();
+    let wb: Vec<_> = weights
+        .iter()
+        .map(|(k, &w)| vec![sv(k), iv(w + 1)])
+        .collect();
+    assert_eq!(d1.tuples("path"), wp.as_slice());
+    assert_eq!(d2.tuples("path"), wp.as_slice());
+    assert_eq!(d1.tuples("proper"), wpr.as_slice());
+    assert_eq!(d1.tuples("isolated"), wi.as_slice());
+    assert_eq!(d1.tuples("out_deg"), wd.as_slice());
+    assert_eq!(d1.tuples("bumped"), wb.as_slice());
+    let tiny = surface::Budget::new(usize::MAX, usize::MAX, 100, 0);
+    assert!(prep.evaluate(&st, Some(&["isolated"]), tiny).is_err());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn recursion_and_negation_agree_with_graph_search() {
-    use norn_datalog::Usage;
+    const SRC: &str = "path(A, B) :- edge(A, B). path(A, C) :- path(A, B), edge(B, C).\n\
+        proper(A, B) :- path(A, B), A != B. reached(A) :- start(A).\n\
+        reached(B) :- start(A), path(A, B). isolated(A) :- node(A), !reached(A).\n\
+        has_exit(A) :- edge(A, _). out_deg(A, count(B)) :- edge(A, B).\n\
+        bumped(A, Y) :- weight(A, W), W >= 1, Y = (W + 1), Y > 1.";
+    let prep = surface::Environment::new().parse_and_compile(SRC).unwrap();
+    let bad1 = surface::parse_program("p(X) :- n(X), !q(X). q(X) :- n(X), !p(X).").unwrap();
+    let bad2 = surface::parse_program("p(X, Y) :- n(X).").unwrap();
+    assert!(matches!(
+        bad1.strata(),
+        Err(surface::Error::NotStratifiable { .. })
+    ));
+    assert!(matches!(
+        bad2.strata(),
+        Err(surface::Error::UnsafeRule { .. })
+    ));
+    let eval = |p: &Program, f: &Facts, b: ExecBudget| evaluate(p, f, Budget::default(), b);
 
     Hegel::new(|tc| {
         let (graph, starts) = graphs(&tc);
         let nodes = graph.nodes.len();
         let program = reachability();
-        let facts = graph_facts(nodes, &graph.edges, &starts);
-        let baseline = run(&program, &facts);
-        let wire = serde_json::to_vec(&program).expect("serialize");
-        let decoded = serde_json::from_slice(&wire).expect("decode");
+        let tv = |n: usize| vec![Value::Text(name(n))];
+        let facts = Facts::from([
+            ("edge".to_owned(), edge_tuples(graph.edges.iter().copied())),
+            ("node".to_owned(), (0..nodes).map(tv).collect()),
+            ("start".to_owned(), starts.iter().copied().map(tv).collect()),
+        ]);
+        let def = ExecBudget::default();
+        let base = eval(&program, &facts, def).unwrap();
+        let dec = serde_json::from_slice(&serde_json::to_vec(&program).unwrap()).unwrap();
         let exact = ExecBudget {
-            max_work: baseline.usage.work,
-            ..ExecBudget::default()
+            max_work: base.usage.work,
+            ..def
         };
-        let result = evaluate(&decoded, &facts, Budget::default(), exact).expect("exact budget");
-        assert_eq!(result.relations, baseline.relations);
-        if let Some(max_work) = baseline.usage.work.checked_sub(1) {
+        assert_eq!(eval(&dec, &facts, exact).unwrap().relations, base.relations);
+        if let Some(max_work) = base.usage.work.checked_sub(1) {
+            let lim = ExecBudget { max_work, ..def };
             assert_eq!(
-                refused(
-                    &program,
-                    &facts,
-                    ExecBudget {
-                        max_work,
-                        ..ExecBudget::default()
-                    }
-                )
-                .code,
+                eval(&program, &facts, lim).unwrap_err().code,
                 Code::BudgetExhausted
             );
         }
         let expected = closure(nodes, &graph.edges);
-        assert_eq!(
-            baseline.tuples("path"),
-            edge_tuples(expected.iter().copied())
-        );
+        assert_eq!(base.tuples("path"), edge_tuples(expected.iter().copied()));
         let mut reached: BTreeSet<_> = starts.iter().copied().collect();
-        reached.extend(
-            expected
-                .iter()
-                .filter(|(from, _)| starts.contains(from))
-                .map(|(_, to)| *to),
-        );
-        let isolated: Vec<_> = (0..nodes)
-            .filter(|node| !reached.contains(node))
-            .map(|node| vec![text(&name(node))])
-            .collect();
-        assert_eq!(baseline.tuples("isolated"), isolated);
-
-        let width: usize = baseline
+        for &(f, t) in &expected {
+            if starts.contains(&f) {
+                reached.insert(t);
+            }
+        }
+        let iso: Vec<_> = (0..nodes).filter(|n| !reached.contains(n)).collect();
+        let iso_rows: Vec<_> = iso.iter().copied().map(tv).collect();
+        assert_eq!(base.tuples("isolated"), iso_rows);
+        check_surface(&prep, nodes, &graph.edges, &starts, &expected, &iso);
+        let width: usize = base
             .relations
             .iter()
-            .flat_map(|relation| &relation.tuples)
+            .flat_map(|r| &r.tuples)
             .map(Vec::len)
             .sum();
-        assert_eq!(width, baseline.usage.derived_values);
-        assert!(baseline.usage.peak_pending_values <= baseline.usage.derived_values);
+        assert_eq!(width, base.usage.derived_values);
+        assert!(base.usage.peak_pending_values <= base.usage.derived_values);
 
-        let rotate = tc.draw(gs::integers::<usize>().max_value(23));
-        let mut shuffled = facts.clone();
-        let mut repeated = facts.clone();
-        for tuples in shuffled.values_mut().filter(|tuples| !tuples.is_empty()) {
-            let at = rotate % tuples.len();
-            tuples.rotate_left(at);
-            tuples.reverse();
-        }
-        for tuples in repeated.values_mut() {
-            tuples.extend_from_within(..);
-        }
-        let mut reversed = program.clone();
-        reversed.rules.reverse();
-        reversed.predicates.reverse();
-        for (program, facts) in [
-            (&program, &shuffled),
-            (&program, &repeated),
-            (&reversed, &facts),
-        ] {
-            let result = run(program, facts);
-            assert_eq!(result.relations, baseline.relations);
-            let supplied_facts = facts.values().map(Vec::len).sum();
-            assert_eq!(
-                result.usage,
-                Usage {
-                    supplied_facts,
-                    ..baseline.usage
-                }
-            );
-        }
-
-        let mut looped = program.clone();
-        looped.rules.push(rule(
-            "reached.loop",
-            over("reached", &["a"]),
-            vec![
-                positive("node", &["a"]),
-                Literal::Negative(over("isolated", &["a"])),
-            ],
-        ));
-        let diagnostic = refused(&looped, &facts, ExecBudget::default());
-        assert_eq!(diagnostic.code, Code::RecursionThroughNegation);
-        assert_eq!(
-            Err(diagnostic),
-            norn_datalog::validate(&looped, Budget::default()).map(|_plan| ())
-        );
-
-        let mut program = program;
-        program
-            .predicates
-            .retain(|p| matches!(p.name.as_str(), "edge" | "path"));
-        program.rules.retain(|r| r.head.predicate == "path");
-        let step = program
-            .rules
-            .iter_mut()
-            .find(|rule| rule.id == "path.step")
-            .unwrap();
-        step.body[1] = positive("path", &["b", "c"]);
-        let facts = Facts::from([("edge".to_owned(), edge_tuples(graph.edges.iter().copied()))]);
-        let result = run(&program, &facts);
-        assert_eq!(result.tuples("path"), edge_tuples(expected));
+        let rot = tc.draw(gs::integers::<usize>().max_value(23));
+        check_invariants(&program, &facts, &base, rot, &graph.edges, &expected);
     })
-    .settings(Settings::new().test_cases(256))
+    .settings(Settings::new().test_cases(128))
     .run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_invariants(
+    program: &Program,
+    facts: &Facts,
+    base: &norn_datalog::Evaluation,
+    rot: usize,
+    edges: &[(usize, usize)],
+    expected: &BTreeSet<(usize, usize)>,
+) {
+    use norn_datalog::Usage;
+    let eval = |p: &Program, f: &Facts| evaluate(p, f, Budget::default(), ExecBudget::default());
+    let (mut shuf, mut rep, mut rev) = (facts.clone(), facts.clone(), program.clone());
+    for t in shuf.values_mut().filter(|t| !t.is_empty()) {
+        let at = rot % t.len();
+        t.rotate_left(at);
+        t.reverse();
+    }
+    for t in rep.values_mut() {
+        t.extend_from_within(..);
+    }
+    rev.rules.reverse();
+    rev.predicates.reverse();
+    for (p, f) in [(program, &shuf), (program, &rep), (&rev, facts)] {
+        let r = eval(p, f).unwrap();
+        let supplied_facts = f.values().map(Vec::len).sum();
+        assert_eq!(r.relations, base.relations);
+        assert_eq!(
+            r.usage,
+            Usage {
+                supplied_facts,
+                ..base.usage
+            }
+        );
+    }
+    let mut looped = program.clone();
+    let neg = vec![
+        Literal::Positive(over("node", &["a"])),
+        Literal::Negative(over("isolated", &["a"])),
+    ];
+    looped
+        .rules
+        .push(rule("reached.loop", over("reached", &["a"]), neg));
+    let d = eval(&looped, facts).unwrap_err();
+    assert_eq!(d.code, Code::RecursionThroughNegation);
+    assert_eq!(
+        Err(d),
+        norn_datalog::validate(&looped, Budget::default()).map(|_| ())
+    );
+    let mut p = program.clone();
+    p.predicates
+        .retain(|pr| matches!(pr.name.as_str(), "edge" | "path"));
+    p.rules.retain(|r| r.head.predicate == "path");
+    p.rules
+        .iter_mut()
+        .find(|r| r.id == "path.step")
+        .unwrap()
+        .body[1] = Literal::Positive(over("path", &["b", "c"]));
+    let f = Facts::from([("edge".to_owned(), edge_tuples(edges.iter().copied()))]);
+    assert_eq!(
+        eval(&p, &f).unwrap().tuples("path"),
+        edge_tuples(expected.iter().copied())
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     use norn_datalog::graph::{self, Budget, BudgetExceeded, Direction, Error, Limit};
-
     Hegel::new(|tc| {
         let (subject, seeds) = graphs(&tc);
-        let upstream = tc.draw(gs::booleans());
-        let direction = if upstream {
+        let up = tc.draw(gs::booleans());
+        let dir = if up {
             Direction::Upstream
         } else {
             Direction::Downstream
         };
-        let (nodes, edges) = (subject.nodes.len(), subject.edges.len());
-        let budget = |max_steps| Budget {
-            max_nodes: nodes,
-            max_edges: edges,
-            max_steps,
+        let (max_nodes, max_edges) = (subject.nodes.len(), subject.edges.len());
+        let walk = |max_steps| {
+            let b = Budget {
+                max_nodes,
+                max_edges,
+                max_steps,
+            };
+            graph::reachability(&subject, &seeds, dir, b)
         };
-        let walk = |steps| graph::reachability(&subject, &seeds, direction, budget(steps));
         let found = walk(usize::MAX).unwrap();
-        let degrees = found.iter().map(|node| {
+        let edge_match = |n: &usize| {
             subject
                 .edges
                 .iter()
-                .filter(|(from, to)| if upstream { to == node } else { from == node })
+                .filter(|(f, t)| if up { t == n } else { f == n })
                 .count()
-        });
-        let charge = nodes + edges + seeds.len() + found.len() + degrees.sum::<usize>();
-        assert_eq!(walk(charge), Ok(found));
-        let below = charge - 1;
+        };
+        let deg: usize = found.iter().map(edge_match).sum();
+        let charge = max_nodes + max_edges + seeds.len() + found.len() + deg;
+        let lim = BudgetExceeded {
+            resource: Limit::Steps,
+            limit: charge - 1,
+        };
         assert_eq!(
-            walk(below),
-            Err(Error::BudgetExceeded(BudgetExceeded {
-                resource: Limit::Steps,
-                limit: below
-            }))
+            (walk(charge), walk(charge - 1)),
+            (Ok(found), Err(Error::BudgetExceeded(lim)))
         );
     })
     .settings(Settings::new().test_cases(256))

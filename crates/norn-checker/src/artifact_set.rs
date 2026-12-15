@@ -95,6 +95,7 @@
 //! checks only, because set semantics over an unresolved set are not
 //! meaningful.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
@@ -102,7 +103,7 @@ use norn_ir::{
     PackArtifactKind, PackArtifactRef, ScopeRef,
 };
 
-use crate::entity_artifacts::{EntityArtifactSetContext, dedupe_findings};
+use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
@@ -115,7 +116,7 @@ mod timing;
 
 pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
 
-use admission::check_phases;
+use admission::{check_phases, check_phases_merged};
 use timing::Observe;
 
 /// Diagnostic codes emitted by [`resolve_artifact_set`].
@@ -222,6 +223,13 @@ pub fn resolve_artifact_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
 ) -> Result<ResolvedArtifactSet<'a>, Vec<Diagnostic>> {
+    resolve_artifact_set_with_scopes(artifacts, base).map(|(resolved, _)| resolved)
+}
+
+pub(super) fn resolve_artifact_set_with_scopes<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+) -> Result<(ResolvedArtifactSet<'a>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let pools = Pools {
         artifacts,
         base,
@@ -229,6 +237,7 @@ pub fn resolve_artifact_set<'a>(
         base_by_id: index_by_id(base),
     };
     let mut findings = identity_findings(artifacts, &pools.base_by_id);
+    let mut ref_scope_findings = Vec::new();
 
     let mut edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut base_dependencies = BTreeSet::new();
@@ -250,6 +259,11 @@ pub fn resolve_artifact_set<'a>(
             }
             match pools.resolve(owner, &reference) {
                 Ok(Some(Target::Candidate(index))) => {
+                    if let Some(target) = artifacts.get(index)
+                        && let Some(sf) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        ref_scope_findings.push(sf);
+                    }
                     if index != owner_index {
                         targets.insert(index);
                     } else if reference.origin == ReferenceOrigin::PackMember {
@@ -265,6 +279,11 @@ pub fn resolve_artifact_set<'a>(
                     }
                 }
                 Ok(Some(Target::Base(index))) => {
+                    if let Some(target) = base.get(index)
+                        && let Some(sf) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        ref_scope_findings.push(sf);
+                    }
                     base_dependencies.insert(index);
                 }
                 Ok(None) => {}
@@ -289,13 +308,16 @@ pub fn resolve_artifact_set<'a>(
     base_dependencies.dedup_by(|left, right| {
         left.artifact_id == right.artifact_id && left.version == right.version
     });
-    Ok(ResolvedArtifactSet {
-        artifacts: order
-            .into_iter()
-            .filter_map(|index| artifacts.get(index))
-            .collect(),
-        base_dependencies,
-    })
+    Ok((
+        ResolvedArtifactSet {
+            artifacts: order
+                .into_iter()
+                .filter_map(|index| artifacts.get(index))
+                .collect(),
+            base_dependencies,
+        },
+        ref_scope_findings,
+    ))
 }
 
 /// Expand protected roots through dependencies, members, instance releases
@@ -340,7 +362,7 @@ pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
-    check_artifact_set_using(artifacts, context, &mut crate::check_artifact)
+    check_phases_merged(artifacts, context, None, Observe(None), |_, _, _, _| ()).0
 }
 
 /// Run the same admission as [`check_artifact_set`] with phase observations.
@@ -350,16 +372,27 @@ pub fn check_artifact_set_observed(
     context: &EntityArtifactSetContext<'_>,
     observer: &CheckObserver<'_>,
 ) -> Vec<Diagnostic> {
-    let observe = Observe(Some(observer));
-    let phases = check_phases(
+    check_phases_merged(
         artifacts,
         context,
-        &mut crate::check_artifact,
-        observe,
+        None,
+        Observe(Some(observer)),
         |_, _, _, _| (),
     )
-    .0;
-    observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
+    .0
+}
+
+pub(crate) fn check_artifact_set_with_views<T: Default>(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    higher_ring: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (Vec<Diagnostic>, T) {
+    check_phases_merged(artifacts, context, None, Observe(None), higher_ring)
 }
 
 /// Complete Ring-0 artifact-set findings partitioned by phase for higher rings.
@@ -385,14 +418,7 @@ pub fn check_artifact_set_ring0_phases(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Ring0ArtifactSetPhases {
-    check_phases(
-        artifacts,
-        context,
-        &mut crate::check_artifact,
-        Observe(None),
-        |_, _, _, _| (),
-    )
-    .0
+    check_phases(artifacts, context, None, Observe(None), |_, _, _, _| ()).0
 }
 
 /// Run Ring-0 admission, then pass its shared scoped views to a higher ring
@@ -408,13 +434,7 @@ pub fn check_artifact_set_ring0_phases_with<T: Default>(
         bool,
     ) -> T,
 ) -> (Ring0ArtifactSetPhases, T) {
-    check_phases(
-        artifacts,
-        context,
-        &mut crate::check_artifact,
-        Observe(None),
-        higher_ring,
-    )
+    check_phases(artifacts, context, None, Observe(None), higher_ring)
 }
 
 /// Run phased Ring-0 admission with observations for a higher-ring caller.
@@ -427,7 +447,7 @@ pub fn check_artifact_set_ring0_phases_observed(
     check_phases(
         artifacts,
         context,
-        &mut crate::check_artifact,
+        None,
         Observe(Some(observer)),
         |_, _, _, _| (),
     )
@@ -439,36 +459,50 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    merge_phases(check_phases(artifacts, context, local, Observe(None), |_, _, _, _| ()).0)
-}
-
-fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {
-    dedupe_findings(
-        phases
-            .per_artifact
-            .into_iter()
-            .flatten()
-            .chain(phases.pre_ux_set)
-            .chain(phases.post_ux_set),
+    check_phases_merged(
+        artifacts,
+        context,
+        Some(local),
+        Observe(None),
+        |_, _, _, _| (),
     )
+    .0
 }
 
-fn normalize_artifacts(
-    artifacts: &[ArtifactEnvelope],
+type NormalizedSlice<'a> = (Cow<'a, [ArtifactEnvelope]>, Vec<(usize, Vec<Diagnostic>)>);
+
+fn normalize_artifacts_cow<'a>(
+    artifacts: &'a [ArtifactEnvelope],
     findings: &mut Vec<Diagnostic>,
-) -> Vec<ArtifactEnvelope> {
-    artifacts
-        .iter()
-        .map(
-            |artifact| match crate::layout::normalize_artifact(artifact) {
-                Ok((normalized, _layout)) => normalized,
-                Err(layout_findings) => {
-                    findings.extend(layout_findings);
-                    artifact.clone()
+) -> NormalizedSlice<'a> {
+    let mut owned: Option<Vec<ArtifactEnvelope>> = None;
+    let mut per_index_errors = Vec::new();
+    for (index, artifact) in artifacts.iter().enumerate() {
+        match crate::layout::normalize_artifact_cow(artifact) {
+            Ok((Cow::Borrowed(_), _layout)) => {
+                if let Some(vec) = &mut owned {
+                    vec.push(artifact.clone());
                 }
-            },
-        )
-        .collect()
+            }
+            Ok((Cow::Owned(normalized), _layout)) => {
+                let vec = owned.get_or_insert_with(|| {
+                    let mut prefix = Vec::with_capacity(artifacts.len());
+                    prefix.extend(artifacts.get(..index).into_iter().flatten().cloned());
+                    prefix
+                });
+                vec.push(normalized);
+            }
+            Err(layout_findings) => {
+                findings.extend(layout_findings.iter().cloned());
+                per_index_errors.push((index, layout_findings));
+                if let Some(vec) = &mut owned {
+                    vec.push(artifact.clone());
+                }
+            }
+        }
+    }
+    let normalized = owned.map_or(Cow::Borrowed(artifacts), Cow::Owned);
+    (normalized, per_index_errors)
 }
 
 /// The first scope dimension, as `(wire name, referenced value, referring
@@ -519,32 +553,6 @@ pub(crate) fn scope_finding(
         artifact_id: Some(owner.artifact_id.clone()),
         remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::CheckScope),
     })
-}
-
-/// Scope compatibility of every resolved reference of every candidate.
-fn scope_findings(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let pools = Pools {
-        artifacts,
-        base,
-        artifacts_by_id: index_by_id(artifacts),
-        base_by_id: index_by_id(base),
-    };
-    let mut findings = Vec::new();
-    for owner in artifacts {
-        for reference in references(owner) {
-            let target = match pools.resolve(owner, &reference) {
-                Ok(Some(Target::Candidate(index))) => artifacts.get(index),
-                Ok(Some(Target::Base(index))) => base.get(index),
-                Ok(None) | Err(_) => None,
-            };
-            if let Some(finding) =
-                target.and_then(|target| scope_finding(owner, target, &reference.pointer))
-            {
-                findings.push(finding);
-            }
-        }
-    }
-    findings
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -740,7 +748,8 @@ pub(crate) const fn pack_kind(kind: PackArtifactKind) -> ArtifactKind {
 }
 
 /// The wire name of a kind (`business_pack`).
-const fn kind_name(kind: &ArtifactKind) -> &'static str {
+#[must_use]
+pub const fn kind_name(kind: &ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Entity => "entity",
         ArtifactKind::Relation => "relation",

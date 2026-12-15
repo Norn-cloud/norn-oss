@@ -28,11 +28,7 @@ members = [
   "crates/norn-tests-core",
   "crates/norn-tests-runtime",
   "crates/norn-ui-checker",
-  "crates/norn-workers",
-  "vendor/zen/core/types",
-  "vendor/zen/core/macros",
-  "vendor/zen/core/template",
-  "vendor/zen/core/expression"
+  "crates/norn-workers"
 ]
 default-members = [
   "crates/norn-api",
@@ -63,11 +59,7 @@ default-members = [
   "crates/norn-tests-core",
   "crates/norn-tests-runtime",
   "crates/norn-ui-checker",
-  "crates/norn-workers",
-  "vendor/zen/core/types",
-  "vendor/zen/core/macros",
-  "vendor/zen/core/template",
-  "vendor/zen/core/expression"
+  "crates/norn-workers"
 ]
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
 # its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency
@@ -79,9 +71,6 @@ resolver = "2"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-
-[workspace.dependencies]
-zen-expression = { path = "vendor/zen/core/expression", default-features = false }
 
 # Workspace lint levels. See clippy.toml for disallowed methods.
 # Deny tier is the target for kernel crates (norn-ir first). Crates that
@@ -235,27 +224,37 @@ opt-level = 1
 opt-level = 1
 
 # Optimize all non-workspace dependencies in test builds (SQLite, crypto, JSON,
-# ZEN, Cedar, DataFusion/Arrow, Tokio, Serde) without touching `dev` / `clippy`
+# Cedar, DataFusion/Arrow, Tokio, Serde) without touching `dev` / `clippy`
 # / `doc` builds. Cached in remote mbx across CI runs.
 [profile.test.package."*"]
 opt-level = 2
 
-# overflow-checks stay on in release: silent wraparound is never acceptable
-# in kernel/runtime code, and the perf cost is negligible for this workload.
+# overflow-checks stay on in release for workspace crates: silent wraparound is
+# never acceptable in kernel/runtime code, while third-party dependencies omit
+# overflow checks for binary size and throughput.
 [profile.release]
 overflow-checks = true
 strip = "symbols"
 lto = "thin"
 
+[profile.release.package."*"]
+overflow-checks = false
+
 # The checker ABI WebAssembly package (crates/norn-checker-wasm,
 # scripts/build-pkg.ts): size-optimized, whole-program LTO. Overflow checks
-# stay on (inherited from release).
+# stay on for workspace crates (inherited from release).
 [profile.wasm-release]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
+
+[profile.wasm-release.package."*"]
+overflow-checks = false
 
 [profile.wasm-cell]
 inherits = "wasm-release"
 opt-level = "z"
+
+[profile.wasm-cell.package."*"]
+overflow-checks = false

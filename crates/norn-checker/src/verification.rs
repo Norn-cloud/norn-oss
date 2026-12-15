@@ -1,9 +1,7 @@
 //! Structural law admission and conservative whole-set impact closure. No proof claims.
 use crate::entity_artifacts::{Decoded, Layer, decode_v2};
 use crate::entity_scopes::ScopedViews;
-use crate::{
-    Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, EffectiveCatalog, Span,
-};
+use crate::{Diagnostic, DiagnosticSeverity, EffectiveCatalog};
 use norn_datalog::graph::Budget;
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
 use norn_expr::{Type, ZenTypeEnv};
@@ -53,15 +51,7 @@ pub(crate) fn finding(
     pointer: &str,
     message: impl Into<String>,
 ) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message: message.into(),
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }
 
 /// Decode and locally check a law; used by the ordinary artifact checker/WASM ABI.

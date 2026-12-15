@@ -583,6 +583,11 @@ impl Model {
     }
 }
 
+static VALUE_PATTERN: std::sync::LazyLock<Option<regex_lite::Regex>> =
+    std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"\(\s*(s[0-9]+)\s+(?:\(\s*-\s*([0-9]+)\s*\)|([0-9]+))\s*\)").ok()
+    });
+
 /// `Ok(None)` for `unsat`; the point for `sat`; an error for anything else.
 fn parse_point(output: &str, model: &Model) -> Result<Option<Point>, String> {
     let mut lines = output
@@ -596,9 +601,7 @@ fn parse_point(output: &str, model: &Model) -> Result<Option<Point>, String> {
         None => return Err("solver gave no answer".into()),
     }
     let rest = lines.collect::<Vec<_>>().join(" ");
-    let pattern =
-        regex_lite::Regex::new(r"\(\s*(s[0-9]+)\s+(?:\(\s*-\s*([0-9]+)\s*\)|([0-9]+))\s*\)")
-            .map_err(|_error| "value pattern")?;
+    let pattern = VALUE_PATTERN.as_ref().ok_or("value pattern")?;
     let mut point = Point::new();
     for found in pattern.captures_iter(&rest) {
         let symbol = found.get(1).ok_or("value symbol")?.as_str();

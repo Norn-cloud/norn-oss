@@ -16,7 +16,6 @@ pub(crate) enum Schema {
     Markdown,
     Quality,
     TestLoc,
-    ZenPin,
     NameGate,
     SdkBoundary,
     SdksBoundary,
@@ -109,61 +108,6 @@ struct Commented<T> {
     #[serde(rename = "_comment")]
     _comment: String,
     modules: T,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct License {
-    spdx: String,
-    file: String,
-    copyright: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Vendor {
-    path: String,
-    method: String,
-    import_tree: String,
-    license: License,
-    crates: Texts,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fork {
-    repository: String,
-    tag: String,
-    commit: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Upstream {
-    repository: String,
-    base_tag: String,
-    base_commit: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TreeGate {
-    consumers: Vec<String>,
-    forbidden: Vec<String>,
-    forbidden_wasm32: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ZenPin {
-    #[serde(rename = "$comment")]
-    _comment: String,
-    tag: String,
-    vendor: Vendor,
-    fork: Fork,
-    upstream: Upstream,
-    profile: BTreeMap<String, Vec<String>>,
-    tree_gate: TreeGate,
 }
 
 #[derive(Deserialize)]
@@ -453,12 +397,6 @@ impl Schema {
             Self::TestLoc => {
                 parse::<TestLoc>(text)?;
                 crate::test_loc::parse_test_loc_baseline(text)
-                    .map(drop)
-                    .map_err(|err| err.to_string())
-            }
-            Self::ZenPin => {
-                parse::<ZenPin>(text)?;
-                crate::ZenPin::parse(text)
                     .map(drop)
                     .map_err(|err| err.to_string())
             }

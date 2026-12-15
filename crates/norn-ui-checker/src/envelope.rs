@@ -154,25 +154,7 @@ fn optional_binding_version(value: Option<&JsonValue>) -> &str {
 }
 
 fn artifact_kind_key(kind: &ArtifactKind) -> &'static str {
-    match kind {
-        ArtifactKind::Entity => "entity",
-        ArtifactKind::Relation => "relation",
-        ArtifactKind::Derived => "derived",
-        ArtifactKind::Action => "action",
-        ArtifactKind::Rule => "rule",
-        ArtifactKind::Connector => "connector",
-        ArtifactKind::Widget => "widget",
-        ArtifactKind::Customization => "customization",
-        ArtifactKind::Setting => "setting",
-        ArtifactKind::BusinessPack => "business_pack",
-        ArtifactKind::Policy => "policy",
-        ArtifactKind::SourceSchema => "source_schema",
-        ArtifactKind::Mapping => "mapping",
-        ArtifactKind::Law => "law",
-        ArtifactKind::DefinedConcept => "defined_concept",
-        ArtifactKind::Labels => "labels",
-        ArtifactKind::Model => "model",
-    }
+    norn_checker::artifact_set::kind_name(kind)
 }
 fn widget_dependency_diagnostic(
     message: impl Into<String>,

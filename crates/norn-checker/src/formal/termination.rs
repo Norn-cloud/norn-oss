@@ -1,37 +1,20 @@
 //! Size-Change Termination (Lee-Jones-Ben-Amram) and Fair Büchi Liveness.
-//!
-//! Provides two complementary progress/termination verifiers:
-//! - [`check_size_change_termination`]: computes the exact transitive closure
-//!   of size-change graphs (`Down` `<` and `DownEq` `<=` ranking-measure edges)
-//!   and checks every idempotent self-loop `G; G == G` for a strict `i ->_↓ i`
-//!   descent edge. Catches infinite retry, automation, and rule-cascade loops.
-//! - [`check_fair_liveness`]: runs iterated non-recursive Tarjan SCC
-//!   decomposition over reachable non-terminal states under strong fairness
-//!   (compassion) on declared fair edges (timers / external responses).
-//!   Distinguishes benign fair-exit retry loops from inescapable non-terminal
-//!   livelock cycles and produces concrete fair lasso counterexamples
-//!   (`prefix + cycle`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{Lifecycle, LifecycleOutcome};
 
-/// Hard cap on distinct size-change graphs generated during transitive closure
-/// to keep Ring-0 WASM admission bounded.
+use super::{bfs_reachable, has_in, lifecycle_states};
+
 pub const MAX_SIZE_CHANGE_CLOSURE: usize = 4_096;
 
-/// Well-founded order relation between a source ranking measure and a target
-/// ranking measure across one transition or call edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SizeChange {
-    /// Strict decrease (`dst < src`) in a well-founded order.
     Down,
-    /// Non-increase (`dst <= src`) in a well-founded order.
     DownEq,
 }
 
 impl SizeChange {
-    /// Sequential composition of two size-change edges (`r1 ; r2`).
     #[must_use]
     pub const fn compose(self, other: Self) -> Self {
         match (self, other) {
@@ -40,32 +23,21 @@ impl SizeChange {
         }
     }
 
-    /// Combines two parallel paths between the same parameter pair, retaining
-    /// the strictly stronger guarantee (`Down` over `DownEq`).
     #[must_use]
     pub const fn strengthen(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Down, Self::Down | Self::DownEq) | (Self::DownEq, Self::Down) => Self::Down,
-            (Self::DownEq, Self::DownEq) => Self::DownEq,
-        }
+        self.compose(other)
     }
 }
 
-/// One directed transition/call edge carrying parameter size-change arcs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizeChangeGraph {
-    /// Source node (state, rule, or flow step).
     pub from: String,
-    /// Destination node.
     pub to: String,
-    /// Human-readable edge/transition identifier for counterexample witnesses.
     pub label: String,
-    /// Map `(src_param, dst_param) -> relation`.
     pub edges: BTreeMap<(usize, usize), SizeChange>,
 }
 
 impl SizeChangeGraph {
-    /// Constructs a size-change graph from a slice of `(src_param, relation, dst_param)` triples.
     #[must_use]
     pub fn new(
         from: impl Into<String>,
@@ -77,7 +49,7 @@ impl SizeChangeGraph {
         for &(src, rel, dst) in arcs {
             edges
                 .entry((src, dst))
-                .and_modify(|existing| *existing = existing.strengthen(rel))
+                .and_modify(|e| *e = e.strengthen(rel))
                 .or_insert(rel);
         }
         Self {
@@ -89,29 +61,17 @@ impl SizeChangeGraph {
     }
 }
 
-/// Verdict returned by [`check_size_change_termination`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminationVerdict {
-    /// Every idempotent cycle strictly decreases at least one well-founded
-    /// ranking measure: no infinite transition chain is possible.
     Terminating {
-        /// Total distinct graphs in the transitive closure.
         closure_size: usize,
     },
-    /// Found an idempotent self-loop `G: node -> node` (`G; G == G`) lacking
-    /// any strict `i ->_↓ i` descent edge.
     NonTerminating {
-        /// Node on the potentially non-terminating cycle.
         node: String,
-        /// Sequence of transition/call labels forming the idempotent cycle.
         witness_cycle: Vec<String>,
-        /// Composed size-change edges of the witnessing idempotent graph.
         idempotent_edges: BTreeMap<(usize, usize), SizeChange>,
     },
-    /// Transitive closure hit [`MAX_SIZE_CHANGE_CLOSURE`] before stabilization
-    /// (fails closed).
     BudgetExceeded {
-        /// Maximum closure size permitted.
         limit: usize,
     },
 }
@@ -123,79 +83,75 @@ struct ClosureKey {
     edges: BTreeMap<(usize, usize), SizeChange>,
 }
 
-/// Checks exact size-change termination (Lee-Jones-Ben-Amram criterion) over a
-/// set of [`SizeChangeGraph`]s.
+fn push_closure(
+    closure: &mut BTreeMap<ClosureKey, Vec<String>>,
+    queue: &mut VecDeque<ClosureKey>,
+    key: ClosureKey,
+    witness: Vec<String>,
+) -> bool {
+    if closure.contains_key(&key) {
+        return true;
+    }
+    if closure.len() >= MAX_SIZE_CHANGE_CLOSURE {
+        return false;
+    }
+    closure.insert(key.clone(), witness);
+    queue.push_back(key);
+    true
+}
+
 #[must_use]
 pub fn check_size_change_termination(graphs: &[SizeChangeGraph]) -> TerminationVerdict {
-    let mut closure: BTreeMap<ClosureKey, Vec<String>> = BTreeMap::new();
-    let mut queue: VecDeque<ClosureKey> = VecDeque::new();
-
-    for graph in graphs {
+    let (mut closure, mut queue) = (BTreeMap::<ClosureKey, Vec<String>>::new(), VecDeque::new());
+    let mut by_from: BTreeMap<&str, Vec<&SizeChangeGraph>> = BTreeMap::new();
+    for g in graphs {
+        by_from.entry(g.from.as_str()).or_default().push(g);
         let key = ClosureKey {
-            from: graph.from.clone(),
-            to: graph.to.clone(),
-            edges: graph.edges.clone(),
+            from: g.from.clone(),
+            to: g.to.clone(),
+            edges: g.edges.clone(),
         };
-        if !closure.contains_key(&key) {
-            if closure.len() >= MAX_SIZE_CHANGE_CLOSURE {
+        if !push_closure(&mut closure, &mut queue, key, vec![g.label.clone()]) {
+            return TerminationVerdict::BudgetExceeded {
+                limit: MAX_SIZE_CHANGE_CLOSURE,
+            };
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        let (Some(cw), Some(nexts)) = (closure.get(&cur).cloned(), by_from.get(cur.to.as_str()))
+        else {
+            continue;
+        };
+        for next in nexts {
+            let key = ClosureKey {
+                from: cur.from.clone(),
+                to: next.to.clone(),
+                edges: compose_edges(&cur.edges, &next.edges),
+            };
+            let mut w = cw.clone();
+            w.push(next.label.clone());
+            if !push_closure(&mut closure, &mut queue, key, w) {
                 return TerminationVerdict::BudgetExceeded {
                     limit: MAX_SIZE_CHANGE_CLOSURE,
                 };
             }
-            closure.insert(key.clone(), vec![graph.label.clone()]);
-            queue.push_back(key);
         }
     }
-
-    let mut base_by_from: BTreeMap<&str, Vec<&SizeChangeGraph>> = BTreeMap::new();
-    for graph in graphs {
-        base_by_from
-            .entry(graph.from.as_str())
-            .or_default()
-            .push(graph);
-    }
-
-    while let Some(cur) = queue.pop_front() {
-        let Some(cur_witness) = closure.get(&cur).cloned() else {
-            continue;
-        };
-        let Some(nexts) = base_by_from.get(cur.to.as_str()) else {
-            continue;
-        };
-        for next in nexts {
-            let composed_edges = compose_edges(&cur.edges, &next.edges);
-            let composed_key = ClosureKey {
-                from: cur.from.clone(),
-                to: next.to.clone(),
-                edges: composed_edges,
-            };
-            if !closure.contains_key(&composed_key) {
-                if closure.len() >= MAX_SIZE_CHANGE_CLOSURE {
-                    return TerminationVerdict::BudgetExceeded {
-                        limit: MAX_SIZE_CHANGE_CLOSURE,
-                    };
-                }
-                let mut witness = cur_witness.clone();
-                witness.push(next.label.clone());
-                closure.insert(composed_key.clone(), witness);
-                queue.push_back(composed_key);
-            }
-        }
-    }
-
     for (key, witness) in &closure {
-        if key.from == key.to {
-            let squared = compose_edges(&key.edges, &key.edges);
-            if squared == key.edges && !has_strict_self_descent(&key.edges) {
-                return TerminationVerdict::NonTerminating {
-                    node: key.from.clone(),
-                    witness_cycle: witness.clone(),
-                    idempotent_edges: key.edges.clone(),
-                };
-            }
+        if key.from == key.to
+            && compose_edges(&key.edges, &key.edges) == key.edges
+            && !key
+                .edges
+                .iter()
+                .any(|(&(s, d), &r)| s == d && r == SizeChange::Down)
+        {
+            return TerminationVerdict::NonTerminating {
+                node: key.from.clone(),
+                witness_cycle: witness.clone(),
+                idempotent_edges: key.edges.clone(),
+            };
         }
     }
-
     TerminationVerdict::Terminating {
         closure_size: closure.len(),
     }
@@ -207,86 +163,56 @@ fn compose_edges(
 ) -> BTreeMap<(usize, usize), SizeChange> {
     let mut out: BTreeMap<(usize, usize), SizeChange> = BTreeMap::new();
     for (&(src, mid), &r1) in first {
-        for (&(mid2, dst), &r2) in second {
-            if mid == mid2 {
-                let combined = r1.compose(r2);
-                out.entry((src, dst))
-                    .and_modify(|existing| *existing = existing.strengthen(combined))
-                    .or_insert(combined);
-            }
+        for (&(_, dst), &r2) in second.range((mid, 0)..=(mid, usize::MAX)) {
+            let combined = r1.compose(r2);
+            out.entry((src, dst))
+                .and_modify(|e| *e = e.strengthen(combined))
+                .or_insert(combined);
         }
     }
     out
 }
 
-fn has_strict_self_descent(edges: &BTreeMap<(usize, usize), SizeChange>) -> bool {
-    edges
-        .iter()
-        .any(|(&(src, dst), &rel)| src == dst && rel == SizeChange::Down)
-}
-
-/// One directed transition edge in a [`LivenessGraph`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LivenessEdge {
-    /// Transition identifier.
     pub id: String,
-    /// Source state.
     pub from: String,
-    /// Destination state.
     pub to: String,
-    /// Whether strong fairness applies to this edge (e.g. a timer deadline or
-    /// fair external `perform` response): if `from` is visited infinitely
-    /// often, this edge must be taken infinitely often.
     pub is_fair: bool,
 }
 
-/// Directed state graph with terminal/accepting states and strong-fairness
-/// annotations for [`check_fair_liveness`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LivenessGraph {
-    /// Declared state universe.
     pub states: BTreeSet<String>,
-    /// Initial states.
     pub initial: BTreeSet<String>,
-    /// Terminal or resting ending states (good progress targets).
     pub terminal: BTreeSet<String>,
-    /// Directed transitions with fairness flags.
     pub edges: Vec<LivenessEdge>,
 }
 
 impl LivenessGraph {
-    /// Lowers a declared [`norn_ir::Lifecycle`] into a [`LivenessGraph`].
-    ///
-    /// Timer and external-event triggered transitions are marked `is_fair = true`;
-    /// terminal states and declared `resting` endings form the target ending set.
     #[must_use]
     pub fn from_lifecycle(lifecycle: &Lifecycle) -> Self {
-        let mut states = BTreeSet::new();
-        states.extend(lifecycle.initial.iter().cloned());
-        states.extend(lifecycle.terminal.iter().cloned());
-        let mut terminal: BTreeSet<String> = lifecycle.terminal.iter().cloned().collect();
-        for ending in &lifecycle.endings {
-            states.insert(ending.state.clone());
-            if ending.outcome == LifecycleOutcome::Resting {
-                terminal.insert(ending.state.clone());
-            }
-        }
+        let mut terminal: BTreeSet<_> = lifecycle.terminal.iter().cloned().collect();
+        terminal.extend(
+            lifecycle
+                .endings
+                .iter()
+                .filter(|e| e.outcome == LifecycleOutcome::Resting)
+                .map(|e| e.state.clone()),
+        );
         let mut edges = Vec::new();
         for tr in &lifecycle.transitions {
-            let is_fair = tr.trigger.is_some();
-            states.insert(tr.to.clone());
             for from in &tr.from {
-                states.insert(from.clone());
                 edges.push(LivenessEdge {
                     id: tr.id.0.clone(),
                     from: from.clone(),
                     to: tr.to.clone(),
-                    is_fair,
+                    is_fair: tr.trigger.is_some(),
                 });
             }
         }
         Self {
-            states,
+            states: lifecycle_states(lifecycle, &[]),
             initial: lifecycle.initial.iter().cloned().collect(),
             terminal,
             edges,
@@ -294,108 +220,114 @@ impl LivenessGraph {
     }
 }
 
-/// One step in a lasso counterexample (`prefix` or `cycle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LassoStep {
-    /// Transition id taken at this step.
     pub edge_id: String,
-    /// Source state.
     pub from: String,
-    /// Target state.
     pub to: String,
 }
 
-/// Concrete strongly-fair non-terminal livelock lasso (`prefix` from an initial
-/// state into `scc_states`, followed by a closed `cycle` inside `scc_states`
-/// that traverses every internal fair edge and never visits a terminal state).
+impl LassoStep {
+    fn from_edge(e: &LivenessEdge) -> Self {
+        Self {
+            edge_id: e.id.clone(),
+            from: e.from.clone(),
+            to: e.to.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FairLivelockLasso {
-    /// States in the inescapable fair non-terminal SCC (sorted).
     pub scc_states: Vec<String>,
-    /// Finite path from an initial state into the cycle's entry state.
     pub prefix: Vec<LassoStep>,
-    /// Non-empty closed walk inside `scc_states` returning to the entry state.
     pub cycle: Vec<LassoStep>,
 }
 
-/// Verdict returned by [`check_fair_liveness`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LivenessVerdict {
-    /// Under strong fairness on declared fair edges, no reachable non-terminal
-    /// cycle can loop forever without reaching a terminal state.
     Live {
-        /// Number of non-terminal SCCs broken solely because a fair edge exits
-        /// the component.
         fairly_broken_cycles: usize,
     },
-    /// At least one reachable non-terminal SCC can loop forever even under
-    /// strong fairness.
     Livelock {
-        /// Concrete fair lasso counterexamples (one per maximal inescapable
-        /// non-terminal SCC).
         lassos: Vec<FairLivelockLasso>,
-        /// Number of other non-terminal cycles broken by fair exits.
         fairly_broken_cycles: usize,
     },
 }
 
-/// Checks strong-fairness Büchi liveness on `graph` using iterated Tarjan SCC
-/// decomposition.
 #[must_use]
 pub fn check_fair_liveness(graph: &LivenessGraph) -> LivenessVerdict {
     let mut edges = graph.edges.clone();
     edges.sort();
     edges.dedup();
-
-    let reachable = reachable_states(graph, &edges);
-    let non_terminal: BTreeSet<String> = reachable
-        .iter()
-        .filter(|s| !graph.terminal.contains(*s))
-        .cloned()
+    let mut adj: BTreeMap<&str, Vec<&LivenessEdge>> = BTreeMap::new();
+    for edge in &edges {
+        adj.entry(edge.from.as_str()).or_default().push(edge);
+    }
+    let reachable = bfs_reachable(
+        &graph.states,
+        graph.initial.iter().map(String::as_str),
+        |cur| {
+            adj.get(cur)
+                .map_or_default(|list| list.iter().map(|e| e.to.as_str()).collect())
+        },
+    );
+    let non_terminal: BTreeSet<_> = reachable
+        .into_iter()
+        .filter(|s| !has_in(&graph.terminal, s))
         .collect();
-
-    let mut livelock_sccs: Vec<BTreeSet<String>> = Vec::new();
-    let mut fairly_broken_cycles = 0_usize;
-    let mut worklist: VecDeque<BTreeSet<String>> = VecDeque::new();
+    let (mut livelock_sccs, mut fairly_broken_cycles, mut worklist) =
+        (Vec::new(), 0_usize, VecDeque::new());
     if !non_terminal.is_empty() {
         worklist.push_back(non_terminal);
     }
-
     while let Some(region) = worklist.pop_front() {
-        let sccs = tarjan_sccs(&region, &edges);
-        for scc in sccs {
+        for scc in tarjan_sccs(&region, &edges) {
             if !is_nontrivial_scc(&scc, &edges) {
                 continue;
             }
-            let escaping: BTreeSet<String> = edges
+            let escaping: BTreeSet<_> = edges
                 .iter()
-                .filter(|e| e.is_fair && scc.contains(&e.from) && !scc.contains(&e.to))
+                .filter(|e| e.is_fair && has_in(&scc, &e.from) && !has_in(&scc, &e.to))
                 .map(|e| e.from.clone())
                 .collect();
-
             if escaping.is_empty() {
                 livelock_sccs.push(scc);
             } else {
                 fairly_broken_cycles = fairly_broken_cycles.saturating_add(1);
-                let remainder: BTreeSet<String> =
-                    scc.into_iter().filter(|s| !escaping.contains(s)).collect();
-                if !remainder.is_empty() {
-                    worklist.push_back(remainder);
+                let rem: BTreeSet<_> = scc.into_iter().filter(|s| !has_in(&escaping, s)).collect();
+                if !rem.is_empty() {
+                    worklist.push_back(rem);
                 }
             }
         }
     }
-
     if livelock_sccs.is_empty() {
         return LivenessVerdict::Live {
             fairly_broken_cycles,
         };
     }
-
     livelock_sccs.sort();
     let lassos = livelock_sccs
         .into_iter()
-        .map(|scc| build_fair_lasso(graph, &edges, &scc))
+        .map(|scc| {
+            let (entry, prefix) = bfs_lasso_path(
+                graph
+                    .initial
+                    .iter()
+                    .filter(|s| has_in(&graph.states, *s))
+                    .map(String::as_str),
+                &adj,
+                |s| has_in(&scc, s),
+            )
+            .unwrap_or_else(|| (scc.iter().next().cloned().unwrap_or_default(), Vec::new()));
+            let cycle = covering_cycle_in_scc(&entry, &scc, &edges);
+            FairLivelockLasso {
+                scc_states: scc.into_iter().collect(),
+                prefix,
+                cycle,
+            }
+        })
         .collect();
     LivenessVerdict::Livelock {
         lassos,
@@ -403,225 +335,123 @@ pub fn check_fair_liveness(graph: &LivenessGraph) -> LivenessVerdict {
     }
 }
 
-fn reachable_states(graph: &LivenessGraph, edges: &[LivenessEdge]) -> BTreeSet<String> {
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in edges {
-        adj.entry(edge.from.as_str())
-            .or_default()
-            .push(edge.to.as_str());
-    }
-    let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    for init in &graph.initial {
-        if graph.states.contains(init) && visited.insert(init.clone()) {
-            queue.push_back(init.clone());
-        }
-    }
-    while let Some(cur) = queue.pop_front() {
-        if let Some(nexts) = adj.get(cur.as_str()) {
-            for &nxt in nexts {
-                if graph.states.contains(nxt) && visited.insert(nxt.to_owned()) {
-                    queue.push_back(nxt.to_owned());
-                }
-            }
-        }
-    }
-    visited
-}
-
 fn is_nontrivial_scc(scc: &BTreeSet<String>, edges: &[LivenessEdge]) -> bool {
-    if scc.len() > 1 {
-        return true;
-    }
-    let Some(single) = scc.iter().next() else {
-        return false;
-    };
-    edges.iter().any(|e| e.from == *single && e.to == *single)
+    scc.len() > 1
+        || scc
+            .iter()
+            .next()
+            .is_some_and(|s| edges.iter().any(|e| e.from == *s && e.to == *s))
 }
 
-/// Iterative (non-recursive) Tarjan SCC algorithm on the subgraph induced by
-/// `nodes`.
 fn tarjan_sccs(nodes: &BTreeSet<String>, edges: &[LivenessEdge]) -> Vec<BTreeSet<String>> {
-    let node_list: Vec<&String> = nodes.iter().collect();
-    let id_of: BTreeMap<&str, usize> = node_list
+    let list: Vec<_> = nodes.iter().collect();
+    let id_of: BTreeMap<_, _> = list
         .iter()
         .enumerate()
         .map(|(i, s)| (s.as_str(), i))
         .collect();
-
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); node_list.len()];
-    for edge in edges {
-        if let (Some(&u), Some(&v)) = (id_of.get(edge.from.as_str()), id_of.get(edge.to.as_str()))
-            && let Some(list) = adj.get_mut(u)
+    let mut adj_sets = vec![BTreeSet::new(); list.len()];
+    for e in edges {
+        if let (Some(&u), Some(&v)) = (id_of.get(e.from.as_str()), id_of.get(e.to.as_str()))
+            && let Some(set) = adj_sets.get_mut(u)
         {
-            list.push(v);
+            set.insert(v);
         }
     }
-    for list in &mut adj {
-        list.sort_unstable();
-        list.dedup();
-    }
-
-    let mut state = TarjanState::new(node_list.len());
-    for root in 0..node_list.len() {
-        if state.index.get(root).copied().flatten().is_none() {
-            state.visit(root, &adj);
-        }
-    }
-
-    state
-        .sccs
+    let adj: Vec<Vec<_>> = adj_sets
         .into_iter()
-        .map(|comp| {
-            comp.into_iter()
-                .filter_map(|idx| node_list.get(idx).map(|s| (*s).clone()))
+        .map(|s| s.into_iter().collect())
+        .collect();
+    let mut st = Tarjan {
+        next_idx: 0,
+        index: vec![None; list.len()],
+        low: vec![0; list.len()],
+        on_stack: vec![false; list.len()],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for root in 0..list.len() {
+        if st.index.get(root).copied().flatten().is_none() {
+            st.visit(root, &adj);
+        }
+    }
+    st.sccs
+        .into_iter()
+        .map(|c| {
+            c.into_iter()
+                .filter_map(|i| list.get(i).map(|s| (*s).clone()))
                 .collect()
         })
         .collect()
 }
 
-struct TarjanState {
-    next_index: usize,
+struct Tarjan {
+    next_idx: usize,
     index: Vec<Option<usize>>,
-    lowlink: Vec<usize>,
+    low: Vec<usize>,
     on_stack: Vec<bool>,
-    tarjan_stack: Vec<usize>,
+    stack: Vec<usize>,
     sccs: Vec<Vec<usize>>,
 }
 
-impl TarjanState {
-    fn new(n: usize) -> Self {
-        Self {
-            next_index: 0,
-            index: vec![None; n],
-            lowlink: vec![0; n],
-            on_stack: vec![false; n],
-            tarjan_stack: Vec::new(),
-            sccs: Vec::new(),
+impl Tarjan {
+    fn enter(&mut self, u: usize, frames: &mut Vec<(usize, usize)>) {
+        if let Some(s) = self.index.get_mut(u) {
+            *s = Some(self.next_idx);
         }
+        if let Some(s) = self.low.get_mut(u) {
+            *s = self.next_idx;
+        }
+        if let Some(s) = self.on_stack.get_mut(u) {
+            *s = true;
+        }
+        self.next_idx = self.next_idx.saturating_add(1);
+        self.stack.push(u);
+        frames.push((u, 0));
     }
 
     fn visit(&mut self, root: usize, adj: &[Vec<usize>]) {
-        let mut frames: Vec<(usize, usize)> = Vec::new();
-        self.enter(root);
-        frames.push((root, 0));
-
-        while let Some((u, edge_pos)) = frames.last_mut() {
-            let u_val = *u;
-            let next_target = adj.get(u_val).and_then(|list| list.get(*edge_pos)).copied();
-            if let Some(w) = next_target {
-                *edge_pos = edge_pos.saturating_add(1);
+        let mut frames = Vec::new();
+        self.enter(root, &mut frames);
+        while let Some((u, ep)) = frames.last_mut() {
+            let u = *u;
+            if let Some(&w) = adj.get(u).and_then(|l| l.get(*ep)) {
+                *ep = ep.saturating_add(1);
                 if self.index.get(w).copied().flatten().is_none() {
-                    self.enter(w);
-                    frames.push((w, 0));
+                    self.enter(w, &mut frames);
                 } else if self.on_stack.get(w).copied().unwrap_or(false)
-                    && let Some(w_idx) = self.index.get(w).copied().flatten()
-                    && let Some(u_low) = self.lowlink.get_mut(u_val)
+                    && let (Some(wi), Some(ul)) =
+                        (self.index.get(w).copied().flatten(), self.low.get_mut(u))
                 {
-                    *u_low = (*u_low).min(w_idx);
+                    *ul = (*ul).min(wi);
                 }
             } else {
                 let _ = frames.pop();
-                let u_idx = self.index.get(u_val).copied().flatten().unwrap_or(0);
-                let u_low = self.lowlink.get(u_val).copied().unwrap_or(0);
-                if u_low == u_idx {
+                let (ui, ul) = (
+                    self.index.get(u).copied().flatten().unwrap_or(0),
+                    self.low.get(u).copied().unwrap_or(0),
+                );
+                if ul == ui {
                     let mut comp = Vec::new();
-                    while let Some(member) = self.tarjan_stack.pop() {
-                        if let Some(slot) = self.on_stack.get_mut(member) {
-                            *slot = false;
+                    while let Some(m) = self.stack.pop() {
+                        if let Some(s) = self.on_stack.get_mut(m) {
+                            *s = false;
                         }
-                        comp.push(member);
-                        if member == u_val {
+                        comp.push(m);
+                        if m == u {
                             break;
                         }
                     }
                     self.sccs.push(comp);
                 }
-                if let Some(&(parent, _)) = frames.last()
-                    && let Some(p_low) = self.lowlink.get_mut(parent)
+                if let Some(&(p, _)) = frames.last()
+                    && let Some(pl) = self.low.get_mut(p)
                 {
-                    *p_low = (*p_low).min(u_low);
+                    *pl = (*pl).min(ul);
                 }
             }
         }
     }
-
-    fn enter(&mut self, u: usize) {
-        let idx = self.next_index;
-        self.next_index = self.next_index.saturating_add(1);
-        if let Some(slot) = self.index.get_mut(u) {
-            *slot = Some(idx);
-        }
-        if let Some(slot) = self.lowlink.get_mut(u) {
-            *slot = idx;
-        }
-        if let Some(slot) = self.on_stack.get_mut(u) {
-            *slot = true;
-        }
-        self.tarjan_stack.push(u);
-    }
-}
-
-fn build_fair_lasso(
-    graph: &LivenessGraph,
-    edges: &[LivenessEdge],
-    scc: &BTreeSet<String>,
-) -> FairLivelockLasso {
-    let (entry, prefix) = shortest_prefix_to_scc(graph, edges, scc);
-    let cycle = covering_cycle_in_scc(&entry, scc, edges);
-    FairLivelockLasso {
-        scc_states: scc.iter().cloned().collect(),
-        prefix,
-        cycle,
-    }
-}
-
-fn shortest_prefix_to_scc(
-    graph: &LivenessGraph,
-    edges: &[LivenessEdge],
-    scc: &BTreeSet<String>,
-) -> (String, Vec<LassoStep>) {
-    let mut adj: BTreeMap<&str, Vec<&LivenessEdge>> = BTreeMap::new();
-    for edge in edges {
-        adj.entry(edge.from.as_str()).or_default().push(edge);
-    }
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut parent: BTreeMap<String, LassoStep> = BTreeMap::new();
-    let mut queue = VecDeque::new();
-
-    for init in &graph.initial {
-        if scc.contains(init) {
-            return (init.clone(), Vec::new());
-        }
-        if graph.states.contains(init) && visited.insert(init.clone()) {
-            queue.push_back(init.clone());
-        }
-    }
-
-    while let Some(cur) = queue.pop_front() {
-        if let Some(outgoing) = adj.get(cur.as_str()) {
-            for edge in outgoing {
-                if !visited.insert(edge.to.clone()) {
-                    continue;
-                }
-                parent.insert(
-                    edge.to.clone(),
-                    LassoStep {
-                        edge_id: edge.id.clone(),
-                        from: edge.from.clone(),
-                        to: edge.to.clone(),
-                    },
-                );
-                if scc.contains(&edge.to) {
-                    return (edge.to.clone(), reconstruct_path(&edge.to, &parent));
-                }
-                queue.push_back(edge.to.clone());
-            }
-        }
-    }
-
-    let fallback = scc.iter().next().cloned().unwrap_or_default();
-    (fallback, Vec::new())
 }
 
 fn covering_cycle_in_scc(
@@ -629,98 +459,77 @@ fn covering_cycle_in_scc(
     scc: &BTreeSet<String>,
     edges: &[LivenessEdge],
 ) -> Vec<LassoStep> {
-    let internal_edges: Vec<&LivenessEdge> = edges
+    let internal: Vec<_> = edges
         .iter()
-        .filter(|e| scc.contains(&e.from) && scc.contains(&e.to))
+        .filter(|e| has_in(scc, &e.from) && has_in(scc, &e.to))
         .collect();
-
-    let mut cycle = Vec::new();
-    let mut cur = entry.to_owned();
-
-    for edge in internal_edges.iter().filter(|e| e.is_fair) {
-        if cur != edge.from {
-            cycle.extend(shortest_internal_path(&cur, &edge.from, &internal_edges));
+    let mut adj: BTreeMap<&str, Vec<&LivenessEdge>> = BTreeMap::new();
+    for &e in &internal {
+        adj.entry(e.from.as_str()).or_default().push(e);
+    }
+    let (mut cycle, mut cur) = (Vec::new(), entry.to_owned());
+    for &edge in internal.iter().filter(|e| e.is_fair) {
+        if cur != edge.from
+            && let Some((_, path)) = bfs_lasso_path([cur.as_str()], &adj, |s| s == edge.from)
+        {
+            cycle.extend(path);
         }
-        cycle.push(LassoStep {
-            edge_id: edge.id.clone(),
-            from: edge.from.clone(),
-            to: edge.to.clone(),
-        });
+        cycle.push(LassoStep::from_edge(edge));
         cur.clone_from(&edge.to);
     }
-
     if cycle.is_empty()
-        && let Some(first) = internal_edges.iter().find(|e| e.from == cur)
+        && let Some(&first) = adj.get(cur.as_str()).and_then(|l| l.first())
     {
-        cycle.push(LassoStep {
-            edge_id: first.id.clone(),
-            from: first.from.clone(),
-            to: first.to.clone(),
-        });
+        cycle.push(LassoStep::from_edge(first));
         cur.clone_from(&first.to);
     }
-
-    if cur != entry {
-        cycle.extend(shortest_internal_path(&cur, entry, &internal_edges));
+    if cur != entry
+        && let Some((_, path)) = bfs_lasso_path([cur.as_str()], &adj, |s| s == entry)
+    {
+        cycle.extend(path);
     }
     cycle
 }
 
-fn shortest_internal_path(
-    start: &str,
-    goal: &str,
-    internal_edges: &[&LivenessEdge],
-) -> Vec<LassoStep> {
-    if start == goal {
-        return Vec::new();
+fn bfs_lasso_path<'a>(
+    starts: impl IntoIterator<Item = &'a str>,
+    adj: &BTreeMap<&'a str, Vec<&'a LivenessEdge>>,
+    is_goal: impl Fn(&str) -> bool,
+) -> Option<(String, Vec<LassoStep>)> {
+    let (mut visited, mut parent, mut queue) = (
+        BTreeSet::new(),
+        BTreeMap::<&str, &LivenessEdge>::new(),
+        VecDeque::new(),
+    );
+    for start in starts {
+        if is_goal(start) {
+            return Some((start.to_owned(), Vec::new()));
+        }
+        if visited.insert(start) {
+            queue.push_back(start);
+        }
     }
-    let mut adj: BTreeMap<&str, Vec<&LivenessEdge>> = BTreeMap::new();
-    for &edge in internal_edges {
-        adj.entry(edge.from.as_str()).or_default().push(edge);
-    }
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut parent: BTreeMap<String, LassoStep> = BTreeMap::new();
-    let mut queue = VecDeque::new();
-    visited.insert(start.to_owned());
-    queue.push_back(start.to_owned());
-
     while let Some(cur) = queue.pop_front() {
-        if let Some(outgoing) = adj.get(cur.as_str()) {
-            for &edge in outgoing {
-                if !visited.insert(edge.to.clone()) {
-                    continue;
-                }
-                parent.insert(
-                    edge.to.clone(),
-                    LassoStep {
-                        edge_id: edge.id.clone(),
-                        from: edge.from.clone(),
-                        to: edge.to.clone(),
-                    },
-                );
-                if edge.to == goal {
-                    return reconstruct_path(goal, &parent);
-                }
-                queue.push_back(edge.to.clone());
+        for &edge in adj.get(cur).into_iter().flatten() {
+            if !visited.insert(edge.to.as_str()) {
+                continue;
             }
+            parent.insert(edge.to.as_str(), edge);
+            if is_goal(&edge.to) {
+                let (mut rev, mut node, limit) =
+                    (Vec::new(), edge.to.as_str(), parent.len().saturating_add(1));
+                while let Some(&step) = parent.get(node) {
+                    rev.push(LassoStep::from_edge(step));
+                    node = step.from.as_str();
+                    if rev.len() > limit {
+                        break;
+                    }
+                }
+                rev.reverse();
+                return Some((edge.to.clone(), rev));
+            }
+            queue.push_back(edge.to.as_str());
         }
     }
-    Vec::new()
-}
-
-fn reconstruct_path(goal: &str, parent: &BTreeMap<String, LassoStep>) -> Vec<LassoStep> {
-    let mut rev = Vec::new();
-    let mut cur = goal;
-    let mut guard = 0_usize;
-    let limit = parent.len().saturating_add(1);
-    while let Some(step) = parent.get(cur) {
-        rev.push(step.clone());
-        cur = step.from.as_str();
-        guard = guard.saturating_add(1);
-        if guard > limit {
-            break;
-        }
-    }
-    rev.reverse();
-    rev
+    None
 }

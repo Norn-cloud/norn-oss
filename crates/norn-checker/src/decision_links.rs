@@ -21,11 +21,11 @@
 use std::collections::BTreeSet;
 
 use norn_ir::{
-    ActionRoot, ArtifactEnvelope, ArtifactKind, DiagnosticRemediation, DiagnosticSeverity,
-    JsonValue, LINK_CHANGE_MEMBERS, LINK_CHANGE_REQUIRED_MEMBERS, LinkChangeOp, PropertyType,
-    WriteChange,
+    ActionRoot, ArtifactEnvelope, ArtifactKind, JsonValue, LINK_CHANGE_MEMBERS,
+    LINK_CHANGE_REQUIRED_MEMBERS, LinkChangeOp, PropertyType, WriteChange,
 };
 
+use crate::Diagnostic;
 use crate::action_set::{Model, codes as action_codes};
 use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::entity_instance::{EffectiveKind, EffectiveProperty};
@@ -35,7 +35,6 @@ use crate::jdm_profile::codes as jdm_codes;
 use crate::lifecycle_writes::{
     FactSchema as LinkSchema, codes as lifecycle_codes, member, string_enum, type_of,
 };
-use crate::{Diagnostic, DiagnosticCode, Span};
 
 const ITEMS: &str = "payload.outputSchema.properties.links.items";
 const ITEMS_POINTER: &str = "/payload/outputSchema/properties/links/items";
@@ -706,15 +705,7 @@ fn target_matches_declared(model: &Model<'_>, target: &str, declared_target: &st
 }
 
 fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
-    Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new(code),
-        severity: DiagnosticSeverity::Error,
-        message,
-        span: Some(Span::pointer(pointer)),
-        artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
-    }
+    Diagnostic::artifact_error(code, message, artifact, pointer)
 }
 
 /// A decide graph's input or output record: every `members` (plus any

@@ -43,7 +43,7 @@ norn-ui-checker = { path = "../norn-ui-checker" }
 norn-ir = { path = "../norn-ir" }
 # The kernel PDP and the Cedar schema projected from the cell model decide data reads.
 norn-kernel = { path = "../norn-kernel" }
-norn-projections = { path = "../norn-projections" }
+norn-projections = { path = "../norn-projections", features = ["data-science"] }
 # Query-string decoding for the fetch dispatch.
 # Reads a host token's key id to rate-limit JWKS refetches; never trusts it.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }

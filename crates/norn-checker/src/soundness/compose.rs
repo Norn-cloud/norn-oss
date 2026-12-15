@@ -19,11 +19,11 @@ pub mod codes {
     pub const SYNC_CONFLICT: &str = "lifecycle.soundness.sync_conflict";
     /// The composed machine exceeds [`super::MAX_PRODUCT_STATES`].
     pub const PRODUCT_LIMIT: &str = "lifecycle.soundness.product_limit";
-    /// A Quint module name is not a plain identifier.
+    /// A generated model module name is not a plain identifier.
     pub const INVALID_MODULE_NAME: &str = "lifecycle.soundness.invalid_module_name";
 }
 
-/// Why a composition or its Quint export is refused.
+/// Why a composition or its model export is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeError {
     /// [`codes::SYNC_CONFLICT`]: the UI edge label named twice.
@@ -287,46 +287,4 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
     }
     product.net.states = product.pairs.len();
     Ok(product)
-}
-
-/// The net as a Quint module for the obligations path (PROOF-QUINT-1 style syntax emission):
-/// `s` is the state index, `step` is any declared edge (may and must alike, so it
-/// over-approximates), and `ending` names the ending states. Liveness and fairness questions
-/// (leads-to under fairness) are asked of this module; option to complete stays [`super::analyse`].
-///
-/// # Errors
-/// `module` is not a plain identifier.
-pub fn quint(net: &Net, module: &str) -> Result<String, ComposeError> {
-    let mut chars = module.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return Err(ComposeError::InvalidModuleName);
-    }
-    let set = |states: Vec<usize>| -> String {
-        let items: Vec<String> = states.iter().map(ToString::to_string).collect();
-        format!("Set({})", items.join(", "))
-    };
-    let initial = set(net.initial.clone());
-    let endings = set(net
-        .endings
-        .iter()
-        .enumerate()
-        .filter(|(_, ending)| ending.is_some())
-        .map(|(state, _)| state)
-        .collect());
-    let steps: Vec<String> = net
-        .edges
-        .iter()
-        .map(|edge| format!("    all {{ s == {}, s' = {} }},", edge.from, edge.to))
-        .collect();
-    let step = if steps.is_empty() {
-        "  action step = s' = s".to_owned()
-    } else {
-        format!("  action step = any {{\n{}\n  }}", steps.join("\n"))
-    };
-    Ok(format!(
-        "module {module} {{\n  var s: int\n  action init = {{\n    nondet i = {initial}.oneOf()\n    s' = i\n  }}\n{step}\n  val ending = {endings}.contains(s)\n  val inRange = s >= 0 and s < {}\n}}\n",
-        net.states
-    ))
 }

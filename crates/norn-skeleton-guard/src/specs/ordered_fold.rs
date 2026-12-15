@@ -179,8 +179,8 @@ rule explicitly branches before division. No f64 conversion, implicit rounding,
 ordinary ZEN division or nullable arithmetic fallback satisfies this policy.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/scaled.rs",
-                "vendor/zen/core/expression/src/vm/vm.rs",
+                "crates/norn-core/src/scaled.rs",
+                "crates/norn-core/src/eval.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
             section: Some("transition"),
@@ -274,7 +274,7 @@ quotient uses the declared rounding and exact remainder, never decimal division.
 half_even tests coefficient parity, including negative values. Scale is 0..18.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/scaled.rs",
+                "crates/norn-core/src/scaled.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
             section: Some("scaled-vm"),
@@ -320,7 +320,7 @@ Fuel is shared by selection, initial, sorting, helper graphs and value copies.
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
-                "vendor/zen/core/expression/src/meter.rs",
+                "crates/norn-expr/src/fuel.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
             section: Some("execution"),
@@ -383,7 +383,7 @@ charges n times one plus its bytes, conservatively bounding identity searches.
 ",
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
-                "vendor/zen/core/expression/src/meter.rs",
+                "crates/norn-expr/src/fuel.rs",
             ],
             section: Some("execution"),
             params: Map(&[
@@ -431,8 +431,8 @@ loading, so a standalone proof of that path is not supplied here. The arithmetic
 and meter proofs cover only the engine methods and scopes listed below.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/scaled.rs",
-                "vendor/zen/core/expression/src/meter.rs",
+                "crates/norn-core/src/scaled.rs",
+                "crates/norn-expr/src/fuel.rs",
             ],
             section: Some("core-correspondence"),
             params: Map(&[]),
@@ -464,7 +464,7 @@ u32 targets and full-width decimal overflow witnesses. The Lean scaled proof
 covers the extracted rescale core over all inputs.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/scaled.rs",
+                "crates/norn-core/src/scaled.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
                 "verification/exact-arith-v1/ScaledProof.lean",
             ],
@@ -641,8 +641,8 @@ negative divisors, inexact refusal, zero division, scale and overflow boundaries
 and VM dispatch with shared fuel. The scaled policy is scoped to this fold and its helper closure.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/scaled.rs",
-                "vendor/zen/core/expression/src/vm/vm.rs",
+                "crates/norn-core/src/scaled.rs",
+                "crates/norn-core/src/eval.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
             section: Some("scaled-vm"),
@@ -662,7 +662,7 @@ correspondence tests exercise these boundaries after earlier successful steps.
             evidence: &[
                 "crates/norn-expr/src/decision/fold.rs",
                 "crates/norn-expr/src/decision/step.rs",
-                "vendor/zen/core/expression/src/scaled.rs",
+                "crates/norn-core/src/scaled.rs",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
             section: Some("execution"),
@@ -689,8 +689,8 @@ iterative walk charges nodes and pending children before allocating traversal
 work. No caller can attach a profile and pass excess-precision values through.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/vm/vm.rs",
-                "vendor/zen/core/expression/src/scaled.rs",
+                "crates/norn-core/src/eval.rs",
+                "crates/norn-core/src/scaled.rs",
             ],
             section: Some("execution"),
             params: Map(&[]),
@@ -720,9 +720,9 @@ additional unit and every later charge. The diagnostic total saturates at
 u64::MAX when the rejected mathematical total is wider; accepted fuel never wraps.
 ",
             evidence: &[
-                "vendor/zen/core/expression/src/meter_core.rs",
-                "vendor/zen/core/expression/src/meter.rs",
-                "vendor/zen/core/expression/src/scaled.rs",
+                "crates/norn-expr/src/fuel_core.rs",
+                "crates/norn-expr/src/fuel.rs",
+                "crates/norn-core/src/scaled.rs",
                 "verification/exact-arith-v1/QuotientProof.lean",
                 "verification/exact-arith-v1/ScaledProof.lean",
             ],

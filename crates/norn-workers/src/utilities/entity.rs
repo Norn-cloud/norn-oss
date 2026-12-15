@@ -4,7 +4,7 @@ use rapidfuzz::distance::levenshtein;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::parsers::text::normalize_digits;
+use crate::parsers::text::normalize_digits_cow;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entity<'a> {
@@ -72,23 +72,34 @@ impl Index {
 #[derive(Clone, Debug)]
 struct Name {
     normalized: String,
+    char_len: usize,
     tokens: BTreeSet<String>,
 }
 
 impl Name {
     fn parse(name: &str) -> Self {
-        let normalized: String = normalize_digits(name)
+        let raw = normalize_digits_cow(name);
+        let cleaned: String = raw
             .nfkc()
             .flat_map(char::to_lowercase)
             .filter(|ch| !unicode_normalization::char::is_combining_mark(*ch))
             .collect();
-        let words: Vec<_> = normalized
+        let mut normalized = String::with_capacity(cleaned.len());
+        let mut tokens = BTreeSet::new();
+        for word in cleaned
             .split(|ch: char| !ch.is_alphanumeric())
             .filter(|word| !word.is_empty())
-            .collect();
-        let tokens = words.iter().map(|word| (*word).to_owned()).collect();
+        {
+            if !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            normalized.push_str(word);
+            insert_token(&mut tokens, word);
+        }
+        let char_len = normalized.chars().count();
         Self {
-            normalized: words.join(" "),
+            normalized,
+            char_len,
             tokens,
         }
     }
@@ -107,15 +118,16 @@ impl Name {
 }
 
 fn score(id: &str, a: &Name, b: &Name) -> Candidate {
-    let length = a
-        .normalized
-        .chars()
-        .count()
-        .max(b.normalized.chars().count());
+    let length = a.char_len.max(b.char_len);
     let edits = levenshtein::distance(a.normalized.chars(), b.normalized.chars());
     let edit_score = ratio(length.saturating_sub(edits), length);
     let shared_tokens: Vec<_> = a.tokens.intersection(&b.tokens).cloned().collect();
-    let token_score = ratio(shared_tokens.len(), a.tokens.union(&b.tokens).count());
+    let union_len = a
+        .tokens
+        .len()
+        .saturating_add(b.tokens.len())
+        .saturating_sub(shared_tokens.len());
+    let token_score = ratio(shared_tokens.len(), union_len);
     Candidate {
         id: id.to_owned(),
         score_per_mille: edit_score
@@ -133,4 +145,10 @@ fn ratio(value: usize, total: usize) -> usize {
         .saturating_mul(1000)
         .checked_div(total)
         .unwrap_or_default()
+}
+
+fn insert_token(tokens: &mut BTreeSet<String>, word: &str) {
+    if !tokens.contains(word) {
+        tokens.insert(word.to_owned());
+    }
 }

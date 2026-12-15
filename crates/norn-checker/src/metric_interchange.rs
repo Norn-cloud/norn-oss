@@ -19,11 +19,9 @@ use crate::{Diagnostic, EffectiveCatalog, Span};
 const ID: &str = "_norn_identity";
 const FROM: &str = "_from_identity";
 const TO: &str = "_to_identity";
-
 fn gap(at: &str, message: impl Into<String>) -> Diagnostic {
     error(codes::IMPORT_GAP, message.into(), Span::pointer(at))
 }
-
 fn decode_path(error: &serde_path_to_error::Error<serde_json::Error>, at: &str) -> Diagnostic {
     let segments = error.path().iter().map(|segment| match segment {
         serde_path_to_error::Segment::Seq { index } => index.to_string(),
@@ -34,7 +32,6 @@ fn decode_path(error: &serde_path_to_error::Error<serde_json::Error>, at: &str) 
     let suffix = Span::from_segments(segments).pointer;
     gap(&format!("{at}{suffix}"), error.inner().to_string())
 }
-
 #[allow(
     clippy::result_large_err,
     reason = "retain the structured boundary diagnostic and exact source path"
@@ -46,7 +43,6 @@ fn decode_flow(data: &str, at: &str) -> Result<norn_ir::metric::MetricFlowMetric
     decoder.end().map_err(|error| gap(at, error.to_string()))?;
     Ok(flow)
 }
-
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -72,7 +68,6 @@ fn field(name: String, time: bool) -> Field {
 fn path_expression(root: &str, path: &DimensionPath) -> String {
     format!("{}.{}", quoted(root), quoted(&field_name(path)))
 }
-
 fn metricflow_name(name: &str) -> String {
     if !name.contains('.') && !name.contains("__") && !name.ends_with('_') && name.len() >= 2 {
         return name.into();
@@ -87,14 +82,12 @@ fn metricflow_name(name: &str) -> String {
     }
     alias
 }
-
 fn projected_filter(rendered: &str) -> Option<String> {
     rendered
         .split_once(" FILTER (WHERE ")
         .and_then(|(_, filter)| filter.strip_suffix(')'))
         .map(str::to_owned)
 }
-
 #[allow(
     clippy::too_many_lines,
     clippy::result_large_err,
@@ -219,7 +212,6 @@ fn simple_expression(definition: &MetricDefinition) -> Result<String, Diagnostic
         )),
     }
 }
-
 /// Generate canonical semantic datasets/relationships from the admitted effective ontology.
 /// Link datasets preserve N:M and 1:N via edge keys; x-norn retains minimum cardinality.
 ///
@@ -372,7 +364,6 @@ pub fn ontology_projection(
         Err(out)
     }
 }
-
 /// Build a Norn metric file, including its generated ontology projection.
 ///
 /// # Errors
@@ -564,7 +555,6 @@ pub fn generate_metric_ir(
         }],
     })
 }
-
 /// Strip only Norn extension members; DBT data already contains only `MetricFlow` fields.
 ///
 /// # Errors
@@ -590,7 +580,6 @@ pub fn export_osi(document: &MetricIR) -> Result<Value, serde_json::Error> {
     strip(&mut value);
     Ok(value)
 }
-
 /// Explicit ontology and policy bindings for an external import.
 #[derive(Debug, Clone, Default)]
 pub struct OntologyBinding {
@@ -603,7 +592,6 @@ pub struct OntologyBinding {
     /// Missing Norn policies keyed by metric name; no guessed owner or authorization.
     pub policies: BTreeMap<String, MetricNorn>,
 }
-
 /// Import a native file by checking its DBT calculations and re-generating the ontology.
 /// Independently edited datasets, relationships or expression text are rejected.
 ///
@@ -634,7 +622,6 @@ pub fn admit_metric_ir(
     }
     Ok(definitions)
 }
-
 #[allow(
     clippy::too_many_lines,
     clippy::result_large_err,
@@ -745,7 +732,6 @@ fn decode_dbt_metrics(
         Err(out)
     }
 }
-
 /// Import measure-based or modern `MetricFlow` samples with explicit ontology binding.
 /// Expressions, filters and time-spine/offset semantics outside the profile produce gaps.
 ///
@@ -1117,6 +1103,8 @@ pub fn import_osi(
     }
     let mut definitions = Vec::new();
     for (index, metric) in model.metrics.iter().enumerate() {
+        let at = format!("/semantic_model/0/metrics/{index}");
+        let fail = |suffix: &str, msg: &str| vec![gap(&format!("{at}{suffix}"), msg)];
         if metric
             .custom_extensions
             .iter()
@@ -1134,66 +1122,53 @@ pub fn import_osi(
             let projected = original
                 .first()
                 .ok_or_else(|| vec![gap("/metrics", "Missing DBT metric")])?;
-            if expression(simple_expression(projected).map_err(|d| vec![d])?) != metric.expression {
-                return Err(vec![gap(
-                    &format!("/semantic_model/0/metrics/{index}/expression"),
+            let expr_match = expression(simple_expression(projected).map_err(|d| vec![d])?);
+            if expr_match != metric.expression {
+                return Err(fail(
+                    "/expression",
                     "OSI expression and DBT calculation disagree",
-                )]);
+                ));
             }
             definitions.extend(decode_dbt_metrics(&single, binding)?);
             continue;
         }
-        let at = format!("/semantic_model/0/metrics/{index}");
-        let dialect = metric
-            .expression
-            .dialects
+        let dialects = &metric.expression.dialects;
+        let dialect = dialects
             .first()
-            .filter(|_| metric.expression.dialects.len() == 1)
-            .filter(|e| e.dialect == Dialect::AnsiSql)
+            .filter(|e| dialects.len() == 1 && e.dialect == Dialect::AnsiSql)
             .ok_or_else(|| {
-                vec![gap(
-                    &format!("{at}/expression"),
+                fail(
+                    "/expression",
                     "Import profile requires exactly one ANSI_SQL expression",
-                )]
+                )
             })?;
-        let grammar = regex_lite::Regex::new(r"^\s*(SUM|COUNT|AVG|MIN|MAX)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*$").map_err(|e| vec![gap(&at, e.to_string())])?;
-        let captures = grammar.captures(&dialect.expression).ok_or_else(|| vec![gap(&format!("{at}/expression/dialects/0/expression"), "Opaque expression: only a single bound dataset.property aggregate is imported without DBT metadata")])?;
-        let dataset = captures.get(2).map_or("", |m| m.as_str());
-        let property = captures.get(3).map_or("", |m| m.as_str());
+        let (agg, dataset, property) = parse_ansi_aggregate(&dialect.expression).ok_or_else(|| {
+            fail(
+                "/expression/dialects/0/expression",
+                "Opaque expression: only a single bound dataset.property aggregate is imported without DBT metadata",
+            )
+        })?;
         let root = binding
             .datasets
             .get(dataset)
-            .ok_or_else(|| vec![gap(&format!("{at}/expression"), "Missing dataset binding")])?;
+            .ok_or_else(|| fail("/expression", "Missing dataset binding"))?;
         let amount = binding
             .fields
             .get(&format!("{dataset}.{property}"))
             .filter(|p| p.links.is_empty())
-            .ok_or_else(|| {
-                vec![gap(
-                    &format!("{at}/expression"),
-                    "Missing direct property binding",
-                )]
-            })?;
-        let policy = binding.policies.get(&metric.name).ok_or_else(|| {
-            vec![gap(
-                &format!("{at}/x-norn"),
-                "Missing explicit owner/governance/time policy",
-            )]
-        })?;
+            .ok_or_else(|| fail("/expression", "Missing direct property binding"))?;
+        let policy = binding
+            .policies
+            .get(&metric.name)
+            .ok_or_else(|| fail("/x-norn", "Missing explicit owner/governance/time policy"))?;
         let time = policy.time_dimension.as_ref().ok_or_else(|| {
-            vec![gap(
-                &format!("{at}/x-norn/timeDimension"),
+            fail(
+                "/x-norn/timeDimension",
                 "OSI has no agg_time_dimension; explicit ontology time binding required",
-            )]
+            )
         })?;
-        let agg = match captures.get(1).map(|m| m.as_str()) {
-            Some("SUM") => norn_ir::metric::MeasureAggregate::Sum,
-            Some("COUNT") => norn_ir::metric::MeasureAggregate::Count,
-            Some("AVG") => norn_ir::metric::MeasureAggregate::Avg,
-            Some("MIN") => norn_ir::metric::MeasureAggregate::Min,
-            Some("MAX") => norn_ir::metric::MeasureAggregate::Max,
-            Some(_) | None => return Err(vec![gap(&at, "Unsupported aggregate")]),
-        };
+        let mut norn = policy.clone();
+        norn.derived = None;
         definitions.push(MetricDefinition {
             name: metric.name.clone(),
             label: metric.name.clone(),
@@ -1209,12 +1184,32 @@ pub fn import_osi(
                 }),
                 ..Default::default()
             },
-            norn: {
-                let mut norn = policy.clone();
-                norn.derived = None;
-                norn
-            },
+            norn,
         });
     }
     generate_metric_ir(&model.name, &definitions, catalog)
+}
+
+fn parse_ansi_aggregate(expr: &str) -> Option<(norn_ir::metric::MeasureAggregate, &str, &str)> {
+    use norn_ir::metric::MeasureAggregate::{Avg, Count, Max, Min, Sum};
+    let ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
+    let ident = |s: &str| {
+        s.as_bytes()
+            .first()
+            .is_some_and(|b| *b == b'_' || b.is_ascii_alphabetic())
+            && s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+    };
+    let (func, inner) = expr.trim_matches(ws).strip_suffix(')')?.split_once('(')?;
+    let aggs = [
+        ("SUM", Sum),
+        ("COUNT", Count),
+        ("AVG", Avg),
+        ("MIN", Min),
+        ("MAX", Max),
+    ];
+    let agg = aggs
+        .into_iter()
+        .find_map(|(k, v)| (k == func).then_some(v))?;
+    let (dataset, property) = inner.trim_matches(ws).split_once('.')?;
+    (ident(dataset) && ident(property)).then_some((agg, dataset, property))
 }

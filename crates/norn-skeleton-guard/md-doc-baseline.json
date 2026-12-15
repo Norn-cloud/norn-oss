@@ -68,11 +68,6 @@
     "sdks/python/examples/README.md": 1462,
     "sdks/python/regression/README.md": 3602,
     "tools/norn-ts/README.md": 3876,
-    "tools/norn-ts/fixtures/jewelry/contract.md": 2139,
-    "vendor/zen/README.md": 1149,
-    "vendor/zen/core/expression/README.md": 1725,
-    "vendor/zen/core/macros/README.md": 935,
-    "vendor/zen/core/template/README.md": 1078,
-    "vendor/zen/core/types/README.md": 1077
+    "tools/norn-ts/fixtures/jewelry/contract.md": 2139
   }
 }

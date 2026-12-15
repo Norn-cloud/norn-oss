@@ -4,7 +4,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Artifact, EvidenceProvenance, Parsed, Result, WorkerError, invalid,
+    Artifact, EvidenceProvenance, Parsed, Result, ResultExt as _, WorkerError, canonical_json,
+    invalid,
     media::archive::{self, ArchiveFormat, Member},
 };
 
@@ -47,24 +48,26 @@ pub fn pack(artifacts: &[Member], signing: Signing<'_>) -> Result<Artifact> {
         return Err(invalid("evidence pack", "artifact name is reserved"));
     }
     let manifest = manifest(artifacts.iter());
-    let json = canonical(&manifest)?;
-    let signature = match signing {
+    let json = canonical_json("evidence manifest", &manifest)?;
+    let signature_member = match signing {
         Signing::Unsigned => None,
-        Signing::Ed25519(key) => Some(key.sign(&json).to_bytes().to_vec()),
-    };
-    let mut members = artifacts.to_vec();
-    if let Some(bytes) = signature {
-        members.push(Member {
+        Signing::Ed25519(key) => Some(Member {
             name: SIGNATURE.to_owned(),
-            bytes,
-        });
-    }
-    members.push(Member {
+            bytes: key.sign(&json).to_bytes().to_vec(),
+        }),
+    };
+    let manifest_member = Member {
         name: MANIFEST.to_owned(),
-        bytes: json.clone(),
-    });
-    let packed = archive::pack(&members, ArchiveFormat::Zip)?;
-    Ok(Artifact::new(&json, packed.bytes, Vec::new()))
+        bytes: json,
+    };
+    let mut members: Vec<&Member> = Vec::with_capacity(artifacts.len().saturating_add(2));
+    members.extend(artifacts.iter());
+    if let Some(signature) = &signature_member {
+        members.push(signature);
+    }
+    members.push(&manifest_member);
+    let packed = archive::pack_zip(&members)?;
+    Ok(Artifact::new(&manifest_member.bytes, packed, Vec::new()))
 }
 
 /// Verify manifest bytes, complete membership, digests and requested signature
@@ -78,9 +81,9 @@ pub fn verify(bytes: &[u8], verification: Verification<'_>) -> Result<Parsed<Man
         .ok_or(WorkerError::Integrity("missing manifest"))?
         .bytes
         .as_slice();
-    let expected: Manifest = serde_json::from_slice(manifest_bytes)
-        .map_err(|error| invalid("evidence manifest", error))?;
-    if expected.version != 1 || canonical(&expected)? != manifest_bytes {
+    let expected: Manifest =
+        serde_json::from_slice(manifest_bytes).or_invalid("evidence manifest")?;
+    if expected.version != 1 || canonical_json("evidence manifest", &expected)? != manifest_bytes {
         return Err(WorkerError::Integrity(
             "noncanonical or unsupported manifest",
         ));
@@ -89,8 +92,8 @@ pub fn verify(bytes: &[u8], verification: Verification<'_>) -> Result<Parsed<Man
     match (verification, signature) {
         (Verification::Unsigned, None) => {}
         (Verification::Ed25519(key), Some(signature)) => {
-            let signature = Signature::from_slice(&signature.bytes)
-                .map_err(|error| invalid("Ed25519 signature", error))?;
+            let signature =
+                Signature::from_slice(&signature.bytes).or_invalid("Ed25519 signature")?;
             if key.verify_strict(manifest_bytes, &signature).is_err() {
                 return Err(WorkerError::Integrity("invalid signature"));
             }
@@ -127,9 +130,4 @@ fn manifest<'a>(members: impl Iterator<Item = &'a Member>) -> Manifest {
         version: 1,
         artifacts,
     }
-}
-
-fn canonical(manifest: &Manifest) -> Result<Vec<u8>> {
-    norn_canonical::canonical_json_exact_of(manifest)
-        .map_err(|error| invalid("evidence manifest", error))
 }

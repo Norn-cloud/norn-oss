@@ -133,3 +133,17 @@ pub(crate) fn loss(kind: LossKind, location: impl Into<String>, detail: impl Int
         detail: detail.into(),
     }
 }
+
+pub(crate) trait ResultExt<T> {
+    fn or_invalid(self, format: &'static str) -> Result<T>;
+}
+
+impl<T, E: std::fmt::Display> ResultExt<T> for std::result::Result<T, E> {
+    fn or_invalid(self, format: &'static str) -> Result<T> {
+        self.map_err(|error| invalid(format, error))
+    }
+}
+
+pub(crate) fn canonical_json<T: Serialize>(format: &'static str, value: &T) -> Result<Vec<u8>> {
+    norn_canonical::canonical_json_exact_of(value).or_invalid(format)
+}

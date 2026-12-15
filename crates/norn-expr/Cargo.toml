@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "ZEN Expression type environment + static checker (ring 0)"
+description = "Typed Core expression type environment, closed schemas, and turn fuel (ring 0)"
 autotests = false
 
 [lib]
@@ -24,9 +24,11 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 # canonical form (re-exported) it is content-addressed with.
 norn-ir = { path = "../norn-ir" }
 norn-core = { path = "../norn-core" }
-zen-expression = { workspace = true }
 # Typed admission and evaluation errors of the decision graph API.
 thiserror = "2.0.20"
+
+[build-dependencies]
+norn-canonical = { path = "../norn-canonical" }
 
 [lints]
 workspace = true
