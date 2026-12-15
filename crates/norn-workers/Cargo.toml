@@ -7,9 +7,10 @@ publish.workspace = true
 description = "Stateless parsers, utilities, and media transformations for Norn"
 autotests = false
 
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
 
 [dependencies]
 aes = "0.9"
@@ -55,9 +56,6 @@ zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 lopdf = { version = "0.48", default-features = false, features = ["wasm_js"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 
 [lints]
 workspace = true

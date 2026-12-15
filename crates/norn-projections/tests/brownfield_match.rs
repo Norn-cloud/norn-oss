@@ -22,7 +22,7 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
         .split('/')
         .collect();
     let reals = [0.0, 0.5, 1.0, 1.5, -0.1, 1e-9, f64::NAN, f64::INFINITY];
-    crate::hegel(48, |tc| {
+    super::hegel(48, |tc| {
         let pick = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
         let field = |at| {
             let (source, city) = (

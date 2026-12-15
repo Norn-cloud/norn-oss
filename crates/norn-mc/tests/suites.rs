@@ -4,9 +4,9 @@
     clippy::indexing_slicing,
     reason = "fixtures fail loudly"
 )]
+#[path = "fixtures.rs"]
 mod fixtures;
-
-use crate::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, switch_job, verdict};
+use self::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, switch_job, verdict};
 use norn_ir::Lifecycle;
 use norn_mc::{
     ClaimFault, FairnessMode, LifecycleModel, McConfig, McModel, McOutcome, Property,

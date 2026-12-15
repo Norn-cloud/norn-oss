@@ -9,14 +9,13 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+test = false
+doctest = false
 
 [[bin]]
 name = "norn-kpi-bench"
 path = "src/main.rs"
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+test = false
 
 [dependencies]
 norn-cell = { path = "../norn-cell" }
@@ -27,9 +26,6 @@ norn-olap-datafusion = { path = "../norn-olap-datafusion" }
 norn-projections = { path = "../norn-projections", features = ["data-science"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
-
-[dev-dependencies]
-norn-testkit = { path = "../norn-testkit" }
 
 [lints]
 workspace = true

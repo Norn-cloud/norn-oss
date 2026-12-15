@@ -60,7 +60,7 @@ fn report(benchmarks: Vec<BenchmarkKpi>, scaling: Vec<ScalingKpi>) -> KpiReport 
 
 #[test]
 fn reports_round_trip_through_json_and_apply_budgets() {
-    crate::check_property(48..=52, |latency| {
+    self::check_property(48..=52, |latency| {
         for power in 0..=3 {
             let p99_us = f64::from(latency);
             let work_at_4n = 10_u64.saturating_mul(4_u64.pow(power));
@@ -80,7 +80,7 @@ fn reports_round_trip_through_json_and_apply_budgets() {
 }
 #[test]
 fn percentiles_use_nearest_rank() {
-    crate::check_property(0..=100_usize, |n| {
+    self::check_property(0..=100_usize, |n| {
         let samples: Vec<_> = (1..=u64::try_from(n).unwrap()).collect();
         for p in 0..=100_usize {
             let rank = (1..=n)

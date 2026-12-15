@@ -637,7 +637,7 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
   const libTable = isRecord(manifest.lib) ? manifest.lib : null
   const libRel = typeof libTable?.path === "string" ? libTable.path : "src/lib.rs"
   const libFull = join(crateDir, libRel)
-  if (isRegularFile(libFull)) {
+  if (libTable?.test !== false && isRegularFile(libFull)) {
     const libName = typeof libTable?.name === "string" ? libTable.name : pkgName
     targets.push({ kind: "lib", name: libName, entryPath: libFull })
   }
@@ -651,7 +651,9 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
     const full = resolve(crateDir, rel)
     if (isRegularFile(full)) {
       seenBinPaths.add(full)
-      targets.push({ kind: "bin", name: entry.name, entryPath: full })
+      if (entry.test !== false) {
+        targets.push({ kind: "bin", name: entry.name, entryPath: full })
+      }
     }
   }
   if (autoBins) {
@@ -844,9 +846,12 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
     const rustPackages: string[] = []
     const rustTests: RustTestCase[] = []
     const unwalkedRustTestFiles: string[] = []
+    const visitedFiles = new Set<string>()
+    const crateDirs: string[] = []
 
     for (const member of members) {
       const crateDir = join(root, member)
+      crateDirs.push(crateDir)
       const manifestPath = join(crateDir, "Cargo.toml")
       const manifestText = yield* readFileText(manifestPath)
       const manifest = yield* Effect.try({
@@ -860,7 +865,6 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
       rustPackages.push(pkgName)
 
       const targets = discoverCrateTargets(crateDir, manifest, pkgName)
-      const visitedFiles = new Set<string>()
 
       // First collect shared support helper heavy names across crate test support files
       const crateHeavySupportHelpers = new Set<string>()
@@ -890,6 +894,13 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           readonly isRootOrModRs: boolean
         }[] = [{ filePath: resolve(target.entryPath), modPrefix: [], isRootOrModRs: true }]
         const visitedInTarget = new Set<string>()
+        const reachedFiles: {
+          readonly filePath: string
+          readonly relFile: string
+          readonly parsed: ParsedRustFile
+          readonly fnReasons: ReadonlyMap<ParsedRustFn, readonly string[]>
+        }[] = []
+        const targetHeavySupportHelpers = new Set<string>(crateHeavySupportHelpers)
 
         while (stack.length > 0) {
           const item = stack.pop()!
@@ -902,12 +913,42 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           const parsed = parseRustSource(rawSrc, item.modPrefix)
           const relFile = normalizeSlash(relative(root, item.filePath))
           const fnReasons = classifyFileFunctions(parsed, rawSrc, relFile)
+          reachedFiles.push({ filePath: item.filePath, relFile, parsed, fnReasons })
 
+          if (
+            relFile.endsWith("/tests/suites.rs") ||
+            relFile.endsWith("/tests/support.rs") ||
+            relFile.includes("/tests/support/")
+          ) {
+            for (const [fn, reasons] of fnReasons.entries()) {
+              if (!fn.isTest && reasons.length > 0) {
+                targetHeavySupportHelpers.add(fn.name)
+              }
+            }
+          }
+
+          for (const extMod of parsed.externalMods) {
+            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod)
+            if (!resolved) continue
+            const modParts = extMod.modPath ? extMod.modPath.split("::") : []
+            const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs })
+          }
+
+          for (const inc of parsed.includes) {
+            const resolved = resolve(dirname(item.filePath), inc.relPath)
+            if (!isRegularFile(resolved)) continue
+            const modParts = inc.modPath ? inc.modPath.split("::") : []
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs })
+          }
+        }
+
+        for (const { relFile, parsed, fnReasons } of reachedFiles) {
           for (const fn of parsed.fns) {
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
             // Cross-module crate helper propagation (e.g., `super::assert_hegel(...)`, `support::hegel(...)`)
-            for (const helper of crateHeavySupportHelpers) {
+            for (const helper of targetHeavySupportHelpers) {
               const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
               if (callRe.test(fn.body)) {
                 const tag = `crate-helper:${helper}`
@@ -942,25 +983,12 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
               reasons,
             })
           }
-
-          for (const extMod of parsed.externalMods) {
-            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod)
-            if (!resolved) continue
-            const modParts = extMod.modPath ? extMod.modPath.split("::") : []
-            const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs })
-          }
-
-          for (const inc of parsed.includes) {
-            const resolved = resolve(dirname(item.filePath), inc.relPath)
-            if (!isRegularFile(resolved)) continue
-            const modParts = inc.modPath ? inc.modPath.split("::") : []
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs })
-          }
         }
       }
+    }
 
-      // Verify no `.rs` file with `#[test]` / `#[hegel::test]` was left unwalked in `src/` or `tests/`
+    // Verify no `.rs` file with `#[test]` / `#[hegel::test]` was left unwalked in `src/` or `tests/`
+    for (const crateDir of crateDirs) {
       for (const dirName of ["src", "tests"] as const) {
         for (const rsFile of listRsFilesRecursive(join(crateDir, dirName))) {
           if (visitedFiles.has(rsFile)) continue
@@ -1267,7 +1295,7 @@ export function verifyInventoryAndParity(
       { pkg: "norn-cell", kind: "test", match: "dpor_cell_interleavings::" },
       { pkg: "norn-cell", kind: "lib", match: "dst_protocols::" },
       { pkg: "norn-cell-do", kind: "test", match: "faults::" },
-      { pkg: "norn-testkit", kind: "test", match: "pack_mbt_adversarial::" },
+      { pkg: "norn-tests-runtime", kind: "test", match: "pack_mbt_adversarial::" },
     ]
     for (const exp of expectedHeavySubstrings) {
       const found = activeRust.some(

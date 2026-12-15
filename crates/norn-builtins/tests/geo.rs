@@ -33,7 +33,7 @@ fn distance_is_the_haversine_distance_in_whole_metres() -> Result<(), String> {
         })
         .chain([(30.0444, 31.2357), (31.2001, 29.9187), (89.999_999, 0.0)])
         .collect();
-    crate::check_oracle(&points, |&(a, b)| -> Result<(), String> {
+    super::check_oracle(&points, |&(a, b)| -> Result<(), String> {
         for &(c, d) in &points {
             let (x, y) = (a.to_radians(), c.to_radians());
             let cos = x.sin() * y.sin() + x.cos() * y.cos() * (b - d).to_radians().cos();
@@ -85,7 +85,7 @@ fn point_in_shape_includes_the_boundary() {
 
 #[test]
 fn coordinates_decode_to_the_nearest_binary64() -> Result<(), String> {
-    crate::check_oracle(-89..90, |lat| -> Result<(), String> {
+    super::check_oracle(-89..90, |lat| -> Result<(), String> {
         let cell = |s: &str| {
             GeoFunction::H3Cell
                 .call(

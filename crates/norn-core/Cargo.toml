@@ -9,10 +9,7 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
-
-[[test]]
-name = "suites"
-path = "tests/suites.rs"
+doctest = false
 
 [dependencies]
 # Pure civil calendar and TZif reader for the pinned offline 2025b tzdb bundle

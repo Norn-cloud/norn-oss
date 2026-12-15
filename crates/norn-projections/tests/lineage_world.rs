@@ -54,7 +54,7 @@ fn lineage_explicit_fork_queries_stay_in_the_selected_world() {
 }
 #[test]
 fn lineage_requires_an_explicit_world_even_without_commits() {
-    crate::check_property(1..=8, |version| {
+    super::check_property(1..=8, |version| {
         let mut input = input();
         input.world.clear();
         input.commits.clear();

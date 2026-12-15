@@ -4314,7 +4314,6 @@ dependencies = [
  "h3o",
  "norn-ir",
  "norn-kernel",
- "norn-testkit",
  "serde",
  "serde_json",
 ]
@@ -4504,9 +4503,7 @@ version = "0.1.0"
 dependencies = [
  "norn-canonical",
  "norn-ir",
- "norn-testkit",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4600,7 +4597,6 @@ dependencies = [
  "norn-match",
  "norn-olap-datafusion",
  "norn-projections",
- "norn-testkit",
  "serde",
  "serde_json",
 ]
@@ -4610,7 +4606,6 @@ name = "norn-match"
 version = "0.1.0"
 dependencies = [
  "norn-ir",
- "norn-testkit",
 ]
 
 [[package]]
@@ -4619,9 +4614,7 @@ version = "0.1.0"
 dependencies = [
  "norn-core",
  "norn-ir",
- "norn-testkit",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4690,6 +4683,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-tests-core"
+version = "0.1.0"
+dependencies = [
+ "hegeltest",
+ "jsonschema",
+ "norn-builtins",
+ "norn-checker",
+ "norn-core",
+ "norn-datalog",
+ "norn-formats",
+ "norn-ir",
+ "norn-kernel",
+ "norn-match",
+ "norn-mc",
+ "norn-projections",
+ "norn-testkit",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "norn-tests-runtime"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hegeltest",
+ "iban",
+ "image",
+ "jiff",
+ "lopdf",
+ "norn-authoring",
+ "norn-authz",
+ "norn-cell",
+ "norn-checker",
+ "norn-core",
+ "norn-intake-gateway",
+ "norn-ir",
+ "norn-kernel",
+ "norn-kpi-bench",
+ "norn-olap-datafusion",
+ "norn-testkit",
+ "norn-workers",
+ "parquet",
+ "redb",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tsrs_vfs",
+ "zip",
+]
+
+[[package]]
 name = "norn-ui-checker"
 version = "0.2.0"
 dependencies = [
@@ -4715,7 +4765,6 @@ dependencies = [
  "ed25519-dalek",
  "encoding_rs",
  "fpe",
- "hegeltest",
  "hmac 0.12.1",
  "html5ever",
  "iban",

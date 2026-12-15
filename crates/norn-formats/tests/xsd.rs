@@ -44,7 +44,7 @@ fn profile(bytes: &[u8]) -> [XsdFile<'_>; 1] {
     [XsdFile { path, bytes }]
 }
 
-#[hegel::test(crate::hegel_cases(256))]
+#[hegel::test(super::hegel_cases(256))]
 fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory(tc: hegel::TestCase) {
     let index = tc.draw(gs::integers::<usize>().max_value(63));
     let files = [XsdFile {
@@ -67,7 +67,7 @@ fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory(tc: hegel::TestCase)
     assert_eq!(result.loss_report.entries.len(), 1);
     assert_eq!(result.loss_report.validate_inventory(&inventory).len(), 0);
 }
-#[hegel::test(crate::hegel_cases(6))]
+#[hegel::test(super::hegel_cases(6))]
 fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding(tc: hegel::TestCase) {
     let generated = tc.draw(gs::from_regex("9[0-9]{15}[.][0-9]{18}"));
     let xml=r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test" elementFormDefault="qualified">
@@ -94,7 +94,7 @@ fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding(tc: hegel::
     assert_eq!(props[1]["type"]["kind"], "boolean");
     assert_eq!(props[3]["type"]["kind"], "json-ext");
 }
-#[hegel::test(crate::hegel_cases(256))]
+#[hegel::test(super::hegel_cases(256))]
 fn particle_and_attribute_spaces_are_distinct(tc: hegel::TestCase) {
     let zeros = tc.draw(gs::from_regex("0{0,6}"));
     let nil = tc.draw(gs::booleans());

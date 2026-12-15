@@ -1,6 +1,4 @@
-mod common;
-
-use common::rules_of;
+use crate::common::rules_of;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

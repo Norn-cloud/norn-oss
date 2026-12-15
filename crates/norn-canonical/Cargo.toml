@@ -25,6 +25,7 @@ norn-testkit = { path = "../norn-testkit" }
 
 [lib]
 path = "src/lib.rs"
+doctest = false
 
 [lints]
 workspace = true

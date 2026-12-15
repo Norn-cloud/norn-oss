@@ -25,6 +25,8 @@ members = [
   "crates/norn-olap-datafusion",
   "crates/norn-projections",
   "crates/norn-testkit",
+  "crates/norn-tests-core",
+  "crates/norn-tests-runtime",
   "crates/norn-ui-checker",
   "crates/norn-workers"
 ]
@@ -54,6 +56,8 @@ default-members = [
   "crates/norn-olap-datafusion",
   "crates/norn-projections",
   "crates/norn-testkit",
+  "crates/norn-tests-core",
+  "crates/norn-tests-runtime",
   "crates/norn-ui-checker",
   "crates/norn-workers"
 ]

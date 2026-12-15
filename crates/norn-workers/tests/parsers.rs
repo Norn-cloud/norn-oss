@@ -9,9 +9,9 @@ use norn_workers::parsers::{email, html, pdf, text::TextEncoding as TE};
 use norn_workers::{EvidenceProvenance as EP, LossKind as L};
 use serde_json::json;
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn delimited_loss(tc: hegel::TestCase) {
-    let n = tc.draw(crate::ints::<u16>(1, 9998));
+    let n = tc.draw(super::ints::<u16>(1, 9998));
     let src = format!("name;amount;note\nمورد;١٢٣;   \nreturn{n};۴\n");
     let raw = src.as_bytes();
     let res = table::csv(raw, TE::Detect, Delimiter::Detect).expect("CSV");
@@ -25,9 +25,9 @@ fn delimited_loss(tc: hegel::TestCase) {
     assert_eq!(res.losses.first().map(|l| l.kind), Some(L::RaggedRow));
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn html_keeps_visible_blocks_and_drops_executable_and_hidden_ones(tc: hegel::TestCase) {
-    let block = hegel::tuples!(crate::ints::<u8>(0, 8), gs::from_regex("[a-z]{1,12}"));
+    let block = hegel::tuples!(super::ints::<u8>(0, 8), gs::from_regex("[a-z]{1,12}"));
     let blocks = tc.draw(gs::vecs(block).min_size(1).max_size(6));
     let (mut src, mut vis) = (String::from("<body>"), Vec::new());
     for (kind, w) in &blocks {
@@ -63,7 +63,7 @@ fn html_keeps_visible_blocks_and_drops_executable_and_hidden_ones(tc: hegel::Tes
     );
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn mime_attachment_hashes_decoded_bytes(tc: hegel::TestCase) {
     use base64::Engine as _;
     let payload = tc.draw(gs::binary().min_size(1).max_size(47));
@@ -84,7 +84,7 @@ fn mime_attachment_hashes_decoded_bytes(tc: hegel::TestCase) {
     );
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn office_extracts_ordered_blocks_and_attachment_evidence(tc: hegel::TestCase) {
     let bytes = tc.draw(gs::binary().min_size(1).max_size(127));
     let xml = br#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Opening &amp; closing</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
@@ -113,9 +113,9 @@ fn office_extracts_ordered_blocks_and_attachment_evidence(tc: hegel::TestCase) {
     );
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn pdf_routes_text_and_visual_pages_and_preserves_selection_order(tc: hegel::TestCase) {
-    let order = tc.draw(gs::vecs(crate::ints::<u32>(1, 2)).min_size(1).max_size(6));
+    let order = tc.draw(gs::vecs(super::ints::<u32>(1, 2)).min_size(1).max_size(6));
     let bytes = fixture_pdf(false);
     let parsed = pdf::parse(&bytes).expect("PDF");
     let [p1, p2] = parsed.value.as_slice() else {
@@ -144,7 +144,7 @@ fn pdf_routes_text_and_visual_pages_and_preserves_selection_order(tc: hegel::Tes
     assert_eq!(count, order.len().saturating_add(2));
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn openapi_documents_keep_every_constraint_in_both_encodings(tc: hegel::TestCase) {
     let bounds = tc.draw(gs::vecs(gs::integers::<i64>()).max_size(4));
     let mut schemas = serde_json::Map::new();
@@ -160,9 +160,9 @@ fn openapi_documents_keep_every_constraint_in_both_encodings(tc: hegel::TestCase
     }
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn spreadsheet_rejects_sparse_coordinates_before_expansion(tc: hegel::TestCase) {
-    let row = tc.draw(crate::ints::<u32>(6102, 99_999));
+    let row = tc.draw(super::ints::<u32>(6102, 99_999));
     let mut wb = rust_xlsxwriter::Workbook::new();
     let sheet = wb.add_worksheet();
     sheet.write_string(0, 0, "start").expect("first");

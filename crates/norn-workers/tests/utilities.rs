@@ -12,7 +12,7 @@ use norn_workers::utilities::pii::{self, Kind as K, Treatment};
 use norn_workers::utilities::reconcile::{self, Line};
 use norn_workers::utilities::render::{self, Bilingual, Format, Report, ReportRow};
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn pii_join_keys_ignore_display_separators_and_arabic_digits(tc: hegel::TestCase) {
     let key: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
     let suffix = tc.draw(gs::from_regex("[a-z]{1,16}"));
@@ -31,10 +31,10 @@ fn pii_join_keys_ignore_display_separators_and_arabic_digits(tc: hegel::TestCase
     assert_eq!(red, format!("{suffix} [Pan] [Pan]"));
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn solve_exact_groups_and_subset_amounts(tc: hegel::TestCase) {
-    let target = tc.draw(crate::ints::<u32>(0, 31));
-    let scale = tc.draw(crate::ints::<u32>(1, 99));
+    let target = tc.draw(super::ints::<u32>(0, 31));
+    let scale = tc.draw(super::ints::<u32>(1, 99));
     let mk = |(id, n): (&str, u32)| Line {
         id: id.into(),
         amount: n.saturating_mul(scale),
@@ -69,7 +69,7 @@ fn solve_exact_groups_and_subset_amounts(tc: hegel::TestCase) {
     assert_eq!((sub.amount, sub.residual), want);
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn pack_is_reproducible_and_rejects_modified_members(tc: hegel::TestCase) {
     let seed: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
     let byte = tc.draw(gs::integers::<u8>());
@@ -98,11 +98,11 @@ fn pack_is_reproducible_and_rejects_modified_members(tc: hegel::TestCase) {
     assert!(evidence::verify(&plain.bytes, ver).is_err());
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn bilingual_rank_vat_date_and_qr(tc: hegel::TestCase) {
-    let n = tc.draw(crate::ints::<i64>(1, 9999));
-    let day = tc.draw(crate::ints::<i8>(1, 27));
-    let count = tc.draw(crate::ints::<usize>(1, 3));
+    let n = tc.draw(super::ints::<i64>(1, 9999));
+    let day = tc.draw(super::ints::<i8>(1, 27));
+    let count = tc.draw(super::ints::<usize>(1, 3));
     let tag = tc.draw(gs::from_regex("[a-z]{1,12}"));
     let sup = format!("المورد ١٢ / Blue Parts {tag}");
     let idx = Index::new(
@@ -156,7 +156,7 @@ fn bilingual_rank_vat_date_and_qr(tc: hegel::TestCase) {
     assert!(svg.starts_with(b"<?xml"));
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(super::hegel_cases(16))]
 fn report_html_escapes_every_text_and_marks_arabic_as_rtl(tc: hegel::TestCase) {
     let text = || gs::from_regex(r#"[a-z<>&"' فاتورة١٠]{0,12}"#);
     let pair = || hegel::tuples!(text(), text());
