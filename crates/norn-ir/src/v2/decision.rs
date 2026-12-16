@@ -11,7 +11,17 @@ pub struct Recourse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapacityTarget {
+    pub action_id: String,
+    pub ids: std::collections::BTreeMap<String, String>,
+    pub input: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapacityGoal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<CapacityTarget>,
     #[serde(default)]
     pub advance: bool,
     #[serde(default)]

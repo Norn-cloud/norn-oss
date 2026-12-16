@@ -51,6 +51,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v2/actions/{actionId}/apply-capacity",
+        max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v2/actions/{actionId}/accept-review",
         max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,

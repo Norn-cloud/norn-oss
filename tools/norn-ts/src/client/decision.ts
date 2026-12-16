@@ -9,6 +9,7 @@ type CountKey<Row> = { [K in keyof Row]: Row[K] extends RowCount<string> ? K : n
 type PeriodKey<Row> = { [K in keyof Row]: Row[K] extends number ? K : never }[keyof Row] & string
 
 export type CapacityGoal<Row, Key extends CountKey<Row> = CountKey<Row>> = {
+  readonly target?: { readonly actionId: string; readonly ids: Readonly<Record<string, string>>; readonly input: string }
   readonly count: Key
   readonly population: Row[Key] extends RowCount<infer T> ? T : never
   readonly period: Exclude<PeriodKey<Row>, CountKey<Row>>

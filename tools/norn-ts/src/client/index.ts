@@ -14,7 +14,7 @@ import {
   maskedValue,
   revealed,
 } from "../v2/hooks.ts"
-import { NornRequestError, type NornTransport, type ObjectQueryWire, transportFor } from "./http.ts"
+import { NornRequestError, type CapacitySelection, type NornTransport, type ObjectQueryWire, transportFor } from "./http.ts"
 import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
 import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
@@ -559,6 +559,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     checkedBody: string | null,
     checkedKey: string | null,
     local: LocalPreflight | null,
+    selection?: CapacitySelection,
   ): ActionHookState<In, Out, Id> => {
     const keys = new Map<string, string>()
     const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
@@ -573,7 +574,8 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         const frozenValue: unknown = JSON.parse(body)
         const wireBody = local !== null ? { ...mint<object>(frozenValue), idempotencyKey } : frozenValue
         const submitted = yield* Effect.option(Effect.tryPromise(() =>
-          transport.submit(action.actionId, wireBody, { idempotencyKey })))
+          selection === undefined ? transport.submit(action.actionId, wireBody, { idempotencyKey }) :
+            transport.applyCapacity!(action.actionId, wireBody, { idempotencyKey }, selection)))
         const result = Option.isSome(submitted) ? mint<SubmitResult<Out>>(submitted.value) : null
         if (result === null) {
           const unknown = clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
@@ -620,7 +622,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     frozenSubmitters.set(state, submitWire)
     return state
   }
-  const check = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<ActionHookState<In, Out, Id>> {
+  const check = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In, selection?: CapacitySelection): Promise<ActionHookState<In, Out, Id>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<ActionHookState<In, Out, Id>> {
       if (action.reviewSubject !== undefined) return blocked<In, Out, Id>(reviewRequired())
       const key = callKey(action, call)
       const ticket = Symbol()
@@ -639,7 +641,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
               refusal: clientRefusal("transport.unreachable", `the preflight failed: ${reason(error.cause)}`, "internal"),
             }))
       if (checks.get(key) !== ticket) return blocked<In, Out, Id>(stale())
-      const state: ActionHookState<In, Out, Id> = verdict.ok ? runnable(action, key, ticket, checkedBody, checkedKey, local) : blocked(verdict.refusal, local)
+      const state: ActionHookState<In, Out, Id> = verdict.ok ? runnable(action, key, ticket, checkedBody, checkedKey, local, selection) : blocked(verdict.refusal, local)
       calls.set(key, { actionId: action.actionId, state })
       latest.set(action.actionId, key)
       notify()
@@ -794,12 +796,16 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       if (!current.ok) return blocked(current.refusal)
       const { forecast, snapshotVersion } = current.certificate
       const encoded = action.encode(call)
-      if (current.certificate.certificateId !== certificate.certificateId || current.certificate.scope !== certificate.scope ||
+      if (!transport.applyCapacity || options.local || goal.target?.actionId !== action.actionId || goal.target.input !== input ||
+          current.certificate.certificateId !== certificate.certificateId || current.certificate.scope !== certificate.scope ||
           !forecast || forecast.blocker !== null || forecast.evidenceDigest !== certificate.forecast?.evidenceDigest ||
           snapshotVersion !== certificate.snapshotVersion || !forecast.frontier.some(a => a.index === index) ||
-          !encoded.ok || action.input[input]?.kind !== "int" ||
+          !encoded.ok || canonical(field(encoded.value, "ids")) !== canonical(goal.target.ids) ||
+          Object.keys(action.input).length !== 1 || action.input[input]?.kind !== "int" ||
           field(field(encoded.value, "input"), input) !== goal.alternatives[index]?.[0]) return blocked(stale())
-      return yield* Effect.promise(() => check(action, call))
+      return yield* Effect.promise(() => check(action, call, {
+        certificateId: certificate.certificateId, goal: JSON.parse(requested), viewId: view.viewId, index,
+      }))
     })),
     review: (action, key, version, definitionsVersion) => reviewEvidence(transport, action, key, version, definitionsVersion),
     accept: answer => Effect.runPromise(Effect.gen(function* () {

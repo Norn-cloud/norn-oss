@@ -244,20 +244,20 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](src/client/index.ts#L23) | TypeAlias | — |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
-| [`DecisionCertificate`](src/client/decision.ts#L87) | TypeAlias | `` typeof Certificate.Type `` |
-| [`DecisionResult`](src/client/decision.ts#L88) | TypeAlias | `` { readonly ok: true; readonly certificate: DecisionCertificate } \| { readonly ok: false; readonly refusal: Refusal } `` |
+| [`DecisionCertificate`](src/client/decision.ts#L88) | TypeAlias | `` typeof Certificate.Type `` |
+| [`DecisionResult`](src/client/decision.ts#L89) | TypeAlias | `` { readonly ok: true; readonly certificate: DecisionCertificate } \| { readonly ok: false; readonly refusal: Refusal } `` |
 | [`Decoded`](src/client/index.ts#L34) | TypeAlias | `` { readonly ok: true; readonly value: V } \| { readonly ok: false; readonly pointer: string; readonly expected: string } `` |
 | [`EnvelopePage`](src/client/wire.ts#L176) | Interface | Required fields: `records`, `next`, `total`, `quarantineCount`. |
 | [`Explanation`](src/client/local-cell.ts#L40) | Interface | Required fields: `code`, `category`, `summary`, `fix`, `law`, `subject`, `retryable`. |
-| [`FetchLike`](src/client/http.ts#L6) | TypeAlias | — |
+| [`FetchLike`](src/client/http.ts#L13) | TypeAlias | — |
 | [`FieldSchema`](src/client/index.ts#L36) | TypeAlias | `` CoreTypeJson \| { readonly kind: "link" \| "links"; readonly target: string } `` |
 | [`FilterClause`](src/client/index.ts#L326) | TypeAlias | — |
-| [`HttpTransportOptions`](src/client/http.ts#L57) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
+| [`HttpTransportOptions`](src/client/http.ts#L65) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
 | [`IntentId`](src/client/index.ts#L371) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
 | [`InvalidateScope`](src/client/index.ts#L363) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
 | [`ListQuery`](src/client/index.ts#L341) | Interface | Optional fields: `filter`, `sort`, `limit`, `after`. |
 | [`ListedObject`](src/client/index.ts#L349) | Interface | Required fields: `id`, `state`. |
-| [`LiveSource`](src/client/http.ts#L34) | Interface | Required fields: `subscribe`. |
+| [`LiveSource`](src/client/http.ts#L42) | Interface | Required fields: `subscribe`. |
 | [`LoadedState`](src/client/index.ts#L322) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
 | [`LocalActionMsg`](src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
 | [`LocalCell`](src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
@@ -268,14 +268,14 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
 | [`NornClient`](src/client/index.ts#L382) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. |
 | [`NornClientOptions`](src/client/index.ts#L413) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
-| [`NornRequestError`](src/client/http.ts#L47) | Class | — |
-| [`NornTransport`](src/client/http.ts#L20) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`. |
+| [`NornRequestError`](src/client/http.ts#L55) | Class | — |
+| [`NornTransport`](src/client/http.ts#L27) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`. |
 | [`ObjectDecoder`](src/client/index.ts#L196) | Interface | Required fields: `objectType`, `fields`, `markings`, `decode`. |
 | [`ObjectEnvelope`](src/client/wire.ts#L127) | Interface | Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectIdCodec`](src/client/index.ts#L44) | Interface | Required fields: `objectType`, `parse`. |
 | [`ObjectPage`](src/client/index.ts#L355) | Interface | Required fields: `items`, `next`, `total`, `quarantineCount`. |
-| [`ObjectQueryWire`](src/client/http.ts#L12) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
+| [`ObjectQueryWire`](src/client/http.ts#L19) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
 | [`ObjectState`](src/client/index.ts#L309) | TypeAlias | — |
 | [`PendingDecision`](src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
 | [`PreparedIntent`](src/client/index.ts#L374) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
@@ -294,10 +294,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ViewRead`](src/client/index.ts#L215) | Interface | Required fields: `viewId`, `rowCounts`, `limit`, `decode`. |
 | [`acceptReview`](src/client/review.ts#L108) | Function | `` Promise<ReviewCommit> `` |
 | [`actionCaller`](src/client/index.ts#L254) | Variable | — |
-| [`capacitySchedules`](src/client/decision.ts#L31) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
+| [`capacitySchedules`](src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
 | [`clientRefusal`](src/client/wire.ts#L44) | Variable | — |
 | [`confirmedFacts`](src/client/review.ts#L50) | Function | — |
-| [`createHttpTransport`](src/client/http.ts#L70) | Function | `` NornTransport `` |
+| [`createHttpTransport`](src/client/http.ts#L78) | Function | `` NornTransport `` |
 | [`createNornClient`](src/client/index.ts#L470) | Function | `` NornClient `` |
 | [`decodeEnvelope`](src/client/wire.ts#L150) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](src/client/index.ts#L85) | Function | `` Decoded<unknown> `` |

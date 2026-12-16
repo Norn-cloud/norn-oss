@@ -173,6 +173,11 @@ pub fn serve<E: SqlEngine>(
         return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
     }
     let (action, verb) = tail.split_once('/').unwrap_or((tail, ""));
+    if verb == "apply-capacity" {
+        return Some(native::capacity::apply(
+            host, actor, access, action, body, now_ms,
+        ));
+    }
     if matches!(verb, "review" | "accept-review") {
         return Some(native::review::http(
             host,

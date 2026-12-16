@@ -1,3 +1,4 @@
+pub(super) mod capacity;
 pub(super) mod review;
 
 use std::collections::BTreeMap;
@@ -31,7 +32,11 @@ pub(super) fn http<E: SqlEngine>(
     now: u64,
     preview: bool,
 ) -> (StatusCode, Value) {
-    match run(host, actor, action, body, now, preview, None) {
+    response(run(host, actor, action, body, now, preview, None))
+}
+
+fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, Value) {
+    match result {
         Ok(Some(done)) => (
             StatusCode::OK,
             json!({"ok":true,"output":done.output,"receiptHash":done.receipt.receipt_hash}),
@@ -254,9 +259,31 @@ pub(crate) fn run<E: SqlEngine>(
 ) -> Result<Option<ActionReceipt>, Refusal> {
     let subject = verified_subject(host, actor)?;
     let msg = request(action_id, body, preview)?;
+    execute(host, subject, msg, now, preview, version, None)
+}
+
+type Snapshot = (u64, Option<(u64, u64)>);
+
+fn execute<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: String,
+    msg: ActionMsg,
+    now: u64,
+    preview: bool,
+    version: Option<u64>,
+    expected: Option<Snapshot>,
+) -> Result<Option<ActionReceipt>, Refusal> {
+    let name = msg.action_id.clone();
+    let action_id = name.as_str();
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let _epoch = host.definition_read()?;
     let mut cell = host.cell()?;
+    if let Some(snapshot) = expected
+        && (mount.pinned.is_some()
+            || crate::object_routes::version_of(&cell.owner().read())? != snapshot)
+    {
+        return Err(crate::object_routes::snapshot_moved());
+    }
     let retained = installed(&mut mount, &cell, version)?;
     let key = zeroize::Zeroizing::new(super::handle_key(&mount.key().map_err(Refusal::host)?));
     drop(mount);

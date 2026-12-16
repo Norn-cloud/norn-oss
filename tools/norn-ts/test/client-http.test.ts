@@ -219,6 +219,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
     period: { kind: "int", lo: 0, hi: 9999 },
   }, 20, 20)()
   const goal: CapacityGoal<Row> = {
+    target: { actionId: "demo.staff", ids: {}, input: "units" },
     count: "visitors", population: "demo.Admission", period: "period", through: 5, historyBlocks: 5, horizon: 1,
     maxMae: 1, minCoverageBps: 9000, capacityPerUnit: 10, unitCost: 1, changeCost: 0, maxCost: 3,
     current: [0], committed: [null], alternatives: [[0], [1]],
@@ -248,6 +249,16 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   assert.equal(sent[0]?.url.pathname, "/v1/views/demo.attendance/decision")
   assert.deepEqual(sent[0]?.body, goal)
   assert.equal(sent.length, 5)
+  const bound = host([[200, certificate], [200, { ok: true }], [200, receipt]])
+  const call = { ids: {}, input: { units: 1 } }
+  const state = await bound.client.checkCapacity(view, goal, plan.certificate, 1, action, call, "units")
+  assert(state.canRun)
+  assert((await state.submit(call, state.proof)).ok)
+  assert.equal(bound.sent[2]?.url.pathname, "/v2/actions/demo.staff/apply-capacity")
+  assert.deepEqual(bound.sent[2]?.body, {
+    goal, certificateId: certificate.certificateId, index: 1, viewId: view.viewId,
+    call: { ...call, actionId: action.actionId, idempotencyKey: "c1" },
+  })
   let changed = () => {}
   let disconnect = () => {}
   let stopped = 0

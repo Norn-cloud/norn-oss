@@ -14,6 +14,7 @@ fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error
         "orderBy":[{"column":"period","direction":"desc"}],"defaultLimit":20,"maxLimit":20
     }))?;
     let mut goal = CapacityGoal {
+        target: None,
         population: "demo.Admission".into(),
         period: "period".into(),
         count: "people".into(),
