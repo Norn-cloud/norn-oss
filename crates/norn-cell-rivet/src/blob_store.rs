@@ -425,7 +425,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 )));
             }
             let len = usize::try_from(end.saturating_sub(start))
-                .map_err(|_| BlobError::Io("range length overflow".to_owned()))?;
+                .map_err(|err| BlobError::Io(format!("range length overflow: {err}")))?;
             file.seek(SeekFrom::Start(start)).map_err(io)?;
             let mut bytes = vec![0; len];
             file.read_exact(&mut bytes).map_err(io)?;
