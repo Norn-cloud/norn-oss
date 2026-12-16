@@ -29,6 +29,18 @@ export function previewRoute(path: string) {
     /^\/(?:operations|studio)\/[A-Za-z0-9-]+(?:%20[A-Za-z0-9-]+)*$/.test(path) && path.length <= 120
 }
 
+export function composeSource(title:string, open:boolean, includeChart:boolean) {
+  const id = "board-" + new Bun.CryptoHasher("sha256").update(title).digest("hex").slice(0,16)
+  const blocks = [
+    open ? 'row("due", "unpaid")' : 'row("total", "received", "due")',
+    ...(includeChart ? ["chart()"] : []),
+    open ? 'orders("open")' : 'orders("all")', "review()",
+  ]
+  const builders = ["screen","row",...(includeChart ? ["chart"] : []),"orders","review"]
+  return 'import { ' + builders.join(", ") + ' } from "./screens.ts"\n\n' +
+    'export default screen("' + id + '", ' + JSON.stringify(title) + ', "indigo",\n  ' + blocks.join(",\n  ") + ',\n)\n'
+}
+
 export function compileSource(code: string) {
   if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
   if (/^\s*root\s*=/.test(code)) return openScreen(code)
@@ -78,7 +90,10 @@ export function compileSource(code: string) {
   }))
 }
 
-const previousPolicy = "16ebef95c0d65cd404d29ad195aa6789c1803f4ec2314e498460322e06505d9b"
+const digestOnlyPolicies = new Set([
+  "16ebef95c0d65cd404d29ad195aa6789c1803f4ec2314e498460322e06505d9b",
+  "a87795f09533986b5c0a7c46308fa498fab8812964edf969598d5c9a0d463be3",
+])
 
 export function catalog(path: string) {
   const db = new Database(path, { create: true })
@@ -89,7 +104,7 @@ export function catalog(path: string) {
   type Stored = {id:string; rev:number; body:string; decision:string|null; recordedRev:number|null}
   const entries = db.query<Stored, []>(`SELECT s.id,s.rev,s.body,d.decision,d.rev AS recordedRev FROM screens s
     LEFT JOIN screen_decision d ON d.id=s.id ORDER BY s.rowid LIMIT ${screenLimit+1}`)
-  const known = new Map<string,string>()
+  const known = new Map<string,{key:string; projection:string}>()
   function inspect(recheck = false) {
     const rows = entries.all()
     if (rows.length > screenLimit) throw Error("Screen limit reached")
@@ -98,7 +113,8 @@ export function catalog(path: string) {
       const snapshot = read.get(id,rev)
       if (!snapshot || !Number.isSafeInteger(rev) || rev < 1 || rev > lastRevision) throw Error("Missing screen revision")
       const key = hash([id,rev,body,decision,new Bun.CryptoHasher("sha256").update(snapshot.snapshot).digest("hex")])
-      if (recheck || known.get(id) !== key) {
+      const cached = known.get(id)
+      if (recheck || cached?.key !== key) {
         const plan = compileSource(version(id,rev).getText("source").toString())
         if (plan.id !== id || JSON.stringify(plan) !== body) throw Error("Screen source and projection disagree")
         const prior = decision === null ? undefined : JSON.parse(decision)
@@ -110,14 +126,17 @@ export function catalog(path: string) {
         if (prior && (hash(prior.definitions) !== prior.facts.bindings ||
           !/^[a-f0-9]{64}$/.test(prior.definitions.policy) ||
           hash({...prior.definitions, policy:audit.definitions.policy}) !== audit.facts.bindings ||
-          (policyChanged && prior.definitions.policy !== previousPolicy) ||
+          (policyChanged && (!digestOnlyPolicies.has(prior.definitions.policy) || Object.hasOwn(prior.facts,"layout"))) ||
+          (!policyChanged && (prior.facts.title !== audit.facts.title || prior.facts.accent !== audit.facts.accent ||
+            hash(prior.facts.layout ?? null) !== hash(audit.facts.layout))) ||
           prior.facts.revision !== rev || prior.facts.screen !== id || prior.facts.parent !== rev - 1 ||
           prior.facts.content !== audit.facts.content || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
           throw Error("Screen admission changed")
-        known.set(id,key)
+        known.set(id,{key,projection:JSON.stringify(audit.projection)})
         if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior, policyChanged }
+        return {...audit.projection,revision:rev}
       }
-      return {...JSON.parse(body),revision:rev}
+      return {...JSON.parse(cached.projection),revision:rev}
     })
   }
   const list = () => inspect()
@@ -156,8 +175,8 @@ export function catalog(path: string) {
     if (step === "retry") return { id:s.id, revision:current }
     if (step !== "write") throw Error("Revision limit reached")
     const rev = current + 1
-    const decision = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
-    db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
+    const {projection,...decision} = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
+    db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, JSON.stringify(projection)])
     db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
     db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
     db.run("DELETE FROM screen_source WHERE id=? AND rev<=?", [s.id, rev - historyLimit])
@@ -337,8 +356,7 @@ async function serve(dir: string, path: string, source?: string) {
     return [...saved, ...drafts.map(d => ({...d.plan,revision:1,ticket:d.ticket}))]
   }
   function preview(code: string) {
-    const plan = compileSource(code)
-    policy().check(plan)
+    const {projection:plan} = policy().check(compileSource(code))
     const next = draftStep(db.list().map(page => page.id),drafts,
       {kind:"preview",draft:{id:plan.id,code,plan,ticket:crypto.randomUUID()}})
     drafts = next.drafts
@@ -385,16 +403,8 @@ async function serve(dir: string, path: string, source?: string) {
         const input = await req.json().catch(() => null)
         if (!input || typeof input.title !== "string" || !input.title.trim() || input.title.length > 64 ||
             typeof input.open !== "boolean" || typeof input.chart !== "boolean") return new Response(null, { status: 400 })
-        const title = input.title.trim()
-        const id = "board-" + new Bun.CryptoHasher("sha256").update(title).digest("hex").slice(0, 16)
-        const blocks = [
-          input.open ? 'Metrics(["due","unpaid"])' : 'Metrics(["total","received","due"])',
-          ...(input.chart ? ["Chart()"] : []),
-          input.open ? 'Table("orders","open")' : 'Table("orders","all")', "Review()",
-        ]
-        const code = 'root = Screen("' + id + '",' + JSON.stringify(title) + ',"indigo",[' + blocks.join(",") + '])'
         try {
-          return Response.json(preview(code))
+          return Response.json(preview(composeSource(input.title.trim(),input.open,input.chart)))
         } catch { return new Response(null, { status: 409 }) }
       }
       const cards = url.pathname === "/api/agent/record-cards"
@@ -456,7 +466,6 @@ function verifyOverview() {
 }
 
 function main([cmd, file, db, rev, ...extra]: string[]) {
-  if (cmd === "check-overview" && !file) return verifyOverview()
   if (!extra.length && file) {
     if (cmd === "seed-orders" && !db) return provisionOrders(file)
     if (cmd === "preview" && !db) {
@@ -470,8 +479,8 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       })
     }
     if (cmd === "check" && !db) {
-      const plan = compileSource(loadSource(file))
-      return {...plan, admission:policy().check(plan)}
+      const {projection,...admission} = policy().check(compileSource(loadSource(file)))
+      return {...projection,admission}
     }
     if (cmd === "verify" && !db) {
       const examples = readdirSync(definitions).filter(f => f.endsWith(".screen.ts")).sort()

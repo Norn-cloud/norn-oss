@@ -125,7 +125,6 @@ maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
   maps=(--include-samples)
 fi
-bun "$source_dir/../scripts/exact-ui.ts" check-overview >/dev/null
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
 mkdir -p assets
 for family in geist geist-mono manrope; do

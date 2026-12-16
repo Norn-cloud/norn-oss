@@ -3,15 +3,28 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 export function checkScreenChanges(dir: string) {
-  const valid = { screen:"test",content:"a".repeat(64),bindings:"b".repeat(64),base:0,parent:0,revision:1,mode:"apply",
+  const note = {kind:"note",place:"single",label:"Note",filter:"none",keys:[] as string[]}
+  const table = {...note,kind:"orders",label:"",filter:"open"}
+  const metrics = {...note,kind:"row",label:"",keys:["total"]}
+  const drawer = {...note,kind:"drawer",label:""}
+  const valid = { screen:"test",title:"Test",accent:"norn",layout:[metrics],content:"a".repeat(64),bindings:"b".repeat(64),base:0,parent:0,revision:1,mode:"apply",
     bands:1,width:1,card_limit:4,tables:0,metrics:1,tiles:1,drawer_position:0,collections:0,charts:0,drawers:0,reviews:0 }
   const steps:unknown[] = []
   let accepted = 0
   function add(change:Partial<typeof valid>, code:string, role="designer") {
     const id = "change-" + steps.length
+    const input = {...valid,...change}
+    if (!change.layout) {
+      input.layout = []
+      if (input.drawers) input.layout.push(drawer)
+      if (input.metrics) input.layout.push({...metrics,keys:["total","received","due","unpaid"].slice(0,input.metrics)})
+      if (input.collections) input.layout.push(table)
+      if (change.bands === undefined) input.bands = Math.max(input.layout.length,1)
+      while (input.layout.length < input.bands) input.layout.push(note)
+    }
     if (!code) accepted++
     steps.push({op:"action",actor:{userId:"author",roles:[role]},actionId:"studio.admit",idempotencyKey:id,
-      input:{ids:{change:id},input:{...valid,...change}},
+      input:{ids:{change:id},input},
       expect:code ? code === "both" ? {ok:false} : {ok:false,refusalCode:code} : {ok:true,assertReceipt:true}})
   }
   for (const mode of ["apply","merge"]) for (let parent=0;parent<=3;parent++) {
@@ -39,6 +52,25 @@ export function checkScreenChanges(dir: string) {
   for (const invalid of [{tables:2},{metrics:5},{tiles:5},{drawer_position:25},{parent:2147483647},{revision:2147483648}])
     add(invalid,"action.invalid_input")
   add({},"action.permission_denied","viewer")
+  add({title:""},"studio.screen_change.named_screen")
+  add({layout:[metrics],bands:2},"studio.screen_change.band_count")
+  add({layout:[{...metrics,place:"left"}]},"studio.screen_change.paired_columns")
+  add({layout:[{...metrics,filter:"all"}]},"studio.screen_change.table_filter")
+  add({layout:[{...metrics,label:"unexpected"}]},"studio.screen_change.labels")
+  add({layout:[metrics],metrics:2,tiles:2},"studio.screen_change.metric_binding")
+  add({layout:[{...note,keys:["due"]}]},"studio.screen_change.metric_source")
+  add({layout:[metrics],charts:1},"studio.screen_change.chart_count")
+  add({layout:[metrics],reviews:1},"studio.screen_change.review_count")
+  add({layout:[metrics],drawers:1,drawer_position:1},"studio.screen_change.drawer_count")
+  add({layout:[metrics,drawer],bands:2,drawers:1,drawer_position:1},"studio.screen_change.drawer_slot")
+  add({layout:[metrics],collections:1,tables:1},"studio.screen_change.table_binding")
+  for (const key of ["total","due","received","unpaid"]) {
+    const repeated = {...metrics,keys:[key]}
+    add({layout:[repeated,repeated],bands:2,metrics:2,tiles:2},"studio.screen_change.unique_"+key)
+  }
+  add({layout:[{...metrics,keys:["orders"]}]},"action.invalid_input")
+  add({layout:[{...metrics,kind:"script"}]},"action.invalid_input")
+  add({layout:[{...metrics,place:"left"},{...table,place:"right"}],collections:1,tables:1},"")
   const temp = mkdtempSync(join(tmpdir(),"screen-changes-"))
   try {
     const file = join(temp,"screen.json")

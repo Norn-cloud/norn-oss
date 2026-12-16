@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { catalog, changes, compileSource, previewRoute } from "../scripts/exact-ui.ts"
+import { catalog, changes, compileSource, composeSource, previewRoute } from "../scripts/exact-ui.ts"
 import { checkBindings, admission } from "../scripts/screen-admission.ts"
 import { checkScreenChanges } from "../scripts/check-screen-changes.ts"
 
@@ -11,7 +11,7 @@ const dir = join(import.meta.dir,"../exact")
 const original = readFileSync(join(dir,"collections.screen.ts"),"utf8")
 
 test("native action checks consecutive revisions, stale merges, widths, bounds and denial", () => {
-  expect(checkScreenChanges(dir)).toEqual({checked:335,accepted:80,refused:255})
+  expect(checkScreenChanges(dir)).toEqual({checked:354,accepted:81,refused:273})
 },30000)
 
 test("typed inputs and OpenUI reach the same native screen decision facts", () => {
@@ -19,10 +19,36 @@ test("typed inputs and OpenUI reach the same native screen decision facts", () =
   const code = 'root = Screen("collections","Collections","norn",[Metrics(["due","unpaid"]),Note("Start with open orders and check receipts before following up."),Table("orders","open"),Review()])'
   const facts = rules.check(compileSource(original)).facts
   expect(rules.check(compileSource(code)).facts).toEqual(facts)
+  expect(rules.laws.byEnforcement.enforced).toBe(23)
+  expect(facts.layout.map(block => block.kind)).toEqual(["row","note","orders","review"])
   expect(facts.collections).toBe(1)
   expect(facts.width).toBe(2)
   expect(() => rules.check(compileSource(code),{base:0,parent:1,revision:2,mode:"merge"})).toThrow("current_or_merged")
   expect(() => rules.check(compileSource(code),{base:1,parent:1,revision:3,mode:"apply"})).toThrow("one_revision")
+})
+
+test("the built-in composer produces typed source and native output preserves every choice", () => {
+  const title = 'Cairo "Q4", مراجعة'
+  const rules = admission(dir)
+  for (const open of [false,true]) for (const chart of [false,true]) {
+    const code = composeSource(title,open,chart)
+    expect(code).toStartWith("import { screen,")
+    const plan = compileSource(code)
+    const result = rules.check(plan)
+    expect(result.projection).toEqual(plan)
+    expect(result.facts.title).toBe(title)
+    expect(result.facts.charts).toBe(Number(chart))
+    expect(result.facts.layout.find(b => b.kind === "orders")?.filter).toBe(open ? "open" : "all")
+  }
+})
+
+test("admission preserves column placement and all supported component types", () => {
+  const plan = compileSource(`import { screen, row, columns, cashDesk, heading, note, orders, chart, review } from "./screens.ts"
+    export default screen("workspace","Desk","emerald",
+      cashDesk(), heading("Due"), columns(row("total","due"),note("Check")), chart(), orders("flagged"), review())`)
+  const result = admission(dir).check(plan)
+  expect(result.projection).toEqual(plan)
+  expect(result.facts.layout.map(b => b.place)).toEqual(["single","single","left","right","single","single","single"])
 })
 
 test("missing, mismatched and marked bindings fail closed against native output", () => {
@@ -123,6 +149,11 @@ test("failed snapshot persistence rolls back the projection and decision, stale 
     expect(db.verify()[0]).toMatchObject({recorded:true,policyChanged:false,revision:1})
     raw.exec("DROP TRIGGER stop")
     expect(db.apply(next,1).revision).toBe(2)
+    const prior = raw.query("SELECT decision FROM screen_decision").get() as {decision:string}
+    const changed = JSON.parse(prior.decision)
+    changed.facts.layout[0].keys = ["received"]
+    raw.run("UPDATE screen_decision SET decision=?",[JSON.stringify(changed)])
+    expect(() => db.list()).toThrow("Screen admission changed")
     raw.run("UPDATE screen_decision SET rev=1")
     expect(() => db.list()).toThrow("decision revision mismatch")
     raw.run("UPDATE screen_decision SET rev=2,decision='null'")

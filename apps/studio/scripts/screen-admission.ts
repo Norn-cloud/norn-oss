@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { present, type screen } from "../exact/screens.ts"
+import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
 import { uiLimits } from "../exact/cardinality.ts"
 
 type Plan = ReturnType<typeof screen>
@@ -48,8 +48,9 @@ function load(dir: string, name: string) {
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact"]))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
-  if (name === "screen-change" && (checked.lawHonestySummary?.total !== 7 ||
-      checked.lawHonestySummary.byEnforcement?.enforced !== 7)) throw Error("Missing screen law enforcement")
+  const laws = checked.lawHonestySummary
+  if (name === "screen-change" && (!laws?.total || laws.total < 23 || laws.byEnforcement?.enforced !== laws.total))
+    throw Error("Missing screen law enforcement")
   return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }
 }
 
@@ -106,6 +107,46 @@ export function checkBindings(artifacts: Artifact[], drawer: boolean) {
   if (drawer) action("treasury.open_drawer","treasury.cash_office","cashier","produce","drawer","treasury.Float","currency","enum")
 }
 
+function fields(plan: Plan) {
+  const layout = plan.blocks.flatMap(band => {
+    const pair = band.kind === "columns"
+    return (pair ? band.children : [band]).map((block,index) => ({
+      kind:block.kind, place:pair ? index === 0 ? "left" : "right" : "single",
+      label:block.kind === "heading" || block.kind === "note" ? block.text : "",
+      filter:block.kind === "orders" ? block.filter : "none",
+      keys:block.kind === "row" ? block.keys : [],
+    } as const))
+  })
+  return {screen:plan.id, title:plan.title, accent:plan.accent, layout}
+}
+
+function project(change: ReturnType<typeof fields>) {
+  function leaf(block:typeof change.layout[number]) {
+    switch (block.kind) {
+      case "chart": return chart()
+      case "drawer": return cashDesk()
+      case "note": return note(block.label)
+      case "heading": return heading(block.label)
+      case "row": return row(...block.keys)
+      case "review": return review()
+      case "orders":
+        if (block.filter === "none") throw Error("Missing table filter")
+        return orderTable(block.filter)
+    }
+  }
+  const bands: Plan["blocks"] = []
+  for (let i=0;i<change.layout.length;i++) {
+    const block = change.layout[i]!
+    if (block.place === "single") bands.push(leaf(block))
+    else {
+      const right = change.layout[++i]
+      if (block.place !== "left" || right?.place !== "right") throw Error("Invalid column pairing")
+      bands.push(columns(leaf(block),leaf(right)))
+    }
+  }
+  return screen(change.screen,change.title,change.accent,...bands)
+}
+
 export function admission(dir: string) {
   const limits = uiLimits(process.env)
   const policy = load(dir, "screen-change")
@@ -123,7 +164,7 @@ export function admission(dir: string) {
     const keys = blocks.flatMap(block => block.kind === "row" ? block.keys : [])
     const tiles = displayed.flatMap(block => block.tiles.map(tile => tile.id))
     if (!isDeepStrictEqual(keys, tiles)) throw Error("Metric bindings changed during layout")
-    const facts = { screen:plan.id, content:hash(plan), bindings, ...transition,
+    const facts = { ...fields(plan), content:hash(plan), bindings, ...transition,
       bands:plan.blocks.length, width, card_limit:limits.cards,
       tables:displayed.filter(block => block.kind === "orders").length,
       metrics:keys.length, tiles:tiles.length, drawer_position:blocks.findIndex(block => block.kind === "drawer")+1,
@@ -135,7 +176,9 @@ export function admission(dir: string) {
     if (result.outcome !== "committed" || result.actionId !== "studio.admit" || result.objectType !== "studio.ScreenChange" ||
       result.objectId !== key || result.idempotencyKey !== key || !isDeepStrictEqual(result.output?.change, facts) ||
       !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
-    return { facts, definitions, receipt: String(result.receipt.receiptHash) }
+    const projection = project(result.output.change)
+    if (!isDeepStrictEqual(projection,plan)) throw Error("Screen projection changed during admission")
+    return { facts, definitions, receipt: String(result.receipt.receiptHash), projection }
   }
   return {check, bindings, laws:policy.laws}
 }

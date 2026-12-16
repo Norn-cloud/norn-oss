@@ -25,6 +25,11 @@ The CLI parses a restricted TypeScript expression tree. It rejects arbitrary exe
 The local preview stores revisions in SQLite and uses Loro for document edits.
 Keep the preview directory private. It can contain local cell data.
 
+Use typed screen builders for new pages and agent edits. The built-in overview
+uses the same builders and the composer saves restricted TypeScript source.
+OpenUI remains an optional input syntax for literal screens. Both paths lower
+to one plan before admission. Partial output and dynamic properties are refused.
+
 The same commands accept a literal OpenUI file. For example, save this as
 `receipts.openui` outside the source tree.
 
@@ -101,8 +106,13 @@ definitions and pass their artifacts through the generic Norn checker. They insp
 the compiled object, aggregate, policy and action bindings used by the local examples.
 The application also checks actual reads against their aggregates. A local designer
 role performs [studio.admit](exact/screen-change.norn.ts) in an isolated in-memory
-cell. Each request carries the screen digest, definition pins, revision transition
-and layout counts. A successful check authorizes a local preview change only.
+cell. Each request carries the title, accent, ordered components, column placement,
+labels, bindings, filters, screen digest, definition pins and revision transition.
+The native action writes these typed fields to a ScreenChange object. Studio
+reconstructs the plan from its output and requires an exact round trip. Built-in
+overview generation, previews, saves, merges and reopening all run this admission
+automatically. Exact renders the resulting plan. Local admission only authorizes
+the preview change.
 SQLite stores the current decision, screen and Loro source in one transaction.
 On reopening, the preview checks that the source reproduces the saved screen and
 runs the rules again. An older screen without a saved decision gets a fresh check
@@ -111,11 +121,12 @@ and is marked unrecorded in the verification report.
 `bun run ui verify` checks the built-in layouts, example files and saved revisions.
 It also runs these independent checks.
 
-- **Runtime enforcement.** The [seven native invariants](exact/screen-change.norn.ts)
+- **Runtime enforcement.** The [23 native invariants](exact/screen-change.norn.ts)
   require a single revision advance, a current or merged base within the 32 retained
   revisions, a bounded metric width, matching table and collection counts, matching
-  tile and metric counts, and a leading drawer when present. The adapter compares
-  metric identifiers in order. The [335 native action cases](scripts/check-screen-changes.ts)
+  tile and metric counts, and a leading drawer when present. They check column
+  pairs, labels, filters, component counts and unique metric bindings across rows.
+  The adapter compares metric identifiers in order. The [354 native action cases](scripts/check-screen-changes.ts)
   check successes, individual refusal codes, input bounds and access denial.
 - **Exhaustive finite exploration.** The [explorer](scripts/explore-screens.ts)
   starts empty and follows 21 events until there are no new states. It tracks three
@@ -133,14 +144,15 @@ It also runs these independent checks.
 
 These checks do not enumerate arbitrary screen programs, concurrent database
 schedules or browser states. A fresh cell issues a new evaluation receipt and
-cannot authenticate a previous local database. The preceding three-law policy
-can be rechecked under the new rules when its domain pins still match. The
+cannot authenticate a previous local database. Saved screens from the preceding three-law and seven-law policies
+can be rechecked under the new rules when their domain pins still match. The
 report marks this as `policyChanged` and leaves the original decision intact.
 
 The screen adapter checks layout structure and binding names. The kernel checks the
 supplied change facts. It does not interpret Exact markup, establish visual quality,
 or grant access to data. The host must authorize every read and action.
-The [generic checker](../../crates/norn-checker/src/envelope/mod.rs) rejects widget
-artifacts that require separate validation. The [UI checker](../../crates/norn-ui-checker/src/lib.rs)
-delegates to that checker. Passing Studio tests does not establish ontology admission
-or a formal proof of a screen.
+Studio uses the [generic checker](../../crates/norn-checker/src/envelope/mod.rs)
+on ordinary objects, actions and access policies. It does not submit widget
+artifacts to a separate UI checker. The surrounding Exact shell and other
+handwritten routes remain outside the checked dashboard composition model.
+The runtime checks and finite exploration do not constitute a formal proof.

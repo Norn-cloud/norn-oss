@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { uiLimits } from "../exact/cardinality.ts"
 import { createParser } from "@openuidev/lang-core"
 import { chart, columns, heading, note, orders, review, row, screen } from "../exact/screens.ts"
@@ -66,12 +67,15 @@ export function openScreen(code: string) {
 }
 
 export const overview = [
-  'root = Screen("summary", "Summary", "norn", [Metrics(["total","received","due"]), Chart(), Table("orders","all")])',
-  'root = Screen("balances", "Balances", "norn", [Metrics(["due","unpaid"]), Chart(), Table("orders","all")])',
-].map(code => ({ ...openScreen(code), revision: 1 }))
+  screen("summary","Summary","norn",row("total","received","due"),chart(),orders("all")),
+  screen("balances","Balances","norn",row("due","unpaid"),chart(),orders("all")),
+].map(plan => ({ ...plan, revision: 1 }))
 
 if (import.meta.main && process.argv[2] === "--emit-overview") {
   if (!process.argv[3]) throw Error("Missing Exact build directory")
+  const { admission } = await import("./screen-admission.ts")
+  const policy = admission(join(import.meta.dir,"../exact"))
+  const admitted = overview.map(({revision,...plan}) => ({...policy.check(plan).projection,revision}))
   let maps: unknown[] = []
   let ontology: import("../exact/objects.ts").OntologyCatalog = { types: [] }
   let pages: unknown[] = []
@@ -139,7 +143,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
         pin: "", sample: true, next: "", after: "", previous: "", last: "", offset: 0, total })
     }
   }
-  await Bun.write(process.argv[3] + "/overview.ts", "export const overview = " + JSON.stringify(overview) + " as const" +
+  await Bun.write(process.argv[3] + "/overview.ts", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const limits = " + JSON.stringify(uiLimits(process.env)) +
     "\nexport const sampleMaps = " + JSON.stringify(maps) +
     "\nexport const sampleOntology = " + JSON.stringify(ontology) +
