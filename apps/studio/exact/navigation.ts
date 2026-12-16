@@ -1,0 +1,57 @@
+export const choice = (label: string, icon: string, tone: string, short = label, id = label) =>
+  ({ id, label, icon: "symbol:" + icon, tone, short, owner: "" })
+export type View = ReturnType<typeof choice>
+export type Applet = {
+  id: string
+  label: string
+  icon: string
+  tone: string
+  pages: [View, ...View[]]
+  preview?: { caption: string; values: number[] }
+  badge?: string
+}
+
+export function navigation(...applets: Applet[]) {
+  const ids = new Set<string>()
+  const pageIds = new Set<string>()
+  const pages: View[] = []
+  const pins = applets.map(app => {
+    if (ids.has(app.id)) throw Error("Duplicate applet")
+    ids.add(app.id)
+    const destinations = app.pages.map(page => {
+      if (pageIds.has(page.id)) throw Error("Ambiguous page owner")
+      pageIds.add(page.id)
+      return { ...page, owner: app.id }
+    })
+    pages.push(...destinations)
+    const values = app.preview?.values ?? []
+    const maximum = Math.max(1, ...values)
+    return { caption: app.preview?.caption ?? "", marks: values.map((value, i) => ({
+      id: String(i), height: Math.round(34 * value / maximum),
+    })), id: app.id, label: app.label, icon: "symbol:" + app.icon, tone: app.tone,
+      home: app.pages[0].id, pages:destinations, pageIds:destinations.map(page => page.id), badge: app.badge ?? "" }
+  })
+  return { pins, pages }
+}
+
+export type ShellSpace = {
+  id:string; title:string; label:string; short:string; icon:string; tone:string
+  apps:readonly {
+    id:string; label:string; icon:string; tone:string; summary:string
+    pages:readonly {id:string; label:string; short:string; icon:string; tone:string; audience:string}[]
+  }[]
+}
+
+export function workspaceNavigation(spaces:readonly ShellSpace[], id:string, preview:boolean,
+  summaries:Record<string,Pick<Applet,"preview"|"badge">>) {
+  const space = spaces.find(s => s.id === id)
+  if (!space) throw Error("Unavailable space")
+  const pins = space.apps.map((app):Applet => {
+    const pages = app.pages.filter(p => p.audience === "both" || p.audience === (preview ? "preview" : "session"))
+      .map(p => choice(p.label,p.icon,p.tone,p.short,p.id))
+    const [first,...rest] = pages
+    if (!first) throw Error("No available destination")
+    return {id:app.id,label:app.label,icon:app.icon,tone:app.tone,pages:[first,...rest],...summaries[app.summary]}
+  })
+  return {id:space.id,title:space.title,spaces:spaces.map(s => choice(s.label,s.icon,s.tone,s.short,s.id)),...navigation(...pins)}
+}

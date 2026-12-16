@@ -1,0 +1,186 @@
+# Exact Studio
+
+Studio uses Exact contracts for the shell, lists, object explorer and graph.
+[Forma](exact/app.forma) defines the theme. [Typed screen definitions](exact/screens.ts)
+compose registered components and readings. The preview can change these compositions
+without rebuilding. New components, bindings and shell code require a new build.
+
+## Try a screen
+
+Run from this directory with Bun and a native Norn CLI that supports v2 actions.
+Use an empty preview directory for the first apply.
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+export EXACT_PREVIEW_HOME="$(mktemp -d)"
+bun run ui check exact/receivables.screen.ts
+bun run ui apply exact/receivables.screen.ts 0
+bun run ui inspect
+bun run ui source receivables
+bun run ui verify
+```
+
+The last argument to apply is the expected revision. A first apply creates revision 1.
+The CLI parses a restricted TypeScript expression tree. It rejects arbitrary execution.
+The local preview stores revisions in SQLite and uses Loro for document edits.
+Keep the preview directory private. It can contain local cell data.
+
+Use typed screen builders for new pages and agent edits. The built-in overview
+uses the same builders and the composer saves restricted TypeScript source.
+OpenUI remains an optional input syntax for literal screens. Both paths lower
+to one plan before admission. Partial output and dynamic properties are refused.
+
+The same commands accept a literal OpenUI file. For example, save this as
+`receipts.openui` outside the source tree.
+
+```text
+root = Screen("receipts","Receipt review","indigo",[
+  Heading("Collections"),
+  Columns(Metrics(["received"]),Metrics(["due"])),
+  Note("Review flagged orders before contacting buyers."),
+  Table("orders","flagged"),
+  Review()
+])
+```
+
+With a live preview, `bun run ui preview /path/to/receipts.openui` proposes a new
+dashboard for review. Each accepted draft reserves its ID and one of the 24 slots
+in the shared SQLite catalog. Save or discard it in the app. A preview restart or
+build change clears pending drafts and releases their slots. After an abrupt exit,
+restart the preview to release stale reservations. To skip preview, use
+`bun run ui apply /path/to/receipts.openui 0` directly. The saved URL is `/dashboards/receipts`. Use the current revision
+on the next apply. A stale apply fails. Merge uses retained Loro history and checks
+the combined result before writing. The most recent 32 source revisions are retained.
+The stream sends complete admitted screen projections. This is a local authoring loop.
+A source-only edit advances the revision. Replaying the same source returns the
+current revision. The dashboard catalog works without the optional purchasing cell.
+Order-dependent blocks report unavailable until purchasing responds.
+
+If a saved projection or definition pin fails admission, the preview omits only
+that screen. `bun run ui inspect` lists its ID and revision as unavailable.
+`bun run ui verify` still fails on any incompatible entry. Review a replacement
+file with the same screen ID and run `bun run ui recover FILE REV` at the reported
+revision. Recovery requires fresh admission and starts a new merge history.
+Older bases cannot be merged into the recovered screen.
+
+## Run the preview
+
+Set EXACT_CHECKOUT to a checkout of
+[Expo Exact](https://github.com/expo/exact/tree/bd65cc14719c60eec5823098dd8f2d532248ff55)
+at that revision. Install its dependencies with `bun install --frozen-lockfile`
+in that checkout and use its pinned Rust toolchain for the build.
+
+```sh
+bun run stage
+bun run pack:preview
+bun run ui enable-cell
+bun run live
+```
+
+Stage prints the generated project path. Packing builds the web host and contract reader.
+The optional enable-cell step checks local definitions and seeds synthetic orders.
+Open [Studio](http://127.0.0.1:8765/studio) or [Operations](http://127.0.0.1:8765/).
+Use the same preview directory for the server and CLI. Keep this development service on loopback.
+
+Use Exact routes to link to a list, a record or a Studio tool. Examples include
+`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Knowledge%20graph`.
+The shell keeps each space's sidebar outside page content. Once a tab reaches
+24 retained entries, the next page selection opens its declared route chain.
+Opening an order pushes a detail entry so Back can return to the originating list.
+
+For a web build, run `EXACT_STUDIO_ORIGIN=https://studio.example.org bun run build`
+with your own HTTPS origin. The output in `dist/exact` needs a same-origin authenticated
+backend. The build excludes the preview's recorded explorer catalog.
+
+## Checks and boundaries
+
+```sh
+bun test ./test/*.test.ts
+bun run check
+CHROME=/path/to/chromium bun run proof
+```
+
+The first command exercises projections, refusal handling and screen rules.
+The next two build the web target and exercise Exact contract scenarios and browser flows.
+Run them separately with the preview stopped.
+
+[Presentation limits](exact/cardinality.ts) apply when staging the project.
+The corresponding ceilings reject oversized settings.
+
+| Setting | Default | Ceiling |
+| --- | ---: | ---: |
+| NORN_UI_MAX_PILLS | 4 | 6 |
+| NORN_UI_MAX_KPI_CARDS | 4 | 6 |
+| NORN_UI_PREVIEW_ROWS | 6 | 24 |
+| NORN_UI_GRAPH_NODES | 60 | 200 |
+
+The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
+operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
+from the repository root to check them together. Studio also checks the pack
+automatically before generating the Exact contract and on preview activation.
+The pack contains 74 runtime-enforced invariants. Its proof grade is structural.
+
+The shell groups two registered spaces, eight applets and fourteen routes.
+The native actions check audience, data source, presentation and summary bindings.
+The adapter checks unique route IDs and complete renderer coverage, then lowers
+route and settings slots into Exact. The explorer uses the admitted grouping,
+palette, selection policy and graph window. Exact owns rendering and interaction.
+The host checks each operation's surface, arity and argument types before dispatch.
+These checks run locally and do not install anything into a tenant cell.
+
+The [screen authoring checks](scripts/screen-admission.ts) compile the trusted local
+definitions and pass their artifacts through the generic Norn checker. They inspect
+the compiled object, aggregate, policy and action bindings used by the local examples.
+The application also checks actual reads against their aggregates. A local designer
+role performs [studio.admit](../../packs/studio-ui/exact/screen-change.norn.ts) in an isolated in-memory
+cell. Each request carries the title, accent, ordered components, column placement,
+labels, bindings, filters, screen digest, definition pins and revision transition.
+The native action writes these typed fields to a ScreenChange object. Studio
+reconstructs the plan from its output and requires an exact round trip. Built-in
+overview generation, previews, saves, merges and reopening all run this admission
+automatically. Exact renders the resulting plan. Local admission only authorizes
+the preview change.
+SQLite stores the current decision, screen and Loro source in one transaction.
+On reopening, the preview checks that the source reproduces the saved screen and
+runs the rules again. An older screen without a saved decision gets a fresh check
+and is marked unrecorded in the verification report.
+
+`bun run ui verify` checks the built-in layouts, example files and saved revisions.
+It also runs these independent checks.
+
+- **Runtime enforcement.** The [23 native screen invariants](../../packs/studio-ui/exact/screen-change.norn.ts)
+  require a single revision advance, a current or merged base within the 32 retained
+  revisions, a bounded metric width, matching table and collection counts, matching
+  tile and metric counts, and a leading drawer when present. They check column
+  pairs, labels, filters, component counts and unique metric bindings across rows.
+  The adapter compares metric identifiers in order. The [354 native action cases](scripts/check-screen-changes.ts)
+  check successes, individual refusal codes, input bounds and access denial.
+- **Exhaustive finite exploration.** The [explorer](scripts/explore-screens.ts)
+  starts empty and follows 21 events until there are no new states. It tracks three
+  named pages, ordered drafts, current and stale ticket classes, and the number of
+  other saved pages up to capacity 24. It includes refresh, restart and competing
+  saves that respect reserved slots. A separate trace retries a previously issued
+  ticket after dismissal and replacement. It compares the [live preview rules](scripts/screen-state.ts) to independent
+  expectations and returns a shortest failing trace. Other pages can consume slots
+  but have no identity in this model. Restart clears pending drafts by construction.
+- **Bounded checks.** Revision decisions cover parents 0–35 and both upper
+  boundaries, including missing snapshots and retries. The presentation matrix
+  crosses eight views with scalar, collection and fixed sizes 0–200 plus the
+  maximum safe integer under all 36 pill and card limit pairs. The layout check
+  uses every ordered subset of the four metrics, all contiguous row partitions,
+  adjacent two-column groupings and card limits 1–6 in a fixed surrounding page.
+
+These checks do not enumerate arbitrary screen programs, concurrent database
+schedules or browser states. A fresh cell issues a new evaluation receipt and
+cannot authenticate a previous local database. Saved screens from the preceding three-law and seven-law policies
+can be rechecked under the new rules when their domain pins still match. The
+report marks this as `policyChanged` and leaves the original decision intact.
+
+The screen adapter checks layout structure and binding names. The kernel checks the
+supplied change facts. It does not interpret Exact markup, establish visual quality,
+or grant access to data. The host must authorize every read and action.
+Studio uses the [generic checker](../../crates/norn-checker/src/envelope/mod.rs)
+on ordinary objects, actions and access policies. It does not submit widget
+artifacts to a separate UI checker. The surrounding Exact shell and other
+handwritten routes remain outside the checked dashboard composition model.
+The runtime checks and finite exploration do not constitute a formal proof.

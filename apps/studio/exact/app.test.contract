@@ -1,0 +1,108 @@
+test "the sidebar uses the host keyboard notation on Apple desktops"
+  size 1440x960
+  prefer platform macos
+  clock data
+  expect text "shortcut-key-operations" == "⌘K"
+
+test "the sidebar uses the host keyboard notation on Windows"
+  size 1440x960
+  prefer platform windows
+  clock data
+  expect text "shortcut-key-operations" == "Ctrl+K"
+
+test "operations separates reported money from receipts and uses committed review state"
+  size 1440x960
+  clock data
+  expect state nav.tab == "operations"
+  expect tree has "rail-operations"
+  expect text "total" == "$172,100"
+  expect text "received" == "$98,700"
+  expect text "due" == "$73,400"
+  expect text "collection-share" == "57% received · 1–6 Dec 2026"
+  tap "layout-balances"
+  clock data
+  expect tree missing "total"
+  expect tree missing "received"
+  expect text "unpaid" == "3"
+  expect text "due" == "$73,400"
+  tap "layout-summary"
+  clock data
+  expect tree missing "unpaid"
+  expect text "received" == "$98,700"
+  expect tree missing "link-operations-ORD-1045"
+  tap "page-operations-Orders"
+  tap "order-filter-Open"
+  expect text "order-count" == "3"
+  expect tree missing "order-ORD-1044"
+  tap "page-operations-Overview"
+  tap "review"
+  expect tree has "page-operations-Paid"
+  expect tree missing "page-operations-Orders"
+  expect tree missing "order-ORD-1044"
+  tap "order-ORD-1045"
+  expect text "detail-received" == "$0"
+  expect tree missing "history"
+  tap "lineage"
+  expect text "history" == "Deposit history"
+  tap "flag"
+  clock data
+  expect text "flag-label" == "Undo flag"
+  expect text "detail-received" == "$0"
+  tap "order-ORD-1043"
+  expect tree missing "history"
+  expect text "detail-received" == "$12,000"
+  tap "pin-operations-purchasing"
+  tap "page-operations-Flagged"
+  expect tree has "order-ORD-1045"
+  expect tree missing "order-ORD-1043"
+  tap "space-operations-studio"
+  expect state nav.tab == "studio"
+  expect text "data-title" == "Data lake"
+  expect tree has "dataset-Orders"
+  tap "dataset-Orders"
+  tap "dataset-map-paid"
+  expect text "selected-field" == "Order.paid"
+  expect text "source-ERP" == "0.00"
+  expect text "source-PDF" == "20,000.00"
+  tap "record-lineage"
+  expect text "data-title" == "Lineage"
+  expect text "selected-field" == "Order.paid"
+  expect text "source-ERP" == "0.00"
+  tap "record-lineage"
+  tap "map-customer"
+  expect text "selected-field" == "Order.customer"
+  tap "space-studio-operations"
+  expect text "work-title" == "Flagged"
+
+test "ontology preserves typed links and graph visibility"
+  size 1440x960
+  clock data
+  tap "space-operations-studio"
+  tap "pin-studio-ontology"
+  clock data
+  expect text "object-title" == "Holding"
+  expect tree has "relation-owner"
+  expect tree has "relation-custodian"
+  tap "open-graph"
+  expect text "graph-count" == "14 of 14 types · 16 relationships"
+  tap "graph-isolate"
+  expect tree has "node-canon.Party"
+  expect tree missing "node-Order"
+  tap "graph-inspect"
+  expect text "object-title" == "Holding"
+
+test "compact screens switch spaces through tabs"
+  size 390x844
+  clock data
+  expect tree missing "rail-operations"
+  tap "switch-spaces"
+  tap "tab-studio"
+  expect state nav.tab == "studio"
+  tap "browse-mappings"
+  tap "map-paid"
+  expect text "selected-field" == "Order.paid"
+  expect text "source-Email" == "20,000.00"
+  expect text "source-ERP" == "0.00"
+  tap "switch-spaces"
+  tap "tab-operations"
+  expect text "work-title" == "Overview"
