@@ -721,7 +721,7 @@ impl Actor for AnalyticsActor {
         let target = crate::router::RouteTarget::Analytics(self.service.scope.clone());
         let _actor = match crate::access::admit(&target, &mut req, ANALYTICS_MAX_BODY_BYTES).await {
             Ok(actor) => actor,
-            Err(refused) => return Ok(refused.into()),
+            Err(refused) => return Ok((*refused).into()),
         };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();

@@ -537,7 +537,9 @@ impl SearchActorService {
                     .iter()
                     .chain(&fields.filter_fields)
                     .all(|(key, value)| {
-                        values.get(key).and_then(|v| v.as_str()) == Some(value.as_str())
+                        values
+                            .get(key)
+                            .is_some_and(|current| current.as_str() == Some(value.as_str()))
                     })
             {
                 visibility.set_allowed_fields(
@@ -1484,7 +1486,7 @@ impl Actor for SearchActor {
         let target = crate::router::RouteTarget::Search(self.service.scope.clone());
         let _actor = match crate::access::admit(&target, &mut req, SEARCH_MAX_BODY_BYTES).await {
             Ok(actor) => actor,
-            Err(refused) => return Ok(refused.into()),
+            Err(refused) => return Ok((*refused).into()),
         };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();

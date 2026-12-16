@@ -1237,7 +1237,7 @@ impl Actor for GitRepoActor {
         };
         let actor = match crate::access::admit(&target, &mut req, GIT_MAX_BODY_BYTES).await {
             Ok(actor) => actor,
-            Err(refused) => return Ok(refused.into()),
+            Err(refused) => return Ok((*refused).into()),
         };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();

@@ -114,8 +114,14 @@ pub(crate) async fn admit(
     target: &RouteTarget,
     req: &mut rivetkit::Request,
     limit: usize,
-) -> Result<LocalActor, rivetkit::Response> {
-    let deny = || json_refusal_rivet_response(403, "authz.denied", "access denied");
+) -> Result<LocalActor, Box<rivetkit::Response>> {
+    let deny = || {
+        Box::new(json_refusal_rivet_response(
+            403,
+            "authz.denied",
+            "access denied",
+        ))
+    };
     let actor = authorize(target, req.method(), req.uri(), req.headers()).ok_or_else(deny)?;
     if let RouteTarget::GitRepo { scope, repo_id } = target {
         let row = read_object(scope, req.headers(), "code.Repository", repo_id)
@@ -126,15 +132,14 @@ pub(crate) async fn admit(
             .values
             .as_ref()
             .and_then(|values| values.get("archived"))
-            .and_then(|v| v.as_bool())
-            != Some(false)
+            .is_none_or(|archived| archived.as_bool() != Some(false))
         {
             return Err(deny());
         }
     }
     let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
     if let Some(response) = collect_body(req, limit.min(bound)).await {
-        return Err(response);
+        return Err(Box::new(response));
     }
     Ok(actor)
 }
