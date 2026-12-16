@@ -20,10 +20,15 @@ fn lexical_comments(text: &str) -> Vec<usize> {
     let mut hits = Vec::new();
     loop {
         let remaining = cursor.as_str();
-        match cursor.advance_token().kind {
-            TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => {}
-            TokenKind::Eof => return hits,
-            _ => continue,
+        let kind = cursor.advance_token().kind;
+        if kind == TokenKind::Eof {
+            return hits;
+        }
+        if !matches!(
+            kind,
+            TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        ) {
+            continue;
         }
         let consumed = previous.len().saturating_sub(remaining.len());
         if let Some(prefix) = previous.get(..consumed) {
@@ -150,8 +155,14 @@ pub(crate) fn scan(text: &str, syntax: &syn::File) -> Vec<usize> {
 
 pub(crate) fn check(root: &Path, files: &[FileEntry], summaries: &Summaries) -> Findings {
     let mut findings = Vec::new();
-    for file in files.iter().filter(|f| f.path.ends_with(".rs")) {
+    for file in files {
         let rel = Path::new(&file.path);
+        if rel
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("rs"))
+        {
+            continue;
+        }
         let uncached;
         let lines = if let Some(summary) = summaries.get(rel) {
             &summary.facts.comments
