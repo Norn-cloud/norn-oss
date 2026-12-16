@@ -53,6 +53,15 @@ pub fn git_repo_key(scope: &CellScope, repo_id: &str) -> String {
 #[async_trait::async_trait]
 #[doc = "`pub trait CellGovernanceBridge: Send + Sync + fmt::Debug`"]
 pub trait CellGovernanceBridge: Send + Sync + fmt::Debug {
+    #[doc = "`async fn publication_guard(&self, scope: &CellScope, req: &PushJudgmentRequest, forced: &BTreeSet<String>, auth_headers: &HeaderMap) -> Result<Box<dyn Send>, String>`\n\n# Errors\n\n`Result<Box<dyn Send>, String>`"]
+    async fn publication_guard(
+        &self,
+        scope: &CellScope,
+        req: &PushJudgmentRequest,
+        forced: &BTreeSet<String>,
+        auth_headers: &HeaderMap,
+    ) -> Result<Box<dyn Send>, String>;
+
     #[doc = "`async fn judge_git_push(&self, scope: &CellScope, req: &PushJudgmentRequest, forced: &BTreeSet<String>, auth_headers: &HeaderMap) -> Result<PushPolicyDecision, String>`\n\n# Errors\n\n`Result<PushPolicyDecision, String>`"]
     async fn judge_git_push(
         &self,
@@ -69,6 +78,16 @@ pub struct FailClosedGovernanceBridge;
 
 #[async_trait::async_trait]
 impl CellGovernanceBridge for FailClosedGovernanceBridge {
+    async fn publication_guard(
+        &self,
+        _scope: &CellScope,
+        _req: &PushJudgmentRequest,
+        _forced: &BTreeSet<String>,
+        _auth_headers: &HeaderMap,
+    ) -> Result<Box<dyn Send>, String> {
+        Err("cell governance unavailable".to_owned())
+    }
+
     async fn judge_git_push(
         &self,
         _scope: &CellScope,
@@ -181,6 +200,52 @@ impl Judgment {
 
 #[async_trait::async_trait]
 impl CellGovernanceBridge for RivetCellGovernanceBridge {
+    async fn publication_guard(
+        &self,
+        scope: &CellScope,
+        req: &PushJudgmentRequest,
+        forced: &BTreeSet<String>,
+        auth_headers: &HeaderMap,
+    ) -> Result<Box<dyn Send>, String> {
+        let target = crate::router::RouteTarget::GitRepo {
+            scope: scope.clone(),
+            repo_id: req.repo_id.clone(),
+        };
+        let uri = format!(
+            "/git/{}/{}/{}/git-receive-pack",
+            scope.org_id, scope.environment_id, req.repo_id
+        )
+        .parse()
+        .map_err(|_err| "invalid Git route")?;
+        let actor = crate::access::authorize(&target, &Method::POST, &uri, auth_headers)
+            .await
+            .filter(|actor| actor.user_id == req.actor)
+            .ok_or("Git principal unavailable")?;
+        let plans = judgments(req, forced, auth_headers)?;
+        let query = format!(
+            "orgId={}&environmentId={}",
+            scope.org_id, scope.environment_id
+        );
+        let guard = crate::thread::lock_for_publication(scope, move |runtime| {
+            plans.iter().all(|plan| {
+                let request = norn_api::HttpRequest {
+                    method: "POST".to_owned(),
+                    path: format!("/v2/actions/{}/preflight", plan.action),
+                    query: query.clone(),
+                    headers: BTreeMap::new(),
+                    body: plan.payload.to_string(),
+                };
+                let response = runtime.dispatch(&request, Some(&actor));
+                response.status == 200
+                    && serde_json::from_str::<Value>(&response.body)
+                        .is_ok_and(|doc| doc == json!({"ok":true}))
+            })
+        })
+        .await
+        .ok_or("local cell unavailable or push policy changed")?;
+        Ok(Box::new(guard))
+    }
+
     async fn judge_git_push(
         &self,
         scope: &CellScope,
@@ -558,6 +623,20 @@ impl GitRepoService {
             .generation
             .checked_add(1)
             .ok_or_else(|| GitLakeError::Manifest("manifest generation overflow".to_owned()))?;
+        let _publication = match self
+            .governance
+            .publication_guard(&scope, &judgment_req, &forced, auth_headers)
+            .await
+        {
+            Ok(guard) => guard,
+            Err(reason) => {
+                return Ok(build_denied_outcome(
+                    current.generation,
+                    &req.commands,
+                    PushPolicyDecision::deny("governance.publication_refused", reason),
+                ));
+            }
+        };
         let new_layer = self.stage_l0_layer(&current, &incoming, next_gen).await?;
         let layer_id = new_layer.as_ref().map(|meta| meta.layer_id.clone());
         let (next_manifest, updated_refs) =

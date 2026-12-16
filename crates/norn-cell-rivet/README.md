@@ -13,7 +13,8 @@ Configure an HTTPS Rivet endpoint and set `NORN_LAKE_DIR` to a persistent,
 case-sensitive directory with file locking and one exclusive runner owner.
 Without both settings the storage routes refuse requests. An invalid or
 already owned directory fails startup. The router and each storage actor authenticate
-the caller and check the tenant and route. Search and analytics require explicit
+the caller and check the tenant and route. Legacy static keys cannot access
+storage actors, including read-only requests. Search and analytics require explicit
 `orgId` and `environmentId`. Raw analytics, indexing, raw manifests and
 compaction require admin or owner. Search checks each live document against
 the main world's cell projection before scoring. A stale, masked, withheld or
@@ -30,7 +31,11 @@ git -c 'http.extraHeader=x-norn-git-bindings: [{"ref_name":"refs/heads/main","ru
 Omit `pr` only for a direct push. The cell checks the rule against the repo
 and ref, and checks a supplied merged PR against the proposed head. The server
 computes ancestry. All refs must pass preflight and return matching committed
-judgments before any pack is staged. Judgment receipts record policy decisions.
+judgments before any pack is staged. For pushes, place the repository actor
+and its owning cell on the same runner. The runner repeats every preflight
+under the cell worker lock and holds it through the manifest update. If the
+cell has moved or gone to sleep, the push fails closed. Judgment receipts
+record policy decisions.
 A later refusal or manifest conflict can still prevent the batch from landing.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and

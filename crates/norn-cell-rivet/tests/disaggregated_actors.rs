@@ -41,6 +41,8 @@ use norn_cell_rivet::search_actor::{
 struct ToggleGovernanceBridge {
     allow: AtomicBool,
     calls: AtomicU64,
+    locked: AtomicBool,
+    cell: Option<norn_cell_rivet::git_actor::RivetCellGovernanceBridge>,
 }
 
 impl ToggleGovernanceBridge {
@@ -48,6 +50,8 @@ impl ToggleGovernanceBridge {
         Self {
             allow: AtomicBool::new(allow),
             calls: AtomicU64::new(0),
+            locked: AtomicBool::new(false),
+            cell: None,
         }
     }
 
@@ -62,14 +66,30 @@ impl ToggleGovernanceBridge {
 
 #[async_trait::async_trait]
 impl CellGovernanceBridge for ToggleGovernanceBridge {
-    async fn judge_git_push(
+    async fn publication_guard(
         &self,
         _scope: &CellScope,
         _req: &PushJudgmentRequest,
         _forced: &std::collections::BTreeSet<String>,
         _auth_headers: &HeaderMap,
+    ) -> Result<Box<dyn Send>, String> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err("branch locked after judgment".to_owned());
+        }
+        Ok(Box::new(()))
+    }
+
+    async fn judge_git_push(
+        &self,
+        scope: &CellScope,
+        req: &PushJudgmentRequest,
+        forced: &std::collections::BTreeSet<String>,
+        auth_headers: &HeaderMap,
     ) -> Result<PushPolicyDecision, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(cell) = &self.cell {
+            return cell.judge_git_push(scope, req, forced, auth_headers).await;
+        }
         if self.allow.load(Ordering::SeqCst) {
             Ok(PushPolicyDecision::allow(Some(
                 "receipt-git-allow-001".to_owned(),
@@ -396,6 +416,17 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
     );
 
     bridge.set_allowed(true);
+    bridge.locked.store(true, Ordering::SeqCst);
+    let stopped = service
+        .receive_pack("alice", &push1_body, &HeaderMap::new())
+        .await?;
+    assert!(!stopped.applied);
+    assert_eq!(
+        stopped.decision.refusal_code.as_deref(),
+        Some("governance.publication_refused")
+    );
+    assert_eq!(memory.write_count(), 0);
+    bridge.locked.store(false, Ordering::SeqCst);
     let applied1 = service
         .receive_pack("alice", &push1_body, &HeaderMap::new())
         .await?;
@@ -1034,7 +1065,7 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
 
 #[tokio::test]
 async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
-    use norn_cell_rivet::{access, git_actor::RivetCellGovernanceBridge};
+    use norn_cell_rivet::access;
     use rivetkit::client::{Client, ClientConfig};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -1096,11 +1127,29 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let result = search.governed_query(&query, &headers).await?;
     assert_eq!(result.total_hits, 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
+    let outcome = assert_cell_push_fencing(client, headers).await;
+    server.abort();
+    outcome
+}
+
+async fn assert_cell_push_fencing(
+    client: rivetkit::client::Client,
+    mut headers: HeaderMap,
+) -> Result<()> {
+    use norn_cell_rivet::git_actor::RivetCellGovernanceBridge;
     let store = Arc::new(InMemoryBlobStore::new());
+    let without_slot = GitRepoService::new(
+        Arc::<InMemoryBlobStore>::clone(&store),
+        GitRepoConfig::new("org_acme", "prod", "core"),
+        Arc::new(RivetCellGovernanceBridge::new(client.clone())),
+    );
     let git = GitRepoService::new(
         Arc::<InMemoryBlobStore>::clone(&store),
         GitRepoConfig::new("org_acme", "prod", "core"),
-        Arc::new(RivetCellGovernanceBridge::new(client)),
+        Arc::new(ToggleGovernanceBridge {
+            cell: Some(RivetCellGovernanceBridge::new(client)),
+            ..ToggleGovernanceBridge::new(true)
+        }),
     );
     let mut old = GitOid::zero(GitHashFormat::Sha1);
     for (msg, binding) in [
@@ -1121,10 +1170,15 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         assert!(!git.receive_pack("alice", &body, &headers).await?.applied);
         headers.insert("x-norn-git-bindings", binding.parse()?);
         assert!(!git.receive_pack("mallory", &body, &headers).await?.applied);
+        let blocked = without_slot.receive_pack("alice", &body, &headers).await?;
+        assert_eq!(
+            blocked.decision.refusal_code.as_deref(),
+            Some("governance.publication_refused")
+        );
+        assert!(!blocked.applied);
         assert_eq!(store.write_count(), before);
         assert!(git.receive_pack("alice", &body, &headers).await?.applied);
         old = new;
     }
-    server.abort();
     Ok(())
 }

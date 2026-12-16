@@ -445,6 +445,14 @@ impl Authorizer for PolicyEngine {
             };
         }
         let actor = &caller.actor;
+        if actor.is_legacy_static_key()
+            && matches!(
+                &request.operation,
+                Operation::QueryStorage | Operation::ManageStorage
+            )
+        {
+            return Err(read_denied());
+        }
         let allowed = match &request.operation {
             Operation::ReadDefinitions | Operation::QueryStorage => {
                 actor.has_any(&["viewer", "member", "admin", "owner"])

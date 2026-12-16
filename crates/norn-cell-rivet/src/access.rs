@@ -5,7 +5,7 @@ use http::{HeaderMap, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
-use norn_api::route_table::{AuthzPolicy, RouteEffect, lookup};
+use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
 use rivetkit::client::{Client, GetOrCreateOptions};
@@ -85,7 +85,7 @@ pub async fn authorize(
         .resolve_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
         .await
         .ok()??;
-    if !actor.is_valid() || (actor.is_legacy_static_key() && route.effect == RouteEffect::Commits) {
+    if !actor.is_valid() || actor.is_legacy_static_key() {
         return None;
     }
     norn_api::policy::with_actor(Some(&actor), || {
