@@ -61,13 +61,10 @@ fn fixture(ty: &str, digest: &str) -> ResultOf<(Cell, Model, Reader, ActionRoot)
         from_value(json!({"available":72000,"allocated":0,"confirmed_digest":digest}))?;
     cell.commit(CellCommit {
         writes: vec![FactWrite {
-            key: key.clone(),
+            key,
             expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
+            mutation: FactMutation::Put { values },
         }],
-        events: vec![FactEvent::Created { key, values }],
         ..CellCommit::empty()
     })?;
     let int = json!({"kind":"int","lo":0,"hi":10000000});
@@ -195,15 +192,9 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
     let values: JsonObject = from_value(json!({"graph":serde_json::to_string(&graph)?}))?;
     cell.commit(CellCommit {
         writes: vec![FactWrite {
-            key: source.clone(),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
-        }],
-        events: vec![FactEvent::Created {
             key: source,
-            values,
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put { values },
         }],
         ..CellCommit::empty()
     })?;
