@@ -1091,6 +1091,19 @@ mod tests {
             })
         });
         assert!(legacy_decision.is_err());
+        for actor in [&legacy, &oidc_user] {
+            for operation in [Operation::QueryStorage, Operation::ManageStorage] {
+                let allowed = with_actor(Some(actor), || {
+                    engine.authorize(&AccessRequest {
+                        scope: &scope,
+                        actor: Some(&actor.user_id),
+                        operation,
+                    })
+                })
+                .is_ok();
+                assert_eq!(allowed, actor == &oidc_user);
+            }
+        }
         let oidc_decision = with_actor(Some(&oidc_user), || {
             engine.authorize(&AccessRequest {
                 scope: &scope,

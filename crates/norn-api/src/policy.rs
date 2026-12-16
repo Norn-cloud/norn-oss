@@ -432,6 +432,8 @@ impl Authorizer for PolicyEngine {
                     Ok(())
                 }
                 Operation::ReadDefinitions
+                | Operation::QueryStorage
+                | Operation::ManageStorage
                 | Operation::CallAction(_)
                 | Operation::WriteDefinitions
                 | Operation::StartRun(_)
@@ -443,9 +445,20 @@ impl Authorizer for PolicyEngine {
             };
         }
         let actor = &caller.actor;
+        if actor.is_legacy_static_key()
+            && matches!(
+                &request.operation,
+                Operation::QueryStorage | Operation::ManageStorage
+            )
+        {
+            return Err(read_denied());
+        }
         let allowed = match &request.operation {
-            Operation::ReadDefinitions => actor.has_any(&["viewer", "member", "admin", "owner"]),
+            Operation::ReadDefinitions | Operation::QueryStorage => {
+                actor.has_any(&["viewer", "member", "admin", "owner"])
+            }
             Operation::WriteDefinitions
+            | Operation::ManageStorage
             | Operation::ProvisionCell
             | Operation::SyncSource(_)
             | Operation::ManageConnection(_)

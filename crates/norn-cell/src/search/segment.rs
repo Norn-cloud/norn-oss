@@ -348,12 +348,33 @@ impl SegmentBuilder {
         docs: &[SearchDocument],
         config: SegmentBuildConfig,
     ) -> Result<EncodedSegment, SearchError> {
+        Self::encode(segment_id, analyzer, embedding, docs, config, false)
+    }
+
+    pub fn rebuild_prepared(
+        segment_id: impl Into<String>,
+        analyzer: AnalyzerPin,
+        embedding: Option<EmbeddingPin>,
+        docs: &[SearchDocument],
+        config: SegmentBuildConfig,
+    ) -> Result<EncodedSegment, SearchError> {
+        Self::encode(segment_id, analyzer, embedding, docs, config, true)
+    }
+
+    fn encode(
+        segment_id: impl Into<String>,
+        analyzer: AnalyzerPin,
+        embedding: Option<EmbeddingPin>,
+        docs: &[SearchDocument],
+        config: SegmentBuildConfig,
+        prepared_vectors: bool,
+    ) -> Result<EncodedSegment, SearchError> {
         let segment_id = segment_id.into();
         validate_build_inputs(&segment_id, embedding.as_ref(), config)?;
         let sorted_docs = sort_and_validate_docs(docs)?;
 
         let mut collector = BlockCollector::default();
-        let indexed = index_documents(&sorted_docs, embedding.as_ref())?;
+        let indexed = index_documents(&sorted_docs, embedding.as_ref(), prepared_vectors)?;
 
         push_doc_meta_block(&mut collector, &indexed.doc_metas)?;
         push_filter_blocks(&mut collector, &indexed.filter_cols)?;
@@ -523,6 +544,7 @@ fn sort_and_validate_docs(docs: &[SearchDocument]) -> Result<Vec<&SearchDocument
 fn index_documents(
     docs: &[&SearchDocument],
     embedding_pin: Option<&EmbeddingPin>,
+    prepared_vectors: bool,
 ) -> Result<IndexedData, SearchError> {
     let mut out = IndexedData {
         doc_metas: Vec::with_capacity(docs.len()),
@@ -553,7 +575,21 @@ fn index_documents(
         }
         if let Some(raw_vec) = doc.embedding.as_deref() {
             let pin = embedding_pin.ok_or(SearchError::MissingEmbeddingPin)?;
-            let prepared = validate_and_prepare_vector(raw_vec, pin)?;
+            let normalized = validate_and_prepare_vector(raw_vec, pin)?;
+            let prepared = if prepared_vectors && pin.metric == VectorMetric::Cosine {
+                if normalized
+                    .iter()
+                    .zip(raw_vec)
+                    .any(|(a, b)| (a - b).abs() > 1e-6)
+                {
+                    return Err(SearchError::InvalidSegment(
+                        "invalid prepared cosine vector".to_owned(),
+                    ));
+                }
+                raw_vec.to_vec()
+            } else {
+                normalized
+            };
             let partition_id = Some(coarse_partition_id(&prepared));
             let vector_bits = prepared.into_iter().map(f32::to_bits).collect();
             out.vectors.push(StoredVectorEntry {

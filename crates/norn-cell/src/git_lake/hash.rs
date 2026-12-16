@@ -421,6 +421,24 @@ pub fn parse_tree_entries(
     format: GitHashFormat,
     body: &[u8],
 ) -> Result<Vec<(String, GitOid)>, GitLakeError> {
+    decode_tree(format, body, true)
+}
+
+pub fn parse_tree_children(
+    format: GitHashFormat,
+    body: &[u8],
+) -> Result<Vec<GitOid>, GitLakeError> {
+    Ok(decode_tree(format, body, false)?
+        .into_iter()
+        .map(|(_, oid)| oid)
+        .collect())
+}
+
+fn decode_tree(
+    format: GitHashFormat,
+    body: &[u8],
+    include_gitlinks: bool,
+) -> Result<Vec<(String, GitOid)>, GitLakeError> {
     let mut entries = Vec::new();
     let mut pos = 0_usize;
     let raw_len = format.raw_len();
@@ -476,7 +494,13 @@ pub fn parse_tree_entries(
             .get(oid_start..oid_end)
             .ok_or_else(|| GitLakeError::InvalidObject("truncated tree entry OID".to_owned()))?;
         let oid = GitOid::from_raw_bytes(format, oid_raw)?;
-        entries.push((name, oid));
+        let mode = mode_bytes
+            .iter()
+            .position(|&b| b != b'0')
+            .and_then(|start| mode_bytes.get(start..));
+        if include_gitlinks || mode != Some(b"160000".as_slice()) {
+            entries.push((name, oid));
+        }
         pos = oid_end;
     }
 
