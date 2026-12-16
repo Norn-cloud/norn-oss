@@ -56,9 +56,18 @@ pub struct Proposal {
     pub acceptance: Option<String>,
     #[serde(skip)]
     intent: Option<String>,
+    #[serde(skip)]
+    replay: Option<(String, String)>,
 }
 
 impl Proposal {
+    #[must_use]
+    pub fn replay_binding(&self) -> Option<(&str, &str)> {
+        self.replay
+            .as_ref()
+            .map(|(key, digest)| (key.as_str(), digest.as_str()))
+    }
+
     pub fn history_for<'a>(
         &'a self,
         predicate: &'a PropertyId,
@@ -502,10 +511,12 @@ where
     let markings: Vec<_> = markings.into_iter().collect();
     let admission = Admission {
         source,
+        acceptance: None,
         mapping,
         facts: &facts,
         markings: &markings,
     };
+    let mut replay = None;
     let mut captured = None;
     let (finding, intent, acceptance) = match super::commit_v2_action(
         host,
@@ -528,7 +539,19 @@ where
                 .map_err(|_error| Finding::InvalidEvidence)?;
             (None, Some(intent), acceptance)
         }
-        Ok(_) => (Some(Finding::Replay), None, None),
+        Ok(super::ActionOutcome::Replayed { record }) => {
+            if let Some(source) = source
+                && let Some(digest) = record
+                    .turn
+                    .strip_prefix(&format!("{}/review/{}/", call.turn.id, source.version))
+                && record.attribution.effect_kind.as_deref() == Some("v2")
+                && record.actor == call.actor
+            {
+                replay = Some((call.idempotency_key.clone(), digest.to_owned()));
+            }
+            (Some(Finding::Replay), None, None)
+        }
+        Ok(super::ActionOutcome::Committed { .. }) => return Err(Finding::Unavailable),
         Err(error) => match refusal(error) {
             Finding::Unavailable => return Err(Finding::Unavailable),
             other => (Some(other), None, None),
@@ -563,6 +586,7 @@ where
         frontier,
         finding,
         acceptance,
+        replay,
         intent,
     })
 }
@@ -584,6 +608,7 @@ fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<Action
 }
 
 pub(in crate::action_commit) struct Admission<'a> {
+    acceptance: Option<&'a str>,
     source: Option<&'a FactRef>,
     mapping: &'a ReviewMapping,
     facts: &'a BTreeMap<String, FactRef>,
@@ -591,6 +616,12 @@ pub(in crate::action_commit) struct Admission<'a> {
 }
 
 impl Admission<'_> {
+    pub(super) fn bind_turn(&self, turn: &mut String) {
+        if let (Some(source), Some(acceptance)) = (self.source, self.acceptance) {
+            *turn = format!("{turn}/review/{}/{acceptance}", source.version);
+        }
+    }
+
     pub(super) fn check_bound<X>(&self, bound: &[super::Bound]) -> Result<(), ActionRefusal<X>> {
         for row in bound {
             if row.mode != BindingMode::Pin {
@@ -673,6 +704,7 @@ where
     call.input = proposal.input;
     call.approved_intent = Some(proposal.intent.ok_or(Finding::ApprovalRequired)?);
     let admission = Admission {
+        acceptance: Some(acceptance),
         source: Some(source),
         mapping,
         facts: &proposal.facts,
@@ -728,15 +760,18 @@ pub(super) fn check_correction<X>(
         .into_iter()
         .filter_map(|ty| fields.get(&ty))
         .flatten();
-    let Some(before) = row.state.values.as_ref() else {
-        return Ok(());
-    };
     for property in properties {
         let error = || super::invalid("review.history");
-        let prior = decode_graph(before, property).map_err(|_error| error())?;
         let updated = decode_graph(after, property).map_err(|_error| error())?;
         let graph = checked_history(&updated, &row.key.key, &row.key.object_type)
             .map_err(|_error| error())?;
+        let Some(before) = row.state.values.as_ref() else {
+            continue;
+        };
+        if !before.contains_key(property.as_str()) {
+            continue;
+        }
+        let prior = decode_graph(before, property).map_err(|_error| error())?;
         let claims: BTreeMap<_, _> = graph
             .claims
             .iter()
@@ -749,6 +784,34 @@ pub(super) fn check_correction<X>(
             .any(|claim| claims.get(&claim.claim_id).copied() != Some(claim))
             || prior.edges.iter().any(|edge| !edges.contains(edge))
         {
+            return Err(error());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_delete<X>(
+    catalog: &TypeCatalog<'_>,
+    fields: &EvidenceFields,
+    row: &super::Bound,
+) -> Result<(), ActionRefusal<X>> {
+    let Some(values) = row.state.values.as_ref() else {
+        return Ok(());
+    };
+    let properties = catalog
+        .lineage(&row.key.object_type)
+        .into_iter()
+        .filter_map(|ty| fields.get(&ty))
+        .flatten();
+    for property in properties {
+        if !values.contains_key(property.as_str()) {
+            continue;
+        }
+        let error = || super::invalid("review.history");
+        let graph = decode_graph(values, property).map_err(|_error| error())?;
+        let graph = checked_history(&graph, &row.key.key, &row.key.object_type)
+            .map_err(|_error| error())?;
+        if !graph.claims.is_empty() || !graph.edges.is_empty() {
             return Err(error());
         }
     }

@@ -172,22 +172,24 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
   let history: ForecastHistoryReport | null = null
   let archiveFailed = false
   let submitting = false
+  let preflightToken = 0
   let submitMessage: string | null = null
   let active = true
   const titleId = `norn-capacity-title-${nextTitleId++}`
   const draw = () => {
     if (active) render(options, current, selected, checked, submitting, submitMessage, titleId, history, archiveFailed,
-      index => { selected = index; checked = null; submitMessage = null; draw() },
+      index => { preflightToken++; selected = index; checked = null; submitMessage = null; draw() },
       (index, certificate) => {
+        const token = ++preflightToken
         const schedule = options.goal.alternatives[index]
         if (schedule === undefined) return
         void options.client.checkCapacity(options.view, options.goal, certificate, index, options.action,
           options.makeCall(schedule), options.input).then(state => {
-            if (!active || selected !== index) return
+            if (!active || selected !== index || preflightToken !== token) return
             checked = state
             draw()
           }, () => {
-            if (!active || selected !== index) return
+            if (!active || selected !== index || preflightToken !== token) return
             checked = null
             submitMessage = "The action check could not be completed. Refresh the decision and try again."
             draw()
@@ -217,6 +219,7 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
       })
   }
   const receive = (result: DecisionResult, report: ForecastHistoryReport | null = null, failed = false) => {
+    preflightToken++
     history = report
     archiveFailed = failed
     current = result

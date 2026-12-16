@@ -1,5 +1,5 @@
 use http::StatusCode;
-use norn_cell::engine::SqlEngine;
+use norn_cell::{MAIN_WORLD, engine::SqlEngine};
 use norn_ir::v2::decision::CapacityGoal;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -45,7 +45,7 @@ fn checked<E: SqlEngine>(
     }
     let selection: Selection = serde_json::from_str(body)
         .map_err(|_error| Refusal::invalid("invalid capacity selection"))?;
-    let msg = super::request(action, selection.call.get(), false)?;
+    let mut msg = super::request(action, selection.call.get(), false)?;
     let target = selection
         .goal
         .target
@@ -70,6 +70,28 @@ fn checked<E: SqlEngine>(
             "action does not match the decision target",
         ));
     }
+    msg.idempotency_key = norn_ir::canonical::domain_hash_hex(
+        b"norn.capacity.selection.v1",
+        &(
+            host.scope().key(),
+            &subject,
+            &msg.idempotency_key,
+            &selection.view_id,
+            &selection.certificate_id,
+            &selection.goal,
+            selection.index,
+        ),
+    )
+    .map_err(Refusal::host)?;
+    {
+        let mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+        if mount.pinned.is_some() {
+            return Err(Refusal::invalid(
+                "capacity submission requires a live host snapshot",
+            ));
+        }
+    }
+    let record_key = format!("{action}/{}", msg.idempotency_key);
     let scope = ScopeQuery {
         org_id: Some(host.scope().org_id.clone()),
         environment_id: Some(host.scope().environment_id.clone()),
@@ -82,6 +104,15 @@ fn checked<E: SqlEngine>(
         &serde_json::to_string(&selection.goal).map_err(Refusal::host)?,
         access,
     )?;
+    let prior_version = {
+        let cell = host.cell()?;
+        let read = cell.owner().read();
+        read.version(MAIN_WORLD, norn_kernel::ACTION_CALL_TYPE, &record_key)
+            .map_err(Refusal::host)?
+    };
+    if prior_version > 0 {
+        return super::execute(host, subject, msg, now, false, None, Some(snapshot));
+    }
     if answer.get("certificateId").and_then(Value::as_str)
         != Some(selection.certificate_id.as_str())
         || !answer

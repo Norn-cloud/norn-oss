@@ -406,16 +406,27 @@ fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>
 }
 
 fn preflight_reveal_policy_changes(
+    previous_model: &Model,
+    candidate_model: &Model,
     previous: Option<&str>,
     candidate: &str,
 ) -> Result<(), CellError> {
     let Some(prev) = previous else { return Ok(()) };
     let prior = crate::observation_quality::fields(prev)?;
     let next = crate::observation_quality::fields(candidate)?;
-    if prior.iter().any(|(ty, properties)| {
-        next.get(ty)
-            .is_none_or(|current| !properties.is_subset(current))
-    }) {
+    let loses_fields = |old: &crate::observation_quality::EvidenceFields,
+                        new: &crate::observation_quality::EvidenceFields| {
+        old.iter().any(|(ty, properties)| {
+            new.get(ty)
+                .is_none_or(|current| !properties.is_subset(current))
+        })
+    };
+    if loses_fields(&prior, &next)
+        || loses_fields(
+            &crate::observation_quality::effective_fields(previous_model, &prior),
+            &crate::observation_quality::effective_fields(candidate_model, &next),
+        )
+    {
         return Err(CellError::DefinitionMigrationRefused(
             "cannot remove the quarantine of a review evidence type".into(),
         ));

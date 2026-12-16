@@ -28,6 +28,7 @@ function fixture() {
   const callback: { current?: (result: never) => void } = {}
   let checks = 0
   let submissions = 0
+  let runCheck: () => Promise<unknown> = async () => ready
   const forecast = {
     evidenceDigest: "a".repeat(64), through: 5, paths: [[1], [1], [1], [1], [1]],
     p10: [1], p50: [1], p90: [1], validation: { predictions: 2, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 2 },
@@ -50,7 +51,7 @@ function fixture() {
       receive({ ok: true, certificate } as never)
       return () => {}
     },
-    checkCapacity: async () => { checks++; return ready },
+    checkCapacity: () => { checks++; return runCheck() },
   } as unknown as NornClient
   const goal = {
     count: "visitors", population: "demo.Person", period: "period", through: 5,
@@ -66,7 +67,14 @@ function fixture() {
     goal: goal as never, action: action as never, input: "units" as never,
     makeCall: (schedule: ReadonlyArray<number>) => ({ ids: { shift: "shift-1" }, input: { units: schedule[0] } }) as never,
   })
-  return { root, callback, checks: () => checks, submissions: () => submissions, stop }
+  return { root, callback, certificate, checks: () => checks, submissions: () => submissions,
+    setCheck: (check: () => Promise<unknown>) => { runCheck = check }, stop }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
 }
 
 test("capacity panel requires selecting, preflight, then explicit submission", async () => {
@@ -92,4 +100,33 @@ test("capacity panel requires selecting, preflight, then explicit submission", a
   assert.match(panel.root.text(), /Recommendation unavailable \(decision.stale\)/)
   panel.stop()
   assert.equal(panel.root.children.length, 0)
+})
+
+test("capacity panel ignores preflight results from a refreshed certificate", async () => {
+  const panel = fixture()
+  const buttons = () => panel.root.all().filter(node => node.type === "button")
+  const first = deferred<unknown>()
+  const second = deferred<unknown>()
+  panel.setCheck(() => first.promise)
+  buttons().find(button => button.textContent?.startsWith("Select schedule"))?.click()
+  buttons().find(button => button.textContent === "Check selected schedule")?.click()
+
+  const latest = { ok: true, certificate: { ...panel.certificate, certificateId: "c".repeat(64), snapshotVersion: "11" } }
+  panel.callback.current?.(latest as never)
+  panel.setCheck(() => second.promise)
+  buttons().find(button => button.textContent?.startsWith("Select schedule"))?.click()
+  buttons().find(button => button.textContent === "Check selected schedule")?.click()
+  assert.equal(panel.checks(), 2)
+
+  second.resolve({ canRun: true, refusal: null, proof: {}, submit: async () => ({}) })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.match(panel.root.text(), /Action preflight passed/)
+
+  first.resolve({ canRun: false, refusal: { code: "old.refusal" }, proof: {}, submit: async () => ({}) })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.match(panel.root.text(), /Action preflight passed/)
+  assert.doesNotMatch(panel.root.text(), /old.refusal/)
+  panel.stop()
 })

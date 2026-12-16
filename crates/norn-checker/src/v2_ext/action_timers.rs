@@ -302,6 +302,16 @@ fn check_target_arguments(
         return;
     };
     let action_id = ctx.action_id;
+    if target_action.get("review").is_some() {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/action"),
+            format!(
+                "{action_id}: timer {} cannot target review-mapped action {}",
+                spec.id, spec.action
+            ),
+        );
+    }
     if let Some(fields) = at(target_action, "/inputSchema").as_object() {
         for (field, schema) in fields {
             if at(schema, "/kind").as_str() != Some("option") {
@@ -864,6 +874,27 @@ mod tests {
                 .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
                     && d.message.contains("requires binding")),
             "expected extra binding refusal, got: {extra_binding:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_review_mapped_timer_targets() {
+        let diags = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("review".to_owned(), json!({}));
+        });
+        assert!(
+            diags.iter().any(
+                |diagnostic| diagnostic.code.as_str() == super::codes::CORE_ADMIT
+                    && diagnostic
+                        .message
+                        .contains("cannot target review-mapped action")
+            ),
+            "expected review timer target refusal, got: {diags:?}"
         );
     }
 

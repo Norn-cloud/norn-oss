@@ -432,6 +432,9 @@ where
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
+    if let Some(admission) = review {
+        admission.bind_turn(&mut record.turn);
+    }
     let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
     record.effective_input =
         bind::resolved_series_input(&call.input, &allocations, &trigger_row.name);
@@ -785,6 +788,7 @@ where
         });
         link_writes.extend(std::mem::take(&mut staged.links));
         owned.stage(
+            catalog,
             (policy, call, gate),
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),

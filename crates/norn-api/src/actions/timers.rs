@@ -414,6 +414,9 @@ fn dispatch<E: SqlEngine>(
     let Some((artifact, action)) = retained.actions.get(delivery.action) else {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     };
+    if review_mapped(action) {
+        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target");
+    }
     let Some(contract) = v2_contract(action) else {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     };
@@ -441,17 +444,37 @@ fn consume_orphaned_timer<E: SqlEngine>(
     delivery: &Delivery<'_>,
     due: &DueTimer<RuntimeObject>,
 ) -> Result<(), Refusal> {
+    consume_terminal_timer(cell, retained, delivery, due, "timer.declaration_removed")
+}
+
+fn consume_terminal_timer<E: SqlEngine>(
+    cell: &mut ActionCell<E>,
+    retained: &RetainedActions,
+    delivery: &Delivery<'_>,
+    due: &DueTimer<RuntimeObject>,
+    code: &str,
+) -> Result<(), Refusal> {
     cell.with_definitions_version(retained.version, |cell| {
         let head = cell
             .owner()
             .read()
             .head_commit_seq()
             .map_err(Refusal::host)?;
-        cell.commit_timer_refusal(due, head, delivery.action, "timer.declaration_removed")
+        cell.commit_timer_refusal(due, head, delivery.action, code)
             .map(|_receipt| ())
             .map_err(|error| Refusal::from_commit_host_error(&error))
     })
     .map_err(Refusal::host)?
+}
+
+fn review_mapped(action: &ActionRoot) -> bool {
+    action
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(V2_EXTENSION))
+        .and_then(|extension| serde_json::to_value(extension).ok())
+        .and_then(|extension| extension.pointer("/action/review").cloned())
+        .is_some_and(|review| !review.is_null())
 }
 
 fn link_derived_bindings(action: &ActionRoot) -> BTreeSet<String> {

@@ -37,7 +37,21 @@ class Diagnostics:
 
     @property
     def ready_for_evaluation(self) -> bool:
-        return bool(self.checks) and all(check.status == "pass" for check in self.checks)
+        if not self.checks:
+            return False
+        checks = {check.test: check for check in self.checks}
+        large_sample_shapiro = (
+            self.training_rows > 5000
+            and (shapiro := checks.get("Shapiro-Wilk")) is not None
+            and shapiro.status == "not_applicable"
+            and (jarque_bera := checks.get("Jarque-Bera")) is not None
+            and jarque_bera.status == "pass"
+        )
+        return all(
+            check.status == "pass"
+            or (check.test == "Shapiro-Wilk" and large_sample_shapiro)
+            for check in self.checks
+        )
 
 
 @dataclass(frozen=True)

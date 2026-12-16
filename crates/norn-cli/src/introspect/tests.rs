@@ -825,6 +825,8 @@ fn sensitive_keys_propagate_and_do_not_grant_reveal() -> Result<(), String> {
     });
     let report = analyze("example", vec![people, visits])?;
     assert!(!report.typescript.contains("reveal:"));
+    assert!(!report.typescript.contains("from: People,"));
+    assert!(!report.typescript.contains("from: Visit,"));
     let doc = report_json(report);
     let text = doc.to_string();
     assert!(!text.contains("first@example.test"));

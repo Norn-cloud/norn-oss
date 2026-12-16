@@ -390,6 +390,7 @@ impl Owned {
 
     pub(super) fn stage<X>(
         &mut self,
+        catalog: &TypeCatalog<'_>,
         (policy, call, gate): (&V2Policy, &ActionCall<'_>, &Gate<'_>),
         pending: &mut BTreeMap<FactKey, JsonObject>,
         (writes, events, links): (
@@ -402,6 +403,7 @@ impl Owned {
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
             let moved = transitions(policy, call, row, &mut after)?;
+            super::review::check_correction(catalog, &policy.evidence_fields, row, &after)?;
             gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
             events.extend(moved);
             staged.push(FactWrite {
@@ -417,6 +419,7 @@ impl Owned {
         for (row, link, cascade) in &self.removed {
             linked.push(link.clone());
             if *cascade && row.state.exists() {
+                super::review::check_delete(catalog, &policy.evidence_fields, row)?;
                 staged.push(FactWrite {
                     key: row.key.clone(),
                     expected: row.state.version,

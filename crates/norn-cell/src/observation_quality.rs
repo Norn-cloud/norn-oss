@@ -9,7 +9,8 @@ pub struct AuthoritativePage {
     pub scanned_through: Option<String>,
 }
 
-use norn_kernel::action_commit::v2_exec::review::{EvidenceFields, evidence_fields};
+pub(crate) use norn_kernel::action_commit::v2_exec::review::EvidenceFields;
+use norn_kernel::action_commit::v2_exec::review::evidence_fields;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
@@ -24,6 +25,21 @@ pub(crate) struct ObservationCache(Mutex<Option<CachedFields>>);
 pub(crate) fn fields(set: &str) -> Result<EvidenceFields, CellError> {
     let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(set)?;
     evidence_fields(&artifacts).map_err(CellError::DefinitionReceiptInvalid)
+}
+
+pub(crate) fn effective_fields(model: &crate::Model, fields: &EvidenceFields) -> EvidenceFields {
+    let mut effective = fields.clone();
+    for object in model.object_types() {
+        for (ty, properties) in fields {
+            if model.is_a(object.name.as_str(), ty.as_str()) {
+                effective
+                    .entry(object.name.clone())
+                    .or_default()
+                    .extend(properties.iter().cloned());
+            }
+        }
+    }
+    effective
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {

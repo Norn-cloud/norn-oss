@@ -163,7 +163,7 @@ fn review<E: SqlEngine>(
     };
     let mut proposal = proposal;
     let digest = proposal.acceptance.take();
-    proposal.acceptance = digest.as_ref().map(|value| {
+    let handle = |value: &str| {
         keyed_lineage_handle(
             key.as_slice(),
             &format!(
@@ -171,9 +171,20 @@ fn review<E: SqlEngine>(
                 retained.version, retained.receipt_sha256
             ),
         )
-    });
+    };
+    proposal.acceptance = digest.as_deref().map(handle);
     if let Some(expected) = request.acceptance {
         if proposal.finding == Some(Finding::Replay) {
+            if let Some((idempotency_key, original)) = proposal.replay_binding()
+                && handle(original) == expected
+            {
+                let stored =
+                    super::super::original_receipt(cell.owner(), action_id, idempotency_key)
+                        .map_err(|_error| super::receipt_unavailable())?;
+                return Ok(
+                    json!({"ok":true,"receiptHash": format!("sha256:{}",keyed_receipt_handle(key.as_slice(), &stored.hash))}),
+                );
+            }
             return Ok(json!({"ok":false,"finding":Finding::Replay}));
         }
         if proposal.acceptance.as_deref() != Some(expected.as_str()) {

@@ -145,13 +145,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         writes: vec![FactWrite {
             key: key.clone(),
             expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
-        }],
-        events: vec![FactEvent::Created {
-            key: key.clone(),
-            values,
+            mutation: FactMutation::Put { values },
         }],
         ..CellCommit::empty()
     })?;
@@ -167,6 +161,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         cell.with_definitions_version(1, |cell| commit_action(cell, &catalog, &request, &auth))??;
         Ok(())
     };
+    assert!(submit(&mut cell, "land", "invalid", json!({"claims":"invalid"})).is_err());
     submit(&mut cell, "land", "first", graph)?;
     let reader = cell.owner().read();
     assert!(reader.object(MAIN_WORLD, "sample.Scan", "scan")?.is_some());
@@ -237,6 +232,12 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         accept_stored(&mut reopened, &catalog, &template, &auth, &pin, &token),
         Err(Finding::Replay)
     ));
+    let replay = propose_stored(&mut reopened, &catalog, &template, &auth, &pin)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        replay.replay_binding().map(|(_, digest)| digest),
+        Some(token.as_str())
+    );
     reopened.advance_to(LogicalTime::from_millis(100));
     submit(
         &mut reopened,
@@ -248,6 +249,9 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         }),
     )?;
     pin.version = 3;
+    let revised = propose_stored(&mut reopened, &catalog, &template, &auth, &pin)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(revised.replay_binding(), None);
     assert!(matches!(
         accept_stored(&mut reopened, &catalog, &template, &auth, &pin, &token),
         Err(Finding::Replay)

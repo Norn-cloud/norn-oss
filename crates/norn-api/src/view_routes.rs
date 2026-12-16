@@ -315,6 +315,11 @@ pub fn query_decision<E: SqlEngine>(
 ) -> Result<Value, Refusal> {
     let goal: norn_ir::v2::decision::CapacityGoal =
         serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
+    if goal.target.is_some() && crate::actions::v2::pinned(host)?.is_some() {
+        return Err(Refusal::invalid(
+            "actionable capacity planning requires a live host snapshot",
+        ));
+    }
     with_view(host, caller, view_id, None, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
         let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);

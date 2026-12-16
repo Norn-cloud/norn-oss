@@ -48,6 +48,8 @@ const history = new ForecastHistory({
 }, new EncryptedIndexedDbForecastHistory())
 ```
 
+Actionable capacity plans require a live native host. Pinned mounts support read-only forecasts without a target. Retry a lost submission response with the same selection, certificate and idempotency key. A new certificate represents a new decision.
+
 The client retains the first forecast for each series and closed period. Subsequent governed snapshots supply realized counts, and corrections append a new outcome. `trackCapacity` subscribes without a panel. `recordCapacity` records a single returned certificate. Business periods and snapshot versions are independent clocks. Pass both to `history.score(period, snapshotVersion)` for a historical cutoff. History is local to this browser and key. Offline periods outside the returned observation window remain missing. Clearing site data removes local history. Use the returned per-series report when a history contains several models.
 
 ## `norn-ts` commands
