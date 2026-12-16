@@ -233,7 +233,7 @@ if [[ "$mode" == pack ]]; then
   mkdir -p "$generation/definitions/studio-ui/exact"
   cp "$pack_dir/norn.json" "$generation/definitions/studio-ui/"
   cp "$pack_dir"/exact/*.norn.ts "$generation/definitions/studio-ui/exact/"
-  cp "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
+  cp ui-build.json "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
   trap - EXIT

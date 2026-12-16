@@ -501,7 +501,7 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
         .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
       const saved = catalog(file)
       try {
-        return {pack:policy().pack, interface:admitInterface(definitions).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
+        return {pack:policy().pack, interface:admitInterface(definitions,policy().limits).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
       } finally { saved.close() }
     }
     if (cmd === "source" && db && !rev) {

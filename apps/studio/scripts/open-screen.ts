@@ -76,8 +76,8 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   const { admission } = await import("./screen-admission.ts")
   const dir = join(import.meta.dir,"../exact")
   const { admitInterface } = await import("./interface-admission.ts")
-  const ui = admitInterface(dir)
   const policy = admission(dir)
+  const ui = admitInterface(dir,policy.limits)
   const admitted = overview.map(({revision,...plan}) => ({...policy.check(plan).projection,revision}))
   let maps: unknown[] = []
   let ontology: import("../exact/objects.ts").OntologyCatalog = { types: [] }
@@ -147,6 +147,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     }
   }
   const output = process.argv[3]
+  await Bun.write(output + "/.ui-build.json.tmp", JSON.stringify({receipt:policy.pack.receipt,limits:ui.shell.limits}))
   await Bun.write(output + "/.app.contract.tmp",ui.contract)
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
@@ -156,5 +157,5 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     "\nexport const sampleMaps = " + JSON.stringify(maps) +
     "\nexport const sampleOntology = " + JSON.stringify(ontology) +
     "\nexport const samplePages = " + JSON.stringify(pages) + "\n")
-  for (const file of ["overview.ts","app.contract"]) renameSync(join(output,"."+file+".tmp"),join(output,file))
+  for (const file of ["overview.ts","app.contract","ui-build.json"]) renameSync(join(output,"."+file+".tmp"),join(output,file))
 }

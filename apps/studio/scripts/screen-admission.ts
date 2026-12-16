@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
-import { uiLimits } from "../exact/cardinality.ts"
+import { uiLimits, validateLimits } from "../exact/cardinality.ts"
 
 type Plan = ReturnType<typeof screen>
 type Transition = { base: number; parent: number; revision: number; mode: "apply" | "merge" }
@@ -24,8 +24,12 @@ export function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
 }
 
-export function uiPack(dir: string) {
+function sourceTree(dir:string) {
   return resolve(dir) === resolve(import.meta.dir,"../exact")
+}
+
+export function uiPack(dir: string) {
+  return sourceTree(dir)
     ? resolve(dir,"../../../packs/studio-ui") : join(dir,"studio-ui")
 }
 
@@ -182,8 +186,11 @@ export function admitDefinition<T>(dir:string, file:string, namespace:string, ac
 }
 
 export function admission(dir: string) {
-  const limits = uiLimits(process.env)
   const {receipt,laws} = load(dir,"pack")
+  const build = sourceTree(dir) ? {receipt,limits:uiLimits(process.env)}
+    : JSON.parse(readFileSync(join(dir,"ui-build.json"),"utf8"))
+  if (build.receipt !== receipt) throw Error("Preview pack changed since generation")
+  const limits = validateLimits(build.limits)
   const policy = load(dir, "screen-change")
   const orders = load(dir, "purchasing")
   const treasury = load(dir, "cash-desk")
@@ -209,5 +216,5 @@ export function admission(dir: string) {
     if (!isDeepStrictEqual(projection,plan)) throw Error("Screen projection changed during admission")
     return { facts:result.facts, definitions, receipt:result.receipt, projection }
   }
-  return {check, bindings, laws:policy.laws, pack:{receipt,laws}}
+  return {check, bindings, limits, laws:policy.laws, pack:{receipt,laws}}
 }

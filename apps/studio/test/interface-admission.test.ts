@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
-import { admission } from "../scripts/screen-admission.ts"
+import { admission, uiPack } from "../scripts/screen-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
 const template = readFileSync(join(dir,"app.contract"),"utf8")
@@ -60,4 +61,23 @@ test("wrong audience, audience data, collection renderer, app summary and scope 
   const duplicate = shellDefinition()
   duplicate.spaces[0]!.apps[0]!.pages[1]!.id = "Overview"
   expect(() => admitShell(dir,duplicate)).toThrow("duplicate page route")
+},15000)
+
+test("a packed preview keeps its generated limits and refuses a different policy", () => {
+  const bundle = mkdtempSync(join(tmpdir(),"studio-generation-"))
+  try {
+    const build = Bun.spawnSync(["bun",join(dir,"../scripts/open-screen.ts"),"--emit-overview",bundle],
+      {env:{...process.env,NORN_UI_GRAPH_NODES:"1"}})
+    expect(build.exitCode).toBe(0)
+    cpSync(uiPack(dir),uiPack(bundle),{recursive:true})
+    for (const name of ["purchasing","cash-desk"]) {
+      const file = name + ".norn.ts"
+      copyFileSync(join(dir,file),join(bundle,file))
+    }
+    expect(admission(bundle).limits.graph).toBe(1)
+    const file = join(uiPack(bundle),"exact/shell.norn.ts")
+    const changed = readFileSync(file,"utf8").replace("1.0.0","1.0.1")
+    writeFileSync(file,changed)
+    expect(() => admission(bundle)).toThrow("Preview pack changed")
+  } finally { rmSync(bundle,{recursive:true,force:true}) }
 },15000)

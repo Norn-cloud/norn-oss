@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { admitShell, renderRoutes } from "./shell-admission.ts"
+import type { Limits } from "../exact/cardinality.ts"
+import { admitShell, renderRoutes, shellDefinition } from "./shell-admission.ts"
 import { admitExplorer } from "./explorer-admission.ts"
 import { admitBindings } from "./binding-admission.ts"
 import { admitPanels, renderPanels } from "./panel-admission.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
 
-export function admitInterface(dir:string) {
-  const shell = admitShell(dir)
+export function admitInterface(dir:string, limits?:Limits) {
+  const shell = admitShell(dir,shellDefinition(limits))
   const explorer = admitExplorer(dir)
   const bindings = admitBindings(dir)
   const panels = admitPanels(dir)
