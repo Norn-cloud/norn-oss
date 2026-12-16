@@ -7,7 +7,8 @@ without rebuilding. New components, bindings and shell code require a new build.
 
 ## Try a screen
 
-Run from this directory with Bun. Use an empty preview directory for the first apply.
+Run from this directory with Bun and a native Norn CLI that supports v2 actions.
+Use an empty preview directory for the first apply.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -16,6 +17,7 @@ bun run ui check exact/receivables.screen.ts
 bun run ui apply exact/receivables.screen.ts 0
 bun run ui inspect
 bun run ui source receivables
+bun run ui verify
 ```
 
 The last argument to apply is the expected revision. A first apply creates revision 1.
@@ -23,9 +25,29 @@ The CLI parses a restricted TypeScript expression tree. It rejects arbitrary exe
 The local preview stores revisions in SQLite and uses Loro for document edits.
 Keep the preview directory private. It can contain local cell data.
 
+The same commands accept a literal OpenUI file. For example, save this as
+`receipts.openui` outside the source tree.
+
+```text
+root = Screen("receipts","Receipt review","indigo",[
+  Heading("Collections"),
+  Columns(Metrics(["received"]),Metrics(["due"])),
+  Note("Review flagged orders before contacting buyers."),
+  Table("orders","flagged"),
+  Review()
+])
+```
+
+With a live preview, `bun run ui preview /path/to/receipts.openui` proposes a new
+dashboard for review. Save it in the app or use `bun run ui apply /path/to/receipts.openui 0`
+to create it directly. The saved URL is `/dashboards/receipts`. Use the current revision
+on the next apply. A stale apply fails. Merge uses retained Loro history and checks
+the combined result before writing. The most recent 32 source revisions are retained.
+The stream sends complete screen projections. This is a local authoring loop.
+
 ## Run the preview
 
-Install the native Norn CLI on PATH. Set EXACT_CHECKOUT to a checkout of
+Set EXACT_CHECKOUT to a checkout of
 [Expo Exact](https://github.com/expo/exact/tree/bd65cc14719c60eec5823098dd8f2d532248ff55)
 at that revision. Install its dependencies with `bun install --frozen-lockfile`
 in that checkout and use its pinned Rust toolchain for the build.
@@ -42,6 +64,12 @@ The optional enable-cell step checks local definitions and seeds synthetic order
 Open [Studio](http://127.0.0.1:8765/studio) or [Operations](http://127.0.0.1:8765/).
 Use the same preview directory for the server and CLI. Keep this development service on loopback.
 
+Use Exact routes to link to a list, a record or a Studio tool. Examples include
+`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Knowledge%20graph`.
+The shell keeps each space's sidebar outside page content. Once a tab reaches
+24 retained entries, the next page selection opens its declared route chain.
+Opening an order pushes a detail entry so Back can return to the originating list.
+
 For a web build, run `EXACT_STUDIO_ORIGIN=https://studio.example.org bun run build`
 with your own HTTPS origin. The output in `dist/exact` needs a same-origin authenticated
 backend. The build excludes the preview's recorded explorer catalog.
@@ -49,7 +77,7 @@ backend. The build excludes the preview's recorded explorer catalog.
 ## Checks and boundaries
 
 ```sh
-bun test ./test/exact-objects.test.ts
+bun test ./test/*.test.ts
 bun run check
 CHROME=/path/to/chromium bun run proof
 ```
@@ -68,7 +96,27 @@ The corresponding ceilings reject oversized settings.
 | NORN_UI_PREVIEW_ROWS | 6 | 24 |
 | NORN_UI_GRAPH_NODES | 60 | 200 |
 
-These are client checks. The host must authorize every read and action.
+The [screen authoring checks](scripts/screen-admission.ts) compile the trusted local
+definitions and pass their artifacts through the generic Norn checker. They inspect
+the compiled object, aggregate, policy and action bindings used by the local examples.
+The application also checks actual reads against their aggregates. A local designer
+role performs [studio.admit](exact/screen-change.norn.ts) in an isolated in-memory
+cell. Each request carries the screen digest, definition pins, revision transition
+and layout counts. A successful check authorizes a local preview change only.
+SQLite stores the current decision, screen and Loro source in one transaction.
+On reopening, the preview checks that the source reproduces the saved screen and
+runs the rules again. An older screen without a saved decision gets a fresh check
+and is marked unrecorded in the verification report.
+
+`bun run ui verify` checks the built-in layouts, example files and saved revisions.
+It also runs [216 native cases](scripts/check-screen-changes.ts), including every
+combination of apply or merge, base and parent 0–3 and target 1–5, and all widths
+0–6 against card limits 1–6. This is bounded evidence. Rechecking in a fresh cell
+produces a new evaluation receipt. It cannot authenticate a previous local database.
+
+The screen adapter checks layout structure and binding names. The kernel checks the
+supplied change facts. It does not interpret Exact markup, establish visual quality,
+or grant access to data. The host must authorize every read and action.
 The [generic checker](../../crates/norn-checker/src/envelope/mod.rs) rejects widget
 artifacts that require separate validation. The [UI checker](../../crates/norn-ui-checker/src/lib.rs)
 delegates to that checker. Passing Studio tests does not establish ontology admission

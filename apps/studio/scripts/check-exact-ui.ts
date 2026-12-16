@@ -166,7 +166,7 @@ async function checkPreview(url: string) {
   assert.equal((await fetch(endpoint, { method: "POST" })).status, 403)
   assert.equal((await fetch(endpoint, { headers: { Origin: "https://example.org" } })).status, 403)
   assert.equal((await fetch(url + ".gen/modules.json")).status, 404)
-  for (const route of ["studio", "orders/ORD-1045"]) {
+  for (const route of ["studio", "operations/Orders", "studio/Mappings", "studio/Knowledge%20graph", "orders/ORD-1045", "dashboards/receivables"]) {
     assert.match((await fetch(url + route)).headers.get("content-type") ?? "", /^text\/html/)
   }
   assert.equal((await fetch(url + "unknown")).status, 404)
@@ -229,6 +229,33 @@ async function checkPreview(url: string) {
     }
     await currentPin("operations-purchasing", 3)
     await capture("operations")
+    await page.getByTestId("page-operations-Orders").click()
+    await page.getByTestId("work-title").filter({hasText:"Orders"}).waitFor()
+    assert.ok(new URL(page.url()).pathname.endsWith("/operations/Orders"), page.url())
+    await page.getByTestId("page-operations-Flagged").click()
+    assert.ok(new URL(page.url()).pathname.endsWith("/operations/Flagged"), page.url())
+    await page.goBack()
+    await page.getByTestId("work-title").filter({hasText:"Orders"}).waitFor()
+    assert.ok(new URL(page.url()).pathname.endsWith("/operations/Orders"), page.url())
+    await page.goForward()
+    await page.getByTestId("work-title").filter({hasText:"Flagged"}).waitFor()
+    for (let i=0;i<26;i++) {
+      const title = i%2 ? "Flagged" : "Orders"
+      await page.getByTestId("page-operations-" + title).click()
+      await page.getByTestId("work-title").filter({hasText:title}).waitFor()
+    }
+    assert.equal(await page.getByTestId("order-inbox").count(),1)
+    await page.getByTestId("page-operations-Overview").click()
+    await page.getByTestId("work-title").filter({hasText:"Overview"}).waitFor()
+    const direct = await page.context().newPage()
+    try {
+      await direct.goto(url + "studio/Mappings")
+      const mappings = direct.getByTestId("data-title").filter({hasText:"Mappings"})
+      await mappings.waitFor()
+      assert.equal(new URL(direct.url()).pathname, "/studio/Mappings")
+      await direct.reload()
+      await mappings.waitFor()
+    } finally { await direct.close() }
     if (pack) {
       const reviewColor = async (target: string) => {
         await page.waitForFunction(color => {
@@ -521,6 +548,13 @@ async function checkPreview(url: string) {
     const createStart = performance.now()
     assert.equal(apply(0).revision, 1)
     await page.getByTestId("screen-revision-1").waitFor()
+    const linked = await page.context().newPage()
+    try {
+      await linked.goto(url + "dashboards/collections")
+      await linked.getByTestId("screen-revision-1").waitFor()
+      await linked.reload()
+      await linked.getByTestId("screen-revision-1").waitFor()
+    } finally { await linked.close() }
     assert.equal(await sidebar.getByRole("button", { name: "Collections", exact: true }).count(), 1)
     assert.equal(await page.getByPlaceholder("Search screens").count(), 0)
     await text("$73,400").waitFor()

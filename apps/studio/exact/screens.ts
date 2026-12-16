@@ -1,4 +1,4 @@
-import { requirePresentation, uiLimits, type Cardinality, type Limits } from "./cardinality.ts"
+import { requirePresentation, uiLimits, validateLimits, type Cardinality, type Limits } from "./cardinality.ts"
 
 const sources = {
   total: { kind:"scalar" }, due: { kind:"scalar" }, received: { kind:"scalar" }, unpaid: { kind:"scalar" },
@@ -13,6 +13,28 @@ type Block = { kind: "drawer" } | { kind: "heading"; text: string } | { kind: "c
 function label(value: string, limit: number) {
   if (typeof value !== "string" || !value.trim() || value.length > limit || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) throw Error("Invalid text")
   return value
+}
+function exactObject(value: unknown, keys: string[]) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Invalid screen structure")
+  const prototype = Object.getPrototypeOf(value)
+  const properties = Reflect.ownKeys(value)
+  if ((prototype !== Object.prototype && prototype !== null) || properties.length !== keys.length ||
+      properties.some(key => typeof key !== "string" || !keys.includes(key) ||
+        !Object.hasOwn(Object.getOwnPropertyDescriptor(value, key)!, "value")) ||
+      keys.some(key => !Object.hasOwn(value, key))) throw Error("Invalid screen structure")
+}
+function denseArray(value: unknown, minimum: number, maximum: number) {
+  if (!Array.isArray(value) || value.length < minimum || value.length > maximum ||
+      Object.getPrototypeOf(value) !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1)
+    throw Error("Invalid screen structure")
+  for (let i=0;i<value.length;i++) {
+    const field = Object.getOwnPropertyDescriptor(value,i)
+    if (!field || !Object.hasOwn(field,"value")) throw Error("Invalid screen structure")
+  }
+}
+function checkKind(value:unknown) {
+  const descriptor = value && typeof value === "object" && Object.getOwnPropertyDescriptor(value,"kind")
+  if (!descriptor || !Object.hasOwn(descriptor,"value")) throw Error("Invalid screen structure")
 }
 export function row(...keys: Binding[]): Block {
   if (!keys.length || new Set(keys).size !== keys.length) throw Error("Expected distinct registered metrics")
@@ -39,15 +61,20 @@ export function heading(text: string): Block {
 }
 export function cashDesk(): Block { return { kind: "drawer" } }
 function validate(b: Block): Block {
-  if (Object.hasOwn(b, "cardinality") || Object.hasOwn(b, "limits") || Object.hasOwn(b, "source"))
-    throw Error("A layout cannot override binding metadata")
-  if (b.kind === "drawer") return cashDesk()
-  if (b.kind === "row" && Array.isArray(b.keys)) return row(...b.keys)
-  if (b.kind === "heading") return heading(b.text)
-  if (b.kind === "note") return note(b.text)
-  if (b.kind === "orders") return orders(b.filter)
-  if (b.kind === "chart") return chart()
-  if (b.kind === "review") return review()
+  checkKind(b)
+  if (["cardinality", "limits", "source", "size"].some(key => Object.hasOwn(b, key)))
+    throw Error("UI cardinality: layouts cannot override binding metadata")
+  if (b.kind === "drawer") { exactObject(b, ["kind"]); return cashDesk() }
+  if (b.kind === "row") {
+    exactObject(b, ["kind", "keys"])
+    denseArray(b.keys, 1, 4)
+    return row(...b.keys)
+  }
+  if (b.kind === "heading") { exactObject(b, ["kind", "text"]); return heading(b.text) }
+  if (b.kind === "note") { exactObject(b, ["kind", "text"]); return note(b.text) }
+  if (b.kind === "orders") { exactObject(b, ["kind", "filter"]); return orders(b.filter) }
+  if (b.kind === "chart") { exactObject(b, ["kind"]); return chart() }
+  if (b.kind === "review") { exactObject(b, ["kind"]); return review() }
   throw Error("Unknown block")
 }
 export function columns(left: Block, right: Block): Band {
@@ -56,10 +83,13 @@ export function columns(left: Block, right: Block): Band {
 
 export function screen(id: string, title: string, accent: Accent, ...blocks: Band[]) {
   if (typeof id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(id) || !accents.includes(accent)) throw Error("Invalid screen id or accent")
-  if (!blocks.length || blocks.length > 12) throw Error("Expected 1–12 blocks")
+  label(title, 64)
+  denseArray(blocks, 1, 12)
   const checked = blocks.map(b => {
+    checkKind(b)
     if (b.kind !== "columns") return validate(b)
-    if (!Array.isArray(b.children) || b.children.length !== 2) throw Error("Expected two columns")
+    exactObject(b, ["kind", "children"])
+    denseArray(b.children, 2, 2)
     return columns(b.children[0]!, b.children[1]!)
   })
   if (checked.some((b, i) => b.kind === "drawer" ? i !== 0 : b.kind === "columns" && b.children.some(child => child.kind === "drawer")))
@@ -84,22 +114,28 @@ function metricRows(b: Block, limits: Limits): Block[] {
   return chunks
 }
 export function present(input: unknown, limits: Limits = uiLimits()) {
-  if (!Number.isSafeInteger(limits.cards) || limits.cards < 1 || limits.cards > 6) throw Error("Invalid card limit")
-  if (!Array.isArray(input) || input.length > 24) throw Error("Invalid screen list")
+  const bounded = validateLimits(limits)
+  if (!Array.isArray(input)) throw Error("Invalid screen list")
+  denseArray(input,0,24)
   const seen = new Set<string>()
-  return input.map((item: ReturnType<typeof screen> & { revision: number; ticket?: string }) => {
-    if (!Array.isArray(item.blocks) || !Number.isSafeInteger(item.revision) || item.revision < 1 || seen.has(item.id)) throw Error("Invalid revision or duplicate screen")
-    const s = screen(item.id, item.title, item.accent, ...item.blocks)
+  return input.map((item: unknown) => {
+    exactObject(item, ["id", "title", "accent", "blocks", "revision",
+      ...(item && typeof item === "object" && Object.hasOwn(item, "ticket") ? ["ticket"] : []),
+      ...(item && typeof item === "object" && Object.hasOwn(item, "page") ? ["page"] : [])])
+    const saved = item as ReturnType<typeof screen> & { revision: number; ticket?: string }
+    if (!Number.isSafeInteger(saved.revision) || saved.revision < 1 || seen.has(saved.id)) throw Error("Invalid revision or duplicate screen")
+    denseArray(saved.blocks,1,12)
+    const s = screen(saved.id, saved.title, saved.accent, ...saved.blocks)
     seen.add(s.id)
     const drawer = s.blocks[0]?.kind === "drawer"
     const page = { id: "dashboard-" + s.id, label: s.title, short: s.title, owner: "dashboards",
       icon: drawer ? "symbol:document" : s.blocks.some(b => b.kind === "chart") ? "symbol:chart" : "symbol:list",
       tone: drawer ? "amber" : s.accent === "norn" ? "violet" : s.accent }
-    if (item.ticket !== undefined && !/^[a-f0-9-]{36}$/.test(item.ticket)) throw Error("Invalid page ticket")
-    return { drawer, page, ticket: item.ticket ?? "", id: s.id, title: s.title, revision: item.revision, bands: s.blocks.filter(b => b.kind !== "drawer").flatMap((b): Band[] => {
-      if (b.kind !== "columns") return metricRows(b, limits)
+    if (saved.ticket !== undefined && (typeof saved.ticket !== "string" || !/^[a-f0-9-]{36}$/.test(saved.ticket))) throw Error("Invalid page ticket")
+    return { drawer, page, ticket: saved.ticket ?? "", id: s.id, title: s.title, revision: saved.revision, bands: s.blocks.filter(b => b.kind !== "drawer").flatMap((b): Band[] => {
+      if (b.kind !== "columns") return metricRows(b, bounded)
       const cards = b.children.reduce((n, child) => n + (child.kind === "row" ? child.keys.length : 0), 0)
-      return cards > limits.cards ? b.children.flatMap(child => metricRows(child, limits)) : [b]
+      return cards > bounded.cards ? b.children.flatMap(child => metricRows(child, bounded)) : [b]
     }).map((band, i) => ({
       id: s.id + "-" + i,
       blocks: (band.kind === "columns" ? band.children : [band]).map((b, j) => ({

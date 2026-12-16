@@ -1,0 +1,45 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+export function checkScreenChanges(dir: string) {
+  const valid = { screen:"test",content:"a".repeat(64),bindings:"b".repeat(64),base:0,parent:0,revision:1,mode:"apply",
+    bands:1,width:1,card_limit:4,collections:0,charts:0,drawers:0,reviews:0 }
+  const steps:unknown[] = []
+  let accepted = 0
+  function add(change:Partial<typeof valid>, code:string, role="designer") {
+    const id = "change-" + steps.length
+    if (!code) accepted++
+    steps.push({op:"action",actor:{userId:"author",roles:[role]},actionId:"studio.admit",idempotencyKey:id,
+      input:{ids:{change:id},input:{...valid,...change}},
+      expect:code ? code === "both" ? {ok:false} : {ok:false,refusalCode:code} : {ok:true,assertReceipt:true}})
+  }
+  for (const mode of ["apply","merge"]) for (let parent=0;parent<=3;parent++) {
+    for (let base=0;base<=3;base++) for (let revision=1;revision<=5;revision++) {
+      const current = base === parent || (mode === "merge" && base >= 1 && base < parent)
+      const next = revision === parent + 1
+      add({mode,parent,base,revision}, next ? current ? "" : "studio.screen_change.current_or_merged" :
+        current ? "studio.screen_change.one_revision" : "both")
+    }
+  }
+  for (let card_limit=1;card_limit<=6;card_limit++) for (let width=0;width<=6;width++)
+    add({width,card_limit}, width > card_limit ? "studio.screen_change.bounded_metrics" : "")
+  for (const invalid of [{bands:0},{bands:13},{collections:2},{charts:2},{drawers:2},{reviews:2},
+    {mode:"replace"},{card_limit:0},{card_limit:7},{base:-1},{width:7},{revision:0}])
+    add(invalid,"action.invalid_input")
+  add({parent:2147483646,base:2147483646,revision:2147483647,bands:12},"")
+  add({},"action.permission_denied","viewer")
+  const temp = mkdtempSync(join(tmpdir(),"screen-changes-"))
+  try {
+    const file = join(temp,"screen.json")
+    writeFileSync(file, JSON.stringify({name:"screen-change",steps}),{mode:0o600})
+    const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(dir,"screen-change.norn.ts"),
+      "--org","local","--env","dev","--json"],{timeout:30000})
+    const report = JSON.parse(run.stdout.toString())
+    const scenario = report.scenarios?.[0]
+    if (run.exitCode !== 0 || !report.ok || !scenario?.passed || scenario.steps.length !== steps.length ||
+      !scenario.steps.every((s:{passed:boolean}) => s.passed === true)) throw Error("Screen scenario failed at step " +
+        scenario?.steps?.findIndex((s:{passed:boolean}) => !s.passed))
+    return {checked:steps.length,accepted,refused:steps.length-accepted}
+  } finally { rmSync(temp,{recursive:true,force:true}) }
+}

@@ -9,12 +9,13 @@ case "$mode" in
     [[ "$home" == /* ]] || { echo "Use an absolute EXACT_PREVIEW_HOME" >&2; exit 2; }
     mkdir -p "$home"
     db=${SCREEN_DB:-$home/screens.sqlite}
-    if [[ "$mode" == live && ! -f "$home/ui.js" ]]; then
-      echo "Run bun run pack:preview on a build host and install the preview directory first." >&2
-      exit 1
-    fi
     if [[ "$mode" == live ]]; then
-      exec bun "$home/ui.js" live "$home" "$db" "$source_dir"
+      if [[ ! -f "$home/current" ]] || ! read -r active < "$home/current" ||
+          [[ ! "$active" =~ ^build\.[a-zA-Z0-9]+$ || ! -f "$home/$active/ui.js" || ! -d "$home/$active/definitions" ]]; then
+        echo "Run bun run pack:preview on a build host and install the preview directory first." >&2
+        exit 1
+      fi
+      exec bun "$home/$active/ui.js" live "$home" "$db" "$source_dir"
     elif [[ "$mode" == ui ]]; then
       cli="$source_dir/../scripts/exact-ui.ts"
       shift
@@ -39,10 +40,10 @@ case "$mode" in
           fi
           exit 0 ;;
         source) [[ $# == 2 ]] && exec bun "$cli" source "$2" "$db" ;;
-        inspect) [[ $# == 1 ]] && exec bun "$cli" inspect "$db" ;;
+        inspect|verify) [[ $# == 1 ]] && exec bun "$cli" "$1" "$db" ;;
         apply|merge|follow) [[ $# == 3 ]] && exec bun "$cli" "$1" "$2" "$db" "$3" ;;
       esac
-      echo "Usage: $0 ui check FILE | preview FILE | enable-cell | source ID | inspect | apply FILE REV | merge FILE REV | follow FILE REV" >&2
+      echo "Usage: $0 ui check FILE | preview FILE | enable-cell | source ID | inspect | verify | apply FILE REV | merge FILE REV | follow FILE REV" >&2
       exit 2
     fi
     ;;
@@ -124,6 +125,7 @@ maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
   maps=(--include-samples)
 fi
+bun "$source_dir/../scripts/exact-ui.ts" check-overview >/dev/null
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
 mkdir -p assets
 for family in geist geist-mono manrope; do
@@ -215,8 +217,8 @@ if [[ "$mode" == pack ]]; then
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
   cp "$checkout/host/web-js/dev-inline.mjs" "$checkout/LICENSE" "$generation/"
   bun build "$source_dir/../scripts/exact-ui.ts" --target=bun --outfile="$generation/ui.js"
-  cp "$generation/ui.js" "$home/.ui-$$"
-  mv "$home/.ui-$$" "$home/ui.js"
+  mkdir -p "$generation/definitions"
+  cp "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
   trap - EXIT

@@ -1,10 +1,12 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
-import { openScreen } from "./open-screen.ts"
+import { admission, hash } from "./screen-admission.ts"
+import { checkScreenChanges } from "./check-screen-changes.ts"
+import { openScreen, overview } from "./open-screen.ts"
 import { previewCell, provisionOrders, purchasingCell } from "./preview-cell.ts"
 import { recordCards } from "../worker/record-cards.ts"
 import { Database } from "bun:sqlite"
 import { LoroDoc } from "loro-crdt/base64"
-import { readFileSync, realpathSync, statSync, watch } from "node:fs"
+import { readFileSync, readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { resolve, basename, dirname, join } from "node:path"
 import ts from "typescript"
 import { screen, row, note, review, orders, chart, heading, columns, cashDesk } from "../exact/screens.ts"
@@ -13,7 +15,19 @@ function loadSource(file: string) {
   if (statSync(file).size > 16384) throw Error("Screen source exceeds 16 KiB")
   return readFileSync(file, "utf8")
 }
-function compileSource(code: string) {
+const definitions = basename(process.argv[1] ?? "") === "ui.js" ? join(dirname(resolve(process.argv[1]!)), "definitions") : join(import.meta.dir, "../exact")
+let rules: ReturnType<typeof admission> | undefined
+function policy() {
+  return rules ??= admission(definitions)
+}
+
+export function previewRoute(path: string) {
+  return path === "/" || path === "/studio" || /^\/orders\/ORD-[0-9]{1,12}$/.test(path) ||
+    /^\/dashboards\/[a-z][a-z0-9-]{0,39}$/.test(path) ||
+    /^\/(?:operations|studio)\/[A-Za-z0-9-]+(?:%20[A-Za-z0-9-]+)*$/.test(path) && path.length <= 120
+}
+
+export function compileSource(code: string) {
   if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
   if (/^\s*root\s*=/.test(code)) return openScreen(code)
   const source = ts.createSourceFile("screen.ts", code, ts.ScriptTarget.Latest)
@@ -62,13 +76,41 @@ function compileSource(code: string) {
   }))
 }
 
-function catalog(path: string) {
+export function catalog(path: string) {
   const db = new Database(path, { create: true })
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS screens(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS screen_source(id TEXT, rev INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(id,rev))`)
-  const list = () => db.query<{rev:number; body:string}, []>("SELECT rev,body FROM screens ORDER BY rowid").all()
-    .map(r => ({ ...JSON.parse(r.body), revision: r.rev }))
+    CREATE TABLE IF NOT EXISTS screen_source(id TEXT, rev INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(id,rev));
+    CREATE TABLE IF NOT EXISTS screen_decision(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, decision TEXT NOT NULL)`)
+  type Stored = {id:string; rev:number; body:string; decision:string|null}
+  const entries = db.query<Stored, []>(`SELECT s.id,s.rev,s.body,d.decision FROM screens s
+    LEFT JOIN screen_decision d ON d.id=s.id AND d.rev=s.rev ORDER BY s.rowid LIMIT 25`)
+  const known = new Map<string,string>()
+  function inspect(recheck = false) {
+    const rows = entries.all()
+    if (rows.length > 24) throw Error("Screen limit reached")
+    return rows.map(({id,rev,body,decision}) => {
+      const snapshot = read.get(id,rev)
+      if (!snapshot || !Number.isSafeInteger(rev) || rev < 1) throw Error("Missing screen revision")
+      const key = hash([id,rev,body,decision,new Bun.CryptoHasher("sha256").update(snapshot.snapshot).digest("hex")])
+      if (recheck || known.get(id) !== key) {
+        const plan = compileSource(version(id,rev).getText("source").toString())
+        if (plan.id !== id || JSON.stringify(plan) !== body) throw Error("Screen source and projection disagree")
+        const prior = decision ? JSON.parse(decision) : undefined
+        const base = prior ? prior.facts.base : rev - 1
+        const mode = prior ? prior.facts.mode : "apply"
+        const audit = policy().check(plan, {base,parent:rev-1,revision:rev,mode})
+        if (prior && (prior.facts.bindings !== audit.facts.bindings || prior.facts.content !== audit.facts.content ||
+          prior.facts.revision !== rev || prior.facts.screen !== id || prior.facts.parent !== rev - 1 ||
+          hash(prior.definitions) !== audit.facts.bindings || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
+          throw Error("Screen admission changed")
+        known.set(id,key)
+        if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior }
+      }
+      return {...JSON.parse(body),revision:rev}
+    })
+  }
+  const list = () => inspect()
   const read = db.query<{snapshot: Uint8Array}, [string,number]>("SELECT snapshot FROM screen_source WHERE id=? AND rev=?")
   function version(id: string, rev: number) {
     const doc = new LoroDoc()
@@ -77,11 +119,12 @@ function catalog(path: string) {
     return doc
   }
   const apply = db.transaction((source: string, expected: number, merge = false) => {
+    if (!Number.isSafeInteger(expected) || expected < 0 || expected > 2147483646) throw Error("Invalid expected revision")
     let s = compileSource(source)
     const current = db.query<{rev:number}, [string]>("SELECT rev FROM screens WHERE id=?").get(s.id)?.rev ?? 0
     if (current !== expected && (!merge || expected >= current || !read.get(s.id, expected)))
       throw Error("Revision conflict. Current revision is " + current)
-    if (!current && list().length >= 24) throw Error("Screen limit reached")
+    if (list().length >= 24 && !current) throw Error("Screen limit reached")
     const doc = version(s.id, expected)
     doc.getText("source").update(source)
     doc.commit()
@@ -96,8 +139,10 @@ function catalog(path: string) {
     const body = JSON.stringify(s)
     const same = current && db.query("SELECT 1 FROM screens WHERE id=? AND body=?").get(s.id, body)
     const rev = same ? current : current + 1
-    if (!same) db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
-    if (!same || !read.get(s.id, rev)) {
+    if (!same) {
+      const decision = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
+      db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
+      db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
       db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
       db.run("DELETE FROM screen_source WHERE id=? AND rev<=?", [s.id, rev - 32])
     }
@@ -108,16 +153,22 @@ function catalog(path: string) {
     if (!current || !read.get(id, current.revision)) throw Error("Source unavailable")
     return version(id, current.revision).getText("source").toString()
   }
-  return { list, source, apply: apply.immediate }
+  return { list, source, apply: apply.immediate, verify: () => inspect(true), close: () => db.close() }
 }
 
-function changes(path: string, list: () => unknown, updates: EventTarget) {
+export function changes(path: string, list: () => unknown, updates: EventTarget) {
   let stop: () => void
   return new ReadableStream<Uint8Array>({
     start(controller) {
       let last = ""
       const emit = () => {
-        const next = JSON.stringify(list())
+        let next: string
+        try { next = JSON.stringify(list()) }
+        catch {
+          stop()
+          controller.error(Error("Screen catalog unavailable"))
+          return
+        }
         if (next === last) return
         last = next
         controller.enqueue(new TextEncoder().encode("data: " + next + "\n\n"))
@@ -271,6 +322,7 @@ async function serve(dir: string, path: string, source?: string) {
   }
   function preview(code: string) {
     const plan = compileSource(code)
+    policy().check(plan)
     const pages = list()
     if (pages.length >= 24 || pages.some(p=>p.id === plan.id)) throw Error("Page conflict")
     const ticket = crypto.randomUUID()
@@ -362,7 +414,7 @@ async function serve(dir: string, path: string, source?: string) {
       }
       const directory = live?.root ?? root
       const generation = live?.build
-      const route = url.pathname === "/" || url.pathname === "/studio" || /^\/orders\/[^/]+$/.test(url.pathname)
+      const route = previewRoute(url.pathname)
       const name = route ? "index.html" : url.pathname.slice(1)
       if (/^(?:assets\/)?[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) {
         const file = Bun.file(directory + name)
@@ -381,12 +433,17 @@ async function serve(dir: string, path: string, source?: string) {
   console.log(server.url.href)
 }
 
+function verifyOverview() {
+  return overview.map(({id,title,accent,blocks}) => policy().check(screen(id,title,accent,...blocks)))
+}
+
 function main([cmd, file, db, rev, ...extra]: string[]) {
+  if (cmd === "check-overview" && !file) return verifyOverview()
   if (!extra.length && file) {
     if (cmd === "seed-orders" && !db) return provisionOrders(file)
     if (cmd === "preview" && !db) {
       const source = loadSource(file)
-      compileSource(source)
+      policy().check(compileSource(source))
       const origin = "http://127.0.0.1:8765"
       return fetch(origin + "/__norn/page", {method:"POST",redirect:"error",headers:{origin,"content-type":"application/json"},
         body: JSON.stringify({source})}).then(r => {
@@ -394,7 +451,18 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
         return r.json()
       })
     }
-    if (cmd === "check" && !db) return compileSource(loadSource(file))
+    if (cmd === "check" && !db) {
+      const plan = compileSource(loadSource(file))
+      return {...plan, admission:policy().check(plan)}
+    }
+    if (cmd === "verify" && !db) {
+      const examples = readdirSync(definitions).filter(f => f.endsWith(".screen.ts")).sort()
+        .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
+      const saved = catalog(file)
+      try {
+        return {native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
+      } finally { saved.close() }
+    }
     if (cmd === "source" && db && !rev) {
       process.stdout.write(catalog(db).source(file))
       return
@@ -407,10 +475,10 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       return catalog(db).apply(loadSource(file), Number(rev), cmd === "merge")
     }
   }
-  throw Error("Usage: exact-ui.ts check FILE | apply|merge|follow FILE DB EXPECTED_REV | inspect DB | serve DIST DB | live HOME DB SOURCE")
+  throw Error("Usage: exact-ui.ts check FILE | apply|merge|follow FILE DB EXPECTED_REV | inspect DB | verify DB | serve DIST DB | live HOME DB SOURCE")
 }
 
-try {
+if (import.meta.main) try {
   const result = await main(process.argv.slice(2))
   if (result !== undefined) console.log(JSON.stringify(result))
 } catch (e) {

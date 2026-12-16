@@ -7,7 +7,10 @@ font "Geist Mono" = "assets/geist-mono.woff2"
 routes nav
   tab operations "/"
     order "/orders/:id"
+    work "/operations/:page"
+    dashboard "/dashboards/:id"
   tab studio "/studio"
+    studioPage "/studio/:page"
 
 shape Viewport
   width: number
@@ -272,8 +275,17 @@ component App
   action toggleTheme
     scheme = dark ? "light" : "dark"
     setScheme(dark ? "light" : "dark")
-  state work = "Overview"
-  state data = "Data lake"
+  derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
+  derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "Dashboards" : "Overview"
+  derive data = top(nav).name == "studioPage" ? top(nav).params.page : "Data lake"
+  state studioDataset = ""
+  state studioField = ""
+  state studioObject = ""
+  action rememberField(dataset: string, field: string)
+    studioDataset = dataset
+    studioField = field
+  action rememberObject(id: string)
+    studioObject = id
   mutation reviewed as shape ActionResult
   state reviewing = ""
   derive reviewStatus = pending(reviewed) ? "saving" : failed(reviewed) ? "unknown" : match reviewed { case some(result) => result.status, case none => "" }
@@ -290,12 +302,11 @@ component App
     layout = id
   state selected = ""
   state scope = ""
-  state activeDraft = ""
   derive watchingDashboards = !changing and current(b) and b.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
   derive dashboards = previews.map(d => d.page)
   derive workPages = dashboards.length == 0 ? b.pages : b.pages.filter(p => p.id != "Dashboards").concat(dashboards)
-  derive currentDraft = dashboards.map(p => p.id).includes(activeDraft) ? activeDraft : match first(dashboards) { case some(p) => p.id, case none => "Dashboards" }
+  derive currentDraft = contextRoute.name == "dashboard" ? `dashboard-${contextRoute.params.id}` : match first(dashboards) { case some(p) => p.id, case none => "Dashboards" }
   derive currentWork = work == "Dashboards" ? currentDraft : work
   mutation kept as shape ActionResult
   state lastTicket = ""
@@ -307,7 +318,7 @@ component App
     refresh previews
   task reconnect when watchingDashboards and failed(previews)
     after(1500, syncScreens)
-  derive showingSaved = !changing and work == "Saved" and nav.tab == "operations"
+  derive showingSaved = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "Saved"
   resource pages = saved(selected, scope) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
@@ -319,26 +330,23 @@ component App
   derive compact = viewport.width < 820
   state showSpaces = false
   derive switching = compact and showSpaces and top(nav).name != "order"
+  derive retainedPageLimit = 24
   action follow(url: string)
     showSpaces = false
-    nav = go(nav, url)
+    nav = depth(nav) >= retainedPageLimit ? open(nav, url) : go(nav, url)
   action toggleSpaces
     showSpaces = !showSpaces
   action switchSpace(name: string)
     showSpaces = false
     nav = select(nav, name)
   action chooseWork(page: string)
-    showSpaces = false
-    if dashboards.map(p => p.id).includes(page)
-      activeDraft = page
-      work = "Dashboards"
-    else
-      work = page
-    if top(nav).name == "order"
-      nav = back(nav)
+    match first(previews.filter(d => d.page.id == page))
+      case some(draft)
+        follow(path("dashboard", draft.id))
+      case none
+        follow(page == "Overview" ? "/" : path("work", page))
   action chooseData(page: string)
-    showSpaces = false
-    data = page
+    follow(page == "Data lake" ? "/studio" : path("studioPage", page))
   action inspect(id: string)
     nav = push(nav, path("order", id))
   action closeOrder
@@ -372,90 +380,95 @@ component App
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
-            column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
-              for e in t.stack key=e.id
-                column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
-                  if compact and e.name == "order"
-                    header
-                      text "Order details" role="heading" aria-level=2
-                  row flex=1 min-height=0 background-color=tint
-                    if !compact and (e.name != "operations" or t.stack.length == 1)
-                      if (t.name == "operations" and !current(b)) or (t.name == "studio" and !current(c))
-                        button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
-                          text (t.name == "operations" ? "Studio" : "Operations")
-                      else if t.name == "operations"
-                        SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!b.local, items=workPages, pins=b.pins, title=b.title, spaces=b.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
-                      else
-                        SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "Objects" and !b.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
-                    if t.name == "studio" and (data == "Objects" or data == "Knowledge graph") and nav.tab == "studio" and current(identity) and !changing
-                      ObjectSpace(width=viewport.width, expected=identity.pin, map=(data == "Knowledge graph"), pick=chooseData)
-                    if !compact and e.name == "operations" and current(b) and b.connected and b.rows.length > 0 and (work == "Orders" or work == "Flagged" or work == "Paid" or work == "Outstanding")
-                      for queue in [work] key=queue
-                        OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
-                    else
-                      scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(t.name == "studio" and (data == "Objects" or data == "Knowledge graph") ? "none" : "flex")
-                        column class=Canvas
-                          if compact and b.local
-                            text "Sample workspace · Local changes only" font="type.meta" color="ink.muted"
-                          if t.name == "operations"
-                            if failed(b)
-                              text "Orders unavailable"
-                            else if pending(b)
-                              LoadingRows(still=viewport.prefersReducedMotion)
-                            else if b.id == ""
-                              text "No orders"
-                            else
-                              if !b.connected and work != "Saved"
-                                text "Purchasing isn’t connected in this workspace." font="type.row" color="ink.muted"
-                              else if b.rows.length == 0 and work != "Saved" and work != "Dashboards"
-                                text "No orders" font="type.row" color="ink.muted"
-                              else if e.name == "order"
-                                OrderDetail(book=b, detail=e.params.id, page=work, closeOrder=closeOrder, flag=flag, reviewing=reviewing, status=reviewStatus)
-                              else if work == "Dashboards"
-                                if failed(previews)
-                                  text "Dashboards unavailable. Check the preview process."
-                                else if !current(previews)
+            row display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0 background-color=tint
+              if !compact
+                if (t.name == "operations" and !current(b)) or (t.name == "studio" and !current(c))
+                  button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
+                    text (t.name == "operations" ? "Studio" : "Operations")
+                else if t.name == "operations"
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!b.local, items=workPages, pins=b.pins, title=b.title, spaces=b.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                else
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "Objects" and !b.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+              column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
+                for e in t.stack key=e.id
+                  column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
+                    if compact and e.name == "order"
+                      header
+                        text "Order details" role="heading" aria-level=2
+                    if e.id == top(nav).id and nav.tab == t.name
+                      row flex=1 min-height=0 background-color=tint
+                        if e.name == "studioPage" and (e.params.page == "Objects" or e.params.page == "Knowledge graph") and nav.tab == "studio" and current(identity) and !changing
+                          ObjectSpace(width=viewport.width, expected=identity.pin, map=(e.params.page == "Knowledge graph"), pick=chooseData, selected=studioObject, remember=rememberObject)
+                        if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "Orders" or e.params.page == "Flagged" or e.params.page == "Paid" or e.params.page == "Outstanding")
+                          for queue in [e.params.page] key=queue
+                            OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
+                        else
+                          scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(e.name == "studioPage" and (e.params.page == "Objects" or e.params.page == "Knowledge graph") ? "none" : "flex")
+                            column class=Canvas
+                              if compact and b.local
+                                text "Sample workspace · Local changes only" font="type.meta" color="ink.muted"
+                              if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order"
+                                if failed(b)
+                                  text "Orders unavailable"
+                                else if pending(b)
                                   LoadingRows(still=viewport.prefersReducedMotion)
-                                else if previews.length == 0
-                                  text "No dashboards yet" testId="screens-empty"
+                                else if b.id == ""
+                                  text "No orders"
                                 else
-                                  match first(previews.filter(d => currentDraft == d.page.id))
-                                    case none
-                                      text "Choose a dashboard"
-                                    case some(draft)
-                                      column gap=16
-                                        row align-items="center" gap=12 flex-wrap="wrap"
-                                          text draft.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em" flex=1
-                                          text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
-                                          if draft.ticket != ""
-                                            button class=PillAction press=keep(draft.id, draft.ticket, false) disabled=pending(kept)
-                                              text "Discard"
-                                            button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
-                                              text "Save page"
-                                        if failed(kept) and lastTicket == draft.ticket
-                                          text "The page changed. Refresh before saving." role="alert" font="type.row" color="ink.rose"
-                                        if draft.drawer
-                                          CashDesk()
-                                        DashboardContent(plan=draft, book=b, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
-                              else if work == "Saved"
-                                if nav.tab == "operations"
-                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
-                              else
-                                Operations(layout=layout, changeLayout=changeLayout, book=b, page=work, pick=chooseWork, inspect=inspect)
-                          else
-                            if failed(c)
-                              text "Catalog unavailable"
-                            else if pending(c)
-                              LoadingRows(still=viewport.prefersReducedMotion)
-                            else if c.id == ""
-                              text "No datasets"
-                            else
-                              if data == "Automations"
-                                Automation(expected=identity.pin, datasets=c.datasets)
-                              else if data == "Connectors"
-                                Connectors()
-                              else if data != "Objects" and data != "Knowledge graph"
-                                Studio(catalog=c, page=data, pick=chooseData, expected=identity.pin)
+                                  if (e.name == "work" and !b.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !b.local)
+                                    text "This page isn’t available in this workspace." font="type.row"
+                                  else if !b.connected and (e.name != "work" or e.params.page != "Saved")
+                                    text "Purchasing isn’t connected in this workspace." font="type.row" color="ink.muted"
+                                  else if b.rows.length == 0 and (e.name != "work" or (e.params.page != "Saved" and e.params.page != "Dashboards")) and e.name != "dashboard"
+                                    text "No orders" font="type.row" color="ink.muted"
+                                  else if e.name == "order"
+                                    OrderDetail(book=b, detail=e.params.id, page=work, closeOrder=closeOrder, flag=flag, reviewing=reviewing, status=reviewStatus)
+                                  else if e.name == "dashboard" or (e.name == "work" and e.params.page == "Dashboards")
+                                    if failed(previews)
+                                      text "Dashboards unavailable. Check the preview process."
+                                    else if !current(previews)
+                                      LoadingRows(still=viewport.prefersReducedMotion)
+                                    else if previews.length == 0
+                                      text "No dashboards yet" testId="screens-empty"
+                                    else
+                                      match first(previews.filter(d => currentDraft == d.page.id))
+                                        case none
+                                          text "Dashboard unavailable"
+                                        case some(draft)
+                                          column gap=16
+                                            row align-items="center" gap=12 flex-wrap="wrap"
+                                              text draft.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em" flex=1
+                                              text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
+                                              if draft.ticket != ""
+                                                button class=PillAction press=keep(draft.id, draft.ticket, false) disabled=pending(kept)
+                                                  text "Discard"
+                                                button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
+                                                  text "Save page"
+                                            if failed(kept) and lastTicket == draft.ticket
+                                              text "The page changed. Refresh before saving." role="alert" font="type.row" color="ink.rose"
+                                            if draft.drawer
+                                              CashDesk()
+                                            DashboardContent(plan=draft, book=b, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
+                                  else if e.name == "work" and e.params.page == "Saved"
+                                    SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                  else
+                                    Operations(layout=layout, changeLayout=changeLayout, book=b, page=(e.name == "work" ? e.params.page : "Overview"), pick=chooseWork, inspect=inspect)
+                              else if e.name == "studio" or e.name == "studioPage"
+                                if failed(c)
+                                  text "Catalog unavailable"
+                                else if pending(c)
+                                  LoadingRows(still=viewport.prefersReducedMotion)
+                                else if c.id == ""
+                                  text "No datasets"
+                                else
+                                  if e.name == "studioPage" and !c.pages.map(p => p.id).includes(e.params.page)
+                                    text "This page isn’t available in this workspace." font="type.row"
+                                  else if e.name == "studioPage" and e.params.page == "Automations"
+                                    Automation(expected=identity.pin, datasets=c.datasets)
+                                  else if e.name == "studioPage" and e.params.page == "Connectors"
+                                    Connectors()
+                                  else if e.name != "studioPage" or (e.params.page != "Objects" and e.params.page != "Knowledge graph")
+                                    Studio(catalog=c, page=(e.name == "studioPage" ? e.params.page : "Data lake"), pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
           column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
             row align-items="center" gap=10
@@ -1234,10 +1247,11 @@ component Studio
     page: string
     pick: action
     expected: string
+    dataset: string
+    selected: string
+    remember: action
   resource installed = workspaceMaps(expected) when expected != "" as shape Dataset[] else empty()
   derive inventory = expected == "" ? catalog.datasets : installed
-  state dataset = ""
-  state selected = ""
   state query = ""
   state mappingQuery = ""
   state draft = false
@@ -1247,8 +1261,7 @@ component Studio
   derive visible = lake ? datasets : inventory
   derive chosen = match first(visible.filter(d => d.id == dataset)) { case some(d) => d.id, case none => match first(visible) { case some(d) => d.id, case none => "" } }
   action chooseDataset(id: string)
-    dataset = id
-    selected = ""
+    remember(id, "")
     mappingQuery = ""
     draft = false
   action search(value: string)
@@ -1257,13 +1270,12 @@ component Studio
   action searchMappings(value: string)
     mappingQuery = value
   action openField(id: string)
-    dataset = chosen
-    selected = id
+    remember(chosen, id)
     mappingQuery = ""
     draft = false
     pick("Mappings")
   action selectField(id: string)
-    selected = id
+    remember(chosen, id)
   action toggleDraft
     draft = !draft
   action datasetsPage
@@ -1719,8 +1731,9 @@ component ObjectSpace
     width: number
     map: bool
     pick: action
+    selected: string
+    remember: action
   resource catalog = ontology(expected) as shape OntologyIndex else empty()
-  state selected = ""
   state tab = "Relationships"
   state term = ""
   state filter = ""
@@ -1736,9 +1749,9 @@ component ObjectSpace
   action searchNodes(value: string)
     filter = value
   action focusType(id: string)
-    selected = id
+    remember(id)
   action inspect(id: string)
-    selected = id
+    remember(id)
     term = ""
     if map
       pick("Objects")
