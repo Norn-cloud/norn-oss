@@ -145,10 +145,10 @@ pub fn advertise_refs(
             "ofs-delta side-band-64k object-format=sha256 agent=norn-git/1"
         }
         (GitService::ReceivePack, GitHashFormat::Sha1) => {
-            "report-status delete-refs ofs-delta agent=norn-git/1"
+            "report-status delete-refs no-thin ofs-delta agent=norn-git/1"
         }
         (GitService::ReceivePack, GitHashFormat::Sha256) => {
-            "report-status delete-refs ofs-delta object-format=sha256 agent=norn-git/1"
+            "report-status delete-refs no-thin ofs-delta object-format=sha256 agent=norn-git/1"
         }
     };
 

@@ -1375,6 +1375,17 @@ fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpRe
     }
 }
 
+/// Encode a single opaque object identifier for a cell route.
+#[must_use]
+pub fn encode_object_component(value: &str) -> String {
+    const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(value, RESERVED).to_string()
+}
+
 /// Percent-decode a URL path segment without converting `+` into space.
 ///
 /// # Errors

@@ -105,18 +105,19 @@ async fn main() -> Result<()> {
         .transpose()
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
-    if let Ok(lake_dir) = std::env::var("NORN_LAKE_DIR")
-        && !lake_dir.trim().is_empty()
-    {
-        let store = LocalFsBlobStore::open(PathBuf::from(&lake_dir))
-            .with_context(|| format!("open NORN_LAKE_DIR `{lake_dir}`"))?;
+    let lake_dir = std::env::var("NORN_LAKE_DIR")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty());
+    if let Some(dir) = &lake_dir {
+        let store = LocalFsBlobStore::open(PathBuf::from(dir))
+            .with_context(|| format!("open NORN_LAKE_DIR `{dir}`"))?;
         install_blob_store(Arc::new(store));
     }
     let secure_transport = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
         uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.authority().is_some()
     });
     let client = Client::new(ClientConfig::new(endpoint));
-    if secure_transport {
+    if secure_transport && lake_dir.is_some() {
         norn_cell_rivet::access::install(resolver, client.clone())?;
         install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
     }

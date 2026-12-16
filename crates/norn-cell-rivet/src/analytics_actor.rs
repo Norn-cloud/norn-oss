@@ -1,6 +1,6 @@
 //! `AnalyticsActor`: disaggregated columnar lake Rivet actor backed by immutable
 //! block-indexed segments in [`DisaggregatedBlobStore`], a bounded [`DisposableByteCache`],
-//! and pin-safe garbage collection via [`ReaderPinRegistry`].
+//! and pin-safe garbage collection via [`norn_cell::lake_store::manifest::ReaderPinRegistry`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,7 +10,7 @@ use http::Method;
 use norn_api::scope::CellScope;
 use norn_cell::lake_store::manifest::{
     BlockDigestIndex, LAKE_MANIFEST_FORMAT, LakeStoreError, MANIFEST_FILENAME, ReaderPinGuard,
-    ReaderPinRegistry, SegmentDescriptor, SegmentKind, SegmentManifest, SnapshotPin, sha256_hex,
+    SegmentDescriptor, SegmentKind, SegmentManifest, SnapshotPin, sha256_hex,
     validate_relative_path,
 };
 use rivetkit::action::Raw;
@@ -135,14 +135,15 @@ pub struct AnalyticsReadPin {
 }
 
 /// Disaggregated columnar lake service over [`DisaggregatedBlobStore`],
-/// [`DisposableByteCache`], and [`ReaderPinRegistry`].
+/// [`DisposableByteCache`], and [`norn_cell::lake_store::manifest::ReaderPinRegistry`].
 #[derive(Debug)]
 pub struct AnalyticsActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     scope: CellScope,
     scope_prefix: String,
     cache: DisposableByteCache,
-    pins: ReaderPinRegistry,
+    coordination: Arc<crate::blob_store::StorageScope>,
+    validated: Mutex<Option<(u64, Arc<LoadedAnalyticsManifest>)>>,
     remote_io: Mutex<(u64, u64)>,
 }
 
@@ -170,13 +171,14 @@ impl AnalyticsActorService {
         })?;
         let scope_prefix = format!("lake/{}/{}", scope.org_id, scope.environment_id);
         validate_relative_path(&scope_prefix)?;
-        let pins = store.reader_pins(&scope_prefix);
+        let coordination = store.storage_scope(&scope_prefix);
         Ok(Self {
             store,
             scope,
             scope_prefix,
             cache: DisposableByteCache::new(cache_max_bytes),
-            pins,
+            coordination,
+            validated: Mutex::new(None),
             remote_io: Mutex::new((0, 0)),
         })
     }
@@ -257,42 +259,43 @@ impl AnalyticsActorService {
     /// Atomically load the current manifest and acquire a `GC`-safe [`AnalyticsReadPin`].
     ///
     /// # Errors
-    /// Returns [`LakeStoreError::ManifestConflict`] if `GC` repeatedly advances past loaded
-    /// generations, or propagates manifest load errors.
+    /// Returns an error if the manifest cannot be validated or pinned.
     pub async fn load_and_pin_manifest(
         &self,
-    ) -> Result<Option<(LoadedAnalyticsManifest, AnalyticsReadPin)>, LakeStoreError> {
-        for _ in 0..4_u8 {
-            let Some(loaded) = self.load_manifest().await? else {
+    ) -> Result<Option<(Arc<LoadedAnalyticsManifest>, AnalyticsReadPin)>, LakeStoreError> {
+        let _reader = self.coordination.gate.read().await;
+        let revision = self
+            .coordination
+            .revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let cached = self
+            .validated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(version, _)| *version == revision)
+            .map(|(_, loaded)| Arc::clone(loaded));
+        let loaded = if let Some(snapshot) = cached {
+            snapshot
+        } else {
+            let Some(snapshot) = self.load_manifest().await? else {
                 return Ok(None);
             };
-            match self.pins.try_pin(loaded.manifest.generation) {
-                Ok(guard) => {
-                    return Ok(Some((
-                        loaded,
-                        AnalyticsReadPin {
-                            _guard: guard,
-                            _store: Arc::clone(&self.store),
-                        },
-                    )));
-                }
-                Err(LakeStoreError::ManifestConflict(_)) => {}
-                Err(
-                    err @ (LakeStoreError::UnsupportedFormat { .. }
-                    | LakeStoreError::InvalidManifest(_)
-                    | LakeStoreError::InvalidBlockIndex(_)
-                    | LakeStoreError::InvalidRange { .. }
-                    | LakeStoreError::DigestMismatch { .. }
-                    | LakeStoreError::InvalidPath { .. }
-                    | LakeStoreError::Canonical(_)
-                    | LakeStoreError::Json(_)
-                    | LakeStoreError::Storage(_)),
-                ) => return Err(err),
-            }
-        }
-        Err(LakeStoreError::ManifestConflict(
-            "failed to pin analytics manifest before concurrent GC advanced".to_owned(),
-        ))
+            let snapshot = Arc::new(snapshot);
+            *self
+                .validated
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((revision, Arc::clone(&snapshot)));
+            snapshot
+        };
+        let guard = self.coordination.pins.try_pin(loaded.manifest.generation)?;
+        Ok(Some((
+            loaded,
+            AnalyticsReadPin {
+                _guard: guard,
+                _store: Arc::clone(&self.store),
+            },
+        )))
     }
 
     /// Publish an immutable block-indexed segment via `put_create` and `CAS`-advance
@@ -326,6 +329,7 @@ impl AnalyticsActorService {
 
         let index = BlockDigestIndex::from_bytes(&req.payload, req.block_size)?;
         let seg_key = self.scoped_key(&req.object_path)?;
+        let _publisher = self.coordination.gate.write().await;
         let current = self.load_manifest().await?;
         let next_manifest = build_next_manifest(current.as_ref(), req, index)?;
         next_manifest.validate()?;
@@ -334,7 +338,7 @@ impl AnalyticsActorService {
             .segments
             .last()
             .ok_or_else(|| LakeStoreError::InvalidManifest("missing new segment".to_owned()))?;
-        self.publish_immutable_blob(&seg_key, &req.object_path, &req.payload, &added.index)
+        self.publish_immutable_blob(&seg_key, &req.payload, &added.index)
             .await?;
         let next_sha = sha256_hex(&canonical);
         let expected_ver = current.as_ref().map(|loaded| ObjectVersion {
@@ -348,6 +352,19 @@ impl AnalyticsActorService {
         {
             Ok(ver) => ver,
             Err(BlobError::AlreadyExists(detail) | BlobError::PreconditionFailed(detail)) => {
+                let latest = self.load_manifest().await?;
+                if !latest.is_some_and(|snapshot| {
+                    snapshot
+                        .manifest
+                        .segments
+                        .iter()
+                        .any(|seg| seg.object_path.eq_ignore_ascii_case(&req.object_path))
+                }) {
+                    self.store
+                        .delete(&seg_key)
+                        .await
+                        .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
+                }
                 return Err(LakeStoreError::ManifestConflict(detail));
             }
             Err(
@@ -436,7 +453,7 @@ impl AnalyticsActorService {
         assemble_range(&desc.index, &blocks, first_block, last_block, start, end)
     }
 
-    /// Validate the active manifest, atomically advance [`ReaderPinRegistry::advance_gc_floor`],
+    /// Validate the active manifest, atomically advance [`norn_cell::lake_store::manifest::ReaderPinRegistry::advance_gc_floor`],
     /// and delete only superseded unreferenced segments strictly below the floor.
     ///
     /// # Errors
@@ -451,7 +468,7 @@ impl AnalyticsActorService {
         };
         let current = &loaded.manifest;
         current.validate()?;
-        let cutoff = self.pins.advance_gc_floor(current.generation);
+        let cutoff = self.coordination.pins.advance_gc_floor(current.generation);
 
         let active_paths: BTreeSet<_> = current
             .segments
@@ -569,25 +586,25 @@ impl AnalyticsActorService {
     async fn publish_immutable_blob(
         &self,
         full_key: &str,
-        relative_path: &str,
         payload: &[u8],
         index: &BlockDigestIndex,
     ) -> Result<(), LakeStoreError> {
         match self.store.put_create(full_key, payload.to_vec()).await {
             Ok(_ver) => Ok(()),
             Err(BlobError::AlreadyExists(_)) => {
-                let (existing, _) = self
+                let (existing, version) = self
                     .store
                     .get(full_key)
                     .await
                     .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
                 let actual_sha = sha256_hex(&existing);
                 if existing.len() != payload.len() || actual_sha != index.whole_sha256 {
-                    return Err(LakeStoreError::DigestMismatch {
-                        context: format!("existing immutable segment `{relative_path}`"),
-                        expected: index.whole_sha256.clone(),
-                        actual: actual_sha,
-                    });
+                    // The prefix writer lock and build_next_manifest exclude every committed
+                    // or retired path. Only an abandoned stage can be replaced here.
+                    self.store
+                        .put_cas(full_key, Some(&version), payload.to_vec())
+                        .await
+                        .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
                 }
                 Ok(())
             }

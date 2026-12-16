@@ -352,15 +352,18 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
     let empty_text = String::from_utf8(service.info_refs(GitService::ReceivePack).await?)?;
     assert!(empty_text.contains("# service=git-receive-pack"));
     assert!(empty_text.contains("capabilities^{}"));
+    assert!(empty_text.contains("no-thin"));
 
     let zero = GitOid::zero(GitHashFormat::Sha1);
     let (blob1, tree1, commit1) = make_git_commit("README.md", b"v1\n", None, "first")?;
     let commit1_oid = commit1.oid.clone();
+    let (_, _, orphan) = make_git_commit("unused", b"unreachable", None, "orphan")?;
+    let orphan_oid = orphan.oid.clone();
     let push1_body = make_receive_pack_body(
         &zero,
         &commit1_oid,
         "refs/heads/main",
-        &[blob1, tree1, commit1],
+        &[blob1, tree1, commit1, orphan],
     )?;
 
     // Denied by CellGovernanceBridge -> zero manifest commit, zero staged layers.
@@ -389,6 +392,7 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
         .await?;
     assert!(applied1.applied);
     assert_eq!(applied1.generation, 1);
+    assert!(!service.load_manifest().await?.contains_object(&orphan_oid));
     assert!(applied1.layer_id.is_some());
 
     // CAS RefConflict when pushing with stale old_oid (zero instead of commit1).
@@ -433,6 +437,17 @@ async fn assert_git_upload_compact_and_cold_restart(
 
     // Incremental fetch excluding commit1 returns only commit2, tree2, blob2.
     let incr_req = make_upload_pack_body(&[commit2_oid], &[commit1_oid])?;
+    let mut negotiation = incr_req.clone();
+    negotiation.truncate(
+        negotiation
+            .len()
+            .saturating_sub(encode_pkt_line(b"done\n")?.len()),
+    );
+    negotiation.extend_from_slice(b"0000");
+    assert_eq!(
+        service.upload_pack(&negotiation).await?,
+        encode_pkt_line(b"NAK\n")?
+    );
     let incr_pack = extract_sideband_pack(&service.upload_pack(&incr_req).await?)?;
     assert_eq!(
         parse_pack(GitHashFormat::Sha1, &incr_pack, &PackLimits::default())?.len(),
@@ -488,6 +503,48 @@ async fn build_search_service_with_docs(
     })
     .await?;
     Ok(svc)
+}
+
+#[tokio::test]
+async fn search_rejects_unqueryable_world_and_reclaims_replaced_segments() -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let service =
+        SearchActorService::new(Arc::clone(&store), demo_scope(), SEARCH_DEFAULT_CACHE_BYTES)?;
+    let mut request = SearchIndexRequest {
+        world: "draft".to_owned(),
+        frontier_commit_seq: 1,
+        policy_hash: "p".repeat(64),
+        segment_id: "initial".to_owned(),
+        analyzer: None,
+        embedding: None,
+        build_config: Some(search_test_build_config()),
+        documents: vec![make_search_doc(0, "item", 1, 1, "title", "body")],
+        tombstones: Vec::new(),
+    };
+    assert!(service.index_segment(&request).await.is_err());
+    assert!(matches!(
+        store.get(&service.segment_key("initial")).await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(service.load_manifest().await?.is_none());
+    request.world = "main".to_owned();
+    service.index_segment(&request).await?;
+    let other =
+        SearchActorService::new(Arc::clone(&store), demo_scope(), SEARCH_DEFAULT_CACHE_BYTES)?;
+    for (old, new) in [("initial", "second"), ("second", "third")] {
+        other
+            .compact(&SearchCompactRequest {
+                compacted_segment_id: Some(new.to_owned()),
+                build_config: Some(search_test_build_config()),
+            })
+            .await?;
+        assert!(matches!(
+            store.get(&service.segment_key(old)).await,
+            Err(BlobError::NotFound(_))
+        ));
+        assert!(store.get(&service.segment_key(new)).await.is_ok());
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -741,7 +798,16 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         Err(BlobError::NotFound(_))
     ));
     request.segment_id = "seg-001".to_owned();
+    store
+        .put_create(
+            &svc.scoped_key(&request.object_path)?,
+            b"abandoned".to_vec(),
+        )
+        .await?;
     let gen1 = svc.publish_segment(&request).await?;
+    let first = svc.load_and_pin_manifest().await?.unwrap().0;
+    let second = svc.load_and_pin_manifest().await?.unwrap().0;
+    assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(gen1.manifest.generation, 1);
     let loaded = svc
         .load_manifest()
@@ -797,6 +863,15 @@ async fn assert_analytics_pin_safe_gc(
         })
         .await?;
     assert_eq!(gen2.manifest.generation, 2);
+    assert_eq!(
+        svc.load_and_pin_manifest()
+            .await?
+            .expect("new snapshot")
+            .0
+            .manifest
+            .generation,
+        2
+    );
 
     let gen3 = svc
         .publish_segment(&PublishSegmentRequest {
@@ -852,6 +927,10 @@ async fn assert_analytics_pin_safe_gc(
 async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("norn-rivet-blob-test-{}", std::process::id()));
     let _cleanup_pre = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(".NORN-OWNER"), b"")?;
+    assert!(LocalFsBlobStore::open(dir.clone()).is_err());
+    std::fs::remove_file(dir.join(".NORN-OWNER"))?;
     let store = LocalFsBlobStore::open(dir.clone())?;
     assert!(LocalFsBlobStore::open(dir.join(".")).is_err());
     assert!(store.delete(".norn-owner").await.is_err());
@@ -923,6 +1002,7 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
     );
     assert_eq!(request.headers()["x-norn-actor"], "alice");
     if let Some((_, id)) = path.split_once("/v1/objects/doc.Note/") {
+        let id = norn_api::runtime::percent_decode_path(id).unwrap();
         return axum::Json(
             json!({"objectType":"doc.Note","id":id,"scope":"org_acme/prod",
             "version":if id=="stale"{2}else{1},"withheld":id=="secret","withheldProperties":[],
@@ -992,7 +1072,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             expected
         );
     }
-    let docs = ["visible", "stale", "secret", "mismatch"]
+    let docs = ["inv:01", "stale", "secret", "mismatch"]
         .into_iter()
         .enumerate()
         .map(|(i, id)| {
@@ -1018,7 +1098,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     };
     let result = search.governed_query(&query, &headers).await?;
     assert_eq!(result.total_hits, 1);
-    assert_eq!(result.hits[0].object_id, "visible");
+    assert_eq!(result.hits[0].object_id, "inv:01");
     let store = Arc::new(InMemoryBlobStore::new());
     let git = GitRepoService::new(
         Arc::<InMemoryBlobStore>::clone(&store),

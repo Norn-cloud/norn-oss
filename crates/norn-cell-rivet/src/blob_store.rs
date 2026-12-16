@@ -65,16 +65,33 @@ impl std::error::Error for BlobError {}
 const OWNER_FILE: &str = ".norn-owner";
 
 #[derive(Debug, Default)]
-struct TenantPins(Mutex<BTreeMap<String, ReaderPinRegistry>>);
+struct TenantPins(Mutex<BTreeMap<String, Arc<StorageScope>>>);
+
+/// Coordination shared by all services using the same store and prefix.
+#[derive(Debug, Default)]
+pub struct StorageScope {
+    pub(crate) pins: ReaderPinRegistry,
+    pub(crate) gate: tokio::sync::RwLock<()>,
+    pub(crate) revision: std::sync::atomic::AtomicU64,
+}
 
 impl TenantPins {
-    fn registry(&self, prefix: &str) -> ReaderPinRegistry {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(prefix.to_owned())
-            .or_default()
-            .clone()
+    fn registry(&self, prefix: &str) -> Arc<StorageScope> {
+        Arc::clone(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(prefix.to_owned())
+                .or_default(),
+        )
+    }
+
+    fn invalidate(&self, key: &str) {
+        if let Some(prefix) = key.strip_suffix("/manifest.json") {
+            self.registry(prefix)
+                .revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 
@@ -82,7 +99,7 @@ impl TenantPins {
 #[async_trait::async_trait]
 pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
     /// All services sharing a lake prefix must coordinate readers and GC through this registry.
-    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry;
+    fn storage_scope(&self, prefix: &str) -> Arc<StorageScope>;
 
     /// Publish an immutable object only if `key` does not already exist.
     ///
@@ -228,7 +245,7 @@ impl InMemoryBlobStore {
 
 #[async_trait::async_trait]
 impl DisaggregatedBlobStore for InMemoryBlobStore {
-    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry {
+    fn storage_scope(&self, prefix: &str) -> Arc<StorageScope> {
         self.pins.registry(prefix)
     }
 
@@ -238,6 +255,7 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
         if state.objects.contains_key(key) {
             return Err(BlobError::AlreadyExists(key.to_owned()));
         }
+        self.pins.invalidate(key);
         let version = state.alloc_version();
         state
             .objects
@@ -269,6 +287,7 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
         } else if state.objects.contains_key(key) {
             return Err(BlobError::AlreadyExists(key.to_owned()));
         }
+        self.pins.invalidate(key);
         let version = state.alloc_version();
         state
             .objects
@@ -299,6 +318,7 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
     async fn delete(&self, key: &str) -> Result<bool, BlobError> {
         validate_blob_key(key)?;
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.pins.invalidate(key);
         Ok(state.objects.remove(key).is_some())
     }
 }
@@ -334,6 +354,15 @@ impl LocalFsBlobStore {
         owner
             .try_lock()
             .map_err(|err| BlobError::Io(format!("cannot own blob root: {err}")))?;
+        if canonical
+            .join(OWNER_FILE.to_ascii_uppercase())
+            .try_exists()
+            .map_err(|err| BlobError::Io(err.to_string()))?
+        {
+            return Err(BlobError::Io(
+                "lake root must distinguish case-sensitive paths".to_owned(),
+            ));
+        }
         Ok(Self {
             _owner: owner,
             pins: TenantPins::default(),
@@ -395,7 +424,7 @@ impl LocalFsBlobStore {
 
 #[async_trait::async_trait]
 impl DisaggregatedBlobStore for LocalFsBlobStore {
-    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry {
+    fn storage_scope(&self, prefix: &str) -> Arc<StorageScope> {
         self.pins.registry(prefix)
     }
 
@@ -409,7 +438,9 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
             return Err(BlobError::AlreadyExists(key.to_owned()));
         }
         *seq = seq.saturating_add(1);
-        Self::write_atomic(&target, *seq, &bytes)
+        let version = Self::write_atomic(&target, *seq, &bytes)?;
+        self.pins.invalidate(key);
+        Ok(version)
     }
 
     async fn put_cas(
@@ -445,7 +476,9 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
             return Err(BlobError::AlreadyExists(key.to_owned()));
         }
         *seq = seq.saturating_add(1);
-        Self::write_atomic(&target, *seq, &bytes)
+        let version = Self::write_atomic(&target, *seq, &bytes)?;
+        self.pins.invalidate(key);
+        Ok(version)
     }
 
     async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError> {
@@ -500,7 +533,10 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match std::fs::remove_file(target) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.pins.invalidate(key);
+                Ok(true)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(err) => Err(BlobError::Io(err.to_string())),
         }

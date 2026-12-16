@@ -551,10 +551,10 @@ impl GitRepoService {
         }
         ensure_unique_command_refs(&req.commands)?;
 
-        let incoming = decode_incoming_pack(&self.config, &req.pack_bytes)?;
+        let mut incoming = decode_incoming_pack(&self.config, &req.pack_bytes)?;
         let (current, cas_version, parent_sha256) = self.load_manifest_with_version().await?;
         verify_expected_old_oids(&current, &req.commands)?;
-        verify_push_reachability(&current, &incoming, &req.commands)?;
+        verify_push_reachability(&current, &mut incoming, &req.commands)?;
 
         let scope = self.config.scope();
         let mut forced = BTreeSet::new();
@@ -624,6 +624,9 @@ impl GitRepoService {
             }
         }
 
+        if !req.done {
+            return norn_cell::git_lake::pktline::encode_pkt_line(b"NAK\n");
+        }
         let mut verified = BTreeMap::new();
         let excluded = self
             .collect_excluded_oids(&manifest, &req.haves, &mut verified)
@@ -1387,7 +1390,7 @@ fn verify_expected_old_oids(
 
 fn verify_push_reachability(
     manifest: &GitRepoManifest,
-    incoming: &BTreeMap<GitOid, GitObject>,
+    incoming: &mut BTreeMap<GitOid, GitObject>,
     commands: &[ReceivePackCommand],
 ) -> Result<(), GitLakeError> {
     let mut visited = BTreeSet::new();
@@ -1411,6 +1414,7 @@ fn verify_push_reachability(
             return Err(GitLakeError::MissingObject(oid.as_str().to_owned()));
         }
     }
+    incoming.retain(|oid, _object| visited.contains(oid));
     Ok(())
 }
 

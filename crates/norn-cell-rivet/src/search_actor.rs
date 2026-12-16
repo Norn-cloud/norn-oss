@@ -181,6 +181,7 @@ pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     scope: CellScope,
     prefix: String,
+    coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     stats: Mutex<SearchServiceStats>,
 }
@@ -201,6 +202,7 @@ impl SearchActorService {
             .map_err(|err| SearchError::InvalidManifest(err.to_string()))?;
         let prefix = format!("search/{}/{}", scope.org_id, scope.environment_id);
         Ok(Self {
+            coordination: store.storage_scope(&prefix),
             store,
             scope,
             prefix,
@@ -285,6 +287,12 @@ impl SearchActorService {
         &self,
         req: &SearchIndexRequest,
     ) -> Result<SearchIndexResponse, SearchError> {
+        if req.world != norn_cell::MAIN_WORLD {
+            return Err(SearchError::InvalidManifest(
+                "unsupported search world".to_owned(),
+            ));
+        }
+        let _writer = self.coordination.gate.write().await;
         validate_safe_segment("segment_id", &req.segment_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
         let current = self.load_manifest().await?;
@@ -359,6 +367,7 @@ impl SearchActorService {
     /// # Errors
     /// Returns [`SearchError`] on invalid query vectors, digest mismatch, missing blocks, or I/O error.
     pub async fn query(&self, req: &SearchQueryRequest) -> Result<SearchResponse, SearchError> {
+        let _reader = self.coordination.gate.read().await;
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(SearchResponse {
                 hits: Vec::new(),
@@ -376,7 +385,7 @@ impl SearchActorService {
     ///
     /// # Errors
     /// Returns [`SearchError`] on invalid manifest/query, digest mismatch, or I/O error.
-    pub async fn query_against_manifest(
+    async fn query_against_manifest(
         &self,
         manifest: &SearchManifest,
         visibility: &VisibilitySet,
@@ -437,6 +446,7 @@ impl SearchActorService {
         &self,
         req: &SearchCompactRequest,
     ) -> Result<SearchCompactResponse, SearchError> {
+        let _writer = self.coordination.gate.write().await;
         let Some(current) = self.load_manifest().await? else {
             return Err(SearchError::InvalidManifest(
                 "cannot compact search index before any manifest exists".to_owned(),
@@ -476,6 +486,21 @@ impl SearchActorService {
         }
 
         let committed = self.advance_manifest(Some(&current), &next).await?;
+        // The exclusive prefix guard drains readers before replacement and prevents
+        // another writer from reusing a segment key during reclamation.
+        for retired in &current.manifest.segments {
+            if !committed
+                .manifest
+                .segments
+                .iter()
+                .any(|entry| entry.object_path == retired.object_path)
+            {
+                self.store
+                    .delete(&retired.object_path)
+                    .await
+                    .map_err(|err| SearchError::Storage(err.to_string()))?;
+            }
+        }
         Ok(SearchCompactResponse {
             generation: committed.manifest.generation,
             manifest_sha256: committed.sha256,
@@ -493,6 +518,7 @@ impl SearchActorService {
         query: &SearchQuery,
         headers: &http::HeaderMap,
     ) -> Result<SearchResponse, SearchError> {
+        let _reader = self.coordination.gate.read().await;
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(SearchResponse {
                 hits: Vec::new(),

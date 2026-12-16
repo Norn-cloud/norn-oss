@@ -151,8 +151,8 @@ pub(crate) async fn read_object(
     ty: &str,
     id: &str,
 ) -> Result<Option<NornQueriedRecord>, ()> {
-    if !scope_part(ty, 256)
-        || !scope_part(id, 512)
+    if matches!(ty, "" | "." | "..")
+        || matches!(id, "" | "." | "..")
         || !scope_part(&scope.org_id, 128)
         || !scope_part(&scope.environment_id, 64)
     {
@@ -167,8 +167,11 @@ pub(crate) async fn read_object(
         )
         .map_err(|_err| ())?;
     let path = format!(
-        "/v1/objects/{ty}/{id}?orgId={}&environmentId={}",
-        scope.org_id, scope.environment_id
+        "/v1/objects/{}/{}?orgId={}&environmentId={}",
+        norn_api::runtime::encode_object_component(ty),
+        norn_api::runtime::encode_object_component(id),
+        scope.org_id,
+        scope.environment_id
     );
     let response = handle
         .fetch(
