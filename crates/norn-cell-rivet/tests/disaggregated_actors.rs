@@ -1,6 +1,4 @@
-//! End-to-end integration tests for the unified `RivetKit` actor runtime hosting
-//! `CellActor`, `AnalyticsActor`, `SearchActor`, and `GitRepoActor`.
-
+#![doc = module_path!()]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -379,7 +377,6 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
         &[blob1, tree1, commit1, orphan],
     )?;
 
-    // Denied by CellGovernanceBridge -> zero manifest commit, zero staged layers.
     let denied = service
         .receive_pack("alice", &push1_body, &HeaderMap::new())
         .await?;
@@ -398,7 +395,6 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
         "denied push must not stage any pack layers"
     );
 
-    // Allow push -> commits generation 1 and stages L0 layer.
     bridge.set_allowed(true);
     let applied1 = service
         .receive_pack("alice", &push1_body, &HeaderMap::new())
@@ -408,14 +404,12 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
     assert!(!service.load_manifest().await?.contains_object(&orphan_oid));
     assert!(applied1.layer_id.is_some());
 
-    // CAS RefConflict when pushing with stale old_oid (zero instead of commit1).
     let stale_err = service
         .receive_pack("alice", &push1_body, &HeaderMap::new())
         .await
         .expect_err("stale old_oid must fail with RefConflict");
     assert!(matches!(stale_err, GitLakeError::RefConflict { .. }));
 
-    // Push second commit (generation 2, second L0 layer).
     let (blob2, tree2, commit2) =
         make_git_commit("README.md", b"v2\n", Some(&commit1_oid), "second")?;
     let commit2_oid = commit2.oid.clone();
@@ -440,7 +434,6 @@ async fn assert_git_upload_compact_and_cold_restart(
     commit1_oid: &GitOid,
     commit2_oid: &GitOid,
 ) -> Result<()> {
-    // Full clone via upload_pack returns all 6 objects.
     let clone_req = make_upload_pack_body(&[commit2_oid], &[])?;
     let clone_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
     assert_eq!(
@@ -448,7 +441,6 @@ async fn assert_git_upload_compact_and_cold_restart(
         6
     );
 
-    // Incremental fetch excluding commit1 returns only commit2, tree2, blob2.
     let incr_req = make_upload_pack_body(&[commit2_oid], &[commit1_oid])?;
     let mut negotiation = incr_req.clone();
     negotiation.truncate(
@@ -467,7 +459,6 @@ async fn assert_git_upload_compact_and_cold_restart(
         3
     );
 
-    // L0 -> L1 compaction merges both L0 layers into 1 deduplicated L1 layer.
     let compacted = service
         .compact(2)
         .await?
@@ -476,7 +467,6 @@ async fn assert_git_upload_compact_and_cold_restart(
     assert_eq!(compacted.object_count, 6);
     assert_eq!(compacted.generation, 3);
 
-    // Cold restart: wipe disposable cache and verify clone still succeeds from blob store.
     service.cache().wipe();
     assert_eq!(service.cache().stats().cached_bytes, 0);
     let cold_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
@@ -654,7 +644,6 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
         })
         .await?;
 
-    // Ring-0 hidden-document non-interference: exact scores, counts, and hits must be identical.
     assert_eq!(resp_a.total_hits, 2);
     assert_eq!(resp_b.total_hits, resp_a.total_hits);
     assert_eq!(resp_a.hits.len(), 2);
@@ -672,7 +661,6 @@ async fn assert_search_revocation_and_compaction(
     svc: &SearchActorService,
     query: &SearchQuery,
 ) -> Result<()> {
-    // Warm-cache revocation: revoking pub-1 immediately removes it even while blocks are cached.
     assert!(svc.cache().stats().cached_bytes > 0);
     let revoked_resp = svc
         .query(&SearchQueryRequest {
@@ -686,7 +674,6 @@ async fn assert_search_revocation_and_compaction(
     assert_eq!(revoked_resp.hits[0].object_id, "pub-2");
     assert!(svc.stats().cache_hits > 0);
 
-    // Index a second segment with a tombstone for secret-1, then compact.
     let mut update = SearchIndexRequest {
         world: "main".to_owned(),
         frontier_commit_seq: 2,
@@ -732,7 +719,6 @@ async fn assert_search_revocation_and_compaction(
         .await?;
     assert_eq!(compacted.generation, 3);
     assert_eq!(compacted.segment_count, 1);
-    // Compaction keeps all three public documents and the untombstoned private one.
     assert_eq!(compacted.live_doc_count, 4);
     let private = svc
         .query(&SearchQueryRequest {
@@ -828,14 +814,12 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         .expect("manifest must exist after publication");
     assert_eq!(loaded.sha256, gen1.sha256);
 
-    // Cold range read spanning block 0 and block 1 -> 1 coalesced remote GET, 0 cache hits.
     let cold = svc.read_verified_range("seg-001", 4_000, 4_300).await?;
     assert_eq!(cold.generation, 1);
     assert_eq!(cold.data, payload[4_000..4_300]);
     assert_eq!(svc.stats().remote_gets, 1);
     assert_eq!(svc.stats().cache.hits, 0);
 
-    // Warm range read over the same blocks -> 0 additional remote GETs, 2 cache hits.
     let warm = svc.read_verified_range("seg-001", 4_000, 4_300).await?;
     assert_eq!(warm.data, payload[4_000..4_300]);
     assert_eq!(svc.stats().remote_gets, 1);
@@ -901,7 +885,6 @@ async fn assert_analytics_pin_safe_gc(
         .await?;
     assert_eq!(gen3.manifest.generation, 3);
 
-    // While gen1 is pinned, GC floor is 1, so seg-001 (superseded_by=2 >= 1) is NOT deleted.
     assert!(
         serde_json::from_str::<norn_cell_rivet::analytics_actor::GcRequest>(r#"{"candidates":[]}"#)
             .is_err()
@@ -920,7 +903,6 @@ async fn assert_analytics_pin_safe_gc(
     let seg1_key = svc.scoped_key("segments/seg-001.parquet")?;
     assert!(store.get(&seg1_key).await.is_ok());
 
-    // Release pin -> GC floor advances to 3, reclaiming seg-001 (superseded_by=2 < 3).
     drop(pin_gen1);
     let gc_after_release = restarted.gc().await?;
     assert_eq!(gc_after_release.gc_floor, 3);

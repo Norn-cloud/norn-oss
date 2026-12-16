@@ -424,7 +424,6 @@ pub fn parse_tree_entries(
     decode_tree(format, body, true)
 }
 
-/// Return local tree edges only. Mode 160000 points into a different repository.
 pub fn parse_tree_children(
     format: GitHashFormat,
     body: &[u8],

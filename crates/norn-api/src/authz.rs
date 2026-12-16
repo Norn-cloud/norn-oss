@@ -5,9 +5,7 @@ use crate::{
 
 pub enum Operation {
     ReadDefinitions,
-    /// Query storage subject to cell disclosure checks.
     QueryStorage,
-    /// Access raw tenant storage or administer its indexes.
     ManageStorage,
     CallAction(String),
     WriteDefinitions,

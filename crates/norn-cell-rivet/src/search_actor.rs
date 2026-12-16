@@ -1,10 +1,3 @@
-//! `SearchActor`: disaggregated governed hybrid search Rivet actor backed by immutable
-//! `NSG2` segments in [`DisaggregatedBlobStore`] and a disposable [`DisposableByteCache`].
-//!
-//! Enforces Ring-0 hidden-document non-interference on every query: unauthorized, tombstoned,
-//! superseded, and filtered-out documents never enter `N_auth`, `avgdl_auth`, `df_auth`,
-//! scores, counts, or snippets, even when immutable segment blocks are warm in cache.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -39,144 +32,143 @@ use crate::blob_store::{
     validate_safe_segment,
 };
 
-/// The search actor's name in the `RivetKit` registry.
+#[doc = "`pub const SEARCH_ACTOR: &str`"]
 pub const SEARCH_ACTOR: &str = "search";
-/// Default bounded in-memory range cache size (64 MiB).
+#[doc = "`pub const SEARCH_DEFAULT_CACHE_BYTES: u64`"]
 pub const SEARCH_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
-/// Maximum `HTTP` request body accepted by [`SearchActor`] (32 MiB).
+#[doc = "`pub const SEARCH_MAX_BODY_BYTES: usize`"]
 pub const SEARCH_MAX_BODY_BYTES: usize = 33_554_432;
 
-/// A document version tombstone submitted alongside a search segment index request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchTombstone`"]
 pub struct SearchTombstone {
-    /// Ontology object type name.
+    #[doc = "`pub object_type: String`"]
     pub object_type: String,
-    /// Object identifier within `object_type`.
+    #[doc = "`pub object_id: String`"]
     pub object_id: String,
-    /// Document version through which this entity is tombstoned.
+    #[doc = "`pub version: u64`"]
     pub version: u64,
 }
 
-/// Request payload for `POST /v2/search/index`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchIndexRequest`"]
 pub struct SearchIndexRequest {
-    /// World or branch identifier (for example `"main"`).
+    #[doc = "`pub world: String`"]
     pub world: String,
-    /// Cell commit sequence frontier reflected by this update.
+    #[doc = "`pub frontier_commit_seq: u64`"]
     pub frontier_commit_seq: u64,
-    /// Hash of the active governance and indexing policy.
+    #[doc = "`pub policy_hash: String`"]
     pub policy_hash: String,
-    /// Unique immutable segment identifier to publish.
+    #[doc = "`pub segment_id: String`"]
     pub segment_id: String,
-    /// Optional lexical analyzer pin (defaults to [`AnalyzerPin::default`] on genesis).
     #[serde(default)]
+    #[doc = "`pub analyzer: Option<AnalyzerPin>`"]
     pub analyzer: Option<AnalyzerPin>,
-    /// Optional dense embedding model pin.
     #[serde(default)]
+    #[doc = "`pub embedding: Option<EmbeddingPin>`"]
     pub embedding: Option<EmbeddingPin>,
-    /// Optional block chunking overrides for [`SegmentBuilder`].
     #[serde(default)]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
     pub build_config: Option<SegmentBuildConfig>,
-    /// Documents to encode into the new immutable `NSG2` segment.
     #[serde(default)]
+    #[doc = "`pub documents: Vec<SearchDocument>`"]
     pub documents: Vec<SearchDocument>,
-    /// Document tombstones to record in the `CAS` manifest.
     #[serde(default)]
+    #[doc = "`pub tombstones: Vec<SearchTombstone>`"]
     pub tombstones: Vec<SearchTombstone>,
 }
 
-/// Response payload for `POST /v2/search/index`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchIndexResponse`"]
 pub struct SearchIndexResponse {
-    /// New `CAS` manifest generation after indexing.
+    #[doc = "`pub generation: u64`"]
     pub generation: u64,
-    /// Lowercase hex `SHA-256` digest of the committed canonical manifest.
+    #[doc = "`pub manifest_sha256: String`"]
     pub manifest_sha256: String,
-    /// Published immutable `NSG2` segment entry.
+    #[doc = "`pub segment: SegmentManifestEntry`"]
     pub segment: SegmentManifestEntry,
 }
 
-/// Optional per-document allowed field mask restricting snippet and trigram visibility.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct FieldVisibilityMask`"]
 pub struct FieldVisibilityMask {
-    /// Ontology object type name.
+    #[doc = "`pub object_type: String`"]
     pub object_type: String,
-    /// Object identifier within `object_type`.
+    #[doc = "`pub object_id: String`"]
     pub object_id: String,
-    /// Exact set of text fields permitted for this document.
+    #[doc = "`pub fields: Vec<String>`"]
     pub fields: Vec<String>,
 }
 
-/// Request payload for `POST /v2/search/query`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchQueryRequest`"]
 pub struct SearchQueryRequest {
-    /// Governed hybrid search query specification.
+    #[doc = "`pub query: SearchQuery`"]
     pub query: SearchQuery,
-    /// Authorized `(object_type, object_id)` pairs at the pinned snapshot frontier.
     #[serde(skip_deserializing)]
+    #[doc = "`pub visibility: Vec<(String, String)>`"]
     pub visibility: Vec<(String, String)>,
-    /// Optional per-document field-level visibility restrictions.
     #[serde(skip_deserializing)]
+    #[doc = "`pub field_masks: Vec<FieldVisibilityMask>`"]
     pub field_masks: Vec<FieldVisibilityMask>,
 }
 
-/// Request payload for `POST /v2/search/compact`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchCompactRequest`"]
 pub struct SearchCompactRequest {
-    /// Optional segment identifier for the newly compacted `NSG2` segment.
     #[serde(default)]
+    #[doc = "`pub compacted_segment_id: Option<String>`"]
     pub compacted_segment_id: Option<String>,
-    /// Optional block chunking configuration for the compacted segment.
     #[serde(default)]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
     pub build_config: Option<SegmentBuildConfig>,
 }
 
-/// Response payload for `POST /v2/search/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchCompactResponse`"]
 pub struct SearchCompactResponse {
-    /// New `CAS` manifest generation after compaction.
+    #[doc = "`pub generation: u64`"]
     pub generation: u64,
-    /// Lowercase hex `SHA-256` digest of the committed canonical manifest.
+    #[doc = "`pub manifest_sha256: String`"]
     pub manifest_sha256: String,
-    /// Number of active segments remaining (`0` if all documents were tombstoned, else `1`).
+    #[doc = "`pub segment_count: usize`"]
     pub segment_count: usize,
-    /// Number of live non-tombstoned documents written into the compacted segment.
+    #[doc = "`pub live_doc_count: u64`"]
     pub live_doc_count: u64,
 }
 
-/// I/O, cache, `WAND` pruning, and integrity telemetry for [`SearchActorService`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct SearchServiceStats`"]
 pub struct SearchServiceStats {
-    /// Number of remote [`DisaggregatedBlobStore`] `GET` or range-`GET` calls issued.
+    #[doc = "`pub remote_gets: u64`"]
     pub remote_gets: u64,
-    /// Total bytes transferred from [`DisaggregatedBlobStore`].
+    #[doc = "`pub remote_bytes: u64`"]
     pub remote_bytes: u64,
-    /// Number of verified block/header lookups served from [`DisposableByteCache`].
+    #[doc = "`pub cache_hits: u64`"]
     pub cache_hits: u64,
-    /// Number of verified block/header lookups that missed [`DisposableByteCache`].
+    #[doc = "`pub cache_misses: u64`"]
     pub cache_misses: u64,
-    /// Number of verified segment blocks loaded.
+    #[doc = "`pub blocks_fetched: u64`"]
     pub blocks_fetched: u64,
-    /// Number of candidate posting blocks skipped via Block-Max `WAND` upper bounds.
+    #[doc = "`pub blocks_skipped_wand: u64`"]
     pub blocks_skipped_wand: u64,
-    /// Number of headers or blocks rejected due to `SHA-256` digest mismatch.
+    #[doc = "`pub corrupt_rejections: u64`"]
     pub corrupt_rejections: u64,
 }
 
-/// Loaded [`SearchManifest`] paired with its `CAS` [`ObjectVersion`] and canonical digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub struct LoadedSearchManifest`"]
 pub struct LoadedSearchManifest {
-    /// Validated search manifest.
+    #[doc = "`pub manifest: SearchManifest`"]
     pub manifest: SearchManifest,
-    /// `CAS` version token for conditional manifest advances.
+    #[doc = "`pub version: ObjectVersion`"]
     pub version: ObjectVersion,
-    /// Lowercase hex `SHA-256` of the canonical manifest bytes.
+    #[doc = "`pub sha256: String`"]
     pub sha256: String,
 }
 
-/// Disaggregated governed hybrid search service over [`DisaggregatedBlobStore`] and
-/// [`DisposableByteCache`].
 #[derive(Debug)]
+#[doc = "`pub struct SearchActorService`"]
 pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     scope: CellScope,
@@ -187,10 +179,7 @@ pub struct SearchActorService {
 }
 
 impl SearchActorService {
-    /// Construct a [`SearchActorService`] scoped to `scope`.
-    ///
-    /// # Errors
-    /// Returns [`SearchError::InvalidManifest`] if `scope` contains invalid path segments.
+    #[doc = "`pub fn new(store: Arc<dyn DisaggregatedBlobStore>, scope: CellScope, cache_max_bytes: u64) -> Result<Self, SearchError>`\n\n# Errors\n\n`Result<Self, SearchError>`"]
     pub fn new(
         store: Arc<dyn DisaggregatedBlobStore>,
         scope: CellScope,
@@ -211,40 +200,37 @@ impl SearchActorService {
         })
     }
 
-    /// Borrow the disposable verified range cache (for telemetry or cold-restart wipes).
     #[must_use]
+    #[doc = "`pub const fn cache(&self) -> &DisposableByteCache`"]
     pub const fn cache(&self) -> &DisposableByteCache {
         &self.cache
     }
 
-    /// Return a snapshot of I/O, cache, and `WAND` telemetry counters.
     #[must_use]
+    #[doc = "`pub fn stats(&self) -> SearchServiceStats`"]
     pub fn stats(&self) -> SearchServiceStats {
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reset telemetry counters to zero.
+    #[doc = "`pub fn reset_stats(&self)`"]
     pub fn reset_stats(&self) {
         let mut guard = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = SearchServiceStats::default();
     }
 
-    /// Canonical blob key for the tenant's `manifest.json`.
     #[must_use]
+    #[doc = "`pub fn manifest_key(&self) -> String`"]
     pub fn manifest_key(&self) -> String {
         format!("{}/manifest.json", self.prefix)
     }
 
-    /// Canonical blob key for an immutable `NSG2` segment.
     #[must_use]
+    #[doc = "`pub fn segment_key(&self, segment_id: &str) -> String`"]
     pub fn segment_key(&self, segment_id: &str) -> String {
         format!("{}/segments/{segment_id}.nsg2", self.prefix)
     }
 
-    /// Load and validate the current [`SearchManifest`], returning `None` when absent.
-    ///
-    /// # Errors
-    /// Returns [`SearchError`] on storage error or invalid manifest payload.
+    #[doc = "`pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError>`\n\n# Errors\n\n`Result<Option<LoadedSearchManifest>, SearchError>`"]
     pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError> {
         let key = self.manifest_key();
         let (raw, version) = match self.store.get(&key).await {
@@ -278,11 +264,7 @@ impl SearchActorService {
         }))
     }
 
-    /// Build an immutable `NSG2` segment, publish it via `put_create`, and `CAS`-advance
-    /// the tenant's [`SearchManifest`].
-    ///
-    /// # Errors
-    /// Returns [`SearchError`] on invalid segment inputs, pin mismatch, `CAS` conflict, or I/O error.
+    #[doc = "`pub async fn index_segment(&self, req: &SearchIndexRequest) -> Result<SearchIndexResponse, SearchError>`\n\n# Errors\n\n`Result<SearchIndexResponse, SearchError>`"]
     pub async fn index_segment(
         &self,
         req: &SearchIndexRequest,
@@ -361,11 +343,7 @@ impl SearchActorService {
         })
     }
 
-    /// Execute a governed hybrid search query against the active manifest under the caller's
-    /// [`VisibilitySet`], verifying every fetched block's `SHA-256` via [`DisposableByteCache`].
-    ///
-    /// # Errors
-    /// Returns [`SearchError`] on invalid query vectors, digest mismatch, missing blocks, or I/O error.
+    #[doc = "`pub async fn query(&self, req: &SearchQueryRequest) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
     pub async fn query(&self, req: &SearchQueryRequest) -> Result<SearchResponse, SearchError> {
         let _reader = self.coordination.gate.read().await;
         let Some(loaded) = self.load_manifest().await? else {
@@ -380,11 +358,6 @@ impl SearchActorService {
             .await
     }
 
-    /// Execute a governed hybrid search query against an explicit [`SearchManifest`] and
-    /// [`VisibilitySet`].
-    ///
-    /// # Errors
-    /// Returns [`SearchError`] on invalid manifest/query, digest mismatch, or I/O error.
     async fn query_against_manifest(
         &self,
         manifest: &SearchManifest,
@@ -437,11 +410,7 @@ impl SearchActorService {
         Ok(response)
     }
 
-    /// Merge live non-tombstoned documents across active segments into a single compacted `NSG2`
-    /// segment and `CAS`-advance the manifest.
-    ///
-    /// # Errors
-    /// Returns [`SearchError`] if no manifest exists, a segment is corrupt, or `CAS` conflicts.
+    #[doc = "`pub async fn compact(&self, req: &SearchCompactRequest) -> Result<SearchCompactResponse, SearchError>`\n\n# Errors\n\n`Result<SearchCompactResponse, SearchError>`"]
     pub async fn compact(
         &self,
         req: &SearchCompactRequest,
@@ -486,8 +455,6 @@ impl SearchActorService {
         }
 
         let committed = self.advance_manifest(Some(&current), &next).await?;
-        // The exclusive prefix guard drains readers before replacement and prevents
-        // another writer from reusing a segment key during reclamation.
         for retired in &current.manifest.segments {
             if !committed
                 .manifest
@@ -509,10 +476,7 @@ impl SearchActorService {
         })
     }
 
-    /// Query the main world using only current, fully disclosed cell rows.
-    ///
-    /// # Errors
-    /// Returns an error when the index or the cell disclosure service is unavailable.
+    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
@@ -580,7 +544,6 @@ impl SearchActorService {
             .await
     }
 
-    /// Dispatch a `/v2/search/...` `HTTP` request against this search service.
     async fn handle_http(
         &self,
         method: &Method,
@@ -1480,8 +1443,8 @@ impl SearchActorService {
     }
 }
 
-/// Per-tenant `RivetKit` actor serving governed hybrid search over [`SearchActorService`].
 #[derive(Debug)]
+#[doc = "`pub struct SearchActor`"]
 pub struct SearchActor {
     service: SearchActorService,
 }

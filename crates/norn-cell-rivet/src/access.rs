@@ -1,4 +1,3 @@
-//! Shared admission for storage actors, including requests sent directly through Rivet.
 use crate::actor::{CELL_ACTOR, cell_key, now_ms};
 use crate::blob_store::{collect_body, json_refusal_rivet_response};
 use crate::router::{RouteTarget, parse_route_target, scope_part};
@@ -15,17 +14,14 @@ use std::time::Duration;
 
 static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client)> = OnceLock::new();
 
-/// Install the same principal resolver as the cell and a trusted cell transport.
-///
-/// # Errors
-/// Returns an error on duplicate installation.
+#[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> anyhow::Result<()>`"]
 pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> anyhow::Result<()> {
     ACCESS
         .set((resolver, client))
         .map_err(|_existing| anyhow::anyhow!("storage access already installed"))
 }
 
-/// Resolve the principal for this exact actor key and enforce the route's role policy.
+#[doc = "`pub async fn authorize(target: &RouteTarget, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<LocalActor>`"]
 pub async fn authorize(
     target: &RouteTarget,
     method: &Method,
@@ -139,7 +135,6 @@ pub(crate) async fn admit(
     Ok(actor)
 }
 
-// Always go through the owning cell's population, value and marking decisions.
 pub(crate) async fn read_object(
     scope: &CellScope,
     headers: &HeaderMap,

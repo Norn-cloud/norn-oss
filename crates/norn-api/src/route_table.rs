@@ -4,7 +4,6 @@ pub const PROVISION_MAX_BODY_BYTES: usize = 1_048_576;
 
 pub const LARGE_COMPUTE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// Maximum request body size for bulk disaggregated analytics, search, and Git payloads (32 MiB).
 pub const DISAGGREGATED_BULK_MAX_BODY_BYTES: usize = 33_554_432;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,7 +1,3 @@
-//! Thin `Axum` `HTTP` router forwarding requests to scoped `RivetKit` actors:
-//! [`CellActor`](crate::actor::CellActor), [`AnalyticsActor`](crate::analytics_actor::AnalyticsActor),
-//! [`SearchActor`](crate::search_actor::SearchActor), and [`GitRepoActor`](crate::git_actor::GitRepoActor).
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -19,30 +15,30 @@ use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::search_actor::SEARCH_ACTOR;
 use crate::thread::global_ingress_budget;
 
-/// Target `RivetKit` actor resolved from an incoming `HTTP` path and query string.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub enum RouteTarget`"]
 pub enum RouteTarget {
-    /// Ring-0 transactional tenant [`CellActor`](crate::actor::CellActor).
+    #[doc = "`Cell(CellScope)`"]
     Cell(CellScope),
-    /// Disaggregated tenant [`AnalyticsActor`](crate::analytics_actor::AnalyticsActor).
+    #[doc = "`Analytics(CellScope)`"]
     Analytics(CellScope),
-    /// Disaggregated tenant [`SearchActor`](crate::search_actor::SearchActor).
+    #[doc = "`Search(CellScope)`"]
     Search(CellScope),
-    /// Disaggregated per-repository [`GitRepoActor`](crate::git_actor::GitRepoActor).
+    #[doc = "`GitRepo`"]
     GitRepo {
-        /// Owning tenant organization and environment scope.
+        #[doc = "`scope: CellScope`"]
         scope: CellScope,
-        /// Validated repository identifier.
+        #[doc = "`repo_id: String`"]
         repo_id: String,
     },
 }
 
-/// Validation failure returned by [`parse_route_target`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub struct RouteError`"]
 pub struct RouteError {
-    /// Structured refusal code.
+    #[doc = "`pub code: &'static str`"]
     pub code: &'static str,
-    /// Human-readable validation explanation.
+    #[doc = "`pub message: String`"]
     pub message: String,
 }
 
@@ -54,13 +50,7 @@ impl fmt::Display for RouteError {
 
 impl std::error::Error for RouteError {}
 
-/// Parse and strictly validate the target specialized actor for `path` and `query`.
-///
-/// Rejects path traversal (`..`, `.`, empty segments, backslashes, or percent-encoded
-/// traversal sequences) and invalid tenant/repository segments with [`RouteError`].
-///
-/// # Errors
-/// Returns [`RouteError`] when a disaggregated route carries invalid scope or path segments.
+#[doc = "`pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError>`\n\n# Errors\n\n`Result<RouteTarget, RouteError>`"]
 pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError> {
     let mut segments = path.split('/').skip(1);
     let first = segments.next();
@@ -89,7 +79,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
     Ok(RouteTarget::Cell(scope))
 }
 
-/// Thin router forwarding requests to scoped `RivetKit` actors.
+#[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
     allowed_origins: Vec<String>,

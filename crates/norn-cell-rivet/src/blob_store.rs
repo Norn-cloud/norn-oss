@@ -1,9 +1,3 @@
-//! Disaggregated object storage abstraction and disposable verified byte cache.
-//!
-//! Provides a portable async [`DisaggregatedBlobStore`] trait backed by either
-//! [`InMemoryBlobStore`] or [`LocalFsBlobStore`], plus a bounded LRU
-//! [`DisposableByteCache`] that re-verifies `SHA-256` digests on every read.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -13,33 +7,33 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use norn_cell::lake_store::manifest::{ReaderPinRegistry, sha256_hex};
 use serde::{Deserialize, Serialize};
 
-/// Optimistic concurrency version token returned by [`DisaggregatedBlobStore`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct ObjectVersion`"]
 pub struct ObjectVersion {
-    /// Opaque `ETag` identifying a specific object revision for `CAS` updates.
+    #[doc = "`pub e_tag: String`"]
     pub e_tag: String,
 }
 
-/// Errors returned by [`DisaggregatedBlobStore`] and [`DisposableByteCache`] operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub enum BlobError`"]
 pub enum BlobError {
-    /// Target object key does not exist.
+    #[doc = "`NotFound(String)`"]
     NotFound(String),
-    /// Conditional create failed because the key already exists.
+    #[doc = "`AlreadyExists(String)`"]
     AlreadyExists(String),
-    /// Compare-and-swap update failed because the stored `ETag` changed concurrently.
+    #[doc = "`PreconditionFailed(String)`"]
     PreconditionFailed(String),
-    /// Object key or path segment failed safety validation.
+    #[doc = "`InvalidPath`"]
     InvalidPath {
-        /// Rejected path string.
+        #[doc = "`path: String`"]
         path: String,
-        /// Validation failure reason.
+        #[doc = "`reason: &'static str`"]
         reason: &'static str,
     },
-    /// Storage backend I/O or range failure.
+    #[doc = "`Io(String)`"]
     Io(String),
-    /// Internal invariant or digest verification failure.
+    #[doc = "`Internal(String)`"]
     Internal(String),
 }
 
@@ -67,8 +61,8 @@ const OWNER_FILE: &str = ".norn-owner";
 #[derive(Debug, Default)]
 struct TenantPins(Mutex<BTreeMap<String, Arc<StorageScope>>>);
 
-/// Coordination shared by all services using the same store and prefix.
 #[derive(Debug, Default)]
+#[doc = "`pub struct StorageScope`"]
 pub struct StorageScope {
     pub(crate) pins: ReaderPinRegistry,
     pub(crate) gate: tokio::sync::RwLock<()>,
@@ -95,25 +89,16 @@ impl TenantPins {
     }
 }
 
-/// Disaggregated object storage contract shared by specialized Rivet actors.
 #[async_trait::async_trait]
+#[doc = "`pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug`"]
 pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
-    /// All services sharing a lake prefix must coordinate readers and GC through this registry.
+    #[doc = "`fn storage_scope(&self, prefix: &str) -> Arc<StorageScope>`"]
     fn storage_scope(&self, prefix: &str) -> Arc<StorageScope>;
 
-    /// Publish an immutable object only if `key` does not already exist.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::AlreadyExists`] if `key` already exists,
-    /// [`BlobError::InvalidPath`] if `key` fails validation, or [`BlobError::Io`].
+    #[doc = "`async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError>`\n\n# Errors\n\n`Result<ObjectVersion, BlobError>`"]
     async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError>;
 
-    /// Atomically create (`expected == None`) or compare-and-swap update (`expected == Some`)
-    /// the object at `key`.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::AlreadyExists`] or [`BlobError::PreconditionFailed`] on `CAS`
-    /// conflict, [`BlobError::InvalidPath`] if `key` fails validation, or [`BlobError::Io`].
+    #[doc = "`async fn put_cas(&self, key: &str, expected: Option<&ObjectVersion>, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError>`\n\n# Errors\n\n`Result<ObjectVersion, BlobError>`"]
     async fn put_cas(
         &self,
         key: &str,
@@ -121,32 +106,17 @@ pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
         bytes: Vec<u8>,
     ) -> Result<ObjectVersion, BlobError>;
 
-    /// Fetch the complete object payload and current [`ObjectVersion`] at `key`.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::NotFound`] if absent, [`BlobError::InvalidPath`] if invalid,
-    /// or [`BlobError::Io`].
+    #[doc = "`async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError>`\n\n# Errors\n\n`Result<(Vec<u8>, ObjectVersion), BlobError>`"]
     async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError>;
 
-    /// Fetch the exact byte range `[start, end)` from `key`.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::NotFound`] if absent, [`BlobError::InvalidPath`] if invalid,
-    /// or [`BlobError::Io`] if the range is inverted or out of bounds.
+    #[doc = "`async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError>`\n\n# Errors\n\n`Result<Vec<u8>, BlobError>`"]
     async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError>;
 
-    /// Delete the object at `key`, returning whether it existed.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::InvalidPath`] if `key` fails validation, or [`BlobError::Io`].
+    #[doc = "`async fn delete(&self, key: &str) -> Result<bool, BlobError>`\n\n# Errors\n\n`Result<bool, BlobError>`"]
     async fn delete(&self, key: &str) -> Result<bool, BlobError>;
 }
 
-/// Validate a normalized relative blob key with no leading/trailing `/`, empty segments,
-/// backslashes, `.` / `..` traversal components, control characters, or non-ASCII bytes.
-///
-/// # Errors
-/// Returns [`BlobError::InvalidPath`] when `key` violates path safety rules.
+#[doc = "`pub fn validate_blob_key(key: &str) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
 pub fn validate_blob_key(key: &str) -> Result<(), BlobError> {
     let invalid = |reason: &'static str| BlobError::InvalidPath {
         path: key.to_owned(),
@@ -179,11 +149,7 @@ pub fn validate_blob_key(key: &str) -> Result<(), BlobError> {
     Ok(())
 }
 
-/// Validate a single safe path segment (`org_id`, `environment_id`, `repo_id`, `segment_id`).
-///
-/// # Errors
-/// Returns [`BlobError::InvalidPath`] if `value` is empty, exceeds 128 bytes, equals `.`, `..`,
-/// or `manifest.json`, or contains slashes, backslashes, non-ASCII, or control characters.
+#[doc = "`pub fn validate_safe_segment(label: &str, value: &str) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
 pub fn validate_safe_segment(label: &str, value: &str) -> Result<(), BlobError> {
     let invalid = |reason: &'static str| BlobError::InvalidPath {
         path: format!("{label}={value}"),
@@ -219,16 +185,16 @@ impl InMemoryState {
     }
 }
 
-/// Lock-safe in-memory [`DisaggregatedBlobStore`] with monotonic `ETag`s and atomic `CAS`.
 #[derive(Debug, Default)]
+#[doc = "`pub struct InMemoryBlobStore`"]
 pub struct InMemoryBlobStore {
     inner: Mutex<InMemoryState>,
     pins: TenantPins,
 }
 
 impl InMemoryBlobStore {
-    /// Count successful creates and replacements, including objects subsequently deleted.
     #[must_use]
+    #[doc = "`pub fn write_count(&self) -> u64`"]
     pub fn write_count(&self) -> u64 {
         self.inner
             .lock()
@@ -236,8 +202,8 @@ impl InMemoryBlobStore {
             .next_version
     }
 
-    /// Create an empty [`InMemoryBlobStore`].
     #[must_use]
+    #[doc = "`pub fn new() -> Self`"]
     pub fn new() -> Self {
         Self::default()
     }
@@ -323,9 +289,8 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
     }
 }
 
-/// Local filesystem [`DisaggregatedBlobStore`] with atomic temp-file renames, strict root
-/// containment, and serialized compare-and-swap updates.
 #[derive(Debug)]
+#[doc = "`pub struct LocalFsBlobStore`"]
 pub struct LocalFsBlobStore {
     root: PathBuf,
     write_lock: Mutex<u64>,
@@ -334,16 +299,11 @@ pub struct LocalFsBlobStore {
 }
 
 impl LocalFsBlobStore {
-    /// Open or create a [`LocalFsBlobStore`] rooted at `root`.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::Io`] if the directory cannot be opened or is already owned.
-    /// Share the open store via `Arc` so all writers and readers use the same locks.
+    #[doc = "`pub fn open(root: PathBuf) -> Result<Self, BlobError>`\n\n# Errors\n\n`Result<Self, BlobError>`"]
     pub fn open(root: PathBuf) -> Result<Self, BlobError> {
         std::fs::create_dir_all(&root).map_err(|err| BlobError::Io(err.to_string()))?;
         let canonical =
             std::fs::canonicalize(root).map_err(|err| BlobError::Io(err.to_string()))?;
-        // The lock file must stay in place across owners. Dropping the handle releases the OS lock.
         let owner = std::fs::File::options()
             .read(true)
             .write(true)
@@ -371,8 +331,8 @@ impl LocalFsBlobStore {
         })
     }
 
-    /// Return the canonical root directory path.
     #[must_use]
+    #[doc = "`pub fn root(&self) -> &Path`"]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -572,32 +532,32 @@ fn slice_verified_range(bytes: &[u8], start: u64, end: u64) -> Result<Vec<u8>, B
 
 static BLOB_STORE: OnceLock<Arc<dyn DisaggregatedBlobStore>> = OnceLock::new();
 
-/// Install the process-wide [`DisaggregatedBlobStore`] used by specialized actors.
+#[doc = "`pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>)`"]
 pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>) {
     let _installed = BLOB_STORE.set(store);
 }
 
-/// Return the process-wide [`DisaggregatedBlobStore`], defaulting to a shared [`InMemoryBlobStore`].
 #[must_use]
+#[doc = "`pub fn blob_store() -> Arc<dyn DisaggregatedBlobStore>`"]
 pub fn blob_store() -> Arc<dyn DisaggregatedBlobStore> {
     Arc::clone(BLOB_STORE.get_or_init(|| Arc::new(InMemoryBlobStore::new())))
 }
 
-/// Counters tracking [`DisposableByteCache`] hit rate, evictions, and digest rejections.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct ByteCacheStats`"]
 pub struct ByteCacheStats {
-    /// Lookups satisfied from the cache after `SHA-256` verification.
+    #[doc = "`pub hits: u64`"]
     pub hits: u64,
-    /// Lookups that missed the cache (including evicted or corrupted entries).
+    #[doc = "`pub misses: u64`"]
     pub misses: u64,
-    /// Entries evicted by `LRU` policy to enforce `max_bytes`.
+    #[doc = "`pub evictions: u64`"]
     pub evictions: u64,
-    /// Cached entries evicted because stored bytes failed `SHA-256` verification.
+    #[doc = "`pub corrupt_rejections: u64`"]
     pub corrupt_rejections: u64,
-    /// Total resident payload bytes currently held in the cache.
+    #[doc = "`pub cached_bytes: u64`"]
     pub cached_bytes: u64,
-    /// Total resident entry count currently held in the cache.
+    #[doc = "`pub entry_count: u64`"]
     pub entry_count: u64,
 }
 
@@ -656,16 +616,16 @@ impl ByteCacheInner {
     }
 }
 
-/// Bounded memory-backed `LRU` cache that verifies `SHA-256` on every [`Self::get_verified`].
 #[derive(Debug)]
+#[doc = "`pub struct DisposableByteCache`"]
 pub struct DisposableByteCache {
     max_bytes: u64,
     inner: Mutex<ByteCacheInner>,
 }
 
 impl DisposableByteCache {
-    /// Construct a bounded [`DisposableByteCache`] holding at most `max_bytes`.
     #[must_use]
+    #[doc = "`pub fn new(max_bytes: u64) -> Self`"]
     pub fn new(max_bytes: u64) -> Self {
         Self {
             max_bytes,
@@ -673,23 +633,21 @@ impl DisposableByteCache {
         }
     }
 
-    /// Return the configured maximum resident byte capacity.
     #[must_use]
+    #[doc = "`pub const fn max_bytes(&self) -> u64`"]
     pub const fn max_bytes(&self) -> u64 {
         self.max_bytes
     }
 
-    /// Return a snapshot of current cache telemetry counters.
     #[must_use]
+    #[doc = "`pub fn stats(&self) -> ByteCacheStats`"]
     pub fn stats(&self) -> ByteCacheStats {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.stats
     }
 
-    /// Look up `key` and verify its `SHA-256` digest matches `expected_sha256`.
-    ///
-    /// Corrupt entries are evicted immediately and counted as misses.
     #[must_use]
+    #[doc = "`pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Vec<u8>>`"]
     pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Vec<u8>> {
         self.shared_verified(key, expected_sha256)
             .map(|bytes| bytes.to_vec())
@@ -712,10 +670,7 @@ impl DisposableByteCache {
         Some(bytes)
     }
 
-    /// Verify `bytes` against `expected_sha256` before inserting into the cache.
-    ///
-    /// # Errors
-    /// Returns [`BlobError::Internal`] if the digest of `bytes` does not match `expected_sha256`.
+    #[doc = "`pub fn put_verified(&self, key: &str, expected_sha256: &str, bytes: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
     pub fn put_verified(
         &self,
         key: &str,
@@ -732,7 +687,7 @@ impl DisposableByteCache {
         Ok(())
     }
 
-    /// Insert `bytes` under `key`, evicting `LRU` entries as needed to stay within `max_bytes`.
+    #[doc = "`pub fn put(&self, key: &str, bytes: &[u8])`"]
     pub fn put(&self, key: &str, bytes: &[u8]) {
         let Ok(size) = u64::try_from(bytes.len()) else {
             return;
@@ -757,7 +712,7 @@ impl DisposableByteCache {
         inner.stats.entry_count = u64::try_from(inner.entries.len()).unwrap_or(u64::MAX);
     }
 
-    /// Evict all cached entries to simulate or perform a cold restart.
+    #[doc = "`pub fn wipe(&self)`"]
     pub fn wipe(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.entries.clear();
@@ -766,7 +721,7 @@ impl DisposableByteCache {
         inner.stats.entry_count = 0;
     }
 
-    /// Remove a single cached entry if present.
+    #[doc = "`pub fn remove(&self, key: &str)`"]
     pub fn remove(&self, key: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.remove_entry(key);

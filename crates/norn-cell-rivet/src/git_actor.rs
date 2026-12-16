@@ -1,7 +1,3 @@
-//! `GitRepoActor`: disaggregated Git Smart `HTTP` Rivet actor backed by immutable pack
-//! layers in [`DisaggregatedBlobStore`], a bounded [`DisposableByteCache`], and fail-closed
-//! Ring-0 push governance via [`CellGovernanceBridge`].
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -39,30 +35,25 @@ use crate::blob_store::{
 
 type VerifiedLayers = BTreeMap<String, Option<Arc<[u8]>>>;
 
-/// The Git repository actor's name in the `RivetKit` registry.
+#[doc = "`pub const GIT_REPO_ACTOR: &str`"]
 pub const GIT_REPO_ACTOR: &str = "git_repo";
-/// Default bounded in-memory pack cache size (64 MiB).
+#[doc = "`pub const GIT_DEFAULT_CACHE_BYTES: u64`"]
 pub const GIT_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
-/// Maximum `HTTP` request body accepted by [`GitRepoActor`] (32 MiB).
+#[doc = "`pub const GIT_MAX_BODY_BYTES: usize`"]
 pub const GIT_MAX_BODY_BYTES: usize = 33_554_432;
-/// Ring-0 action invoked on [`CellActor`](crate::actor::CellActor) to judge Git pushes.
+#[doc = "`pub const GIT_GOVERNANCE_ACTION: &str`"]
 pub const GIT_GOVERNANCE_ACTION: &str = "code.judge_git_push";
 
-/// Canonical `RivetKit` actor key for a Git repository (`{org_id}/{environment_id}/{repo_id}`).
 #[must_use]
+#[doc = "`pub fn git_repo_key(scope: &CellScope, repo_id: &str) -> String`"]
 pub fn git_repo_key(scope: &CellScope, repo_id: &str) -> String {
     format!("{}/{}/{repo_id}", scope.org_id, scope.environment_id)
 }
 
-/// Async governance bridge invoked by [`GitRepoService`] before staging any pack layer or
-/// advancing repository refs.
 #[async_trait::async_trait]
+#[doc = "`pub trait CellGovernanceBridge: Send + Sync + fmt::Debug`"]
 pub trait CellGovernanceBridge: Send + Sync + fmt::Debug {
-    /// Evaluate whether a `git-receive-pack` push batch is permitted by Ring-0 cell policy.
-    ///
-    /// # Errors
-    /// Returns an error string when governance evaluation cannot be completed; callers treat
-    /// any error fail-closed as a refusal.
+    #[doc = "`async fn judge_git_push(&self, scope: &CellScope, req: &PushJudgmentRequest, forced: &BTreeSet<String>, auth_headers: &HeaderMap) -> Result<PushPolicyDecision, String>`\n\n# Errors\n\n`Result<PushPolicyDecision, String>`"]
     async fn judge_git_push(
         &self,
         scope: &CellScope,
@@ -72,8 +63,8 @@ pub trait CellGovernanceBridge: Send + Sync + fmt::Debug {
     ) -> Result<PushPolicyDecision, String>;
 }
 
-/// Fail-closed default [`CellGovernanceBridge`] refusing every push when unconfigured.
 #[derive(Debug, Default, Clone, Copy)]
+#[doc = "`pub struct FailClosedGovernanceBridge`"]
 pub struct FailClosedGovernanceBridge;
 
 #[async_trait::async_trait]
@@ -92,16 +83,15 @@ impl CellGovernanceBridge for FailClosedGovernanceBridge {
     }
 }
 
-/// [`CellGovernanceBridge`] forwarding push judgments to [`CellActor`](crate::actor::CellActor)
-/// via `POST /v2/actions/code.judge_git_push` over a `RivetKit` [`Client`].
 #[derive(Debug, Clone)]
+#[doc = "`pub struct RivetCellGovernanceBridge`"]
 pub struct RivetCellGovernanceBridge {
     client: Client,
 }
 
 impl RivetCellGovernanceBridge {
-    /// Construct a governance bridge backed by `client`.
     #[must_use]
+    #[doc = "`pub const fn new(client: Client) -> Self`"]
     pub const fn new(client: Client) -> Self {
         Self { client }
     }
@@ -258,8 +248,8 @@ impl CellGovernanceBridge for RivetCellGovernanceBridge {
     }
 }
 
-/// Require a committed cell receipt. An unbound allow flag grants no authority.
 #[must_use]
+#[doc = "`pub fn parse_governance_action_response(status: StatusCode, body: &[u8]) -> PushPolicyDecision`"]
 pub fn parse_governance_action_response(status: StatusCode, body: &[u8]) -> PushPolicyDecision {
     let Ok(doc) = serde_json::from_slice::<Value>(body) else {
         return PushPolicyDecision::deny(
@@ -363,39 +353,39 @@ pub(crate) fn build_governance_headers(auth_headers: &HeaderMap, scope: &CellSco
 
 static GOVERNANCE_BRIDGE: OnceLock<Arc<dyn CellGovernanceBridge>> = OnceLock::new();
 
-/// Install the process-wide [`CellGovernanceBridge`] used by [`GitRepoActor`].
+#[doc = "`pub fn install_governance_bridge(bridge: Arc<dyn CellGovernanceBridge>)`"]
 pub fn install_governance_bridge(bridge: Arc<dyn CellGovernanceBridge>) {
     let _installed = GOVERNANCE_BRIDGE.set(bridge);
 }
 
-/// Return the process-wide [`CellGovernanceBridge`], defaulting to [`FailClosedGovernanceBridge`].
 #[must_use]
+#[doc = "`pub fn governance_bridge() -> Arc<dyn CellGovernanceBridge>`"]
 pub fn governance_bridge() -> Arc<dyn CellGovernanceBridge> {
     Arc::clone(GOVERNANCE_BRIDGE.get_or_init(|| Arc::new(FailClosedGovernanceBridge)))
 }
 
-/// Configuration for a disaggregated Git repository served by [`GitRepoService`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub struct GitRepoConfig`"]
 pub struct GitRepoConfig {
-    /// Owning organization identifier.
+    #[doc = "`pub org_id: String`"]
     pub org_id: String,
-    /// Owning environment identifier.
+    #[doc = "`pub environment_id: String`"]
     pub environment_id: String,
-    /// Repository identifier.
+    #[doc = "`pub repo_id: String`"]
     pub repo_id: String,
-    /// Git object hash format (`sha1` or `sha256`).
+    #[doc = "`pub hash_format: GitHashFormat`"]
     pub hash_format: GitHashFormat,
-    /// Default symbolic `HEAD` reference advertised when present.
+    #[doc = "`pub head_ref: String`"]
     pub head_ref: String,
-    /// Resource limits enforced when unpacking client `PACK` v2 streams.
+    #[doc = "`pub pack_limits: PackLimits`"]
     pub pack_limits: PackLimits,
-    /// Maximum resident bytes in the disposable pack cache.
+    #[doc = "`pub cache_max_bytes: u64`"]
     pub cache_max_bytes: u64,
 }
 
 impl GitRepoConfig {
-    /// Construct a default repository configuration (`SHA-1`, `refs/heads/main`, 64 MiB cache).
     #[must_use]
+    #[doc = "`pub fn new(org_id: impl Into<String>, environment_id: impl Into<String>, repo_id: impl Into<String>) -> Self`"]
     pub fn new(
         org_id: impl Into<String>,
         environment_id: impl Into<String>,
@@ -412,29 +402,29 @@ impl GitRepoConfig {
         }
     }
 
-    /// Override the repository [`GitHashFormat`].
     #[must_use]
+    #[doc = "`pub const fn with_hash_format(mut self, hash_format: GitHashFormat) -> Self`"]
     pub const fn with_hash_format(mut self, hash_format: GitHashFormat) -> Self {
         self.hash_format = hash_format;
         self
     }
 
-    /// Override the default symbolic `HEAD` reference.
     #[must_use]
+    #[doc = "`pub fn with_head_ref(mut self, head_ref: impl Into<String>) -> Self`"]
     pub fn with_head_ref(mut self, head_ref: impl Into<String>) -> Self {
         self.head_ref = head_ref.into();
         self
     }
 
-    /// Override the disposable pack cache byte capacity.
     #[must_use]
+    #[doc = "`pub const fn with_cache_max_bytes(mut self, cache_max_bytes: u64) -> Self`"]
     pub const fn with_cache_max_bytes(mut self, cache_max_bytes: u64) -> Self {
         self.cache_max_bytes = cache_max_bytes;
         self
     }
 
-    /// Extract the owning [`CellScope`].
     #[must_use]
+    #[doc = "`pub fn scope(&self) -> CellScope`"]
     pub fn scope(&self) -> CellScope {
         CellScope {
             org_id: self.org_id.clone(),
@@ -443,9 +433,8 @@ impl GitRepoConfig {
     }
 }
 
-/// Disaggregated Git Smart `HTTP` service backed by [`DisaggregatedBlobStore`],
-/// [`DisposableByteCache`], and [`CellGovernanceBridge`].
 #[derive(Debug)]
+#[doc = "`pub struct GitRepoService`"]
 pub struct GitRepoService {
     store: Arc<dyn DisaggregatedBlobStore>,
     config: GitRepoConfig,
@@ -454,8 +443,8 @@ pub struct GitRepoService {
 }
 
 impl GitRepoService {
-    /// Construct a [`GitRepoService`] for one repository.
     #[must_use]
+    #[doc = "`pub fn new(store: Arc<dyn DisaggregatedBlobStore>, config: GitRepoConfig, governance: Arc<dyn CellGovernanceBridge>) -> Self`"]
     pub fn new(
         store: Arc<dyn DisaggregatedBlobStore>,
         config: GitRepoConfig,
@@ -470,22 +459,19 @@ impl GitRepoService {
         }
     }
 
-    /// Borrow the disposable pack cache (for telemetry or cold-restart wipes).
     #[must_use]
+    #[doc = "`pub const fn cache(&self) -> &DisposableByteCache`"]
     pub const fn cache(&self) -> &DisposableByteCache {
         &self.cache
     }
 
-    /// Borrow the repository configuration.
     #[must_use]
+    #[doc = "`pub const fn config(&self) -> &GitRepoConfig`"]
     pub const fn config(&self) -> &GitRepoConfig {
         &self.config
     }
 
-    /// Canonical blob key for `manifest.json`.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError::Manifest`] if any scope or repo segment fails validation.
+    #[doc = "`pub fn manifest_key(&self) -> Result<String, GitLakeError>`\n\n# Errors\n\n`Result<String, GitLakeError>`"]
     pub fn manifest_key(&self) -> Result<String, GitLakeError> {
         validate_repo_segments(&self.config)?;
         Ok(format!(
@@ -494,10 +480,7 @@ impl GitRepoService {
         ))
     }
 
-    /// Canonical blob key for an immutable pack layer.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError::Manifest`] if any scope, repo, or layer segment fails validation.
+    #[doc = "`pub fn layer_key(&self, level: u8, layer_id: &str) -> Result<String, GitLakeError>`\n\n# Errors\n\n`Result<String, GitLakeError>`"]
     pub fn layer_key(&self, level: u8, layer_id: &str) -> Result<String, GitLakeError> {
         validate_repo_segments(&self.config)?;
         validate_layer_id(layer_id)?;
@@ -507,19 +490,13 @@ impl GitRepoService {
         ))
     }
 
-    /// Load the current [`GitRepoManifest`], returning an empty genesis manifest when absent.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError`] on storage failure or manifest validation failure.
+    #[doc = "`pub async fn load_manifest(&self) -> Result<GitRepoManifest, GitLakeError>`\n\n# Errors\n\n`Result<GitRepoManifest, GitLakeError>`"]
     pub async fn load_manifest(&self) -> Result<GitRepoManifest, GitLakeError> {
         let (manifest, _, _) = self.load_manifest_with_version().await?;
         Ok(manifest)
     }
 
-    /// Serve Smart `HTTP` `/info/refs?service=...` advertisement bytes.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError`] if the manifest cannot be loaded or parsed.
+    #[doc = "`pub async fn info_refs(&self, service: GitService) -> Result<Vec<u8>, GitLakeError>`\n\n# Errors\n\n`Result<Vec<u8>, GitLakeError>`"]
     pub async fn info_refs(&self, service: GitService) -> Result<Vec<u8>, GitLakeError> {
         let manifest = self.load_manifest().await?;
         let mut refs = manifest.parsed_refs()?;
@@ -529,14 +506,7 @@ impl GitRepoService {
         Ok(advertise_refs(service, manifest.hash_format, &refs))
     }
 
-    /// Handle a Smart `HTTP` `git-receive-pack` push atomically with Ring-0 governance and `CAS`.
-    ///
-    /// Invokes [`CellGovernanceBridge::judge_git_push`] BEFORE staging any L0 pack layer or
-    /// committing `manifest.json`.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError`] on malformed protocol/pack payloads, missing reachable objects,
-    /// `CAS` ref conflicts, or storage errors.
+    #[doc = "`pub async fn receive_pack(&self, actor: &str, body: &[u8], auth_headers: &HeaderMap) -> Result<ReceivePackOutcome, GitLakeError>`\n\n# Errors\n\n`Result<ReceivePackOutcome, GitLakeError>`"]
     pub async fn receive_pack(
         &self,
         actor: &str,
@@ -611,10 +581,7 @@ impl GitRepoService {
         })
     }
 
-    /// Handle a Smart `HTTP` `git-upload-pack` clone or incremental fetch request.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError`] on malformed request, missing object, digest mismatch, or I/O error.
+    #[doc = "`pub async fn upload_pack(&self, body: &[u8]) -> Result<Vec<u8>, GitLakeError>`\n\n# Errors\n\n`Result<Vec<u8>, GitLakeError>`"]
     pub async fn upload_pack(&self, body: &[u8]) -> Result<Vec<u8>, GitLakeError> {
         let req = parse_upload_pack_request(self.config.hash_format, body)?;
         let manifest = self.load_manifest().await?;
@@ -643,11 +610,7 @@ impl GitRepoService {
         Ok(encode_upload_pack_response(&built.pack_bytes, use_sideband))
     }
 
-    /// Merge active L0 pack layers into a single deduplicated L1 layer and `CAS`-advance
-    /// the repository manifest once at least `min_l0_layers` accumulate.
-    ///
-    /// # Errors
-    /// Returns [`GitLakeError`] on storage error, digest mismatch, or `CAS` conflict.
+    #[doc = "`pub async fn compact(&self, min_l0_layers: usize) -> Result<Option<CompactionOutcome>, GitLakeError>`\n\n# Errors\n\n`Result<Option<CompactionOutcome>, GitLakeError>`"]
     pub async fn compact(
         &self,
         min_l0_layers: usize,
@@ -702,7 +665,6 @@ impl GitRepoService {
         Ok(Some(outcome))
     }
 
-    /// Dispatch a Git Smart `HTTP` or compaction request against this repository service.
     async fn handle_http(
         &self,
         actor: &str,
@@ -1205,8 +1167,8 @@ impl GitRepoService {
     }
 }
 
-/// Per-repository `RivetKit` actor serving Git Smart `HTTP` over [`GitRepoService`].
 #[derive(Debug)]
+#[doc = "`pub struct GitRepoActor`"]
 pub struct GitRepoActor {
     service: GitRepoService,
 }

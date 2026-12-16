@@ -59,23 +59,32 @@ def docker_comments(path):
 def rivet_docs(path):
     lines = path.read_text().splitlines()
     root = path.name == "lib.rs" or path.parent.name in {"tests", "bin"}
-    output = ['#![doc = module_path!()]', ''] if root else []
-    if root and lines[:2] == output:
-        lines = lines[2:]
-    in_enum = False
+    output = ['#![doc = module_path!()]'] if root else []
+    if root and lines[:1] == output:
+        lines = lines[1:]
+        if lines[:1] == [""]:
+            lines = lines[1:]
+    if root and not (lines and lines[0].startswith("#![")):
+        output.append("")
+    in_enum = in_trait = False
     for i, line in enumerate(lines):
         decl = line.strip()
         if line.startswith("pub enum "):
             in_enum = True
+        elif line.startswith("pub trait "):
+            in_trait = True
         elif line == "}":
-            in_enum = False
+            in_enum = in_trait = False
         if decl.startswith('#[doc = "`') and decl.endswith('`"]'):
             continue
-        if line.startswith(("pub ", "    pub ")) or (in_enum and re.fullmatch(r"    [A-Z]\w*(?:\(\w+\))?,", line)):
+        variant = in_enum and re.fullmatch(r"    [A-Z]\w*(?:(?:\(\w+\))?,| \{)", line)
+        field = in_enum and re.fullmatch(r"        \w+: .+,", line)
+        method = in_trait and line.startswith(("    fn ", "    async fn "))
+        if line.startswith(("pub ", "    pub ")) or variant or field or method:
             if decl.endswith("(") and "fn " in decl:
                 for part in lines[i + 1:]:
                     decl += " " + part.strip()
-                    if "{" in part:
+                    if "{" in part or (method and part.endswith(";")):
                         break
             decl = decl.rstrip("{,; ").partition(" = ")[0].replace("( ", "(").replace(", )", ")")
             doc = f"`{decl}`"

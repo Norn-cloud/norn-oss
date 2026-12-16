@@ -1,30 +1,34 @@
-//! `norn-cell-rivet`: unified `RivetKit` actor runtime hosting `CellActor` alongside
-//! disaggregated `AnalyticsActor`, `SearchActor`, and `GitRepoActor`.
+#![doc = module_path!()]
 
+#[doc = "`pub mod access`"]
 pub mod access;
-/// Scoped cell requests and alarm delivery.
+#[doc = "`pub mod actor`"]
 pub mod actor;
-/// Durable alarms backed by `_norn_host_alarm`.
+#[doc = "`pub mod alarm`"]
 pub mod alarm;
+#[doc = "`pub mod analytics_actor`"]
 pub mod analytics_actor;
+#[doc = "`pub mod blob_store`"]
 pub mod blob_store;
-/// Runner authentication and tenant scope validation.
+#[doc = "`pub mod config`"]
 pub mod config;
-/// Deterministic frontier sealing into `core.Evidence`.
+#[doc = "`pub mod crdt_seal`"]
 pub mod crdt_seal;
-/// Synchronous SQL adapter for Rivet SQLite.
+#[doc = "`pub mod engine`"]
 pub mod engine;
+#[doc = "`pub mod git_actor`"]
 pub mod git_actor;
-/// Conditional HTTP responses for `/v1/labels`.
+#[doc = "`pub mod labels`"]
 pub mod labels;
+#[doc = "`pub mod router`"]
 pub mod router;
+#[doc = "`pub mod search_actor`"]
 pub mod search_actor;
-/// Cell worker scheduling and ingress limits.
+#[doc = "`pub mod thread`"]
 pub mod thread;
 
-/// The `RivetKit` actor registry served by this runner, hosting `CellActor`,
-/// `AnalyticsActor`, `SearchActor`, and `GitRepoActor` in one shared runtime.
 #[must_use]
+#[doc = "`pub fn registry() -> rivetkit::Registry`"]
 pub fn registry() -> rivetkit::Registry {
     let mut registry = rivetkit::Registry::new();
     registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR);

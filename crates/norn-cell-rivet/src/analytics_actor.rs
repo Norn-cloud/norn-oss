@@ -1,7 +1,3 @@
-//! `AnalyticsActor`: disaggregated columnar lake Rivet actor backed by immutable
-//! block-indexed segments in [`DisaggregatedBlobStore`], a bounded [`DisposableByteCache`],
-//! and pin-safe garbage collection via [`norn_cell::lake_store::manifest::ReaderPinRegistry`].
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,120 +19,119 @@ use crate::blob_store::{
     validate_safe_segment,
 };
 
-/// The analytics actor's name in the `RivetKit` registry.
+#[doc = "`pub const ANALYTICS_ACTOR: &str`"]
 pub const ANALYTICS_ACTOR: &str = "analytics";
-/// Default bounded in-memory block cache size (64 MiB).
+#[doc = "`pub const ANALYTICS_DEFAULT_CACHE_BYTES: u64`"]
 pub const ANALYTICS_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
-/// Maximum `HTTP` request body accepted by [`AnalyticsActor`] (32 MiB).
+#[doc = "`pub const ANALYTICS_MAX_BODY_BYTES: usize`"]
 pub const ANALYTICS_MAX_BODY_BYTES: usize = 33_554_432;
 
 type CachedBlocksResult = (BTreeMap<u64, Vec<u8>>, Vec<u64>);
 
-/// Request payload for `POST /v2/analytics/segments`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct PublishSegmentRequest`"]
 pub struct PublishSegmentRequest {
-    /// Unique segment identifier within the tenant's [`SegmentManifest`].
+    #[doc = "`pub segment_id: String`"]
     pub segment_id: String,
-    /// Physical format and role of this immutable segment.
+    #[doc = "`pub kind: SegmentKind`"]
     pub kind: SegmentKind,
-    /// Relative object path under the tenant's lake prefix (for example `"segments/s1.parquet"`).
+    #[doc = "`pub object_path: String`"]
     pub object_path: String,
-    /// Fixed power-of-two block size in `[4096, 16_777_216]` used for per-block `SHA-256` indexing.
+    #[doc = "`pub block_size: u32`"]
     pub block_size: u32,
-    /// Raw immutable segment payload bytes.
+    #[doc = "`pub payload: Vec<u8>`"]
     pub payload: Vec<u8>,
-    /// Number of rows or records stored in the segment.
+    #[doc = "`pub row_count: u64`"]
     pub row_count: u64,
-    /// Cell snapshot coordinates pinned by this publication.
+    #[doc = "`pub snapshot: SnapshotPin`"]
     pub snapshot: SnapshotPin,
-    /// Optional existing active segment IDs superseded by this publication.
     #[serde(default)]
+    #[doc = "`pub supersede_segment_ids: Vec<String>`"]
     pub supersede_segment_ids: Vec<String>,
-    /// Optional segment IDs to record in `tombstoned_segments`.
     #[serde(default)]
+    #[doc = "`pub tombstone_segment_ids: Vec<String>`"]
     pub tombstone_segment_ids: Vec<String>,
 }
 
-/// Verified [`SegmentManifest`] paired with its canonical `SHA-256` digest and `CAS` `ETag`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct LoadedAnalyticsManifest`"]
 pub struct LoadedAnalyticsManifest {
-    /// Validated segment manifest payload.
+    #[doc = "`pub manifest: SegmentManifest`"]
     pub manifest: SegmentManifest,
-    /// Lowercase hex `SHA-256` of the canonical manifest bytes.
+    #[doc = "`pub sha256: String`"]
     pub sha256: String,
-    /// Object storage `ETag` for optimistic `CAS` updates.
+    #[doc = "`pub e_tag: String`"]
     pub e_tag: String,
 }
 
-/// Request payload for `POST /v2/analytics/range`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct RangeReadRequest`"]
 pub struct RangeReadRequest {
-    /// Target active segment identifier inside the current manifest.
+    #[doc = "`pub segment_id: String`"]
     pub segment_id: String,
-    /// Inclusive starting byte offset.
+    #[doc = "`pub start: u64`"]
     pub start: u64,
-    /// Exclusive ending byte offset.
+    #[doc = "`pub end: u64`"]
     pub end: u64,
 }
 
-/// Response payload for `POST /v2/analytics/range`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct RangeReadResponse`"]
 pub struct RangeReadResponse {
-    /// Manifest generation pinned during the verified read.
+    #[doc = "`pub generation: u64`"]
     pub generation: u64,
-    /// Segment identifier read.
+    #[doc = "`pub segment_id: String`"]
     pub segment_id: String,
-    /// Inclusive starting byte offset.
+    #[doc = "`pub start: u64`"]
     pub start: u64,
-    /// Exclusive ending byte offset.
+    #[doc = "`pub end: u64`"]
     pub end: u64,
-    /// Verified payload bytes for `[start, end)`.
+    #[doc = "`pub data: Vec<u8>`"]
     pub data: Vec<u8>,
 }
 
-/// Request payload for `POST /v2/analytics/gc`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[doc = "`pub struct GcRequest {}`"]
 pub struct GcRequest {}
 
-/// Response payload for `POST /v2/analytics/gc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct GcResponse`"]
 pub struct GcResponse {
-    /// Current manifest generation evaluated by garbage collection.
+    #[doc = "`pub generation: u64`"]
     pub generation: u64,
-    /// Computed pin-safe `GC` floor (only segments superseded strictly below this floor are deleted).
+    #[doc = "`pub gc_floor: u64`"]
     pub gc_floor: u64,
-    /// Segment identifiers whose immutable blobs were reclaimed from [`DisaggregatedBlobStore`].
+    #[doc = "`pub deleted_segment_ids: Vec<String>`"]
     pub deleted_segment_ids: Vec<String>,
 }
 
-/// Combined remote I/O and [`DisposableByteCache`] telemetry for [`AnalyticsActorService`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct AnalyticsIoStats`"]
 pub struct AnalyticsIoStats {
-    /// Number of remote [`DisaggregatedBlobStore::get_range`] calls issued.
+    #[doc = "`pub remote_gets: u64`"]
     pub remote_gets: u64,
-    /// Total bytes transferred from remote [`DisaggregatedBlobStore::get_range`] calls.
+    #[doc = "`pub remote_bytes: u64`"]
     pub remote_bytes: u64,
-    /// Underlying [`DisposableByteCache`] statistics.
+    #[doc = "`pub cache: ByteCacheStats`"]
     pub cache: ByteCacheStats,
 }
 
-/// Keeps the store owner alive until the snapshot reader releases its pin.
 #[derive(Debug)]
+#[doc = "`pub struct AnalyticsReadPin`"]
 pub struct AnalyticsReadPin {
     _guard: ReaderPinGuard,
     _store: Arc<dyn DisaggregatedBlobStore>,
 }
 
-/// Disaggregated columnar lake service over [`DisaggregatedBlobStore`],
-/// [`DisposableByteCache`], and [`norn_cell::lake_store::manifest::ReaderPinRegistry`].
 #[derive(Debug)]
+#[doc = "`pub struct AnalyticsActorService`"]
 pub struct AnalyticsActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     scope: CellScope,
@@ -148,10 +143,7 @@ pub struct AnalyticsActorService {
 }
 
 impl AnalyticsActorService {
-    /// Construct an [`AnalyticsActorService`] scoped to `scope`.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError::InvalidPath`] if `scope` contains invalid path segments.
+    #[doc = "`pub fn new(store: Arc<dyn DisaggregatedBlobStore>, scope: CellScope, cache_max_bytes: u64) -> Result<Self, LakeStoreError>`\n\n# Errors\n\n`Result<Self, LakeStoreError>`"]
     pub fn new(
         store: Arc<dyn DisaggregatedBlobStore>,
         scope: CellScope,
@@ -183,14 +175,14 @@ impl AnalyticsActorService {
         })
     }
 
-    /// Borrow the disposable verified block cache.
     #[must_use]
+    #[doc = "`pub const fn cache(&self) -> &DisposableByteCache`"]
     pub const fn cache(&self) -> &DisposableByteCache {
         &self.cache
     }
 
-    /// Return a snapshot of remote range fetch and cache statistics.
     #[must_use]
+    #[doc = "`pub fn stats(&self) -> AnalyticsIoStats`"]
     pub fn stats(&self) -> AnalyticsIoStats {
         let (remote_gets, remote_bytes) = *self
             .remote_io
@@ -203,20 +195,13 @@ impl AnalyticsActorService {
         }
     }
 
-    /// Resolve a validated relative path under this tenant's lake prefix.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError::InvalidPath`] if `relative_path` fails validation.
+    #[doc = "`pub fn scoped_key(&self, relative_path: &str) -> Result<String, LakeStoreError>`\n\n# Errors\n\n`Result<String, LakeStoreError>`"]
     pub fn scoped_key(&self, relative_path: &str) -> Result<String, LakeStoreError> {
         validate_relative_path(relative_path)?;
         Ok(format!("{}/{relative_path}", self.scope_prefix))
     }
 
-    /// Load and validate `{scope_prefix}/manifest.json` and verify its canonical `SHA-256`.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError`] on storage error, malformed `JSON`, invalid manifest, or
-    /// canonical encoding mismatch.
+    #[doc = "`pub async fn load_manifest(&self) -> Result<Option<LoadedAnalyticsManifest>, LakeStoreError>`\n\n# Errors\n\n`Result<Option<LoadedAnalyticsManifest>, LakeStoreError>`"]
     pub async fn load_manifest(&self) -> Result<Option<LoadedAnalyticsManifest>, LakeStoreError> {
         let key = self.scoped_key(MANIFEST_FILENAME)?;
         let (bytes, version) = match self.store.get(&key).await {
@@ -256,10 +241,7 @@ impl AnalyticsActorService {
         }))
     }
 
-    /// Atomically load the current manifest and acquire a `GC`-safe [`AnalyticsReadPin`].
-    ///
-    /// # Errors
-    /// Returns an error if the manifest cannot be validated or pinned.
+    #[doc = "`pub async fn load_and_pin_manifest(&self) -> Result<Option<(Arc<LoadedAnalyticsManifest>, AnalyticsReadPin)>, LakeStoreError>`\n\n# Errors\n\n`Result<Option<(Arc<LoadedAnalyticsManifest>, AnalyticsReadPin)>, LakeStoreError>`"]
     pub async fn load_and_pin_manifest(
         &self,
     ) -> Result<Option<(Arc<LoadedAnalyticsManifest>, AnalyticsReadPin)>, LakeStoreError> {
@@ -298,12 +280,7 @@ impl AnalyticsActorService {
         )))
     }
 
-    /// Publish an immutable block-indexed segment via `put_create` and `CAS`-advance
-    /// `manifest.json`.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError`] on invalid path/block index, scope mismatch, existing segment
-    /// digest conflict, `CAS` conflict, or storage error.
+    #[doc = "`pub async fn publish_segment(&self, req: &PublishSegmentRequest) -> Result<LoadedAnalyticsManifest, LakeStoreError>`\n\n# Errors\n\n`Result<LoadedAnalyticsManifest, LakeStoreError>`"]
     pub async fn publish_segment(
         &self,
         req: &PublishSegmentRequest,
@@ -382,13 +359,7 @@ impl AnalyticsActorService {
         })
     }
 
-    /// Acquire a `GC`-safe reader pin, read and `SHA-256`-verify `[start, end)` from
-    /// `segment_id` via coalesced `get_range` + [`DisposableByteCache`], and release the pin
-    /// automatically on drop.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError`] if no manifest or segment exists, range is invalid, or block
-    /// verification fails.
+    #[doc = "`pub async fn read_verified_range(&self, segment_id: &str, start: u64, end: u64) -> Result<RangeReadResponse, LakeStoreError>`\n\n# Errors\n\n`Result<RangeReadResponse, LakeStoreError>`"]
     pub async fn read_verified_range(
         &self,
         segment_id: &str,
@@ -421,11 +392,7 @@ impl AnalyticsActorService {
         })
     }
 
-    /// Read and `SHA-256`-verify `[start, end)` from `desc` via coalesced `get_range` and
-    /// [`DisposableByteCache`].
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError`] on invalid index/range, digest mismatch, or storage error.
+    #[doc = "`pub async fn read_descriptor_range(&self, desc: &SegmentDescriptor, start: u64, end: u64) -> Result<Vec<u8>, LakeStoreError>`\n\n# Errors\n\n`Result<Vec<u8>, LakeStoreError>`"]
     pub async fn read_descriptor_range(
         &self,
         desc: &SegmentDescriptor,
@@ -453,11 +420,7 @@ impl AnalyticsActorService {
         assemble_range(&desc.index, &blocks, first_block, last_block, start, end)
     }
 
-    /// Validate the active manifest, atomically advance [`norn_cell::lake_store::manifest::ReaderPinRegistry::advance_gc_floor`],
-    /// and delete only superseded unreferenced segments strictly below the floor.
-    ///
-    /// # Errors
-    /// Returns [`LakeStoreError`] on invalid manifest/candidates or storage deletion errors.
+    #[doc = "`pub async fn gc(&self) -> Result<GcResponse, LakeStoreError>`\n\n# Errors\n\n`Result<GcResponse, LakeStoreError>`"]
     pub async fn gc(&self) -> Result<GcResponse, LakeStoreError> {
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(GcResponse {
@@ -508,7 +471,7 @@ impl AnalyticsActorService {
         })
     }
 
-    /// Dispatch a `/v2/analytics/...` `HTTP` request against this analytics service.
+    #[doc = "`pub async fn handle_http(&self, method: &Method, path: &str, body: &[u8]) -> Response`"]
     pub async fn handle_http(&self, method: &Method, path: &str, body: &[u8]) -> Response {
         match (method.as_str(), path) {
             ("GET", "/v2/analytics/manifest") => match self.load_manifest().await {
@@ -599,8 +562,6 @@ impl AnalyticsActorService {
                     .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
                 let actual_sha = sha256_hex(&existing);
                 if existing.len() != payload.len() || actual_sha != index.whole_sha256 {
-                    // The prefix writer lock and build_next_manifest exclude every committed
-                    // or retired path. Only an abandoned stage can be replaced here.
                     self.store
                         .put_cas(full_key, Some(&version), payload.to_vec())
                         .await
@@ -705,8 +666,8 @@ impl AnalyticsActorService {
     }
 }
 
-/// Per-tenant `RivetKit` actor serving disaggregated analytics over [`AnalyticsActorService`].
 #[derive(Debug)]
+#[doc = "`pub struct AnalyticsActor`"]
 pub struct AnalyticsActor {
     service: AnalyticsActorService,
 }
@@ -772,7 +733,6 @@ fn build_next_manifest(
         .iter()
         .map(String::as_str)
         .collect();
-    // Retired paths stay reserved so even an older GC pass cannot delete a republished object.
     let mut kept_segments = existing_segments;
     for seg in &mut kept_segments {
         if seg.object_path.eq_ignore_ascii_case(&req.object_path) {

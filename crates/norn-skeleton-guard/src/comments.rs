@@ -109,7 +109,7 @@ fn executable(value: &syn::Expr) -> bool {
             .is_ok_and(|block| !block.stmts.is_empty())
 }
 
-fn derived(attr: &syn::Attribute, value: &syn::Expr, lines: &[&str]) -> bool {
+fn derived(attr: &syn::Attribute, value: &syn::Expr, lines: &[&str], member: bool) -> bool {
     if let syn::Expr::Macro(expr) = value {
         return matches!(attr.style, syn::AttrStyle::Inner(_))
             && expr.mac.path.is_ident("module_path")
@@ -127,12 +127,12 @@ fn derived(attr: &syn::Attribute, value: &syn::Expr, lines: &[&str]) -> bool {
     };
     let first = line.trim();
     let mut signature = first.to_owned();
-    if first.starts_with("pub ") {
+    if first.starts_with("pub ") || member {
         if first.ends_with('(') && first.contains("fn ") {
             for part in rest {
                 signature.push(' ');
                 signature.push_str(part.trim());
-                if part.contains('{') {
+                if part.contains('{') || (member && part.ends_with(';')) {
                     break;
                 }
             }
@@ -156,7 +156,11 @@ fn derived(attr: &syn::Attribute, value: &syn::Expr, lines: &[&str]) -> bool {
     lit.value() == doc
 }
 
-struct Documentation<'a>(&'a mut Vec<usize>, Vec<&'a str>);
+struct Documentation<'a>(
+    &'a mut Vec<usize>,
+    Vec<&'a str>,
+    std::collections::BTreeSet<usize>,
+);
 
 impl<'ast> Visit<'ast> for Documentation<'_> {
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
@@ -167,8 +171,29 @@ impl<'ast> Visit<'ast> for Documentation<'_> {
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         if !binding(&item.attrs) {
+            if matches!(item.vis, syn::Visibility::Public(_)) {
+                for variant in &item.variants {
+                    self.2.insert(variant.ident.span().start().line);
+                    for field in &variant.fields {
+                        if let Some(name) = &field.ident {
+                            self.2.insert(name.span().start().line);
+                        }
+                    }
+                }
+            }
             syn::visit::visit_item_enum(self, item);
         }
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        if matches!(item.vis, syn::Visibility::Public(_)) {
+            for member in &item.items {
+                if let syn::TraitItem::Fn(method) = member {
+                    self.2.insert(method.sig.fn_token.span.start().line);
+                }
+            }
+        }
+        syn::visit::visit_item_trait(self, item);
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
@@ -183,7 +208,13 @@ impl<'ast> Visit<'ast> for Documentation<'_> {
         if let syn::Meta::NameValue(meta) = &attr.meta
             && meta.path.is_ident("doc")
             && !executable(&meta.value)
-            && !derived(attr, &meta.value, &self.1)
+            && !derived(
+                attr,
+                &meta.value,
+                &self.1,
+                self.2
+                    .contains(&attr.bracket_token.span.close().end().line.saturating_add(1)),
+            )
         {
             let [pound] = attr.pound_token.spans;
             self.0.push(pound.start().line);
@@ -194,7 +225,12 @@ impl<'ast> Visit<'ast> for Documentation<'_> {
 pub(crate) fn scan(text: &str, syntax: &syn::File) -> Vec<usize> {
     let mut hits = lexical_comments(text);
     if text.contains("doc") {
-        Documentation(&mut hits, text.lines().collect()).visit_file(syntax);
+        Documentation(
+            &mut hits,
+            text.lines().collect(),
+            std::collections::BTreeSet::new(),
+        )
+        .visit_file(syntax);
         hits.sort_unstable();
         hits.dedup();
     }
@@ -271,6 +307,32 @@ pub fn read() -> Result<u8, E> {
 #[doc = "`pub const N: u16`"]
 pub const N: u8 = 2;"#;
         assert_eq!(scan(text, &syn::parse_file(text)?), [6]);
+        Ok(())
+    }
+
+    #[test]
+    fn member_metadata_matches_only_public_api_declarations() -> syn::Result<()> {
+        let text = r#"pub trait Store {
+    #[doc = "`async fn put(&self, n: u8)`"]
+    async fn put(
+        &self,
+        n: u8,
+    );
+    #[doc = "`fn old(&self)`"]
+    fn new(&self);
+}
+pub enum Target {
+    #[doc = "`Repo`"]
+    Repo {
+        #[doc = "`id: u8`"]
+        id: u8,
+        #[doc = "`wrong: u8`"]
+        other: u8,
+    },
+}
+#[doc = "`fn private()`"]
+fn private() {}"#;
+        assert_eq!(scan(text, &syn::parse_file(text)?), [7, 15, 19]);
         Ok(())
     }
 

@@ -1337,7 +1337,6 @@ fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpRe
     }
 }
 
-/// Encode a single opaque object identifier for a cell route.
 #[must_use]
 pub fn encode_object_component(value: &str) -> String {
     const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
