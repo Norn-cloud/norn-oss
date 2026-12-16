@@ -1,4 +1,4 @@
-#![doc = r#"```
+#![doc = "```
 use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ValueId};
 use norn_ir::v2::core::Block;
 use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
@@ -22,7 +22,7 @@ let compiled = compile_match(&table, norn_match::DEFAULT_MAX_NODES)?;
 assert_eq!(eval_match(&compiled, &[Value::Int(12)], |_| true)?, Some(ArmId::from_raw(1)));
 # Ok(())
 # }
-```"#]
+```"]
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_types, clippy::float_arithmetic)]
 

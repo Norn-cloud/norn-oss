@@ -23,7 +23,7 @@ use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 use tempfile::TempDir;
 
-use crate::arrow_conv::{i64_at, text_at};
+use crate::arrow_conv::TypedArray;
 
 use super::{
     AggValue, AsOfQuerySpec, AuthenticatedLakeStore, DEFAULT_BLOCK_SIZE, DecomposableAgg,
@@ -106,17 +106,22 @@ fn encode_parquet_batches(
     writer.into_inner().expect("finish parquet")
 }
 
+fn typed_column<'a>(batch: &'a RecordBatch, name: &str) -> TypedArray<'a> {
+    let column = batch.column_by_name(name).expect("named column");
+    TypedArray::from_array(column.as_ref()).expect("supported column type")
+}
+
 fn decode_region_summary(batches: &[RecordBatch]) -> Vec<(String, i64, i64)> {
     let mut rows = Vec::new();
     for batch in batches {
-        let region_col = batch.column_by_name("region").expect("region column");
-        let cnt_col = batch.column_by_name("cnt").expect("cnt column");
-        let total_col = batch.column_by_name("total").expect("total column");
+        let region_col = typed_column(batch, "region");
+        let cnt_col = typed_column(batch, "cnt");
+        let total_col = typed_column(batch, "total");
         for row in 0..batch.num_rows() {
             rows.push((
-                text_at(region_col.as_ref(), row).expect("region text"),
-                i64_at(cnt_col.as_ref(), row).expect("cnt i64"),
-                i64_at(total_col.as_ref(), row).expect("total i64"),
+                region_col.str_value(row).expect("region text").to_owned(),
+                cnt_col.i64_value(row).expect("cnt i64"),
+                total_col.i64_value(row).expect("total i64"),
             ));
         }
     }
@@ -125,8 +130,9 @@ fn decode_region_summary(batches: &[RecordBatch]) -> Vec<(String, i64, i64)> {
 
 fn decode_single_i64(batches: &[RecordBatch], col_name: &str) -> i64 {
     let batch = batches.first().expect("at least one batch");
-    let col = batch.column_by_name(col_name).expect("named column");
-    i64_at(col.as_ref(), 0).expect("i64 value")
+    typed_column(batch, col_name)
+        .i64_value(0)
+        .expect("i64 value")
 }
 
 fn decode_grouped_i64(
@@ -136,11 +142,11 @@ fn decode_grouped_i64(
 ) -> BTreeMap<String, i64> {
     let mut out = BTreeMap::new();
     for batch in batches {
-        let keys = batch.column_by_name(key_col).expect("key column");
-        let vals = batch.column_by_name(val_col).expect("val column");
+        let keys = typed_column(batch, key_col);
+        let vals = typed_column(batch, val_col);
         for row in 0..batch.num_rows() {
-            let key = text_at(keys.as_ref(), row).expect("key text");
-            let val = i64_at(vals.as_ref(), row).expect("val i64");
+            let key = keys.str_value(row).expect("key text").to_owned();
+            let val = vals.i64_value(row).expect("val i64");
             out.insert(key, val);
         }
     }

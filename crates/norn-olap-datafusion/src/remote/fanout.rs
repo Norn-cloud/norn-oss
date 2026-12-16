@@ -7,7 +7,7 @@ use datafusion::object_store::ObjectStore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
-use crate::arrow_conv::{i64_at, text_at};
+use crate::arrow_conv::TypedArray;
 
 use super::RemoteLakeError;
 use super::executor::{
@@ -496,24 +496,22 @@ fn decode_partial_batches(
 ) -> Result<BTreeMap<Option<String>, AggValue>, RemoteLakeError> {
     let mut groups: BTreeMap<Option<String>, AggValue> = BTreeMap::new();
     for batch in batches {
+        if batch.num_rows() == 0 {
+            continue;
+        }
+        let column = |name: &str| {
+            batch
+                .column_by_name(name)
+                .map(|array| TypedArray::from_array(array.as_ref()))
+                .ok_or_else(|| {
+                    RemoteLakeError::FanOut(format!("missing `{name}` column in partial batch"))
+                })
+        };
+        let keys = if grouped { column("__grp")? } else { None };
+        let values = column("__agg")?;
         for row in 0..batch.num_rows() {
-            let (group_key, raw_agg) = if grouped {
-                let grp_col = batch.column_by_name("__grp").ok_or_else(|| {
-                    RemoteLakeError::FanOut("missing `__grp` column in partial batch".to_owned())
-                })?;
-                let agg_col = batch.column_by_name("__agg").ok_or_else(|| {
-                    RemoteLakeError::FanOut("missing `__agg` column in partial batch".to_owned())
-                })?;
-                (
-                    text_at(grp_col.as_ref(), row),
-                    i64_at(agg_col.as_ref(), row),
-                )
-            } else {
-                let agg_col = batch.column_by_name("__agg").ok_or_else(|| {
-                    RemoteLakeError::FanOut("missing `__agg` column in partial batch".to_owned())
-                })?;
-                (None, i64_at(agg_col.as_ref(), row))
-            };
+            let group_key = keys.and_then(|col| col.str_value(row)).map(str::to_owned);
+            let raw_agg = values.and_then(|col| col.i64_value(row));
             let val = agg.value_from_i64(raw_agg)?;
             if let Some(acc) = groups.get_mut(&group_key) {
                 *acc = acc.combine(val)?;

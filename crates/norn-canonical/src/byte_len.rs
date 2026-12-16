@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::direct;
-use crate::{CanonicalJsonError, canonical_json_of_text, parse, write_value};
+use crate::{CanonicalJsonError, parse, write_value};
 
 pub trait CanonicalSink {
     fn push_char(&mut self, ch: char);
@@ -103,7 +103,7 @@ pub fn canonical_json_byte_len<T: Serialize + ?Sized>(
     {
         #[cfg(debug_assertions)]
         assert_eq!(
-            canonical_json_of_text(value).map(|bytes| bytes.len()),
+            crate::canonical_json_of_text(value).map(|bytes| bytes.len()),
             Ok(len),
             "the direct Norn1 byte length differs from the text path"
         );
