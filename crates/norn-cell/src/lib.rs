@@ -26,6 +26,7 @@ pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
 pub mod function_receipt;
+pub mod git_lake;
 mod history;
 #[allow(
     dead_code,
@@ -36,6 +37,7 @@ pub mod host;
 mod identity;
 pub mod install_backfill;
 pub mod invariant;
+pub mod lake_store;
 mod link_guard;
 mod link_lineage;
 pub mod mapping_bundle;
@@ -60,6 +62,7 @@ pub mod retained;
 mod scrub;
 pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;
+pub mod search;
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
