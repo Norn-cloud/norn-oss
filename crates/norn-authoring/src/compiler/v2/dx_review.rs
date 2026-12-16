@@ -68,8 +68,15 @@ pub(super) fn review(
     };
     let shape = serde_json::to_value(action)
         .map_err(|error| CompileError::new("NORN-V2-LITERAL", error.to_string(), node))?;
-    ReviewMapping::validate_effects(&shape)
-        .map_err(|why| CompileError::new("NORN-V2-LITERAL", why, node))?;
+    for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS {
+        if shape.get(name).is_some() {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("review does not support {name}"),
+                node,
+            ));
+        }
+    }
     mapping
         .validate(&action.contract, action.input_schema.keys(), |ty, prop| {
             registry

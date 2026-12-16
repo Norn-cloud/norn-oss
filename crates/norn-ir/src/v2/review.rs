@@ -30,24 +30,17 @@ pub struct Confirmation {
     pub digest_property: PropertyId,
 }
 
-impl ReviewMapping {
-    pub fn validate_effects(action: &serde_json::Value) -> Result<(), String> {
-        for name in [
-            "confidentialOutcome",
-            "linkWrites",
-            "transfers",
-            "commands",
-            "timers",
-            "acceptReceipt",
-            "ownedRows",
-        ] {
-            if action.get(name).is_some() {
-                return Err(format!("review does not support {name}"));
-            }
-        }
-        Ok(())
-    }
+pub const EXCLUDED_REVIEW_EFFECTS: &[&str] = &[
+    "confidentialOutcome",
+    "linkWrites",
+    "transfers",
+    "commands",
+    "timers",
+    "acceptReceipt",
+    "ownedRows",
+];
 
+impl ReviewMapping {
     pub fn validate<'a>(
         &self,
         contract: &ActionContractV2,

@@ -76,7 +76,7 @@ const Forecast = Schema.Struct({
 })
 const Certificate = Schema.Struct({
   format: Schema.Literal("norn.capacity/1"),
-  certificateId: Schema.String, scope: Schema.String,
+  certificateId: Schema.String, scope: Schema.String, seriesId: Schema.String, actor: Schema.String,
   model: Schema.Literal("seasonal-block-v1"),
   snapshotVersion: Schema.String, viewId: Schema.String, population: Schema.String,
   fieldMarkings: Marks, revealPurposes: Marks,
@@ -101,7 +101,8 @@ export function planCapacity<Row>(transport: NornTransport, view: ViewRead<strin
     const raw = response.success
     if (field(raw, "refusal") !== undefined) return { ok: false as const, refusal: decodeRefusal(field(raw, "refusal")) }
     const decoded = Option.getOrNull(Schema.decodeUnknownOption(Certificate)(raw))
-    if (decoded === null || !/^[0-9a-f]{64}$/u.test(decoded.certificateId) || !decoded.scope || decoded.viewId !== view.viewId || decoded.population !== goal.population ||
+    if (decoded === null || !decoded.actor || !/^[0-9a-f]{64}$/u.test(decoded.seriesId) ||
+      !/^[0-9a-f]{64}$/u.test(decoded.certificateId) || !decoded.scope || decoded.viewId !== view.viewId || decoded.population !== goal.population ||
       !/^\d+$/u.test(decoded.snapshotVersion) || (decoded.blocker === null) !== (decoded.forecast !== null))
       return refused("decision.malformed")
     const f = decoded.forecast

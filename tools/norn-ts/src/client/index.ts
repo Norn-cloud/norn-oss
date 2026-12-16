@@ -843,6 +843,14 @@ export { isMasked, maskedValue, revealed } from "../v2/hooks.ts"
 export type { Consumption }
 export type { CalendarDate, Decimal, ObjectId }
 export { capacitySchedules } from "./decision.ts"
+export { mountCapacityDecisionPanel, type CapacityDecisionPanelOptions } from "./decision-panel.ts"
+export { recordCapacity, trackCapacity } from "./live-forecast.ts"
+export {
+  ForecastHistory, EncryptedIndexedDbForecastHistory, appendForecastHistory, evaluateForecastHistory,
+  type ForecastStep, type IssuedForecast, type RealizedOutcome, type ForecastHistoryEvent, type ForecastHistoryScope,
+  type ForecastHistoryBackend, type ForecastHistoryIdentity, type EncryptedHistoryRecord,
+  type ForecastHistoryReport, type HorizonScore,
+} from "./forecast-history.ts"
 export type { CapacityGoal, DecisionCertificate, DecisionResult } from "./decision.ts"
 export type { RowCount } from "../v2/brand.ts"
 export { wasmLocalCell } from "./local-cell.ts"

@@ -42,3 +42,53 @@ pub struct CapacityGoal {
     pub committed: Vec<Option<u16>>,
     pub alternatives: Vec<Vec<u16>>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocker {
+    AnticipatoryPlan,
+    InvalidGoal,
+    PopulationMismatch,
+    InvalidGrain,
+    IncompleteHistory,
+    AmbiguousPeriod,
+    InvalidObservation,
+    UnqualifiedForecast,
+    NoFeasiblePlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alternative {
+    pub index: u16,
+    pub cost: u64,
+    pub changes: u64,
+    pub uncovered: u64,
+    pub worst_shortfall: u64,
+    pub covered_paths: u32,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Validation {
+    pub predictions: u32,
+    pub absolute_error: u64,
+    pub seasonal_naive_error: u64,
+    pub inside_p10_p90: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forecast {
+    pub by_step: Vec<Validation>,
+    pub evidence_digest: String,
+    pub through: i32,
+    pub paths: Vec<Vec<u32>>,
+    pub p10: Vec<u32>,
+    pub p50: Vec<u32>,
+    pub p90: Vec<u32>,
+    pub validation: Validation,
+    pub frontier: Vec<Alternative>,
+    pub feasible: u16,
+    pub blocker: Option<Blocker>,
+}

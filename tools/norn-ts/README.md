@@ -17,6 +17,39 @@ and runtime cache paths (`XDG_CACHE_HOME`, `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HO
 - `@norn/authoring/v2` (`src/v2/index.ts`): typed Core domain/object/rule/action/access/view/lexicon builders and nominal brands (see [v2 guide](../../crates/norn-authoring/README.md)).
 - `@norn/authoring/client` and `@norn/authoring/client/effect`: runtime client for `norn compile --client-out` modules.
 
+### Capacity decision panel
+
+`mountCapacityDecisionPanel` from `src/client/decision-panel.ts` mounts an accessible plain-DOM review for a capacity result. Bind the goal's `target` to the action id, exact pinned object ids and integer input property. The caller maps the chosen schedule to its action input. The panel displays the forecast and Pareto options, asks the server to check a selected option, then requires a separate click to submit the first assignment. It never submits when a view updates or a schedule is selected. Stop it when its containing screen is disposed.
+
+```ts
+const stop = mountCapacityDecisionPanel({
+  root: panelElement,
+  client,
+  view: view.attendance(),
+  goal,
+  action: assignShift,
+  input: "units",
+  makeCall: (schedule) => ({
+    ids: { shift: shift.id },
+    input: { units: schedule[0] },
+  }),
+})
+
+stop()
+```
+
+The host re-reads the authorized view and checks the recommendation against the declared target before action preflight. Existing action laws and authority remain in force. A stale certificate disables the prior choice through the live update. The panel uses semantic headings, a polite status region and labeled buttons. Styling remains with the application.
+
+To compare forecasts with later outcomes, pass an optional `history` to the panel. Create it from an authenticated identity and a caller-managed, non-extractable AES-GCM key. Dispose the panel and discard access to the key on logout or any change in scope, purpose or clearance. Use the same key on a later authorized session to reopen local history.
+
+```ts
+const history = new ForecastHistory({
+  cellScope, orgId, environmentId, actor, purpose, clearanceDigest, encryptionKey,
+}, new EncryptedIndexedDbForecastHistory())
+```
+
+The client retains the first forecast for each series and closed period. Subsequent governed snapshots supply realized counts, and corrections append a new outcome. `trackCapacity` subscribes without a panel. `recordCapacity` records a single returned certificate. Business periods and snapshot versions are independent clocks. Pass both to `history.score(period, snapshotVersion)` for a historical cutoff. History is local to this browser and key. Offline periods outside the returned observation window remain missing. Clearing site data removes local history. Use the returned per-series report when a history contains several models.
+
 ## `norn-ts` commands
 
 - `setup [--version TAG] [--base-url URL]` fetches and SHA-256 verifies prebuilt `norn-checker-wasm`, `norn-dev-host`, and `norn` into `$XDG_CACHE_HOME/norn/runtime/`.

@@ -331,8 +331,23 @@ pub fn query_decision<E: SqlEngine>(
             Ok(forecast) => (Some(forecast), None),
             Err(blocker) => (None, Some(blocker)),
         };
-        let binding = serde_json::to_vec(&(
+        let series = norn_ir::canonical::canonical_json_exact_of(&(
+            "seasonal-block-v1",
+            host.scope().key(),
+            actor,
+            view,
+            &rows.field_markings,
+            &rows.reveal_purposes,
+            &goal.period,
+            &goal.count,
+            goal.horizon,
+            goal.history_blocks,
+        ))
+        .map_err(Refusal::host)?;
+        let series_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(series));
+        let binding = norn_ir::canonical::canonical_json_exact_of(&(
             "norn.capacity/1",
+            &series_id,
             host.scope().key(),
             actor,
             &rows.view_id,
@@ -348,6 +363,8 @@ pub fn query_decision<E: SqlEngine>(
         Ok(serde_json::json!({
             "format": "norn.capacity/1",
             "certificateId": certificate_id,
+            "seriesId": series_id,
+            "actor": actor,
             "scope": host.scope().key(),
             "model": "seasonal-block-v1",
             "viewId": rows.view_id,

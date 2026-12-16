@@ -225,7 +225,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
     current: [0], committed: [null], alternatives: [[0], [1]],
   }
   const certificate = {
-    format: "norn.capacity/1", scope: "o/e", certificateId: "b".repeat(64), model: "seasonal-block-v1", viewId: view.viewId, population: goal.population,
+    format: "norn.capacity/1", scope: "o/e", seriesId: "e".repeat(64), actor: "tester", certificateId: "b".repeat(64), model: "seasonal-block-v1", viewId: view.viewId, population: goal.population,
     snapshotVersion: "11", fieldMarkings: {}, revealPurposes: {}, blocker: null,
     forecast: { through: 5, evidenceDigest: "a".repeat(64), paths: [[1], [1], [1], [1], [1]], p10: [1], p50: [1], p90: [1],
       byStep: [{ predictions: 2, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 2 }],

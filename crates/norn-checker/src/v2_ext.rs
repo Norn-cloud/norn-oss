@@ -626,7 +626,11 @@ impl World {
             serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
         let contract =
             serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
-        norn_ir::v2::review::ReviewMapping::validate_effects(action)?;
+        for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS {
+            if action.get(name).is_some() {
+                return Err(format!("review does not support {name}"));
+            }
+        }
         let inputs = action
             .get("inputSchema")
             .and_then(Value::as_object)

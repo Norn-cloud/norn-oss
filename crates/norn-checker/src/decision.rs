@@ -1,80 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use norn_ir::v2::decision::{Alternative, Blocker, Forecast, Validation};
 use norn_ir::v2::decision::{CapacityGoal, Recourse};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewValue};
-use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Blocker {
-    AnticipatoryPlan,
-    InvalidGoal,
-    PopulationMismatch,
-    InvalidGrain,
-    IncompleteHistory,
-    AmbiguousPeriod,
-    InvalidObservation,
-    UnqualifiedForecast,
-    NoFeasiblePlan,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Alternative {
-    pub index: u16,
-    pub cost: u64,
-    pub changes: u64,
-    pub uncovered: u64,
-    pub worst_shortfall: u64,
-    pub covered_paths: u32,
-}
-
-impl Alternative {
-    fn dominates(&self, other: &Self) -> bool {
-        let a = [
-            self.cost,
-            self.changes,
-            self.uncovered,
-            self.worst_shortfall,
-        ];
-        let b = [
-            other.cost,
-            other.changes,
-            other.uncovered,
-            other.worst_shortfall,
-        ];
-        self.covered_paths >= other.covered_paths
-            && a.iter().zip(b).all(|(x, y)| *x <= y)
-            && (a != b || self.covered_paths > other.covered_paths)
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Validation {
-    pub predictions: u32,
-    pub absolute_error: u64,
-    pub seasonal_naive_error: u64,
-    pub inside_p10_p90: u32,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Forecast {
-    pub by_step: Vec<Validation>,
-    pub evidence_digest: String,
-    pub through: i32,
-    pub paths: Vec<Vec<u32>>,
-    pub p10: Vec<u32>,
-    pub p50: Vec<u32>,
-    pub p90: Vec<u32>,
-    pub validation: Validation,
-    pub frontier: Vec<Alternative>,
-    pub feasible: u16,
-    pub blocker: Option<Blocker>,
+fn dominates(candidate: &Alternative, other: &Alternative) -> bool {
+    let a = [
+        candidate.cost,
+        candidate.changes,
+        candidate.uncovered,
+        candidate.worst_shortfall,
+    ];
+    let b = [
+        other.cost,
+        other.changes,
+        other.uncovered,
+        other.worst_shortfall,
+    ];
+    candidate.covered_paths >= other.covered_paths
+        && a.iter().zip(b).all(|(x, y)| *x <= y)
+        && (a != b || candidate.covered_paths > other.covered_paths)
 }
 
 fn bands(values: &[u32]) -> [u32; 3] {
@@ -275,8 +223,14 @@ impl DecisionCache {
             .chunks_exact(n)
             .map(<[u32]>::to_vec)
             .collect::<Vec<_>>();
-        let evidence = serde_json::to_vec(&("seasonal-block-v1", goal, view, through, &paths))
-            .map_err(|_| Blocker::InvalidGoal)?;
+        let evidence = norn_canonical::canonical_json_exact_of(&(
+            "seasonal-block-v1",
+            goal,
+            view,
+            through,
+            &paths,
+        ))
+        .map_err(|_| Blocker::InvalidGoal)?;
         let mut by_step = vec![Validation::default(); n];
         let mut columns = vec![Vec::with_capacity(blocks); n];
         for (origin, path) in paths.iter().enumerate() {
@@ -363,7 +317,7 @@ impl DecisionCache {
         result.feasible = u16::try_from(feasible.len()).map_err(|_| Blocker::InvalidGoal)?;
         result.frontier = feasible
             .iter()
-            .filter(|a| !feasible.iter().any(|b| b.dominates(a)))
+            .filter(|a| !feasible.iter().any(|b| dominates(b, a)))
             .cloned()
             .collect();
         if result.feasible == 0 {
