@@ -127,6 +127,13 @@ pub struct AnalyticsIoStats {
     pub cache: ByteCacheStats,
 }
 
+/// Keeps the store owner alive until the snapshot reader releases its pin.
+#[derive(Debug)]
+pub struct AnalyticsReadPin {
+    _guard: ReaderPinGuard,
+    _store: Arc<dyn DisaggregatedBlobStore>,
+}
+
 /// Disaggregated columnar lake service over [`DisaggregatedBlobStore`],
 /// [`DisposableByteCache`], and [`ReaderPinRegistry`].
 #[derive(Debug)]
@@ -163,20 +170,15 @@ impl AnalyticsActorService {
         })?;
         let scope_prefix = format!("lake/{}/{}", scope.org_id, scope.environment_id);
         validate_relative_path(&scope_prefix)?;
+        let pins = store.reader_pins(&scope_prefix);
         Ok(Self {
             store,
             scope,
             scope_prefix,
             cache: DisposableByteCache::new(cache_max_bytes),
-            pins: ReaderPinRegistry::new(),
+            pins,
             remote_io: Mutex::new((0, 0)),
         })
-    }
-
-    /// Borrow the tenant's [`ReaderPinRegistry`] protecting active readers from `GC`.
-    #[must_use]
-    pub const fn pins(&self) -> &ReaderPinRegistry {
-        &self.pins
     }
 
     /// Borrow the disposable verified block cache.
@@ -252,20 +254,28 @@ impl AnalyticsActorService {
         }))
     }
 
-    /// Atomically load the current manifest and acquire a `GC`-safe [`ReaderPinGuard`].
+    /// Atomically load the current manifest and acquire a `GC`-safe [`AnalyticsReadPin`].
     ///
     /// # Errors
     /// Returns [`LakeStoreError::ManifestConflict`] if `GC` repeatedly advances past loaded
     /// generations, or propagates manifest load errors.
     pub async fn load_and_pin_manifest(
         &self,
-    ) -> Result<Option<(LoadedAnalyticsManifest, ReaderPinGuard)>, LakeStoreError> {
+    ) -> Result<Option<(LoadedAnalyticsManifest, AnalyticsReadPin)>, LakeStoreError> {
         for _ in 0..4_u8 {
             let Some(loaded) = self.load_manifest().await? else {
                 return Ok(None);
             };
             match self.pins.try_pin(loaded.manifest.generation) {
-                Ok(guard) => return Ok(Some((loaded, guard))),
+                Ok(guard) => {
+                    return Ok(Some((
+                        loaded,
+                        AnalyticsReadPin {
+                            _guard: guard,
+                            _store: Arc::clone(&self.store),
+                        },
+                    )));
+                }
                 Err(LakeStoreError::ManifestConflict(_)) => {}
                 Err(
                     err @ (LakeStoreError::UnsupportedFormat { .. }
@@ -447,7 +457,7 @@ impl AnalyticsActorService {
             .segments
             .iter()
             .filter(|seg| seg.superseded_by.is_none())
-            .map(|seg| seg.object_path.as_str())
+            .map(|seg| seg.object_path.to_ascii_lowercase())
             .collect();
         let mut deleted = Vec::new();
         let mut seen_paths = BTreeSet::new();
@@ -456,9 +466,10 @@ impl AnalyticsActorService {
             let Some(superseded_at) = candidate.superseded_by else {
                 continue;
             };
+            let identity = candidate.object_path.to_ascii_lowercase();
             if superseded_at >= cutoff
-                || active_paths.contains(candidate.object_path.as_str())
-                || !seen_paths.insert(candidate.object_path.as_str())
+                || active_paths.contains(&identity)
+                || !seen_paths.insert(identity)
             {
                 continue;
             }
@@ -747,7 +758,7 @@ fn build_next_manifest(
     // Retired paths stay reserved so even an older GC pass cannot delete a republished object.
     let mut kept_segments = existing_segments;
     for seg in &mut kept_segments {
-        if seg.object_path == req.object_path {
+        if seg.object_path.eq_ignore_ascii_case(&req.object_path) {
             return Err(LakeStoreError::InvalidManifest(
                 "segment paths are immutable and cannot be reused".to_owned(),
             ));

@@ -1143,45 +1143,55 @@ impl SearchActorService {
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
         let fusion_k = query.top_k.saturating_mul(4).max(64);
-        let all = u32::try_from(corpus.by_location.len()).unwrap_or(u32::MAX);
-        let mut lists: Vec<Vec<SearchHit>> = Vec::new();
-        let mut blocks_skipped_wand: u64 = 0;
-
-        if let Some(text) = query.text.as_deref()
-            && !text.trim().is_empty()
-        {
-            let bm25 = self
-                .run_bm25_query(segments, corpus, Some(text), all, false)
-                .await?;
-            blocks_skipped_wand = blocks_skipped_wand.saturating_add(bm25.blocks_skipped_wand);
-            lists.push(bm25.hits);
+        let text = query.text.as_deref().filter(|s| !s.trim().is_empty());
+        let vector = query.vector.as_deref();
+        let substring = query.substring.as_deref().filter(|s| !s.is_empty());
+        let multiple = [text.is_some(), vector.is_some(), substring.is_some()]
+            .into_iter()
+            .filter(|active| *active)
+            .count()
+            > 1;
+        let limit = if multiple {
+            u32::try_from(corpus.by_location.len()).unwrap_or(u32::MAX)
+        } else {
+            fusion_k
+        };
+        let mut lists = Vec::new();
+        let mut matched = BTreeSet::new();
+        let mut total_hits = 0;
+        let mut blocks_skipped_wand = 0_u64;
+        let mut add = |response: SearchResponse| {
+            blocks_skipped_wand = blocks_skipped_wand.saturating_add(response.blocks_skipped_wand);
+            if multiple {
+                matched.extend(
+                    response
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.object_type.clone(), hit.object_id.clone())),
+                );
+                total_hits = u64::try_from(matched.len()).unwrap_or(u64::MAX);
+            } else {
+                total_hits = response.total_hits;
+            }
+            let mut prefix = response.hits;
+            prefix.truncate(usize::try_from(fusion_k).unwrap_or(usize::MAX));
+            prefix.shrink_to_fit();
+            lists.push(prefix);
+        };
+        if text.is_some() {
+            add(self
+                .run_bm25_query(segments, corpus, text, limit, false)
+                .await?);
         }
-        if let Some(vec) = query.vector.as_deref() {
-            let vec_res = self
-                .run_vector_query(manifest, segments, corpus, Some(vec), all)
-                .await?;
-            lists.push(vec_res.hits);
+        if vector.is_some() {
+            add(self
+                .run_vector_query(manifest, segments, corpus, vector, limit)
+                .await?);
         }
-        if let Some(sub) = query.substring.as_deref()
-            && !sub.is_empty()
-        {
-            let tri_res = self
-                .run_trigram_query(segments, corpus, Some(sub), visibility, all)
-                .await?;
-            lists.push(tri_res.hits);
-        }
-
-        let total_hits = u64::try_from(
-            lists
-                .iter()
-                .flatten()
-                .map(|hit| (&hit.object_type, &hit.object_id))
-                .collect::<BTreeSet<_>>()
-                .len(),
-        )
-        .unwrap_or(u64::MAX);
-        for list in &mut lists {
-            list.truncate(usize::try_from(fusion_k).unwrap_or(usize::MAX));
+        if substring.is_some() {
+            add(self
+                .run_trigram_query(segments, corpus, substring, visibility, limit)
+                .await?);
         }
         let refs: Vec<&[SearchHit]> = lists.iter().map(Vec::as_slice).collect();
         let fused = rrf_fuse(&refs, query.top_k);

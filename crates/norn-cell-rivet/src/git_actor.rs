@@ -38,6 +38,8 @@ use crate::blob_store::{
     validate_safe_segment,
 };
 
+type VerifiedLayers = BTreeMap<String, Option<Arc<[u8]>>>;
+
 /// The Git repository actor's name in the `RivetKit` registry.
 pub const GIT_REPO_ACTOR: &str = "git_repo";
 /// Default bounded in-memory pack cache size (64 MiB).
@@ -593,6 +595,7 @@ impl GitRepoService {
         let needed = self
             .collect_wanted_objects(&manifest, &req.wants, &excluded, &mut verified)
             .await?;
+        drop(verified);
         let built = build_pack(manifest.hash_format, &needed)?;
         let use_sideband = req
             .capabilities
@@ -972,7 +975,7 @@ impl GitRepoService {
         &self,
         manifest: &GitRepoManifest,
         oid: &GitOid,
-        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
+        verified: &mut VerifiedLayers,
     ) -> Result<GitObject, GitLakeError> {
         let (layer, entry) = manifest
             .find_object(oid)
@@ -984,7 +987,7 @@ impl GitRepoService {
 
         let cached = verified
             .entry(layer.whole_sha256.clone())
-            .or_insert_with(|| self.cache.get_verified(&cache_key, &layer.whole_sha256));
+            .or_insert_with(|| self.cache.shared_verified(&cache_key, &layer.whole_sha256));
         let entry_bytes = if let Some(cached_layer) = cached.as_ref()
             && let Ok(start) = usize::try_from(entry.offset)
             && let Ok(len) = usize::try_from(entry.encoded_len)
@@ -1061,7 +1064,7 @@ impl GitRepoService {
         &self,
         manifest: &GitRepoManifest,
         haves: &[GitOid],
-        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
+        verified: &mut VerifiedLayers,
     ) -> Result<BTreeSet<GitOid>, GitLakeError> {
         let mut excluded = BTreeSet::new();
         let mut queue = VecDeque::new();
@@ -1095,7 +1098,7 @@ impl GitRepoService {
         manifest: &GitRepoManifest,
         wants: &[GitOid],
         excluded: &BTreeSet<GitOid>,
-        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
+        verified: &mut VerifiedLayers,
     ) -> Result<Vec<GitObject>, GitLakeError> {
         let mut visited = excluded.clone();
         let mut queue: VecDeque<GitOid> = wants.iter().cloned().collect();

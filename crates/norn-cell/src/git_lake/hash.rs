@@ -532,7 +532,11 @@ fn decode_tree(
             .get(oid_start..oid_end)
             .ok_or_else(|| GitLakeError::InvalidObject("truncated tree entry OID".to_owned()))?;
         let oid = GitOid::from_raw_bytes(format, oid_raw)?;
-        if include_gitlinks || mode_bytes != b"160000" {
+        let mode = mode_bytes
+            .iter()
+            .position(|&b| b != b'0')
+            .and_then(|start| mode_bytes.get(start..));
+        if include_gitlinks || mode != Some(b"160000".as_slice()) {
             entries.push((name, oid));
         }
         pos = oid_end;

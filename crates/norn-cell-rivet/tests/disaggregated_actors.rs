@@ -508,6 +508,11 @@ async fn hybrid_count_includes_matches_beyond_fusion_window() -> Result<()> {
     let response = svc.query(&request).await?;
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.total_hits, 65);
+    let mut single = request.clone();
+    single.query.text = None;
+    let single_response = svc.query(&single).await?;
+    assert_eq!(single_response.total_hits, 65);
+    assert_eq!(single_response.hits.len(), 1);
     let untrusted: SearchQueryRequest = serde_json::from_value(serde_json::to_value(&request)?)?;
     assert_eq!(untrusted.visibility, Vec::<(String, String)>::new());
     assert_eq!(svc.query(&untrusted).await?.total_hits, 0);
@@ -636,6 +641,10 @@ async fn assert_search_revocation_and_compaction(
         .text_fields
         .insert("title".to_owned(), "Corrected Ledger".to_owned());
     svc.index_segment(&update).await?;
+    update.frontier_commit_seq = 1;
+    update.documents[0].commit_seq = 1;
+    update.segment_id = "regressed".to_owned();
+    assert!(svc.index_segment(&update).await.is_err());
 
     let compacted = svc
         .compact(&SearchCompactRequest {
@@ -733,6 +742,8 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
     request.segment_id = "seg-reuse".to_owned();
     request.snapshot = make_snapshot_pin(&scope, 40);
     assert!(svc.publish_segment(&request).await.is_err());
+    request.object_path.make_ascii_uppercase();
+    assert!(svc.publish_segment(&request).await.is_err());
     Ok(())
 }
 
@@ -741,7 +752,11 @@ async fn assert_analytics_pin_safe_gc(
     store: &Arc<dyn DisaggregatedBlobStore>,
     scope: &CellScope,
 ) -> Result<()> {
-    let pin_gen1 = svc.pins().try_pin(1)?;
+    let (snapshot, pin_gen1) = svc
+        .load_and_pin_manifest()
+        .await?
+        .expect("initial snapshot");
+    assert_eq!(snapshot.manifest.generation, 1);
     let payload2 = vec![42_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()];
 
     let gen2 = svc
@@ -779,7 +794,12 @@ async fn assert_analytics_pin_safe_gc(
         serde_json::from_str::<norn_cell_rivet::analytics_actor::GcRequest>(r#"{"candidates":[]}"#)
             .is_err()
     );
-    let gc_while_pinned = svc.gc().await?;
+    let restarted = AnalyticsActorService::new(
+        Arc::clone(store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let gc_while_pinned = restarted.gc().await?;
     assert_eq!(gc_while_pinned.gc_floor, 1);
     assert!(
         gc_while_pinned.deleted_segment_ids.is_empty(),
@@ -789,12 +809,7 @@ async fn assert_analytics_pin_safe_gc(
     assert!(store.get(&seg1_key).await.is_ok());
 
     // Release pin -> GC floor advances to 3, reclaiming seg-001 (superseded_by=2 < 3).
-    pin_gen1.release();
-    let restarted = AnalyticsActorService::new(
-        Arc::clone(store),
-        scope.clone(),
-        ANALYTICS_DEFAULT_CACHE_BYTES,
-    )?;
+    drop(pin_gen1);
     let gc_after_release = restarted.gc().await?;
     assert_eq!(gc_after_release.gc_floor, 3);
     assert_eq!(gc_after_release.deleted_segment_ids, vec!["seg-001"]);
@@ -814,6 +829,8 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("norn-rivet-blob-test-{}", std::process::id()));
     let _cleanup_pre = std::fs::remove_dir_all(&dir);
     let store = LocalFsBlobStore::open(dir.clone())?;
+    assert!(LocalFsBlobStore::open(dir.join(".")).is_err());
+    assert!(store.delete(".norn-owner").await.is_err());
 
     let v1 = store
         .put_create("lake/org/dev/seg.bin", b"abcdef012345".to_vec())
@@ -826,6 +843,7 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     ));
     let slice = store.get_range("lake/org/dev/seg.bin", 3, 9).await?;
     assert_eq!(slice, b"def012");
+    assert!(store.get_range("lake/org/dev", 0, 0).await.is_err());
     assert_eq!(store.get_range("lake/org/dev/seg.bin", 12, 12).await?, b"");
     assert!(store.get_range("lake/org/dev/seg.bin", 8, 7).await.is_err());
     assert!(
@@ -860,6 +878,8 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
         Err(BlobError::NotFound(_))
     ));
 
+    drop(store);
+    drop(LocalFsBlobStore::open(dir.clone())?);
     let _cleanup_post = std::fs::remove_dir_all(&dir);
     Ok(())
 }

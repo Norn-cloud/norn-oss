@@ -221,13 +221,14 @@ fn nist_sha1_vectors_and_git_object_oids() {
     let tree = GitObject::new(GitHashFormat::Sha256, GitObjectKind::Tree, tree_body);
     let linked = make_tree_body(&[
         ("160000", "module", &tree.oid),
+        ("0160000", "padded", &tree.oid),
         ("100644", "README.md", &blob.oid),
     ]);
     assert_eq!(
         parse_tree_entries(GitHashFormat::Sha256, &linked)
             .unwrap()
             .len(),
-        2
+        3
     );
     assert_eq!(
         super::hash::parse_tree_children(GitHashFormat::Sha256, &linked).unwrap(),

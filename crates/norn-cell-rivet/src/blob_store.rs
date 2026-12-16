@@ -10,7 +10,7 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use norn_cell::lake_store::manifest::sha256_hex;
+use norn_cell::lake_store::manifest::{ReaderPinRegistry, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 /// Optimistic concurrency version token returned by [`DisaggregatedBlobStore`].
@@ -62,9 +62,28 @@ impl fmt::Display for BlobError {
 
 impl std::error::Error for BlobError {}
 
+const OWNER_FILE: &str = ".norn-owner";
+
+#[derive(Debug, Default)]
+struct TenantPins(Mutex<BTreeMap<String, ReaderPinRegistry>>);
+
+impl TenantPins {
+    fn registry(&self, prefix: &str) -> ReaderPinRegistry {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(prefix.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
 /// Disaggregated object storage contract shared by specialized Rivet actors.
 #[async_trait::async_trait]
 pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
+    /// All services sharing a lake prefix must coordinate readers and GC through this registry.
+    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry;
+
     /// Publish an immutable object only if `key` does not already exist.
     ///
     /// # Errors
@@ -187,6 +206,7 @@ impl InMemoryState {
 #[derive(Debug, Default)]
 pub struct InMemoryBlobStore {
     inner: Mutex<InMemoryState>,
+    pins: TenantPins,
 }
 
 impl InMemoryBlobStore {
@@ -208,6 +228,10 @@ impl InMemoryBlobStore {
 
 #[async_trait::async_trait]
 impl DisaggregatedBlobStore for InMemoryBlobStore {
+    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry {
+        self.pins.registry(prefix)
+    }
+
     async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
         validate_blob_key(key)?;
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -285,18 +309,34 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
 pub struct LocalFsBlobStore {
     root: PathBuf,
     write_lock: Mutex<u64>,
+    pins: TenantPins,
+    _owner: std::fs::File,
 }
 
 impl LocalFsBlobStore {
     /// Open or create a [`LocalFsBlobStore`] rooted at `root`.
     ///
     /// # Errors
-    /// Returns [`BlobError::Io`] if `root` cannot be created or canonicalized.
+    /// Returns [`BlobError::Io`] if the directory cannot be opened or is already owned.
+    /// Share the open store via `Arc` so all writers and readers use the same locks.
     pub fn open(root: PathBuf) -> Result<Self, BlobError> {
         std::fs::create_dir_all(&root).map_err(|err| BlobError::Io(err.to_string()))?;
         let canonical =
             std::fs::canonicalize(root).map_err(|err| BlobError::Io(err.to_string()))?;
+        // The lock file must stay in place across owners. Dropping the handle releases the OS lock.
+        let owner = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(canonical.join(OWNER_FILE))
+            .map_err(|err| BlobError::Io(err.to_string()))?;
+        owner
+            .try_lock()
+            .map_err(|err| BlobError::Io(format!("cannot own blob root: {err}")))?;
         Ok(Self {
+            _owner: owner,
+            pins: TenantPins::default(),
             root: canonical,
             write_lock: Mutex::new(0),
         })
@@ -310,6 +350,16 @@ impl LocalFsBlobStore {
 
     fn resolve_path(&self, key: &str) -> Result<PathBuf, BlobError> {
         validate_blob_key(key)?;
+        if key
+            .split('/')
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(OWNER_FILE))
+        {
+            return Err(BlobError::InvalidPath {
+                path: key.to_owned(),
+                reason: "reserved store ownership path",
+            });
+        }
         let mut full = self.root.clone();
         for segment in key.split('/') {
             full.push(segment);
@@ -345,6 +395,10 @@ impl LocalFsBlobStore {
 
 #[async_trait::async_trait]
 impl DisaggregatedBlobStore for LocalFsBlobStore {
+    fn reader_pins(&self, prefix: &str) -> ReaderPinRegistry {
+        self.pins.registry(prefix)
+    }
+
     async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
         let target = self.resolve_path(key)?;
         let mut seq = self
@@ -418,7 +472,11 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                     io(err)
                 }
             })?;
-            let total = file.metadata().map_err(io)?.len();
+            let metadata = file.metadata().map_err(io)?;
+            if !metadata.is_file() {
+                return Err(BlobError::Io("blob is not a regular file".to_owned()));
+            }
+            let total = metadata.len();
             if start > end || end > total {
                 return Err(BlobError::Io(format!(
                     "byte range [{start}, {end}) out of bounds for {total} bytes"
@@ -509,7 +567,7 @@ pub struct ByteCacheStats {
 
 #[derive(Debug)]
 struct CachedBytes {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     size: u64,
     last_access: u64,
 }
@@ -597,8 +655,13 @@ impl DisposableByteCache {
     /// Corrupt entries are evicted immediately and counted as misses.
     #[must_use]
     pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Vec<u8>> {
+        self.shared_verified(key, expected_sha256)
+            .map(|bytes| bytes.to_vec())
+    }
+
+    pub(crate) fn shared_verified(&self, key: &str, expected_sha256: &str) -> Option<Arc<[u8]>> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(bytes) = inner.entries.get(key).map(|entry| entry.bytes.clone()) else {
+        let Some(bytes) = inner.entries.get(key).map(|entry| Arc::clone(&entry.bytes)) else {
             inner.stats.misses = inner.stats.misses.saturating_add(1);
             return None;
         };
@@ -648,7 +711,7 @@ impl DisposableByteCache {
         inner.entries.insert(
             key.to_owned(),
             CachedBytes {
-                bytes: bytes.to_vec(),
+                bytes: Arc::from(bytes),
                 size,
                 last_access: tick,
             },
