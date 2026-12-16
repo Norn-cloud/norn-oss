@@ -223,7 +223,7 @@ impl CellGovernanceBridge for RivetCellGovernanceBridge {
                     plan.action, scope.org_id, scope.environment_id
                 );
                 let payload =
-                    serde_json::to_vec(&plan.payload).map_err(|_err| "invalid judgment")?;
+                    serde_json::to_string(&plan.payload).map_err(|_err| "invalid judgment")?;
                 let response = handle
                     .fetch(&path, Method::POST, headers.clone(), Some(payload.into()))
                     .await
