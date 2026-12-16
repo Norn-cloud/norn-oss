@@ -127,8 +127,8 @@ mod declassify {
         view["groupBy"] = json!(["period"]);
         view["orderBy"] = json!([{"column":"bucket","direction":"desc"}]);
         view["select"] = json!([
-            {"name":"bucket","ty":{"kind":"int","lo":0,"hi":1000000},"value":{"kind":"field","path":{"property":"period"}}},
-            {"name":"n","ty":{"kind":"int","lo":0,"hi":9007199254740991_i64},"value":{"kind":"aggregate","fun":"count"}}
+            {"name":"bucket","ty":{"kind":"int","lo":0,"hi":1_000_000},"value":{"kind":"field","path":{"property":"period"}}},
+            {"name":"n","ty":{"kind":"int","lo":0,"hi":9_007_199_254_740_991_i64},"value":{"kind":"aggregate","fun":"count"}}
         ]);
         let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
         let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;

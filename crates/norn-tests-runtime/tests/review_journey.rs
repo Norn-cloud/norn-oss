@@ -113,7 +113,7 @@ fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> ActionCall<
     }
 }
 
-fn claim(id: &str, predicate: &str, value: Value) -> Value {
+fn claim(id: &str, predicate: &str, value: &Value) -> Value {
     json!({"subjectType":"sample.Scan","subjectId":"scan","claimId":id,"predicate":predicate,"value":value,
         "sourceRef":{"system":"scanner","record":"page-1"},"confidenceBps":7800,"evidenceDigest":"page",
         "occurredOn":"2026-03-01T10:00:00Z","recordedAt":"2026-03-01T10:02:00Z"})
@@ -155,8 +155,8 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         }],
         ..CellCommit::empty()
     })?;
-    let scan = claim("amount", "amount_minor", json!(7200000));
-    let reference = claim("ref", "reference", json!("p"));
+    let scan = claim("amount", "amount_minor", &json!(7_200_000));
+    let reference = claim("ref", "reference", &json!("p"));
     let graph = json!({"claims":[scan,reference]});
     let submit = |cell: &mut Cell, name: &str, id: &str, graph: Value| -> ResultOf<()> {
         let spec = action(&artifacts, name)?;
@@ -187,7 +187,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
     ));
     assert!(rejected.acceptance.is_none());
     assert_eq!(before, cell.load(&key)?);
-    let corrected = claim("fixed", "amount_minor", json!(72000));
+    let corrected = claim("fixed", "amount_minor", &json!(72000));
     assert!(
         submit(
             &mut cell,
@@ -243,7 +243,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         "correct",
         "later",
         json!({
-            "claims":[reference,scan,corrected,claim("note","extra",json!(true))],
+            "claims":[reference,scan,corrected,claim("note","extra",&json!(true))],
             "edges":[{"fromClaimId":"fixed","toClaimId":"amount","kind":"supersedes"}]
         }),
     )?;

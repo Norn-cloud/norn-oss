@@ -114,7 +114,7 @@ fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error
     assert_eq!(shifted.blocker, Some(Blocker::UnqualifiedForecast));
     assert_eq!(
         shifted.frontier,
-        [] as [norn_checker::decision::Alternative; 0]
+        Vec::<norn_checker::decision::Alternative>::new()
     );
     Ok(())
 }

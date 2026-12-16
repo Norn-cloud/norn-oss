@@ -67,7 +67,7 @@ fn fixture(ty: &str, digest: &str) -> ResultOf<(Cell, Model, Reader, ActionRoot)
         }],
         ..CellCommit::empty()
     })?;
-    let int = json!({"kind":"int","lo":0,"hi":10000000});
+    let int = json!({"kind":"int","lo":0,"hi":10_000_000});
     let slice = json!([{"key":"triggerObject","name":"row","objectType":ty}]);
     let rule = json!({"ruleId":"allocate.value","ruleVersion":"3","params":{"amount":int},"output":int,"slice":slice,
         "program":{"params":[{"name":"amount","ty":int}],"body":{"lets":[{"id":0,"ty":int,"op":{"kind":"param","param":0}}],"result":0}}});
@@ -114,7 +114,7 @@ fn call(action: &ActionRoot) -> ActionCall<'_> {
     }
 }
 
-fn claim(predicate: &str, value: Value) -> ResultOf<OwaClaim> {
+fn claim(predicate: &str, value: &Value) -> ResultOf<OwaClaim> {
     Ok(from_value(
         json!({"claimId":predicate,"subjectType":"example.Scan","subjectId":"event","predicate":predicate,"value":value,
         "occurredOn":"2026-01-02T10:00:00Z","recordedAt":"2026-01-02T10:05:00Z","confidenceBps":7800,
@@ -149,9 +149,9 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
         run(&graph, &auth, "event", &[]),
         Err(Finding::Missing(_))
     ));
-    graph.claims.push(claim("reference", json!("event"))?);
-    graph.claims.push(claim("reading", json!(7200000))?);
-    graph.claims.push(claim("available", json!(7200000))?);
+    graph.claims.push(claim("reference", &json!("event"))?);
+    graph.claims.push(claim("reading", &json!(7_200_000))?);
+    graph.claims.push(claim("available", &json!(7_200_000))?);
     let proposal = run(&graph, &auth, "event", &[]).map_err(|e| format!("{e:?}"))?;
     assert_eq!(
         proposal.finding,
@@ -183,8 +183,8 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
     auth.1 = true;
     let graph = OwaClaimGraph {
         claims: vec![
-            claim("reference", json!("event"))?,
-            claim("reading", json!(7200000))?,
+            claim("reference", &json!("event"))?,
+            claim("reading", &json!(7_200_000))?,
         ],
         edges: vec![],
     };
@@ -214,13 +214,13 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
 #[test]
 fn attendance_counts_a_confirmed_event_once() -> ResultOf<()> {
     let ty = "example.Attendance";
-    let present = claim("present", json!(true))?;
+    let present = claim("present", &json!(true))?;
     let (mut cell, model, auth, action) = fixture(ty, &present.canonical_digest()?)?;
     let template = call(&action);
     let catalog = TypeCatalog::new(model.object_types());
     let mut graph = OwaClaimGraph {
         claims: vec![
-            claim("reading", json!(1))?,
+            claim("reading", &json!(1))?,
             present.clone(),
             present.clone(),
         ],
@@ -249,7 +249,7 @@ fn attendance_counts_a_confirmed_event_once() -> ResultOf<()> {
         Ok(vec![&present])
     );
     let mut invalid = graph.clone();
-    invalid.claims[0].value = from_value(json!(7200000))?;
+    invalid.claims[0].value = from_value(json!(7_200_000))?;
     let rejected = run(&invalid).map_err(|e| format!("{e:?}"))?;
     assert!(matches!(
         rejected.finding,
@@ -265,7 +265,7 @@ fn attendance_counts_a_confirmed_event_once() -> ResultOf<()> {
         confirmed_facts([&proposal, &changed], &field),
         Err(Finding::Ambiguous(field.clone()))
     );
-    let mut correction = present.clone();
+    let mut correction = present;
     correction.claim_id = "correction".into();
     correction.value = norn_ir::RuntimeValue::Bool(false);
     correction.recorded_at.0 = "2026-01-03T10:00:00Z".into();
@@ -292,7 +292,7 @@ fn attendance_counts_a_confirmed_event_once() -> ResultOf<()> {
         ),
         Err(Finding::Unavailable)
     );
-    let mut other = claim("reading", json!(2))?;
+    let mut other = claim("reading", &json!(2))?;
     other.claim_id = "other".into();
     graph.claims.push(other);
     assert!(matches!(run(&graph), Err(Finding::Ambiguous(_))));

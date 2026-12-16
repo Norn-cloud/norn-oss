@@ -38,7 +38,10 @@ fn authored_attendance_to_closed_periods_and_capacity() -> Result<(), Box<dyn st
     let columns = [
         (
             "period".into(),
-            CoreType::Int(IntRange { lo: 0, hi: 1000000 }),
+            CoreType::Int(IntRange {
+                lo: 0,
+                hi: 1_000_000,
+            }),
             label.clone(),
         ),
         ("closed".into(), CoreType::Bool, label.clone()),
@@ -71,7 +74,7 @@ fn authored_attendance_to_closed_periods_and_capacity() -> Result<(), Box<dyn st
             );
             assert_eq!(
                 outcome.frontier,
-                [] as [norn_checker::decision::Alternative; 0]
+                Vec::<norn_checker::decision::Alternative>::new()
             );
         }
     }
