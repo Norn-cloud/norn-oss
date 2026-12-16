@@ -1,6 +1,7 @@
 use crate::actor::{CELL_ACTOR, cell_key, now_ms};
 use crate::blob_store::{collect_body, json_refusal_rivet_response};
 use crate::router::{RouteTarget, parse_route_target, scope_part};
+use anyhow::{Result, anyhow};
 use http::{HeaderMap, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
@@ -14,11 +15,11 @@ use std::time::Duration;
 
 static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client)> = OnceLock::new();
 
-#[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> anyhow::Result<()>`"]
-pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> anyhow::Result<()> {
+#[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
+pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()> {
     ACCESS
         .set((resolver, client))
-        .map_err(|_existing| anyhow::anyhow!("storage access already installed"))
+        .map_err(|_existing| anyhow!("storage access already installed"))
 }
 
 #[doc = "`pub async fn authorize(target: &RouteTarget, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<LocalActor>`"]
