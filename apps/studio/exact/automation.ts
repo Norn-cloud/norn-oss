@@ -1,0 +1,104 @@
+import { workspace } from "./dashboard.ts"
+
+type Send = (path: string, init: RequestInit) => Promise<Response>
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value)
+const safeInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value)
+const validFlowId = (value: unknown): value is string => typeof value === "string" &&
+  value.length <= 128 && /^[a-z][a-z0-9._-]*$/.test(value) &&
+  value.split(".").length >= 2 && value.split(".").every(segment => /^[a-z][a-z0-9_]*$/.test(segment))
+const validRunId = (value: unknown): value is string => typeof value === "string" &&
+  value.length > 0 && value.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(value)
+
+export type AutomationStep = { id: string; label: string; kind: string; dependency: string }
+export type AutomationFlow = { id: string; title: string; version: string; canStart: boolean; steps: AutomationStep[] }
+export type AutomationRunStep = { id: string; label: string; kind: string; status: string; started: string; ended: string; waiting: string }
+export type AutomationRun = { id: string; flow: string; generation: number; state: string; version: number; createdCommit: number; updatedCommit: number; terminal: boolean; steps: AutomationRunStep[] }
+
+function displaySteps(value: unknown): AutomationStep[] {
+  if (!Array.isArray(value) || value.length > 128) throw Error("Flow definition unavailable")
+  return value.map((raw) => {
+    if (!object(raw) || !text(raw.id) || !text(raw.label)) throw Error("Flow definition unavailable")
+    return { id: raw.id, label: raw.label, kind: "Step", dependency: "" }
+  })
+}
+
+export async function automationCatalog(send: Send, expected: string) {
+  if (!expected) throw Error("A signed-in workspace is required")
+  let identity: unknown
+  try { identity = JSON.parse(expected) } catch { throw Error("Session changed") }
+  if (!Array.isArray(identity) || identity.length !== 2 || !text(identity[0]) ||
+      (identity[1] !== null && !text(identity[1]))) throw Error("Session changed")
+  const { request, query, pin, active, confirm } = await workspace(send, "")
+  if (identity[0] !== active.user || identity[1] !== active.org) throw Error("Session changed")
+  const list: unknown = JSON.parse(await request("/api/host/v1/definitions:list?kind=flow&limit=50&" + query))
+  if (!object(list) || !Array.isArray(list.items) || list.items.length > 50) throw Error("Flow catalog unavailable")
+  const summaries = list.items.map((item) => {
+    if (!object(item) || item.kind !== "flow" || !validFlowId(item.id) ||
+        (item.lifecycle !== "active" && item.lifecycle !== "retired") ||
+        !safeInteger(item.version) || item.version < 1 || typeof item.canStart !== "boolean")
+      throw Error("Flow catalog unavailable")
+    return { id:item.id, canStart:item.canStart, version:item.version, lifecycle:item.lifecycle, kind:item.kind }
+  })
+  const flows: AutomationFlow[] = await Promise.all(summaries.map(async (item) => {
+    const raw: unknown = JSON.parse(await request("/api/host/v1/definitions/" + item.id + "?" + query))
+    if (!object(raw) || !object(raw.payload) || !object(raw.payload.flow)) throw Error("Flow definition unavailable")
+    const flow = raw.payload.flow
+    if (raw.id !== item.id || raw.kind !== "flow" || raw.lifecycle !== item.lifecycle ||
+        !safeInteger(raw.version) || raw.version !== item.version || flow.id !== item.id ||
+        !text(flow.version) || (flow.title !== undefined && !text(flow.title)))
+      throw Error("Flow definition unavailable")
+    return { id: item.id, title: text(flow.title) ? flow.title : item.id,
+      version: flow.version, canStart: item.canStart, steps: displaySteps(flow.steps) }
+  }))
+  await confirm()
+  return { pin, flows }
+}
+
+function decodeRun(raw: unknown): AutomationRun {
+  if (!object(raw) || !text(raw.id) || !object(raw.flow) || !text(raw.flow.id) ||
+      !safeInteger(raw.generation) || !safeInteger(raw.version) ||
+      !safeInteger(raw.createdCommitSeq) || !safeInteger(raw.updatedCommitSeq) ||
+      typeof raw.terminal !== "boolean" || !Array.isArray(raw.steps) || raw.steps.length > 256)
+    throw Error("Run record unavailable")
+  const recordedTime = (value: unknown) => {
+    if (value === null) return ""
+    if (!safeInteger(value) || value < 0) throw Error("Run record unavailable")
+    return new Date(value).toISOString()
+  }
+  const steps: AutomationRunStep[] = raw.steps.map((item) => {
+    if (!object(item) || !text(item.id) || !text(item.kind) || !text(item.status)) throw Error("Run record unavailable")
+    return { id: item.id, label: text(item.label) ? item.label : item.id, kind: item.kind, status: item.status,
+      started: recordedTime(item.startedAtMs), ended: recordedTime(item.endedAtMs),
+      waiting: text(item.waitingOn) ? item.waitingOn : "" }
+  })
+  return { id: raw.id, flow: text(raw.flow.title) ? raw.flow.title : raw.flow.id, generation: raw.generation,
+    state: raw.state === null ? "Deleted" : text(raw.state) ? raw.state : "Unknown", version: raw.version,
+    createdCommit: raw.createdCommitSeq, updatedCommit: raw.updatedCommitSeq, terminal: raw.terminal, steps }
+}
+
+export async function startAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
+  if (!validFlowId(flowId) || !text(expected) || !validRunId(runId))
+    throw Error("Enter a stable run ID before starting")
+  const { active, pin, query, confirm } = await workspace(send, expected)
+  const response = await send("/api/host/v1/runs?" + query, {
+    method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+    headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
+    body: JSON.stringify({ flow: flowId, runId }),
+  })
+  if (response.status !== 200 && response.status !== 201) throw Error("Run refused by the cell")
+  const raw: unknown = await response.json()
+  if (!object(raw) || !object(raw.flow) || raw.flow.id !== flowId) throw Error("Run record unavailable")
+  const run = decodeRun(raw)
+  await confirm()
+  if (run.id !== runId) throw Error("Run record unavailable")
+  return { pin, run }
+}
+
+export async function readAutomationRun(send: Send, id: string, expected: string) {
+  if (!validRunId(id) || !expected) throw Error("Invalid run selection")
+  const { request, query, pin, confirm } = await workspace(send, expected)
+  const run = decodeRun(JSON.parse(await request("/api/host/v1/runs/" + encodeURIComponent(id) + "?" + query)))
+  await confirm()
+  return { pin, run }
+}

@@ -1,0 +1,419 @@
+import { benchmark, sampleWindow } from "./exact-benchmark.ts"
+import { openScreen } from "./open-screen.ts"
+import { previewCell, provisionOrders, purchasingCell } from "./preview-cell.ts"
+import { recordCards } from "../worker/record-cards.ts"
+import { Database } from "bun:sqlite"
+import { LoroDoc } from "loro-crdt/base64"
+import { readFileSync, realpathSync, statSync, watch } from "node:fs"
+import { resolve, basename, dirname, join } from "node:path"
+import ts from "typescript"
+import { screen, row, note, review, orders, chart, heading, columns, cashDesk } from "../exact/screens.ts"
+
+function loadSource(file: string) {
+  if (statSync(file).size > 16384) throw Error("Screen source exceeds 16 KiB")
+  return readFileSync(file, "utf8")
+}
+function compileSource(code: string) {
+  if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
+  if (/^\s*root\s*=/.test(code)) return openScreen(code)
+  const source = ts.createSourceFile("screen.ts", code, ts.ScriptTarget.Latest)
+  const [imp, exp] = source.statements
+  if (ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length ||
+      source.statements.length !== 2 || !imp || !ts.isImportDeclaration(imp) ||
+      !ts.isStringLiteral(imp.moduleSpecifier) || imp.moduleSpecifier.text !== "./screens.ts" ||
+      imp.importClause?.name || imp.importClause?.isTypeOnly || imp.attributes ||
+      !exp || !ts.isExportAssignment(exp) || exp.isExportEquals) throw Error("Expected a screens.ts import and default export")
+  const named = imp.importClause?.namedBindings
+  if (!named || !ts.isNamedImports(named)) throw Error("Expected named imports")
+  const names = new Set<string>()
+  for (const n of named.elements) {
+    const key = n.name.text
+    if (n.propertyName || n.isTypeOnly || names.has(key) || !["screen","row","note","review","orders","chart","heading","columns","cashDesk"].includes(key)) throw Error("Invalid import")
+    names.add(key)
+  }
+  function call(x: ts.Expression) {
+    if (!ts.isCallExpression(x) || !ts.isIdentifier(x.expression) || !names.has(x.expression.text) ||
+        x.questionDotToken || x.typeArguments) throw Error("Only imported screen builders are allowed")
+    return { name: x.expression.text, args: [...x.arguments] }
+  }
+  function literal(x?: ts.Expression) {
+    if (!x || !ts.isStringLiteral(x)) throw Error("Expected a string literal")
+    return x.text
+  }
+  const root = call(exp.expression)
+  if (root.name !== "screen") throw Error("Expected screen()")
+  const [id, title, accent, ...blocks] = root.args
+  function block(x: ts.Expression) {
+    const { name, args } = call(x)
+    if (name === "row") return row(...args.map(literal) as Parameters<typeof row>)
+    if (name === "heading" && args.length === 1) return heading(literal(args[0]))
+    if (name === "note" && args.length === 1) return note(literal(args[0]))
+    if (name === "orders" && args.length === 1) return orders(literal(args[0]) as Parameters<typeof orders>[0])
+    if (name === "cashDesk" && !args.length) return cashDesk()
+    if (name === "chart" && !args.length) return chart()
+    if (name === "review" && !args.length) return review()
+    throw Error("Unsupported screen block")
+  }
+  return screen(literal(id), literal(title), literal(accent) as Parameters<typeof screen>[2], ...blocks.map(x => {
+    const { name, args } = call(x)
+    if (name !== "columns") return block(x)
+    if (args.length !== 2) throw Error("Expected two columns")
+    return columns(block(args[0]!), block(args[1]!))
+  }))
+}
+
+function catalog(path: string) {
+  const db = new Database(path, { create: true })
+  db.exec(`PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS screens(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS screen_source(id TEXT, rev INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(id,rev))`)
+  const list = () => db.query<{rev:number; body:string}, []>("SELECT rev,body FROM screens ORDER BY rowid").all()
+    .map(r => ({ ...JSON.parse(r.body), revision: r.rev }))
+  const read = db.query<{snapshot: Uint8Array}, [string,number]>("SELECT snapshot FROM screen_source WHERE id=? AND rev=?")
+  function version(id: string, rev: number) {
+    const doc = new LoroDoc()
+    const old = read.get(id, rev)
+    if (old) doc.import(old.snapshot)
+    return doc
+  }
+  const apply = db.transaction((source: string, expected: number, merge = false) => {
+    let s = compileSource(source)
+    const current = db.query<{rev:number}, [string]>("SELECT rev FROM screens WHERE id=?").get(s.id)?.rev ?? 0
+    if (current !== expected && (!merge || expected >= current || !read.get(s.id, expected)))
+      throw Error("Revision conflict. Current revision is " + current)
+    if (!current && list().length >= 24) throw Error("Screen limit reached")
+    const doc = version(s.id, expected)
+    doc.getText("source").update(source)
+    doc.commit()
+    if (current !== expected) {
+      const latest = read.get(s.id, current)
+      if (!latest) throw Error("No common source history")
+      doc.import(latest.snapshot)
+      const merged = compileSource(doc.getText("source").toString())
+      if (merged.id !== s.id) throw Error("Merged screen identity changed")
+      s = merged
+    }
+    const body = JSON.stringify(s)
+    const same = current && db.query("SELECT 1 FROM screens WHERE id=? AND body=?").get(s.id, body)
+    const rev = same ? current : current + 1
+    if (!same) db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
+    if (!same || !read.get(s.id, rev)) {
+      db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
+      db.run("DELETE FROM screen_source WHERE id=? AND rev<=?", [s.id, rev - 32])
+    }
+    return { id: s.id, revision: rev }
+  })
+  function source(id: string) {
+    const current = list().find(s => s.id === id)
+    if (!current || !read.get(id, current.revision)) throw Error("Source unavailable")
+    return version(id, current.revision).getText("source").toString()
+  }
+  return { list, source, apply: apply.immediate }
+}
+
+function changes(path: string, list: () => unknown, updates: EventTarget) {
+  let stop: () => void
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      let last = ""
+      const emit = () => {
+        const next = JSON.stringify(list())
+        if (next === last) return
+        last = next
+        controller.enqueue(new TextEncoder().encode("data: " + next + "\n\n"))
+      }
+      const watcher = onSave(path, emit)
+      updates.addEventListener("change", emit)
+      stop = () => { updates.removeEventListener("change",emit); watcher.close() }
+      emit()
+    },
+    cancel() { stop() },
+  })
+}
+
+function onSave(file: string, run: () => void) {
+  let timer: ReturnType<typeof setTimeout>
+  const watcher = watch(dirname(file), (_, name) => {
+    if (name && name !== basename(file)) return
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      try { run() } catch (error) { console.error(String(error)) }
+    }, 40)
+  })
+  watcher.on("close", () => clearTimeout(timer))
+  return watcher
+}
+
+function follow(file: string, path: string, expected: number) {
+  const db = catalog(path)
+  const id = compileSource(loadSource(file)).id
+  const publish = () => {
+    const source = loadSource(file)
+    const next = compileSource(source)
+    if (next.id !== id) throw Error("Changed screen ID. Start a new follow for that screen")
+    const saved = db.apply(source, expected)
+    expected = saved.revision
+    console.log(JSON.stringify(saved))
+  }
+  const watcher = onSave(file, publish)
+  try { publish() } catch (error) { watcher.close(); throw error }
+}
+
+const client = `
+addEventListener("load", () => {
+  const channel = new EventSource("/__norn/live")
+  channel.onmessage = event => {
+    const { build, frame, error } = JSON.parse(event.data)
+    if (build !== document.querySelector("script[data-norn-build]").dataset.nornBuild) {
+      channel.close()
+      location.reload()
+      return
+    }
+    if (error) console.warn("Studio:", error)
+    if (frame && globalThis.exact?.design?.(frame)?.live !== "applied")
+      console.error("Studio: Exact rejected the design update")
+  }
+}, {once:true})
+`
+
+type Design = { shape: string; digest: string; tokens: unknown[] }
+async function livePreview(dir: string, source: string) {
+  const current = join(dir, "current")
+  const theme = join(source, "app.forma")
+  const listeners = new Set<(data: string) => void>()
+  const load = async () => {
+    const build = readFileSync(current, "utf8").trim()
+    if (!/^build\.[a-zA-Z0-9]+$/.test(build)) throw Error("Invalid preview build")
+    const folder = join(dir, build)
+    const root = realpathSync(join(folder, "dist")) + "/"
+    const base: Design = JSON.parse(readFileSync(root + ".gen/dev-design.json", "utf8"))
+    const { sameShape } = await import(join(folder, "dev-inline.mjs"))
+    return { build, root, folder, base, sameShape }
+  }
+  let active = await load()
+  let design = active.base
+  let error = ""
+  const message = () => "data: " + JSON.stringify({
+    build: active.build, error,
+    frame: { kind: "forma-snapshot", structure: design.shape, base: null, design: design.digest, tokens: design.tokens },
+  }) + "\n\n"
+  function broadcast() {
+    const data = message()
+    for (const send of listeners) send(data)
+  }
+  let revision = 0
+  async function update() {
+    const request = ++revision
+    const { folder, base, sameShape } = active
+    try {
+      const result = Bun.spawn([join(folder, "reader"), "design", join(folder, "source/app.contract"), "-"], {
+        env: { ...process.env, EXACT_ROOT: folder },
+        stdin: readFileSync(theme), stdout: "pipe", stderr: "pipe",
+      })
+      const [code, output, diagnostics] = await Promise.all([
+        result.exited, new Response(result.stdout).text(), new Response(result.stderr).text(),
+      ])
+      if (request !== revision) return
+      if (code) throw Error(diagnostics.trim() || "Invalid theme")
+      const next: Design = JSON.parse(output)
+      if (!sameShape(base, next)) throw Error("Design structure changed. Run ui:pack or use Exact dev")
+      design = next
+      error = ""
+    } catch (cause) {
+      if (request !== revision) return
+      console.error(String(cause))
+      error = "Theme update refused. Showing the last valid theme. See the preview log."
+    }
+    broadcast()
+  }
+  onSave(theme, () => void update())
+  onSave(current, () => {
+    void load().then(next => {
+      if (readFileSync(current, "utf8").trim() !== next.build) return
+      active = next
+      design = next.base
+      return update()
+    }).catch(console.error)
+  })
+  await update()
+  return {
+    get root() { return active.root },
+    get build() { return active.build },
+    stream() {
+      const encode = new TextEncoder()
+      let send: (data: string) => void
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          send = data => controller.enqueue(encode.encode(data))
+          listeners.add(send)
+          send(message())
+        },
+        cancel() { listeners.delete(send) },
+      })
+    },
+  }
+}
+
+async function serve(dir: string, path: string, source?: string) {
+  const root = realpathSync(dir) + "/"
+  const live = source ? await livePreview(root, resolve(source)) : null
+  const publicDir = live?.root ?? root
+  if (resolve(path).startsWith(publicDir)) throw Error("Keep the database outside the web root")
+  const db = catalog(path)
+  if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
+  const host = "127.0.0.1:8765"
+  const updates = new EventTarget()
+  const drafts = new Map<string,{code:string; ticket:string; plan:ReturnType<typeof compileSource>}>()
+  function list() {
+    const saved = db.list()
+    for (const page of saved) drafts.delete(page.id)
+    return [...saved, ...Array.from(drafts.values(),d => ({...d.plan,revision:1,ticket:d.ticket}))].slice(0,24)
+  }
+  function preview(code: string) {
+    const plan = compileSource(code)
+    const pages = list()
+    if (pages.length >= 24 || pages.some(p=>p.id === plan.id)) throw Error("Page conflict")
+    const ticket = crypto.randomUUID()
+    drafts.set(plan.id,{code,plan,ticket})
+    updates.dispatchEvent(new Event("change"))
+    return {id:plan.id,title:plan.title,revision:1}
+  }
+  const local = previewCell(dir)
+  const proofHome = process.env.EXACT_PROOF_CELL_HOME
+  const purchasing = purchasingCell(proofHome ?? dir)
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 8765,
+    async fetch(req, server) {
+      const url = new URL(req.url)
+      const origin = req.headers.get("origin")
+      if ((live || proofHome) && url.pathname === "/__norn/purchasing") {
+        if (req.method === "GET") server.timeout(req, 0)
+        return purchasing(req)
+      }
+      const drawer = "/__norn/v2/actions/treasury.open_drawer"
+      if (live && req.headers.get("host") === host && url.pathname.startsWith(drawer))
+        return local(req, url.pathname.slice(drawer.length))
+      if (live && req.headers.get("host") === host && req.method === "POST" && origin === "http://" + host &&
+          url.pathname === "/__norn/page" && req.headers.get("content-type") === "application/json" &&
+          Number(req.headers.get("content-length") ?? Infinity) <= 24576) {
+        try {
+          const input = await req.json()
+          if (typeof input.source === "string" && Object.keys(input).length === 1)
+            return Response.json(preview(input.source))
+          const draft = drafts.get(input.id)
+          if (!draft || draft.ticket !== input.ticket || typeof input.save !== "boolean" ||
+              Object.keys(input).sort().join() !== "id,save,ticket") throw Error("Page changed")
+          if (input.save) db.apply(draft.code, 0)
+          drafts.delete(input.id)
+          updates.dispatchEvent(new Event("change"))
+          return Response.json({status:input.save ? "saved" : "dismissed"})
+        } catch { return new Response(null,{status:409}) }
+      }
+      if (live && req.headers.get("host") === host && url.pathname === "/__norn/compose" &&
+          req.method === "POST" && origin === "http://" + host && req.headers.get("content-type") === "application/json" &&
+          Number(req.headers.get("content-length") ?? Infinity) <= 1024) {
+        const input = await req.json().catch(() => null)
+        if (!input || typeof input.title !== "string" || !input.title.trim() || input.title.length > 64 ||
+            typeof input.open !== "boolean" || typeof input.chart !== "boolean") return new Response(null, { status: 400 })
+        const title = input.title.trim()
+        const id = "board-" + new Bun.CryptoHasher("sha256").update(title).digest("hex").slice(0, 16)
+        const blocks = [
+          input.open ? 'Metrics(["due","unpaid"])' : 'Metrics(["total","received","due"])',
+          ...(input.chart ? ["Chart()"] : []),
+          input.open ? 'Table("orders","open")' : 'Table("orders","all")', "Review()",
+        ]
+        const code = 'root = Screen("' + id + '",' + JSON.stringify(title) + ',"indigo",[' + blocks.join(",") + '])'
+        try {
+          return Response.json(preview(code))
+        } catch { return new Response(null, { status: 409 }) }
+      }
+      const cards = url.pathname === "/api/agent/record-cards"
+      const dev = live && (cards || url.pathname === "/__norn/screens" || url.pathname === "/__norn/window") && origin === "http://127.0.0.1:8766"
+      if (req.headers.get("host") !== host || req.method !== "GET" ||
+          (origin !== null && origin !== "http://" + host && !dev)) return new Response(null, { status: 403 })
+      const headers = { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin", "X-Frame-Options": "DENY" }
+      if (url.pathname === "/__norn/window") {
+        server.timeout(req, 0)
+        return sampleWindow(req, { ...headers, ...(dev ? { "Access-Control-Allow-Origin": origin, "Cross-Origin-Resource-Policy": "same-site", Vary: "Origin" } : {}) })
+      }
+      if (cards) {
+        const response = recordCards(url.searchParams.get("view") ?? "")
+        if (dev) {
+          response.headers.set("Access-Control-Allow-Origin", origin)
+          response.headers.set("Cross-Origin-Resource-Policy", "same-site")
+          response.headers.set("Vary", "Origin")
+        }
+        return response
+      }
+      if (url.pathname === "/__norn/screens" && url.searchParams.has("stream")) {
+        server.timeout(req, 0)
+        return new Response(changes(path, list, updates), { headers: {
+          ...headers, "Content-Type": "text/event-stream",
+          ...(dev ? { "Access-Control-Allow-Origin": origin, "Cross-Origin-Resource-Policy": "same-site", Vary: "Origin" } : {}),
+        } })
+      }
+      if (dev) return Response.json(list(), { headers: {
+        ...headers, "Access-Control-Allow-Origin": origin, "Cross-Origin-Resource-Policy": "same-site", Vary: "Origin",
+      } })
+      if (url.pathname === "/__norn/screens") return Response.json(list(), { headers })
+      if (live && url.pathname === "/__norn/live") {
+        server.timeout(req, 0)
+        return new Response(live.stream(), { headers: { ...headers, "Content-Type": "text/event-stream" } })
+      }
+      const directory = live?.root ?? root
+      const generation = live?.build
+      const route = url.pathname === "/" || url.pathname === "/studio" || /^\/orders\/[^/]+$/.test(url.pathname)
+      const name = route ? "index.html" : url.pathname.slice(1)
+      if (/^(?:assets\/)?[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) {
+        const file = Bun.file(directory + name)
+        if (await file.exists() && realpathSync(directory + name) === directory + name) {
+          if (generation && name === "index.html") {
+            return new Response(await file.text() + benchmark(url) + `<script data-norn-build="${generation}">${client}</script>`, {
+              headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },
+            })
+          }
+          return new Response(file, { headers })
+        }
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  console.log(server.url.href)
+}
+
+function main([cmd, file, db, rev, ...extra]: string[]) {
+  if (!extra.length && file) {
+    if (cmd === "seed-orders" && !db) return provisionOrders(file)
+    if (cmd === "preview" && !db) {
+      const source = loadSource(file)
+      compileSource(source)
+      const origin = "http://127.0.0.1:8765"
+      return fetch(origin + "/__norn/page", {method:"POST",redirect:"error",headers:{origin,"content-type":"application/json"},
+        body: JSON.stringify({source})}).then(r => {
+        if (!r.ok) throw Error("Preview rejected. Check the page ID and the open session.")
+        return r.json()
+      })
+    }
+    if (cmd === "check" && !db) return compileSource(loadSource(file))
+    if (cmd === "source" && db && !rev) {
+      process.stdout.write(catalog(db).source(file))
+      return
+    }
+    if (cmd === "inspect" && !db) return catalog(file).list()
+    if (cmd === "live" && db && rev) return serve(file, db, rev)
+    if (cmd === "serve" && db && !rev) return serve(file, db)
+    if ((cmd === "apply" || cmd === "merge" || cmd === "follow") && db && rev && /^(0|[1-9]\d*)$/.test(rev)) {
+      if (cmd === "follow") return follow(resolve(file), db, Number(rev))
+      return catalog(db).apply(loadSource(file), Number(rev), cmd === "merge")
+    }
+  }
+  throw Error("Usage: exact-ui.ts check FILE | apply|merge|follow FILE DB EXPECTED_REV | inspect DB | serve DIST DB | live HOME DB SOURCE")
+}
+
+try {
+  const result = await main(process.argv.slice(2))
+  if (result !== undefined) console.log(JSON.stringify(result))
+} catch (e) {
+  console.error(e instanceof Error ? e.message : "Preview failed")
+  process.exitCode = 1
+}
