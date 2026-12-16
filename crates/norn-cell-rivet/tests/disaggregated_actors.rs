@@ -654,7 +654,23 @@ async fn assert_search_revocation_and_compaction(
         .await?;
     assert_eq!(compacted.generation, 3);
     assert_eq!(compacted.segment_count, 1);
-    assert_eq!(compacted.live_doc_count, 3);
+    // Compaction keeps all three public documents and the untombstoned private one.
+    assert_eq!(compacted.live_doc_count, 4);
+    let private = svc
+        .query(&SearchQueryRequest {
+            query: SearchQuery {
+                text: Some("ledger".to_owned()),
+                ..query.clone()
+            },
+            visibility: vec![
+                ("doc.Note".to_owned(), "secret-1".to_owned()),
+                ("doc.Note".to_owned(), "secret-2".to_owned()),
+            ],
+            field_masks: Vec::new(),
+        })
+        .await?;
+    assert_eq!(private.total_hits, 1);
+    assert_eq!(private.hits[0].object_id, "secret-2");
     assert!(
         svc.load_manifest()
             .await?
