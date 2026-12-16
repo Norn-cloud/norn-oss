@@ -113,9 +113,10 @@ pub struct SearchQueryRequest {
     /// Governed hybrid search query specification.
     pub query: SearchQuery,
     /// Authorized `(object_type, object_id)` pairs at the pinned snapshot frontier.
+    #[serde(skip_deserializing)]
     pub visibility: Vec<(String, String)>,
     /// Optional per-document field-level visibility restrictions.
-    #[serde(default)]
+    #[serde(skip_deserializing)]
     pub field_masks: Vec<FieldVisibilityMask>,
 }
 
@@ -287,6 +288,15 @@ impl SearchActorService {
         validate_safe_segment("segment_id", &req.segment_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
         let current = self.load_manifest().await?;
+        if req
+            .documents
+            .iter()
+            .any(|doc| doc.commit_seq > req.frontier_commit_seq)
+        {
+            return Err(SearchError::InvalidSegment(
+                "document exceeds snapshot frontier".to_owned(),
+            ));
+        }
         let (analyzer, embedding) = resolve_pins(current.as_ref(), req)?;
         let config = req.build_config.unwrap_or_default();
         let encoded = SegmentBuilder::build_with_config(
@@ -296,7 +306,7 @@ impl SearchActorService {
             &req.documents,
             config,
         )?;
-        let entry = self.publish_segment(&encoded).await?;
+        let entry = self.segment_entry(&encoded)?;
 
         let mut next = if let Some(prev) = &current {
             if prev.manifest.world != req.world {
@@ -329,6 +339,12 @@ impl SearchActorService {
             next.record_tombstone(&tomb.object_type, &tomb.object_id, tomb.version);
         }
 
+        if let Some(prev) = &current {
+            prev.manifest.validate_advance(&next)?;
+        } else {
+            next.validate()?;
+        }
+        self.publish_segment(&encoded).await?;
         let committed = self.advance_manifest(current.as_ref(), &next).await?;
         Ok(SearchIndexResponse {
             generation: committed.manifest.generation,
@@ -443,7 +459,6 @@ impl SearchActorService {
         let mut next = current
             .manifest
             .next_generation(current.manifest.frontier_commit_seq)?;
-        next.tombstones.clear();
         next.segments.clear();
 
         if !live_docs.is_empty() {
@@ -455,8 +470,9 @@ impl SearchActorService {
                 &live_docs,
                 config,
             )?;
-            let entry = self.publish_segment(&encoded).await?;
-            next.segments.push(entry);
+            next.segments.push(self.segment_entry(&encoded)?);
+            current.manifest.validate_advance(&next)?;
+            self.publish_segment(&encoded).await?;
         }
 
         let committed = self.advance_manifest(Some(&current), &next).await?;
@@ -566,14 +582,26 @@ impl SearchActorService {
         Ok(())
     }
 
-    async fn publish_segment(
-        &self,
-        encoded: &EncodedSegment,
-    ) -> Result<SegmentManifestEntry, SearchError> {
+    fn segment_entry(&self, encoded: &EncodedSegment) -> Result<SegmentManifestEntry, SearchError> {
         validate_safe_segment("segment_id", &encoded.toc.segment_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
         let object_path = self.segment_key(&encoded.toc.segment_id);
         self.validate_segment_path(&object_path)?;
+        let total_bytes = u64::try_from(encoded.bytes.len())
+            .map_err(|_err| SearchError::InvalidSegment("segment length overflow".to_owned()))?;
+        Ok(SegmentManifestEntry {
+            segment_id: encoded.toc.segment_id.clone(),
+            object_path,
+            whole_sha256: encoded.whole_sha256.clone(),
+            toc_sha256: encoded.toc_sha256.clone(),
+            header_len: encoded.header_len,
+            total_bytes,
+            doc_count: encoded.toc.doc_count,
+        })
+    }
+
+    async fn publish_segment(&self, encoded: &EncodedSegment) -> Result<(), SearchError> {
+        let object_path = self.segment_key(&encoded.toc.segment_id);
         match self
             .store
             .put_create(&object_path, encoded.bytes.clone())
@@ -600,17 +628,7 @@ impl SearchActorService {
             ) => return Err(SearchError::Storage(err.to_string())),
         }
 
-        let total_bytes = u64::try_from(encoded.bytes.len())
-            .map_err(|_err| SearchError::InvalidSegment("segment length overflow".to_owned()))?;
-        Ok(SegmentManifestEntry {
-            segment_id: encoded.toc.segment_id.clone(),
-            object_path,
-            whole_sha256: encoded.whole_sha256.clone(),
-            toc_sha256: encoded.toc_sha256.clone(),
-            header_len: encoded.header_len,
-            total_bytes,
-            doc_count: encoded.toc.doc_count,
-        })
+        Ok(())
     }
 
     async fn advance_manifest(
@@ -1125,6 +1143,7 @@ impl SearchActorService {
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
         let fusion_k = query.top_k.saturating_mul(4).max(64);
+        let all = u32::try_from(corpus.by_location.len()).unwrap_or(u32::MAX);
         let mut lists: Vec<Vec<SearchHit>> = Vec::new();
         let mut blocks_skipped_wand: u64 = 0;
 
@@ -1132,14 +1151,14 @@ impl SearchActorService {
             && !text.trim().is_empty()
         {
             let bm25 = self
-                .run_bm25_query(segments, corpus, Some(text), fusion_k, true)
+                .run_bm25_query(segments, corpus, Some(text), all, false)
                 .await?;
             blocks_skipped_wand = blocks_skipped_wand.saturating_add(bm25.blocks_skipped_wand);
             lists.push(bm25.hits);
         }
         if let Some(vec) = query.vector.as_deref() {
             let vec_res = self
-                .run_vector_query(manifest, segments, corpus, Some(vec), fusion_k)
+                .run_vector_query(manifest, segments, corpus, Some(vec), all)
                 .await?;
             lists.push(vec_res.hits);
         }
@@ -1147,15 +1166,25 @@ impl SearchActorService {
             && !sub.is_empty()
         {
             let tri_res = self
-                .run_trigram_query(segments, corpus, Some(sub), visibility, fusion_k)
+                .run_trigram_query(segments, corpus, Some(sub), visibility, all)
                 .await?;
             lists.push(tri_res.hits);
         }
 
+        let total_hits = u64::try_from(
+            lists
+                .iter()
+                .flatten()
+                .map(|hit| (&hit.object_type, &hit.object_id))
+                .collect::<BTreeSet<_>>()
+                .len(),
+        )
+        .unwrap_or(u64::MAX);
+        for list in &mut lists {
+            list.truncate(usize::try_from(fusion_k).unwrap_or(usize::MAX));
+        }
         let refs: Vec<&[SearchHit]> = lists.iter().map(Vec::as_slice).collect();
-        let mut fused = rrf_fuse(&refs, u32::MAX);
-        let total_hits = u64::try_from(fused.len()).unwrap_or(u64::MAX);
-        fused.truncate(usize::try_from(query.top_k).unwrap_or(usize::MAX));
+        let fused = rrf_fuse(&refs, query.top_k);
         Ok(SearchResponse {
             hits: fused,
             total_hits,
@@ -1368,7 +1397,7 @@ impl Actor for SearchActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) = collect_body(&mut req, SEARCH_MAX_BODY_BYTES).await {
+        if let Some(refused) = collect_body(SEARCH_ACTOR, &mut req, SEARCH_MAX_BODY_BYTES).await {
             return Ok(refused.into());
         }
         let method = req.method().clone();

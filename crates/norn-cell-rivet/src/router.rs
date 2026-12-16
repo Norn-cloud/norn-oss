@@ -153,6 +153,13 @@ impl Router {
         };
         let (actor_name, actor_key, scope, limit) =
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
+        if !has_cell_dispatch(actor_name) {
+            return json_refusal(
+                StatusCode::FORBIDDEN,
+                "authz.denied",
+                "cell policy authorization is unavailable for this actor",
+            );
+        }
         let (parts, body) = request.into_parts();
         let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
             match axum::body::to_bytes(body, limit).await {
@@ -210,6 +217,11 @@ impl Router {
         *response.headers_mut() = out;
         response
     }
+}
+
+// Only CellActor currently resolves a principal and dispatches through CellRuntime.
+pub(crate) fn has_cell_dispatch(actor_name: &str) -> bool {
+    actor_name == CELL_ACTOR
 }
 
 fn resolve_actor_dispatch(
@@ -349,12 +361,10 @@ fn response_headers(incoming: &HeaderMap) -> HeaderMap {
 fn resolve_scope(query: &str) -> CellScope {
     let params = norn_api::runtime::parse_query(query);
     match (params.get("orgId"), params.get("environmentId")) {
-        (Some(org), Some(env)) if safe_route_segment(org, 128) && safe_route_segment(env, 64) => {
-            CellScope {
-                org_id: org.clone(),
-                environment_id: env.clone(),
-            }
-        }
+        (Some(org), Some(env)) if scope_part(org, 128) && scope_part(env, 64) => CellScope {
+            org_id: org.clone(),
+            environment_id: env.clone(),
+        },
         _ => CellScope {
             org_id: DEMO.0.to_owned(),
             environment_id: DEMO.1.to_owned(),
@@ -389,9 +399,12 @@ fn resolve_checked_scope(query: &str) -> Result<CellScope, RouteError> {
 }
 
 fn safe_route_segment(part: &str, max_len: usize) -> bool {
+    !part.contains("..") && scope_part(part, max_len)
+}
+
+pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
     let bytes = part.as_bytes();
     (1..=max_len).contains(&bytes.len())
-        && !part.contains("..")
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
             .iter()

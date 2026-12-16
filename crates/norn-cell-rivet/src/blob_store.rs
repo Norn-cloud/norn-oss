@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -99,11 +99,11 @@ pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
     /// or [`BlobError::Io`] if the range is inverted or out of bounds.
     async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError>;
 
-    /// Delete the object at `key` (idempotent when already absent).
+    /// Delete the object at `key`, returning whether it existed.
     ///
     /// # Errors
     /// Returns [`BlobError::InvalidPath`] if `key` fails validation, or [`BlobError::Io`].
-    async fn delete(&self, key: &str) -> Result<(), BlobError>;
+    async fn delete(&self, key: &str) -> Result<bool, BlobError>;
 }
 
 /// Validate a normalized relative blob key with no leading/trailing `/`, empty segments,
@@ -190,6 +190,15 @@ pub struct InMemoryBlobStore {
 }
 
 impl InMemoryBlobStore {
+    /// Count successful creates and replacements, including objects subsequently deleted.
+    #[must_use]
+    pub fn write_count(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next_version
+    }
+
     /// Create an empty [`InMemoryBlobStore`].
     #[must_use]
     pub fn new() -> Self {
@@ -263,11 +272,10 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
         slice_verified_range(bytes, start, end)
     }
 
-    async fn delete(&self, key: &str) -> Result<(), BlobError> {
+    async fn delete(&self, key: &str) -> Result<bool, BlobError> {
         validate_blob_key(key)?;
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let _removed = state.objects.remove(key);
-        Ok(())
+        Ok(state.objects.remove(key).is_some())
     }
 }
 
@@ -323,15 +331,11 @@ impl LocalFsBlobStore {
         let pid = std::process::id();
         let tmp_name = format!(".norn-blob-{pid}-{seq}.tmp");
         let tmp_path = parent.join(tmp_name);
-        {
-            let mut file =
-                std::fs::File::create(&tmp_path).map_err(|err| BlobError::Io(err.to_string()))?;
-            file.write_all(bytes)
-                .map_err(|err| BlobError::Io(err.to_string()))?;
-            file.sync_data()
-                .map_err(|err| BlobError::Io(err.to_string()))?;
-        }
-        if let Err(err) = std::fs::rename(&tmp_path, target) {
+        let mut file =
+            std::fs::File::create_new(&tmp_path).map_err(|err| BlobError::Io(err.to_string()))?;
+        let written = file.write_all(bytes).and_then(|()| file.sync_data());
+        drop(file);
+        if let Err(err) = written.and_then(|()| std::fs::rename(&tmp_path, target)) {
             let _cleanup = std::fs::remove_file(tmp_path);
             return Err(BlobError::Io(err.to_string()));
         }
@@ -404,19 +408,42 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
     }
 
     async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError> {
-        let (bytes, _) = self.get(key).await?;
-        slice_verified_range(&bytes, start, end)
+        let path = self.resolve_path(key)?;
+        tokio::task::spawn_blocking(move || {
+            let io = |err: std::io::Error| BlobError::Io(err.to_string());
+            let mut file = std::fs::File::open(&path).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    BlobError::NotFound(path.display().to_string())
+                } else {
+                    io(err)
+                }
+            })?;
+            let total = file.metadata().map_err(io)?.len();
+            if start > end || end > total {
+                return Err(BlobError::Io(format!(
+                    "byte range [{start}, {end}) out of bounds for {total} bytes"
+                )));
+            }
+            let len = usize::try_from(end.saturating_sub(start))
+                .map_err(|_| BlobError::Io("range length overflow".to_owned()))?;
+            file.seek(SeekFrom::Start(start)).map_err(io)?;
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes).map_err(io)?;
+            Ok(bytes)
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
     }
 
-    async fn delete(&self, key: &str) -> Result<(), BlobError> {
+    async fn delete(&self, key: &str) -> Result<bool, BlobError> {
         let target = self.resolve_path(key)?;
         let _guard = self
             .write_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match std::fs::remove_file(target) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(err) => Err(BlobError::Io(err.to_string())),
         }
     }
@@ -756,9 +783,17 @@ pub(crate) fn json_refusal_rivet_response(
 }
 
 pub(crate) async fn collect_body(
+    actor_name: &str,
     req: &mut rivetkit::Request,
     limit: usize,
 ) -> Option<rivetkit::Response> {
+    if !crate::router::has_cell_dispatch(actor_name) {
+        return Some(json_refusal_rivet_response(
+            403,
+            "authz.denied",
+            "cell policy authorization is unavailable for this actor",
+        ));
+    }
     if req.body().len() > limit {
         return Some(json_refusal_rivet_response(
             413,

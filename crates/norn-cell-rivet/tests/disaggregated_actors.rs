@@ -245,6 +245,17 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
     )
     .expect("valid cell action route");
     assert_eq!(cell, RouteTarget::Cell(demo_scope()));
+    assert_eq!(
+        parse_route_target(
+            "/v2/actions/code.judge_git_push",
+            "orgId=org..acme&environmentId=prod"
+        )
+        .unwrap(),
+        RouteTarget::Cell(CellScope {
+            org_id: "org..acme".to_owned(),
+            environment_id: "prod".to_owned()
+        })
+    );
 
     for bad_path in [
         "/git/org_acme/prod/../escape/info/refs",
@@ -265,6 +276,29 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
         parse_route_target("/v2/search/query", "orgId=../escape&environmentId=prod").is_err(),
         "expected invalid orgId query param to be rejected"
     );
+}
+
+#[tokio::test]
+async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()> {
+    use rivetkit::client::{Client, ClientConfig};
+    let client = Client::new(ClientConfig::new("http://default:t@127.0.0.1:1".to_owned()));
+    let router = Arc::new(norn_cell_rivet::router::Router::new(client, Vec::new()));
+    for (method, path) in [
+        ("POST", "/v2/search/query"),
+        ("GET", "/v2/analytics/manifest"),
+        ("GET", "/git/org_acme/prod/core-repo/info/refs"),
+    ] {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-norn-roles", "admin")
+            .body(axum::body::Body::empty())?;
+        assert_eq!(
+            Arc::clone(&router).serve(request).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -300,7 +334,8 @@ fn governance_response_parser_is_strictly_fail_closed() {
 
 #[tokio::test]
 async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Result<()> {
-    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let memory = Arc::new(InMemoryBlobStore::new());
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::<InMemoryBlobStore>::clone(&memory);
     let bridge = Arc::new(ToggleGovernanceBridge::new(false));
     let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::<ToggleGovernanceBridge>::clone(&bridge);
     let config = GitRepoConfig::new("org_acme", "prod", "app-repo");
@@ -325,6 +360,7 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
         .receive_pack("alice", &push1_body, &HeaderMap::new())
         .await?;
     assert!(!denied.applied);
+    assert_eq!(memory.write_count(), 0);
     assert_eq!(denied.generation, 0);
     assert_eq!(bridge.call_count(), 1);
     let manifest_after_deny = service.load_manifest().await?;
@@ -447,6 +483,38 @@ async fn build_search_service_with_docs(
 }
 
 #[tokio::test]
+async fn hybrid_count_includes_matches_beyond_fusion_window() -> Result<()> {
+    let docs: Vec<_> = (0..65)
+        .map(|i| make_search_doc(i, &format!("note-{i}"), 1, 1, "ledger", "ledger"))
+        .collect();
+    let visibility = docs
+        .iter()
+        .map(|doc| (doc.object_type.clone(), doc.object_id.clone()))
+        .collect();
+    let svc = build_search_service_with_docs(demo_scope(), docs).await?;
+    let request = SearchQueryRequest {
+        query: SearchQuery {
+            mode: SearchMode::HybridRrf,
+            text: Some("ledger".to_owned()),
+            vector: None,
+            substring: Some("ledger".to_owned()),
+            filters: Vec::new(),
+            top_k: 1,
+            include_snippets: false,
+        },
+        visibility,
+        field_masks: Vec::new(),
+    };
+    let response = svc.query(&request).await?;
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(response.total_hits, 65);
+    let untrusted: SearchQueryRequest = serde_json::from_value(serde_json::to_value(&request)?)?;
+    assert!(untrusted.visibility.is_empty());
+    assert_eq!(svc.query(&untrusted).await?.total_hits, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn search_actor_service_non_interference_warm_revocation_and_compaction() -> Result<()> {
     let scope = demo_scope();
     let public_docs = vec![
@@ -536,7 +604,7 @@ async fn assert_search_revocation_and_compaction(
     assert!(svc.stats().cache_hits > 0);
 
     // Index a second segment with a tombstone for secret-1, then compact.
-    svc.index_segment(&SearchIndexRequest {
+    let mut update = SearchIndexRequest {
         world: "main".to_owned(),
         frontier_commit_seq: 2,
         policy_hash: "p".repeat(64),
@@ -557,8 +625,17 @@ async fn assert_search_revocation_and_compaction(
             object_id: "secret-1".to_owned(),
             version: 1,
         }],
-    })
-    .await?;
+    };
+    update.frontier_commit_seq = 1;
+    assert!(svc.index_segment(&update).await.is_err());
+    update.frontier_commit_seq = 2;
+    update.world = "wrong".to_owned();
+    assert!(svc.index_segment(&update).await.is_err());
+    update.world = "main".to_owned();
+    update.documents[0]
+        .text_fields
+        .insert("title".to_owned(), "Corrected Ledger".to_owned());
+    svc.index_segment(&update).await?;
 
     let compacted = svc
         .compact(&SearchCompactRequest {
@@ -569,6 +646,13 @@ async fn assert_search_revocation_and_compaction(
     assert_eq!(compacted.generation, 3);
     assert_eq!(compacted.segment_count, 1);
     assert_eq!(compacted.live_doc_count, 3);
+    assert!(
+        svc.load_manifest()
+            .await?
+            .unwrap()
+            .manifest
+            .is_tombstoned("doc.Note", "secret-1", 1)
+    );
 
     let after_compact = svc
         .query(&SearchQueryRequest {
@@ -602,19 +686,29 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         .map(|i| u8::try_from(i.checked_rem(251).unwrap_or(0)).unwrap_or(0))
         .collect();
 
-    let gen1 = svc
-        .publish_segment(&PublishSegmentRequest {
-            segment_id: "seg-001".to_owned(),
-            kind: SegmentKind::Parquet,
-            object_path: "segments/seg-001.parquet".to_owned(),
-            block_size: MIN_BLOCK_SIZE,
-            payload: payload.clone(),
-            row_count: 100,
-            snapshot: make_snapshot_pin(&scope, 10),
-            supersede_segment_ids: Vec::new(),
-            tombstone_segment_ids: Vec::new(),
-        })
-        .await?;
+    let mut request = PublishSegmentRequest {
+        segment_id: "seg-001".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-001.parquet".to_owned(),
+        block_size: MIN_BLOCK_SIZE,
+        payload: payload.clone(),
+        row_count: 100,
+        snapshot: make_snapshot_pin(&scope, 10),
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    };
+    let original = request.object_path.clone();
+    request.object_path = "manifest.json/sub".to_owned();
+    assert!(svc.publish_segment(&request).await.is_err());
+    request.object_path = original;
+    request.segment_id.clear();
+    assert!(svc.publish_segment(&request).await.is_err());
+    assert!(matches!(
+        store.get(&svc.scoped_key(&request.object_path)?).await,
+        Err(BlobError::NotFound(_))
+    ));
+    request.segment_id = "seg-001".to_owned();
+    let gen1 = svc.publish_segment(&request).await?;
     assert_eq!(gen1.manifest.generation, 1);
     let loaded = svc
         .load_manifest()
@@ -636,6 +730,9 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
     assert_eq!(svc.stats().cache.hits, 2);
 
     assert_analytics_pin_safe_gc(&svc, &store, &scope).await?;
+    request.segment_id = "seg-reuse".to_owned();
+    request.snapshot = make_snapshot_pin(&scope, 40);
+    assert!(svc.publish_segment(&request).await.is_err());
     Ok(())
 }
 
@@ -678,7 +775,11 @@ async fn assert_analytics_pin_safe_gc(
     assert_eq!(gen3.manifest.generation, 3);
 
     // While gen1 is pinned, GC floor is 1, so seg-001 (superseded_by=2 >= 1) is NOT deleted.
-    let gc_while_pinned = svc.gc(&[]).await?;
+    assert!(
+        serde_json::from_str::<norn_cell_rivet::analytics_actor::GcRequest>(r#"{"candidates":[]}"#)
+            .is_err()
+    );
+    let gc_while_pinned = svc.gc().await?;
     assert_eq!(gc_while_pinned.gc_floor, 1);
     assert!(
         gc_while_pinned.deleted_segment_ids.is_empty(),
@@ -689,9 +790,15 @@ async fn assert_analytics_pin_safe_gc(
 
     // Release pin -> GC floor advances to 3, reclaiming seg-001 (superseded_by=2 < 3).
     pin_gen1.release();
-    let gc_after_release = svc.gc(&[]).await?;
+    let restarted = AnalyticsActorService::new(
+        Arc::clone(store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let gc_after_release = restarted.gc().await?;
     assert_eq!(gc_after_release.gc_floor, 3);
     assert_eq!(gc_after_release.deleted_segment_ids, vec!["seg-001"]);
+    assert!(restarted.gc().await?.deleted_segment_ids.is_empty());
     assert!(matches!(
         store.get(&seg1_key).await,
         Err(BlobError::NotFound(_))
@@ -716,6 +823,19 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     ));
     let slice = store.get_range("lake/org/dev/seg.bin", 3, 9).await?;
     assert_eq!(slice, b"def012");
+    assert!(
+        store
+            .get_range("lake/org/dev/seg.bin", 12, 12)
+            .await?
+            .is_empty()
+    );
+    assert!(store.get_range("lake/org/dev/seg.bin", 8, 7).await.is_err());
+    assert!(
+        store
+            .get_range("lake/org/dev/seg.bin", 0, 13)
+            .await
+            .is_err()
+    );
 
     let v2 = store
         .put_cas(
@@ -736,7 +856,7 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
         Err(BlobError::InvalidPath { .. })
     ));
 
-    store.delete("lake/org/dev/seg.bin").await?;
+    assert!(store.delete("lake/org/dev/seg.bin").await?);
     assert!(matches!(
         store.get("lake/org/dev/seg.bin").await,
         Err(BlobError::NotFound(_))

@@ -100,12 +100,8 @@ pub struct RangeReadResponse {
 
 /// Request payload for `POST /v2/analytics/gc`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GcRequest {
-    /// Optional additional superseded [`SegmentDescriptor`] candidates to consider for deletion.
-    #[serde(default)]
-    pub candidates: Vec<SegmentDescriptor>,
-}
+#[serde(deny_unknown_fields)]
+pub struct GcRequest {}
 
 /// Response payload for `POST /v2/analytics/gc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +136,6 @@ pub struct AnalyticsActorService {
     scope_prefix: String,
     cache: DisposableByteCache,
     pins: ReaderPinRegistry,
-    retired: Mutex<Vec<SegmentDescriptor>>,
     remote_io: Mutex<(u64, u64)>,
 }
 
@@ -174,7 +169,6 @@ impl AnalyticsActorService {
             scope_prefix,
             cache: DisposableByteCache::new(cache_max_bytes),
             pins: ReaderPinRegistry::new(),
-            retired: Mutex::new(Vec::new()),
             remote_io: Mutex::new((0, 0)),
         })
     }
@@ -302,7 +296,11 @@ impl AnalyticsActorService {
         req: &PublishSegmentRequest,
     ) -> Result<LoadedAnalyticsManifest, LakeStoreError> {
         validate_relative_path(&req.object_path)?;
-        if req.object_path == MANIFEST_FILENAME {
+        if req
+            .object_path
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(MANIFEST_FILENAME))
+        {
             return Err(LakeStoreError::InvalidPath {
                 path: req.object_path.clone(),
                 reason: "must not use reserved manifest path",
@@ -318,13 +316,16 @@ impl AnalyticsActorService {
 
         let index = BlockDigestIndex::from_bytes(&req.payload, req.block_size)?;
         let seg_key = self.scoped_key(&req.object_path)?;
-        self.publish_immutable_blob(&seg_key, &req.object_path, &req.payload, &index)
-            .await?;
-
         let current = self.load_manifest().await?;
-        let (next_manifest, newly_retired) = build_next_manifest(current.as_ref(), req, index)?;
+        let next_manifest = build_next_manifest(current.as_ref(), req, index)?;
         next_manifest.validate()?;
         let canonical = next_manifest.canonical_bytes()?;
+        let added = next_manifest
+            .segments
+            .last()
+            .ok_or_else(|| LakeStoreError::InvalidManifest("missing new segment".to_owned()))?;
+        self.publish_immutable_blob(&seg_key, &req.object_path, &req.payload, &added.index)
+            .await?;
         let next_sha = sha256_hex(&canonical);
         let expected_ver = current.as_ref().map(|loaded| ObjectVersion {
             e_tag: loaded.e_tag.clone(),
@@ -346,11 +347,6 @@ impl AnalyticsActorService {
                 | BlobError::Internal(_)),
             ) => return Err(LakeStoreError::Storage(err.to_string())),
         };
-
-        if !newly_retired.is_empty() {
-            let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
-            retired.extend(newly_retired);
-        }
 
         Ok(LoadedAnalyticsManifest {
             manifest: next_manifest,
@@ -379,8 +375,8 @@ impl AnalyticsActorService {
         };
         let desc = loaded
             .manifest
-            .segments
-            .iter()
+            .active_segments(None)
+            .into_iter()
             .find(|seg| seg.segment_id == segment_id)
             .ok_or_else(|| {
                 LakeStoreError::InvalidManifest(format!(
@@ -435,10 +431,7 @@ impl AnalyticsActorService {
     ///
     /// # Errors
     /// Returns [`LakeStoreError`] on invalid manifest/candidates or storage deletion errors.
-    pub async fn gc(
-        &self,
-        extra_candidates: &[SegmentDescriptor],
-    ) -> Result<GcResponse, LakeStoreError> {
+    pub async fn gc(&self) -> Result<GcResponse, LakeStoreError> {
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(GcResponse {
                 generation: 0,
@@ -450,49 +443,34 @@ impl AnalyticsActorService {
         current.validate()?;
         let cutoff = self.pins.advance_gc_floor(current.generation);
 
-        let mut candidates = {
-            let guard = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        candidates.extend_from_slice(extra_candidates);
-
-        let referenced_ids: BTreeSet<&str> = current
+        let active_paths: BTreeSet<_> = current
             .segments
             .iter()
-            .map(|seg| seg.segment_id.as_str())
-            .collect();
-        let referenced_paths: BTreeSet<&str> = current
-            .segments
-            .iter()
+            .filter(|seg| seg.superseded_by.is_none())
             .map(|seg| seg.object_path.as_str())
             .collect();
-
         let mut deleted = Vec::new();
         let mut seen_paths = BTreeSet::new();
-        for candidate in &candidates {
+        for candidate in &current.segments {
             candidate.validate(Some(current.generation))?;
             let Some(superseded_at) = candidate.superseded_by else {
                 continue;
             };
             if superseded_at >= cutoff
-                || referenced_ids.contains(candidate.segment_id.as_str())
-                || referenced_paths.contains(candidate.object_path.as_str())
+                || active_paths.contains(candidate.object_path.as_str())
                 || !seen_paths.insert(candidate.object_path.as_str())
             {
                 continue;
             }
             let key = self.scoped_key(&candidate.object_path)?;
-            self.store
+            if self
+                .store
                 .delete(&key)
                 .await
-                .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
-            deleted.push(candidate.segment_id.clone());
-        }
-
-        if !deleted.is_empty() {
-            let deleted_set: BTreeSet<&str> = deleted.iter().map(String::as_str).collect();
-            let mut guard = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.retain(|seg| !deleted_set.contains(seg.segment_id.as_str()));
+                .map_err(|err| LakeStoreError::Storage(err.to_string()))?
+            {
+                deleted.push(candidate.segment_id.clone());
+            }
         }
 
         Ok(GcResponse {
@@ -550,7 +528,7 @@ impl AnalyticsActorService {
                 }
             }
             ("POST", "/v2/analytics/gc") => {
-                let req = if body.is_empty() {
+                let _request = if body.is_empty() {
                     GcRequest::default()
                 } else {
                     match serde_json::from_slice::<GcRequest>(body) {
@@ -564,7 +542,7 @@ impl AnalyticsActorService {
                         }
                     }
                 };
-                match self.gc(&req.candidates).await {
+                match self.gc().await {
                     Ok(resp) => json_ok(&resp),
                     Err(err) => lake_error_response(&err),
                 }
@@ -729,7 +707,9 @@ impl Actor for AnalyticsActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) = collect_body(&mut req, ANALYTICS_MAX_BODY_BYTES).await {
+        if let Some(refused) =
+            collect_body(ANALYTICS_ACTOR, &mut req, ANALYTICS_MAX_BODY_BYTES).await
+        {
             return Ok(refused.into());
         }
         let method = req.method().clone();
@@ -743,7 +723,7 @@ fn build_next_manifest(
     current: Option<&LoadedAnalyticsManifest>,
     req: &PublishSegmentRequest,
     index: BlockDigestIndex,
-) -> Result<(SegmentManifest, Vec<SegmentDescriptor>), LakeStoreError> {
+) -> Result<SegmentManifest, LakeStoreError> {
     let (next_gen, parent_sha, existing_segments, existing_tombstones) =
         if let Some(loaded) = current {
             let next_generation = loaded.manifest.generation.checked_add(1).ok_or_else(|| {
@@ -764,14 +744,16 @@ fn build_next_manifest(
         .iter()
         .map(String::as_str)
         .collect();
-    let mut kept_segments = Vec::with_capacity(existing_segments.len().saturating_add(1));
-    let mut newly_retired = Vec::new();
-    for mut seg in existing_segments {
-        if supersede_set.contains(seg.segment_id.as_str()) {
+    // Retired paths stay reserved so even an older GC pass cannot delete a republished object.
+    let mut kept_segments = existing_segments;
+    for seg in &mut kept_segments {
+        if seg.object_path == req.object_path {
+            return Err(LakeStoreError::InvalidManifest(
+                "segment paths are immutable and cannot be reused".to_owned(),
+            ));
+        }
+        if seg.superseded_by.is_none() && supersede_set.contains(seg.segment_id.as_str()) {
             seg.superseded_by = Some(next_gen);
-            newly_retired.push(seg);
-        } else {
-            kept_segments.push(seg);
         }
     }
 
@@ -798,7 +780,7 @@ fn build_next_manifest(
         segments: kept_segments,
         tombstoned_segments: tombstones.into_iter().collect(),
     };
-    Ok((manifest, newly_retired))
+    Ok(manifest)
 }
 
 fn block_cache_key(whole_sha256: &str, block_idx: u64, block_sha256: &str) -> String {

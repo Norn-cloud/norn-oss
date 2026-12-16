@@ -111,8 +111,13 @@ async fn main() -> Result<()> {
             .with_context(|| format!("open NORN_LAKE_DIR `{lake_dir}`"))?;
         install_blob_store(Arc::new(store));
     }
+    let secure_transport = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
+        uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.authority().is_some()
+    });
     let client = Client::new(ClientConfig::new(endpoint));
-    install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
+    if secure_transport {
+        install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
+    }
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;

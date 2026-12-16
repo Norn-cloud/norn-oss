@@ -12,7 +12,7 @@ use norn_api::scope::CellScope;
 use norn_cell::git_lake::GitLakeError;
 use norn_cell::git_lake::hash::{
     GitHashFormat, GitObjectKind, GitOid, parse_commit_parents_and_tree, parse_tag_target,
-    parse_tree_entries, sha256_hex,
+    parse_tree_children, sha256_hex,
 };
 use norn_cell::git_lake::manifest::{
     CompactionOutcome, DEFAULT_HEAD_REF, GitRepoManifest, PackLayerMeta, PushJudgmentRequest,
@@ -140,7 +140,18 @@ impl CellGovernanceBridge for RivetCellGovernanceBridge {
         };
 
         let headers = build_governance_headers(auth_headers, scope);
-        let path = format!("/v2/actions/{GIT_GOVERNANCE_ACTION}");
+        if !crate::router::scope_part(&scope.org_id, 128)
+            || !crate::router::scope_part(&scope.environment_id, 64)
+        {
+            return Ok(PushPolicyDecision::deny(
+                "scope.invalid",
+                "invalid Git actor scope",
+            ));
+        }
+        let path = format!(
+            "/v2/actions/{GIT_GOVERNANCE_ACTION}?orgId={}&environmentId={}",
+            scope.org_id, scope.environment_id
+        );
         let response = match handle
             .fetch(
                 &path,
@@ -575,9 +586,12 @@ impl GitRepoService {
             }
         }
 
-        let excluded = self.collect_excluded_oids(&manifest, &req.haves).await?;
+        let mut verified = BTreeMap::new();
+        let excluded = self
+            .collect_excluded_oids(&manifest, &req.haves, &mut verified)
+            .await?;
         let needed = self
-            .collect_wanted_objects(&manifest, &req.wants, &excluded)
+            .collect_wanted_objects(&manifest, &req.wants, &excluded, &mut verified)
             .await?;
         let built = build_pack(manifest.hash_format, &needed)?;
         let use_sideband = req
@@ -958,6 +972,7 @@ impl GitRepoService {
         &self,
         manifest: &GitRepoManifest,
         oid: &GitOid,
+        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<GitObject, GitLakeError> {
         let (layer, entry) = manifest
             .find_object(oid)
@@ -967,8 +982,10 @@ impl GitRepoService {
         let key = self.resolve_layer_key(layer)?;
         let cache_key = layer_cache_key(&key);
 
-        let entry_bytes = if let Some(cached_layer) =
-            self.cache.get_verified(&cache_key, &layer.whole_sha256)
+        let cached = verified
+            .entry(layer.whole_sha256.clone())
+            .or_insert_with(|| self.cache.get_verified(&cache_key, &layer.whole_sha256));
+        let entry_bytes = if let Some(cached_layer) = cached.as_ref()
             && let Ok(start) = usize::try_from(entry.offset)
             && let Ok(len) = usize::try_from(entry.encoded_len)
             && let Some(end) = start.checked_add(len)
@@ -1044,6 +1061,7 @@ impl GitRepoService {
         &self,
         manifest: &GitRepoManifest,
         haves: &[GitOid],
+        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<BTreeSet<GitOid>, GitLakeError> {
         let mut excluded = BTreeSet::new();
         let mut queue = VecDeque::new();
@@ -1062,7 +1080,7 @@ impl GitRepoService {
             if entry.kind == GitObjectKind::Blob {
                 continue;
             }
-            let object = self.fetch_object(manifest, &oid).await?;
+            let object = self.fetch_object(manifest, &oid, verified).await?;
             for child in object_children(manifest.hash_format, &object)? {
                 if !excluded.contains(&child) && manifest.contains_object(&child) {
                     queue.push_back(child);
@@ -1077,6 +1095,7 @@ impl GitRepoService {
         manifest: &GitRepoManifest,
         wants: &[GitOid],
         excluded: &BTreeSet<GitOid>,
+        verified: &mut BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<Vec<GitObject>, GitLakeError> {
         let mut visited = excluded.clone();
         let mut queue: VecDeque<GitOid> = wants.iter().cloned().collect();
@@ -1085,7 +1104,7 @@ impl GitRepoService {
             if !visited.insert(oid.clone()) {
                 continue;
             }
-            let object = self.fetch_object(manifest, &oid).await?;
+            let object = self.fetch_object(manifest, &oid, verified).await?;
             for child in object_children(manifest.hash_format, &object)? {
                 if !visited.contains(&child) {
                     queue.push_back(child);
@@ -1126,7 +1145,7 @@ impl Actor for GitRepoActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) = collect_body(&mut req, GIT_MAX_BODY_BYTES).await {
+        if let Some(refused) = collect_body(GIT_REPO_ACTOR, &mut req, GIT_MAX_BODY_BYTES).await {
             return Ok(refused.into());
         }
         let method = req.method().clone();
@@ -1393,10 +1412,7 @@ fn object_children(format: GitHashFormat, object: &GitObject) -> Result<Vec<GitO
             out.extend(parents);
             Ok(out)
         }
-        GitObjectKind::Tree => {
-            let entries = parse_tree_entries(format, &object.body)?;
-            Ok(entries.into_iter().map(|(_, oid)| oid).collect())
-        }
+        GitObjectKind::Tree => parse_tree_children(format, &object.body),
         GitObjectKind::Tag => {
             let Some(target) = parse_tag_target(&object.body) else {
                 return Err(GitLakeError::InvalidObject(format!(

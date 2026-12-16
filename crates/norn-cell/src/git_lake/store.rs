@@ -10,7 +10,7 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions, Update
 use super::GitLakeError;
 use super::hash::{
     GitHashFormat, GitObjectKind, GitOid, parse_commit_parents_and_tree, parse_tag_target,
-    parse_tree_entries, sha256_hex,
+    parse_tree_children, sha256_hex,
 };
 use super::manifest::{
     CompactionOutcome, DEFAULT_HEAD_REF, GitRepoManifest, PackLayerMeta, PushJudgmentRequest,
@@ -1087,10 +1087,7 @@ fn object_children(format: GitHashFormat, object: &GitObject) -> Result<Vec<GitO
             out.extend(parents);
             Ok(out)
         }
-        GitObjectKind::Tree => {
-            let entries = parse_tree_entries(format, &object.body)?;
-            Ok(entries.into_iter().map(|(_, oid)| oid).collect())
-        }
+        GitObjectKind::Tree => parse_tree_children(format, &object.body),
         GitObjectKind::Tag => {
             let Some(target) = parse_tag_target(&object.body) else {
                 return Err(GitLakeError::InvalidObject(format!(
