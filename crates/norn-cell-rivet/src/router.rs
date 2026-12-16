@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -9,7 +10,75 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
+use crate::analytics_actor::ANALYTICS_ACTOR;
+use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
+use crate::search_actor::SEARCH_ACTOR;
 use crate::thread::global_ingress_budget;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub enum RouteTarget`"]
+pub enum RouteTarget {
+    #[doc = "`Cell(CellScope)`"]
+    Cell(CellScope),
+    #[doc = "`Analytics(CellScope)`"]
+    Analytics(CellScope),
+    #[doc = "`Search(CellScope)`"]
+    Search(CellScope),
+    #[doc = "`GitRepo`"]
+    GitRepo {
+        #[doc = "`scope: CellScope`"]
+        scope: CellScope,
+        #[doc = "`repo_id: String`"]
+        repo_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub struct RouteError`"]
+pub struct RouteError {
+    #[doc = "`pub code: &'static str`"]
+    pub code: &'static str,
+    #[doc = "`pub message: String`"]
+    pub message: String,
+}
+
+impl fmt::Display for RouteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for RouteError {}
+
+#[doc = "`pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError>`\n\n# Errors\n\n`Result<RouteTarget, RouteError>`"]
+pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError> {
+    let mut segments = path.split('/').skip(1);
+    let first = segments.next();
+    let second = segments.next();
+    if first == Some("git") {
+        return parse_git_route_target(path);
+    }
+    let scope = resolve_scope(query).map_err(|message| RouteError {
+        code: "request.invalid",
+        message: message.to_owned(),
+    })?;
+    if first == Some("v2") && matches!(second, Some("search" | "analytics")) {
+        validate_route_path(path)?;
+        if !safe_route_segment(&scope.org_id, 128) || !safe_route_segment(&scope.environment_id, 64)
+        {
+            return Err(RouteError {
+                code: "route.invalid_scope",
+                message: "invalid storage scope".to_owned(),
+            });
+        }
+        return Ok(if second == Some("search") {
+            RouteTarget::Search(scope)
+        } else {
+            RouteTarget::Analytics(scope)
+        });
+    }
+    Ok(RouteTarget::Cell(scope))
+}
 
 #[doc = "`pub struct Router`"]
 pub struct Router {
@@ -17,8 +86,8 @@ pub struct Router {
     allowed_origins: Vec<String>,
 }
 
-impl std::fmt::Debug for Router {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Router {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Router").finish_non_exhaustive()
     }
 }
@@ -76,13 +145,19 @@ impl Router {
             return (StatusCode::OK, "ok").into_response();
         }
         let query = request.uri().query().unwrap_or_default().to_owned();
-        let scope = match resolve_scope(&query) {
-            Ok(scope) => scope,
-            Err(message) => {
-                return json_refusal(StatusCode::BAD_REQUEST, "request.invalid", message);
-            }
+        let target = match parse_route_target(&path, &query) {
+            Ok(target) => target,
+            Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.code, &err.message),
         };
-        let limit = norn_api::route_table::max_body_bytes(request.method().as_str(), &path);
+        let (actor_name, actor_key, scope, limit) =
+            resolve_actor_dispatch(&target, request.method().as_str(), &path);
+        if actor_name != CELL_ACTOR
+            && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
+                .await
+                .is_none()
+        {
+            return json_refusal(StatusCode::FORBIDDEN, "authz.denied", "access denied");
+        }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
         let reserve_bytes = if has_body {
@@ -122,22 +197,21 @@ impl Router {
         } else {
             format!("{path}?{query}")
         };
-        let Ok(handle) = self.client.get_or_create(
-            CELL_ACTOR,
-            vec![cell_key(&scope)],
-            GetOrCreateOptions::default(),
-        ) else {
+        let Ok(handle) =
+            self.client
+                .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
+        else {
             return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "host.unavailable",
-                "the cell is unavailable",
+                "the actor is unavailable",
             );
         };
         let Ok(answered) = handle.fetch(&forwarded, parts.method, headers, body).await else {
             return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "host.unavailable",
-                "the cell did not answer",
+                "the actor did not answer",
             );
         };
         let status = answered.status();
@@ -149,7 +223,7 @@ impl Router {
                 return json_refusal(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "host.unavailable",
-                    "the cell response body was interrupted",
+                    "the actor response body was interrupted",
                 );
             };
             Body::from(bytes)
@@ -161,12 +235,109 @@ impl Router {
     }
 }
 
+fn resolve_actor_dispatch(
+    target: &RouteTarget,
+    method: &str,
+    path: &str,
+) -> (&'static str, String, CellScope, usize) {
+    let limit = norn_api::route_table::max_body_bytes(method, path);
+    match target {
+        RouteTarget::Cell(scope) => (CELL_ACTOR, cell_key(scope), scope.clone(), limit),
+        RouteTarget::Analytics(scope) => (ANALYTICS_ACTOR, cell_key(scope), scope.clone(), limit),
+        RouteTarget::Search(scope) => (SEARCH_ACTOR, cell_key(scope), scope.clone(), limit),
+        RouteTarget::GitRepo { scope, repo_id } => (
+            GIT_REPO_ACTOR,
+            git_repo_key(scope, repo_id),
+            scope.clone(),
+            limit,
+        ),
+    }
+}
+
+fn parse_git_route_target(path: &str) -> Result<RouteTarget, RouteError> {
+    validate_route_path(path)?;
+    let Some(tail) = path.strip_prefix("/git/") else {
+        return Err(RouteError {
+            code: "route.invalid_git_path",
+            message: "git routes must use /git/{org}/{env}/{repo}/...".to_owned(),
+        });
+    };
+    let mut segments = tail.split('/');
+    let (Some(org), Some(env), Some(repo)) = (segments.next(), segments.next(), segments.next())
+    else {
+        return Err(RouteError {
+            code: "route.invalid_git_path",
+            message: "git routes require /{org}/{env}/{repo} path segments".to_owned(),
+        });
+    };
+    if !safe_route_segment(org, 128) {
+        return Err(RouteError {
+            code: "route.invalid_scope",
+            message: format!("invalid git org segment `{org}`"),
+        });
+    }
+    if !safe_route_segment(env, 64) {
+        return Err(RouteError {
+            code: "route.invalid_scope",
+            message: format!("invalid git environment segment `{env}`"),
+        });
+    }
+    if !safe_route_segment(repo, 128) {
+        return Err(RouteError {
+            code: "route.invalid_repo",
+            message: format!("invalid git repo segment `{repo}`"),
+        });
+    }
+    for extra in segments {
+        if extra.is_empty() || extra == "." || extra == ".." {
+            return Err(RouteError {
+                code: "route.invalid_path",
+                message: format!("disallowed path segment in `{path}`"),
+            });
+        }
+    }
+    Ok(RouteTarget::GitRepo {
+        scope: CellScope {
+            org_id: org.to_owned(),
+            environment_id: env.to_owned(),
+        },
+        repo_id: repo.to_owned(),
+    })
+}
+
+fn validate_route_path(path: &str) -> Result<(), RouteError> {
+    let lower = path.to_ascii_lowercase();
+    if path.contains('\\')
+        || path.bytes().any(|b| !b.is_ascii() || b.is_ascii_control())
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return Err(RouteError {
+            code: "route.invalid_path",
+            message: format!("path `{path}` contains disallowed or traversal characters"),
+        });
+    }
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    for segment in trimmed.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(RouteError {
+                code: "route.invalid_path",
+                message: format!("path `{path}` contains empty or traversal segment"),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in incoming {
+        let text = name.as_str();
         if matches!(
-            name.as_str(),
+            text,
             "authorization"
+                | "content-encoding"
                 | "content-type"
                 | "if-none-match"
                 | "x-norn-dev-token"
@@ -174,7 +345,8 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
                 | "x-norn-roles"
                 | "x-norn-represents-type"
                 | "x-norn-represents-key"
-        ) {
+        ) || (text.starts_with("x-norn-") && text != CELL_HEADER)
+        {
             headers.append(name.clone(), value.clone());
         }
     }
@@ -235,7 +407,13 @@ fn resolve_scope(query: &str) -> Result<CellScope, &'static str> {
     }
 }
 
-fn scope_part(part: &str, max_len: usize) -> bool {
+fn safe_route_segment(part: &str, max_len: usize) -> bool {
+    !part.contains("..")
+        && scope_part(part, max_len)
+        && crate::blob_store::validate_safe_segment("scope", part).is_ok()
+}
+
+pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
     let bytes = part.as_bytes();
     (1..=max_len).contains(&bytes.len())
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)

@@ -4,6 +4,8 @@ pub const PROVISION_MAX_BODY_BYTES: usize = 1_048_576;
 
 pub const LARGE_COMPUTE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
+pub const DISAGGREGATED_BULK_MAX_BODY_BYTES: usize = 33_554_432;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthzPolicy {
     CellAuthz,
@@ -214,6 +216,90 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v2/analytics/manifest",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/analytics/segments",
+        max_body_bytes: DISAGGREGATED_BULK_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/analytics/range",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/analytics/gc",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/search/index",
+        max_body_bytes: DISAGGREGATED_BULK_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/search/query",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v2/search/compact",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v2/search/manifest",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/git/{org}/{env}/{repo}/info/refs",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/git/{org}/{env}/{repo}/git-upload-pack",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/git/{org}/{env}/{repo}/git-receive-pack",
+        max_body_bytes: DISAGGREGATED_BULK_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/git/{org}/{env}/{repo}/compact",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
     },
 ];
 

@@ -1386,6 +1386,16 @@ fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpRe
     }
 }
 
+#[must_use]
+pub fn encode_object_component(value: &str) -> String {
+    const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(value, RESERVED).to_string()
+}
+
 pub fn percent_decode_path(raw: &str) -> Result<String, String> {
     percent_decode(raw, false)
 }

@@ -5,6 +5,8 @@ use crate::{
 
 pub enum Operation {
     ReadDefinitions,
+    QueryStorage,
+    ManageStorage,
     CallAction(String),
     WriteDefinitions,
     StartRun(String),

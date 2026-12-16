@@ -1,12 +1,15 @@
 #![doc = module_path!()]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
+use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
@@ -67,7 +70,8 @@ async fn main() -> Result<()> {
     let principal_resolver = auth_config
         .build_resolver()
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
-    install_resolver(Arc::new(principal_resolver));
+    let resolver = Arc::new(principal_resolver);
+    install_resolver(Arc::clone(&resolver));
     let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
         .ok()
         .as_deref()
@@ -75,12 +79,27 @@ async fn main() -> Result<()> {
         .transpose()
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
+    let lake_dir = std::env::var("NORN_LAKE_DIR")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty());
+    if let Some(dir) = &lake_dir {
+        let store = LocalFsBlobStore::open(PathBuf::from(dir))
+            .with_context(|| format!("open NORN_LAKE_DIR `{dir}`"))?;
+        install_blob_store(Arc::new(store))?;
+    }
+    let secure_transport = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
+        uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.authority().is_some()
+    });
+    let client = Client::new(ClientConfig::new(endpoint));
+    if secure_transport && lake_dir.is_some() {
+        norn_cell_rivet::access::install(resolver, client.clone())?;
+        install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
+    }
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
     let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone()));
-    let client = Client::new(ClientConfig::new(endpoint));
     let router = Arc::new(Router::new(client, allowed_origins));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
