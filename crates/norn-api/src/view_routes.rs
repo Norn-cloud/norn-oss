@@ -315,9 +315,14 @@ pub fn query_decision<E: SqlEngine>(
 ) -> Result<Value, Refusal> {
     let goal: norn_ir::v2::decision::CapacityGoal =
         serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
-    if goal.target.is_some() && crate::actions::v2::pinned(host)?.is_some() {
+    let actionable = goal.target.is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let unsupported = actionable && crate::actions::v2::pinned(host)?.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let unsupported = actionable;
+    if unsupported {
         return Err(Refusal::invalid(
-            "actionable capacity planning requires a live host snapshot",
+            "actionable capacity planning requires a live native host snapshot",
         ));
     }
     with_view(host, caller, view_id, None, access, |index, view, rows| {
