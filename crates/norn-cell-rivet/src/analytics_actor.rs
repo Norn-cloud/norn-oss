@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::blob_store::{
     BlobError, ByteCacheStats, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion,
-    blob_store, collect_body, json_refusal_rivet_response, json_rivet_response,
-    parse_tenant_actor_key, validate_safe_segment,
+    blob_store, json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key,
+    validate_safe_segment,
 };
 
 /// The analytics actor's name in the `RivetKit` registry.
@@ -718,11 +718,11 @@ impl Actor for AnalyticsActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) =
-            collect_body(ANALYTICS_ACTOR, &mut req, ANALYTICS_MAX_BODY_BYTES).await
-        {
-            return Ok(refused.into());
-        }
+        let target = crate::router::RouteTarget::Analytics(self.service.scope.clone());
+        let _actor = match crate::access::admit(&target, &mut req, ANALYTICS_MAX_BODY_BYTES).await {
+            Ok(actor) => actor,
+            Err(refused) => return Ok(refused.into()),
+        };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let response = self.service.handle_http(&method, &path, req.body()).await;

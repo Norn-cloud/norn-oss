@@ -68,6 +68,7 @@ impl CellGovernanceBridge for ToggleGovernanceBridge {
         &self,
         _scope: &CellScope,
         _req: &PushJudgmentRequest,
+        _forced: &std::collections::BTreeSet<String>,
         _auth_headers: &HeaderMap,
     ) -> Result<PushPolicyDecision, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -305,11 +306,18 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
 fn governance_response_parser_is_strictly_fail_closed() {
     let allowed = parse_governance_action_response(
         StatusCode::OK,
-        br#"{"ok":true,"output":{"allowed":true},"receiptHash":"rcpt-1"}"#,
+        br#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}},"receiptHash":"rcpt-1"}"#,
     );
     assert!(allowed.allowed);
     assert_eq!(allowed.receipt_hash.as_deref(), Some("rcpt-1"));
 
+    for forged in [
+        r#"{"allowed":true}"#,
+        r#"{"ok":true,"output":{"allowed":true},"receiptHash":"fake"}"#,
+        r#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}}}"#,
+    ] {
+        assert!(!parse_governance_action_response(StatusCode::OK, forged.as_bytes()).allowed);
+    }
     let missing_explicit_allow =
         parse_governance_action_response(StatusCode::OK, br#"{"ok":true,"output":{}}"#);
     assert!(!missing_explicit_allow.allowed);
@@ -897,5 +905,149 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     drop(store);
     drop(LocalFsBlobStore::open(dir.clone())?);
     let _cleanup_post = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
+    use serde_json::json;
+    let path = request.uri().path().to_owned();
+    if path == "/metadata" {
+        return axum::Json(json!({}));
+    }
+    assert!(
+        request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .contains("orgId=org_acme&environmentId=prod")
+    );
+    assert_eq!(request.headers()["x-norn-actor"], "alice");
+    if let Some((_, id)) = path.split_once("/v1/objects/doc.Note/") {
+        return axum::Json(
+            json!({"objectType":"doc.Note","id":id,"scope":"org_acme/prod",
+            "version":if id=="stale"{2}else{1},"withheld":id=="secret","withheldProperties":[],
+            "values":{"title":"alpha","body":"ledger","status":"active"}}),
+        );
+    }
+    let bytes = axum::body::to_bytes(request.into_body(), 65536)
+        .await
+        .unwrap();
+    let msg: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let ids = &msg["ids"];
+    let input = &msg["input"];
+    assert_eq!(ids["repo"], "core");
+    assert_eq!(ids["rule"], "main-rule");
+    assert_eq!(ids["receipt"], input["receipt_id"]);
+    assert_eq!(ids["receipt"], msg["idempotencyKey"]);
+    let protected = ids.get("pr").is_some();
+    let action = if protected {
+        "code.judge_git_push"
+    } else {
+        "code.judge_direct_git_push"
+    };
+    assert!(path.contains(&format!("/v2/actions/{action}")));
+    assert_eq!(msg["actionId"], action);
+    assert_eq!(input["is_force_push"], protected);
+    if path.ends_with("/preflight") {
+        return axum::Json(json!({"ok":true}));
+    }
+    axum::Json(json!({"ok":true,"receiptHash":"hash","output":{"receipt":{
+        "verdict":"allowed","id":ids["receipt"],"actor_id":"alice","pull_request_id":ids["pr"],
+        "ref_name":input["ref_name"],"old_oid":input["old_oid"],"new_oid":input["new_oid"]
+    }}}))
+}
+
+#[tokio::test]
+async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
+    use norn_cell_rivet::{access, git_actor::RivetCellGovernanceBridge};
+    use rivetkit::client::{Client, ClientConfig};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _served = axum::serve(listener, axum::Router::new().fallback(cell_fixture)).await;
+    });
+    let client = Client::new(ClientConfig::new(format!("http://default:t@{addr}")));
+    access::install(
+        Arc::new(norn_api::http_server::PrincipalResolver::dev(
+            "token".to_owned(),
+        )),
+        client.clone(),
+    )?;
+    let mut headers = HeaderMap::new();
+    headers.insert("x-norn-actor", "alice".parse()?);
+    headers.insert("x-norn-dev-token", "token".parse()?);
+    let target = RouteTarget::Search(demo_scope());
+    for (role, route, env, expected) in [
+        ("viewer", "query", "prod", true),
+        ("viewer", "index", "prod", false),
+        ("admin", "index", "prod", true),
+        ("admin", "query", "dev", false),
+        ("admin", "unknown", "prod", false),
+        ("member", "query", "prod", true),
+    ] {
+        headers.insert("x-norn-roles", role.parse()?);
+        let uri = format!("/v2/search/{route}?orgId=org_acme&environmentId={env}").parse()?;
+        assert_eq!(
+            access::authorize(&target, &http::Method::POST, &uri, &headers).is_some(),
+            expected
+        );
+    }
+    let docs = ["visible", "stale", "secret", "mismatch"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            make_search_doc(
+                u32::try_from(i).unwrap_or_default(),
+                id,
+                1,
+                1,
+                "alpha",
+                if id == "mismatch" { "other" } else { "ledger" },
+            )
+        })
+        .collect();
+    let search = build_search_service_with_docs(demo_scope(), docs).await?;
+    let query = SearchQuery {
+        mode: SearchMode::Bm25Wand,
+        text: Some("alpha".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: true,
+    };
+    let result = search.governed_query(&query, &headers).await?;
+    assert_eq!(result.total_hits, 1);
+    assert_eq!(result.hits[0].object_id, "visible");
+    let store = Arc::new(InMemoryBlobStore::new());
+    let git = GitRepoService::new(
+        Arc::<InMemoryBlobStore>::clone(&store),
+        GitRepoConfig::new("org_acme", "prod", "core"),
+        Arc::new(RivetCellGovernanceBridge::new(client)),
+    );
+    let mut old = GitOid::zero(GitHashFormat::Sha1);
+    for (msg, binding) in [
+        (
+            "initial",
+            r#"[{"ref_name":"refs/heads/main","rule":"main-rule"}]"#,
+        ),
+        (
+            "rewrite",
+            r#"[{"ref_name":"refs/heads/main","rule":"main-rule","pr":"merged"}]"#,
+        ),
+    ] {
+        let (blob, tree, commit) = make_git_commit("README", b"data", None, msg)?;
+        let new = commit.oid.clone();
+        let body = make_receive_pack_body(&old, &new, "refs/heads/main", &[blob, tree, commit])?;
+        let before = store.write_count();
+        headers.remove("x-norn-git-bindings");
+        assert!(!git.receive_pack("alice", &body, &headers).await?.applied);
+        headers.insert("x-norn-git-bindings", binding.parse()?);
+        assert!(!git.receive_pack("mallory", &body, &headers).await?.applied);
+        assert_eq!(store.write_count(), before);
+        assert!(git.receive_pack("alice", &body, &headers).await?.applied);
+        old = new;
+    }
+    server.abort();
     Ok(())
 }

@@ -846,17 +846,9 @@ pub(crate) fn json_refusal_rivet_response(
 }
 
 pub(crate) async fn collect_body(
-    actor_name: &str,
     req: &mut rivetkit::Request,
     limit: usize,
 ) -> Option<rivetkit::Response> {
-    if !crate::router::has_cell_dispatch(actor_name) {
-        return Some(json_refusal_rivet_response(
-            403,
-            "authz.denied",
-            "cell policy authorization is unavailable for this actor",
-        ));
-    }
     if req.body().len() > limit {
         return Some(json_refusal_rivet_response(
             413,

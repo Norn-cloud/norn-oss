@@ -7,10 +7,28 @@ Rust SDK, RivetKit 3.1.1 with `sqlite-local`. The cell's SQLite runs in this
 process on Rivet's VFS. A commit returns once it is fsynced on a majority of the
 control plane's instances.
 
-The request layer reuses `norn-cell-do`'s shared `Tenant` and `server` dispatch
-unchanged, preserving route and wire compatibility with the legacy Durable
-Object host. Its answers are byte-identical to native Rust: the host conformance
-suite's differential row checks statuses, bodies and the verified head.
+## Storage actor access
+
+Configure an HTTPS Rivet endpoint. The router and each storage actor authenticate
+the caller and check the tenant and route. Search and analytics require explicit
+`orgId` and `environmentId`. Raw analytics, indexing, raw manifests and
+compaction require admin or owner. Search checks each live document against
+the main world's cell projection before scoring. A stale, masked, withheld or
+mismatched row contributes no hits.
+
+Git requires a readable, unarchived `code.Repository` and the admitted
+`norn-code` pack. Pushes require member, admin or owner. Supply one binding
+per updated ref with Git's `http.extraHeader` option, for example
+
+```sh
+git -c 'http.extraHeader=x-norn-git-bindings: [{"ref_name":"refs/heads/main","rule":"rule-1","pr":"pr-1"}]' push origin main
+```
+
+Omit `pr` only for a direct push. The cell checks the rule against the repo
+and ref, and checks a supplied merged PR against the proposed head. The server
+computes ancestry. All refs must pass preflight and return matching committed
+judgments before any pack is staged. Judgment receipts record policy decisions.
+A later refusal or manifest conflict can still prevent the batch from landing.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.

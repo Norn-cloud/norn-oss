@@ -13,6 +13,7 @@
 //! - [`alarm`]: durable actor alarm backed by `_norn_host_alarm`.
 //! - [`crdt_seal`]: deterministic Ring-1 `CRDT` frontier sealing into immutable `core.Evidence`.
 
+pub mod access;
 pub mod actor;
 pub mod alarm;
 pub mod analytics_actor;

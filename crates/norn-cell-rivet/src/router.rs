@@ -153,12 +153,11 @@ impl Router {
         };
         let (actor_name, actor_key, scope, limit) =
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
-        if !has_cell_dispatch(actor_name) {
-            return json_refusal(
-                StatusCode::FORBIDDEN,
-                "authz.denied",
-                "cell policy authorization is unavailable for this actor",
-            );
+        if actor_name != CELL_ACTOR
+            && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
+                .is_none()
+        {
+            return json_refusal(StatusCode::FORBIDDEN, "authz.denied", "access denied");
         }
         let (parts, body) = request.into_parts();
         let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
@@ -217,11 +216,6 @@ impl Router {
         *response.headers_mut() = out;
         response
     }
-}
-
-// Only CellActor currently resolves a principal and dispatches through CellRuntime.
-pub(crate) fn has_cell_dispatch(actor_name: &str) -> bool {
-    actor_name == CELL_ACTOR
 }
 
 fn resolve_actor_dispatch(

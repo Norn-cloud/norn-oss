@@ -35,8 +35,8 @@ use serde_json::json;
 
 use crate::blob_store::{
     BlobError, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
-    collect_body, json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key,
-    validate_blob_key, validate_safe_segment,
+    json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
+    validate_safe_segment,
 };
 
 /// The search actor's name in the `RivetKit` registry.
@@ -484,8 +484,82 @@ impl SearchActorService {
         })
     }
 
+    /// Query the main world using only current, fully disclosed cell rows.
+    ///
+    /// # Errors
+    /// Returns an error when the index or the cell disclosure service is unavailable.
+    pub async fn governed_query(
+        &self,
+        query: &SearchQuery,
+        headers: &http::HeaderMap,
+    ) -> Result<SearchResponse, SearchError> {
+        let Some(loaded) = self.load_manifest().await? else {
+            return Ok(SearchResponse {
+                hits: Vec::new(),
+                total_hits: 0,
+                blocks_skipped_wand: 0,
+            });
+        };
+        let manifest = &loaded.manifest;
+        if manifest.world != norn_cell::MAIN_WORLD {
+            return Err(SearchError::InvalidSegment(
+                "unsupported search world".to_owned(),
+            ));
+        }
+        let segments = self.load_segment_headers(manifest).await?;
+        let latest = resolve_live_doc_refs(&segments, manifest);
+        let locations: Vec<_> = latest
+            .values()
+            .map(|live| (live.segment_idx, live.doc_id))
+            .collect();
+        let docs = self
+            .load_doc_store_for_locations(&segments, &locations)
+            .await?;
+        let mut visibility = VisibilitySet::empty();
+        for ((ty, id), live) in latest {
+            let Some(fields) = docs.get(&(live.segment_idx, live.doc_id)) else {
+                continue;
+            };
+            let Some(row) = crate::access::read_object(&self.scope, headers, &ty, &id)
+                .await
+                .map_err(|()| {
+                    SearchError::InvalidSegment("cell disclosure unavailable".to_owned())
+                })?
+            else {
+                continue;
+            };
+            let Some(values) = row.values else {
+                continue;
+            };
+            if row.version == Some(live.version)
+                && fields
+                    .text_fields
+                    .iter()
+                    .chain(&fields.filter_fields)
+                    .all(|(key, value)| {
+                        values.get(key).and_then(|v| v.as_str()) == Some(value.as_str())
+                    })
+            {
+                visibility.set_allowed_fields(
+                    &ty,
+                    &id,
+                    fields.text_fields.keys().cloned().collect(),
+                );
+                visibility.allow_doc(ty, id);
+            }
+        }
+        self.query_against_manifest(manifest, &visibility, query)
+            .await
+    }
+
     /// Dispatch a `/v2/search/...` `HTTP` request against this search service.
-    pub async fn handle_http(&self, method: &Method, path: &str, body: &[u8]) -> Response {
+    async fn handle_http(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &http::HeaderMap,
+        body: &[u8],
+    ) -> Response {
         match (method.as_str(), path) {
             ("POST", "/v2/search/index") => {
                 let req = match serde_json::from_slice::<SearchIndexRequest>(body) {
@@ -514,7 +588,7 @@ impl SearchActorService {
                         );
                     }
                 };
-                match self.query(&req).await {
+                match self.governed_query(&req.query, headers).await {
                     Ok(resp) => json_ok(&resp),
                     Err(err) => search_error_response(&err),
                 }
@@ -1407,12 +1481,17 @@ impl Actor for SearchActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) = collect_body(SEARCH_ACTOR, &mut req, SEARCH_MAX_BODY_BYTES).await {
-            return Ok(refused.into());
-        }
+        let target = crate::router::RouteTarget::Search(self.service.scope.clone());
+        let _actor = match crate::access::admit(&target, &mut req, SEARCH_MAX_BODY_BYTES).await {
+            Ok(actor) => actor,
+            Err(refused) => return Ok(refused.into()),
+        };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
-        let response = self.service.handle_http(&method, &path, req.body()).await;
+        let response = self
+            .service
+            .handle_http(&method, &path, req.headers(), req.body())
+            .await;
         Ok(response.into())
     }
 }

@@ -96,7 +96,8 @@ async fn main() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    install_resolver(Arc::new(build_principal_resolver()));
+    let resolver = Arc::new(build_principal_resolver());
+    install_resolver(Arc::clone(&resolver));
     let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
         .ok()
         .as_deref()
@@ -116,6 +117,7 @@ async fn main() -> Result<()> {
     });
     let client = Client::new(ClientConfig::new(endpoint));
     if secure_transport {
+        norn_cell_rivet::access::install(resolver, client.clone())?;
         install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
     }
     let mut runner_config = rivetkit::ServeConfig::from_env()?;

@@ -34,8 +34,7 @@ use serde_json::{Value, json};
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::blob_store::{
     BlobError, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
-    collect_body, json_refusal_rivet_response, json_rivet_response, parse_repo_actor_key,
-    validate_safe_segment,
+    json_refusal_rivet_response, json_rivet_response, parse_repo_actor_key, validate_safe_segment,
 };
 
 type VerifiedLayers = BTreeMap<String, Option<Arc<[u8]>>>;
@@ -68,6 +67,7 @@ pub trait CellGovernanceBridge: Send + Sync + fmt::Debug {
         &self,
         scope: &CellScope,
         req: &PushJudgmentRequest,
+        forced: &BTreeSet<String>,
         auth_headers: &HeaderMap,
     ) -> Result<PushPolicyDecision, String>;
 }
@@ -82,6 +82,7 @@ impl CellGovernanceBridge for FailClosedGovernanceBridge {
         &self,
         _scope: &CellScope,
         _req: &PushJudgmentRequest,
+        _forced: &std::collections::BTreeSet<String>,
         _auth_headers: &HeaderMap,
     ) -> Result<PushPolicyDecision, String> {
         Ok(PushPolicyDecision::deny(
@@ -106,92 +107,158 @@ impl RivetCellGovernanceBridge {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    ref_name: String,
+    rule: String,
+    pr: Option<String>,
+}
+
+struct Judgment {
+    action: &'static str,
+    payload: Value,
+}
+
+fn judgments(
+    req: &PushJudgmentRequest,
+    forced: &BTreeSet<String>,
+    headers: &HeaderMap,
+) -> Result<Vec<Judgment>, String> {
+    let mut values = headers.get_all("x-norn-git-bindings").iter();
+    let raw = values.next().ok_or("missing Git bindings")?;
+    let bindings: Vec<Binding> =
+        serde_json::from_slice(raw.as_bytes()).map_err(|_err| "invalid Git bindings")?;
+    if values.next().is_some() || bindings.len() != req.updates.len() || bindings.is_empty() {
+        return Err("ambiguous Git bindings".to_owned());
+    }
+    let mut by_ref: BTreeMap<_, _> = bindings
+        .into_iter()
+        .map(|b| (b.ref_name.clone(), b))
+        .collect();
+    let mut plans = Vec::with_capacity(req.updates.len());
+    for update in &req.updates {
+        let binding = by_ref
+            .remove(&update.ref_name)
+            .ok_or("missing branch rule")?;
+        if binding.rule.trim().is_empty()
+            || binding.pr.as_ref().is_some_and(|pr| pr.trim().is_empty())
+        {
+            return Err("blank Git binding".to_owned());
+        }
+        let receipt = norn_api::http_server::generate_random_hex_token()?;
+        let mut ids = BTreeMap::from([
+            ("repo", req.repo_id.as_str()),
+            ("rule", binding.rule.as_str()),
+            ("receipt", receipt.as_str()),
+        ]);
+        let action = if let Some(pr) = binding.pr.as_deref() {
+            ids.insert("pr", pr);
+            GIT_GOVERNANCE_ACTION
+        } else {
+            "code.judge_direct_git_push"
+        };
+        let payload = json!({
+            "actionId":action,"ids":ids,"idempotencyKey":receipt,
+            "input":{
+                "receipt_id":receipt,"ref_name":update.ref_name,
+                "old_oid":update.old_oid,"new_oid":update.new_oid,
+                "is_force_push":forced.contains(&update.ref_name),"reason":"git-receive-pack"
+            }
+        });
+        plans.push(Judgment { action, payload });
+    }
+    Ok(plans)
+}
+
+impl Judgment {
+    fn matches(&self, doc: &Value, actor: &str) -> bool {
+        let Some(row) = doc.pointer("/output/receipt") else {
+            return false;
+        };
+        let Some(input) = self.payload.get("input") else {
+            return false;
+        };
+        row.get("actor_id").and_then(Value::as_str) == Some(actor)
+            && row.get("id") == input.get("receipt_id")
+            && ["ref_name", "old_oid", "new_oid"]
+                .iter()
+                .all(|key| row.get(*key) == input.get(*key))
+            && row.get("pull_request_id").filter(|id| !id.is_null())
+                == self.payload.pointer("/ids/pr")
+    }
+}
+
 #[async_trait::async_trait]
 impl CellGovernanceBridge for RivetCellGovernanceBridge {
     async fn judge_git_push(
         &self,
         scope: &CellScope,
         req: &PushJudgmentRequest,
+        forced: &BTreeSet<String>,
         auth_headers: &HeaderMap,
     ) -> Result<PushPolicyDecision, String> {
-        let Ok(handle) = self.client.get_or_create(
-            CELL_ACTOR,
-            vec![cell_key(scope)],
-            GetOrCreateOptions::default(),
-        ) else {
-            return Ok(PushPolicyDecision::deny(
-                "governance.unavailable",
-                "cell actor handle unavailable for push judgment",
-            ));
-        };
-
-        let idempotency_key = git_push_idempotency_key(req);
-        let payload = match serde_json::to_string(&json!({
-            "actionId": GIT_GOVERNANCE_ACTION,
-            "ids": { "repo": req.repo_id },
-            "input": req,
-            "idempotencyKey": idempotency_key,
-        })) {
-            Ok(encoded) => encoded.into_bytes(),
-            Err(err) => {
-                return Ok(PushPolicyDecision::deny(
-                    "governance.encode_error",
-                    format!("failed to encode push judgment request: {err}"),
-                ));
-            }
-        };
-
-        let headers = build_governance_headers(auth_headers, scope);
         if !crate::router::scope_part(&scope.org_id, 128)
             || !crate::router::scope_part(&scope.environment_id, 64)
+            || scope.org_id != req.org_id
+            || scope.environment_id != req.environment_id
         {
-            return Ok(PushPolicyDecision::deny(
-                "scope.invalid",
-                "invalid Git actor scope",
-            ));
+            return Err("invalid Git actor scope".to_owned());
         }
-        let path = format!(
-            "/v2/actions/{GIT_GOVERNANCE_ACTION}?orgId={}&environmentId={}",
-            scope.org_id, scope.environment_id
-        );
-        let response = match handle
-            .fetch(
-                &path,
-                Method::POST,
-                headers,
-                Some(axum::body::Bytes::from(payload)),
+        let plans = judgments(req, forced, auth_headers)?;
+        let handle = self
+            .client
+            .get_or_create(
+                CELL_ACTOR,
+                vec![cell_key(scope)],
+                GetOrCreateOptions::default(),
             )
-            .await
-        {
-            Ok(resp) => resp,
-            Err(err) => {
-                return Ok(PushPolicyDecision::deny(
-                    "governance.transport_error",
-                    format!("cell actor push judgment request failed: {err}"),
-                ));
+            .map_err(|_err| "cell actor unavailable")?;
+        let headers = build_governance_headers(auth_headers, scope);
+        let mut last = None;
+        for suffix in ["/preflight", ""] {
+            for plan in &plans {
+                let path = format!(
+                    "/v2/actions/{}{suffix}?orgId={}&environmentId={}",
+                    plan.action, scope.org_id, scope.environment_id
+                );
+                let payload =
+                    serde_json::to_vec(&plan.payload).map_err(|_err| "invalid judgment")?;
+                let response = handle
+                    .fetch(&path, Method::POST, headers.clone(), Some(payload.into()))
+                    .await
+                    .map_err(|_err| "cell judgment unavailable")?;
+                let status = response.status();
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|_err| "incomplete cell judgment")?;
+                let doc: Value =
+                    serde_json::from_slice(&body).map_err(|_err| "invalid cell judgment")?;
+                if !suffix.is_empty() {
+                    if status != StatusCode::OK || doc != json!({"ok":true}) {
+                        return Ok(PushPolicyDecision::deny(
+                            "governance.preflight",
+                            "push preflight refused",
+                        ));
+                    }
+                    continue;
+                }
+                let decision = parse_governance_action_response(status, &body);
+                if !decision.allowed {
+                    return Ok(decision);
+                }
+                if !plan.matches(&doc, &req.actor) {
+                    return Err("push receipt mismatch".to_owned());
+                }
+                last = Some(decision);
             }
-        };
-
-        let status = response.status();
-        let body = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return Ok(PushPolicyDecision::deny(
-                    "governance.transport_error",
-                    format!("cell actor push judgment body interrupted: {err}"),
-                ));
-            }
-        };
-        Ok(parse_governance_action_response(status, &body))
+        }
+        last.ok_or_else(|| "missing push receipt".to_owned())
     }
 }
 
-/// Parse a `CellActor` `/v2/actions/code.judge_git_push` `HTTP` response fail-closed.
-///
-/// Only a `2xx` status carrying either an explicit `allowed: true` verdict (inside `output`
-/// or at the top level, with `ok` not `false`) or a committed `norn-code` receipt (`ok: true`
-/// with `output.receipt.verdict == "allowed"`) allows the push. Every refusal, non-`2xx`
-/// status, malformed payload, or missing allow verdict denies with a reason.
+/// Require a committed cell receipt. An unbound allow flag grants no authority.
 #[must_use]
 pub fn parse_governance_action_response(status: StatusCode, body: &[u8]) -> PushPolicyDecision {
     let Ok(doc) = serde_json::from_slice::<Value>(body) else {
@@ -237,54 +304,20 @@ pub fn parse_governance_action_response(status: StatusCode, body: &[u8]) -> Push
         return PushPolicyDecision::deny(code, reason);
     }
 
-    if let Some(output) = doc.get("output").and_then(Value::as_object) {
-        match output.get("allowed").and_then(Value::as_bool) {
-            Some(true) => {
-                let receipt = output
-                    .get("receiptHash")
-                    .or_else(|| doc.get("receiptHash"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                return PushPolicyDecision::allow(receipt);
-            }
-            Some(false) => {
-                let code = output
-                    .get("refusalCode")
-                    .or_else(|| output.get("code"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("governance.denied");
-                let reason = output
-                    .get("reason")
-                    .or_else(|| output.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("push denied by cell policy");
-                return PushPolicyDecision::deny(code, reason);
-            }
-            None => {
-                if doc.get("ok").and_then(Value::as_bool) == Some(true)
-                    && output
-                        .get("receipt")
-                        .and_then(|receipt| receipt.get("verdict"))
-                        .and_then(Value::as_str)
-                        == Some("allowed")
-                {
-                    let receipt = doc
-                        .get("receiptHash")
-                        .or_else(|| output.get("receiptHash"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    return PushPolicyDecision::allow(receipt);
-                }
-            }
-        }
+    if doc.pointer("/output/allowed") == Some(&Value::Bool(false)) {
+        return PushPolicyDecision::deny(
+            extract_str(&doc, &["/output/refusalCode", "/output/code"])
+                .unwrap_or("governance.denied"),
+            extract_str(&doc, &["/output/reason"]).unwrap_or("push denied"),
+        );
     }
-
-    if doc.get("allowed").and_then(Value::as_bool) == Some(true) {
-        let receipt = doc
-            .get("receiptHash")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        return PushPolicyDecision::allow(receipt);
+    if doc.get("ok") == Some(&Value::Bool(true))
+        && doc.get("allowed").is_none()
+        && doc.pointer("/output/allowed").is_none()
+        && extract_str(&doc, &["/output/receipt/verdict"]) == Some("allowed")
+        && let Some(hash) = extract_str(&doc, &["/receiptHash"])
+    {
+        return PushPolicyDecision::allow(Some(hash.to_owned()));
     }
 
     PushPolicyDecision::deny(
@@ -304,14 +337,7 @@ fn extract_str<'a>(doc: &'a Value, pointers: &[&str]) -> Option<&'a str> {
     None
 }
 
-fn git_push_idempotency_key(req: &PushJudgmentRequest) -> String {
-    let encoded = serde_json::to_string(req).unwrap_or_default();
-    let digest = sha256_hex(encoded.as_bytes());
-    let short = digest.get(..24).unwrap_or(digest.as_str());
-    format!("git-push-{short}")
-}
-
-fn build_governance_headers(auth_headers: &HeaderMap, scope: &CellScope) -> HeaderMap {
+pub(crate) fn build_governance_headers(auth_headers: &HeaderMap, scope: &CellScope) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (name, value) in auth_headers {
         if matches!(
@@ -531,10 +557,20 @@ impl GitRepoService {
         verify_push_reachability(&current, &incoming, &req.commands)?;
 
         let scope = self.config.scope();
+        let mut forced = BTreeSet::new();
+        let mut verified = VerifiedLayers::new();
+        for cmd in &req.commands {
+            if self
+                .rewrites_history(&current, &incoming, cmd, &mut verified)
+                .await?
+            {
+                forced.insert(cmd.ref_name.clone());
+            }
+        }
         let judgment_req = build_judgment_request(&self.config, actor, &req.commands);
         let decision = match self
             .governance
-            .judge_git_push(&scope, &judgment_req, auth_headers)
+            .judge_git_push(&scope, &judgment_req, &forced, auth_headers)
             .await
         {
             Ok(verdict) => verdict,
@@ -664,8 +700,9 @@ impl GitRepoService {
     }
 
     /// Dispatch a Git Smart `HTTP` or compaction request against this repository service.
-    pub async fn handle_http(
+    async fn handle_http(
         &self,
+        actor: &str,
         method: &Method,
         path: &str,
         query: &str,
@@ -675,7 +712,9 @@ impl GitRepoService {
         let suffix = git_subpath(path);
         match (method.as_str(), suffix) {
             ("GET", "info/refs") => self.handle_info_refs_http(query).await,
-            ("POST", "git-receive-pack") => self.handle_receive_pack_http(headers, body).await,
+            ("POST", "git-receive-pack") => {
+                self.handle_receive_pack_http(actor, headers, body).await
+            }
             ("POST", "git-upload-pack") => self.handle_upload_pack_http(body).await,
             ("POST", "compact") => self.handle_compact_http(body).await,
             _ => json_refusal_rivet_response(
@@ -712,12 +751,12 @@ impl GitRepoService {
         }
     }
 
-    async fn handle_receive_pack_http(&self, headers: &HeaderMap, body: &[u8]) -> Response {
-        let actor = headers
-            .get("x-norn-actor")
-            .and_then(|val| val.to_str().ok())
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or("anonymous");
+    async fn handle_receive_pack_http(
+        &self,
+        actor: &str,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Response {
         match self.receive_pack(actor, body, headers).await {
             Ok(outcome) if outcome.applied => git_wire_response(
                 200,
@@ -971,6 +1010,50 @@ impl GitRepoService {
         Ok(bytes)
     }
 
+    async fn rewrites_history(
+        &self,
+        manifest: &GitRepoManifest,
+        incoming: &BTreeMap<GitOid, GitObject>,
+        cmd: &ReceivePackCommand,
+        verified: &mut VerifiedLayers,
+    ) -> Result<bool, GitLakeError> {
+        if cmd.old_oid.is_zero() {
+            return Ok(false);
+        }
+        if cmd.new_oid.is_zero() || !cmd.ref_name.starts_with("refs/heads/") {
+            return Ok(true);
+        }
+        let mut queue = VecDeque::from([cmd.new_oid.clone()]);
+        let mut seen = BTreeSet::new();
+        while let Some(oid) = queue.pop_front() {
+            if oid == cmd.old_oid {
+                return Ok(false);
+            }
+            if !seen.insert(oid.clone()) {
+                continue;
+            }
+            if seen.len() > 100_000 {
+                return Err(GitLakeError::Protocol(
+                    "ancestry traversal limit exceeded".to_owned(),
+                ));
+            }
+            let stored;
+            let object = if let Some(obj) = incoming.get(&oid) {
+                obj
+            } else {
+                stored = self.fetch_object(manifest, &oid, verified).await?;
+                &stored
+            };
+            if object.kind != GitObjectKind::Commit {
+                return Err(GitLakeError::InvalidObject(
+                    "branch target must be a commit".to_owned(),
+                ));
+            }
+            queue.extend(parse_commit_parents_and_tree(&object.body).1);
+        }
+        Ok(true)
+    }
+
     async fn fetch_object(
         &self,
         manifest: &GitRepoManifest,
@@ -1148,16 +1231,21 @@ impl Actor for GitRepoActor {
         _ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
-        if let Some(refused) = collect_body(GIT_REPO_ACTOR, &mut req, GIT_MAX_BODY_BYTES).await {
-            return Ok(refused.into());
-        }
+        let target = crate::router::RouteTarget::GitRepo {
+            scope: self.service.config.scope(),
+            repo_id: self.service.config.repo_id.clone(),
+        };
+        let actor = match crate::access::admit(&target, &mut req, GIT_MAX_BODY_BYTES).await {
+            Ok(actor) => actor,
+            Err(refused) => return Ok(refused.into()),
+        };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
         let headers = req.headers().clone();
         let response = self
             .service
-            .handle_http(&method, &path, &query, &headers, req.body())
+            .handle_http(&actor.user_id, &method, &path, &query, &headers, req.body())
             .await;
         Ok(response.into())
     }

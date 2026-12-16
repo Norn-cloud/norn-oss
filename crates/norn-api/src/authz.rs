@@ -9,6 +9,10 @@ use crate::{
 pub enum Operation {
     /// Read the admitted definitions.
     ReadDefinitions,
+    /// Query storage subject to cell disclosure checks.
+    QueryStorage,
+    /// Access raw tenant storage or administer its indexes.
+    ManageStorage,
     /// Invoke the named admitted action.
     CallAction(String),
     /// Admit, install or retire a retained (non-kernel) definition.
