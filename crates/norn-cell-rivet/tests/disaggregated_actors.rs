@@ -302,7 +302,7 @@ fn governance_response_parser_is_strictly_fail_closed() {
 async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Result<()> {
     let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
     let bridge = Arc::new(ToggleGovernanceBridge::new(false));
-    let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::clone(&bridge);
+    let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::<ToggleGovernanceBridge>::clone(&bridge);
     let config = GitRepoConfig::new("org_acme", "prod", "app-repo");
     let service = GitRepoService::new(Arc::clone(&store), config, bridge_dyn);
 
