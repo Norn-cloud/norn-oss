@@ -509,7 +509,7 @@ async fn hybrid_count_includes_matches_beyond_fusion_window() -> Result<()> {
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.total_hits, 65);
     let untrusted: SearchQueryRequest = serde_json::from_value(serde_json::to_value(&request)?)?;
-    assert!(untrusted.visibility.is_empty());
+    assert_eq!(untrusted.visibility, Vec::<(String, String)>::new());
     assert_eq!(svc.query(&untrusted).await?.total_hits, 0);
     Ok(())
 }
@@ -798,7 +798,10 @@ async fn assert_analytics_pin_safe_gc(
     let gc_after_release = restarted.gc().await?;
     assert_eq!(gc_after_release.gc_floor, 3);
     assert_eq!(gc_after_release.deleted_segment_ids, vec!["seg-001"]);
-    assert!(restarted.gc().await?.deleted_segment_ids.is_empty());
+    assert_eq!(
+        restarted.gc().await?.deleted_segment_ids,
+        Vec::<String>::new()
+    );
     assert!(matches!(
         store.get(&seg1_key).await,
         Err(BlobError::NotFound(_))
@@ -823,12 +826,7 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     ));
     let slice = store.get_range("lake/org/dev/seg.bin", 3, 9).await?;
     assert_eq!(slice, b"def012");
-    assert!(
-        store
-            .get_range("lake/org/dev/seg.bin", 12, 12)
-            .await?
-            .is_empty()
-    );
+    assert_eq!(store.get_range("lake/org/dev/seg.bin", 12, 12).await?, b"");
     assert!(store.get_range("lake/org/dev/seg.bin", 8, 7).await.is_err());
     assert!(
         store
