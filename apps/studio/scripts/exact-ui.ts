@@ -1,5 +1,7 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
 import { admission, hash } from "./screen-admission.ts"
+import { draftStep, historyLimit, lastRevision, revisionStep, screenLimit } from "./screen-state.ts"
+import { exploreScreens } from "./explore-screens.ts"
 import { checkScreenChanges } from "./check-screen-changes.ts"
 import { openScreen, overview } from "./open-screen.ts"
 import { previewCell, provisionOrders, purchasingCell } from "./preview-cell.ts"
@@ -76,36 +78,44 @@ export function compileSource(code: string) {
   }))
 }
 
+const previousPolicy = "16ebef95c0d65cd404d29ad195aa6789c1803f4ec2314e498460322e06505d9b"
+
 export function catalog(path: string) {
   const db = new Database(path, { create: true })
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS screens(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS screen_source(id TEXT, rev INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(id,rev));
     CREATE TABLE IF NOT EXISTS screen_decision(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, decision TEXT NOT NULL)`)
-  type Stored = {id:string; rev:number; body:string; decision:string|null}
-  const entries = db.query<Stored, []>(`SELECT s.id,s.rev,s.body,d.decision FROM screens s
-    LEFT JOIN screen_decision d ON d.id=s.id AND d.rev=s.rev ORDER BY s.rowid LIMIT 25`)
+  type Stored = {id:string; rev:number; body:string; decision:string|null; recordedRev:number|null}
+  const entries = db.query<Stored, []>(`SELECT s.id,s.rev,s.body,d.decision,d.rev AS recordedRev FROM screens s
+    LEFT JOIN screen_decision d ON d.id=s.id ORDER BY s.rowid LIMIT ${screenLimit+1}`)
   const known = new Map<string,string>()
   function inspect(recheck = false) {
     const rows = entries.all()
-    if (rows.length > 24) throw Error("Screen limit reached")
-    return rows.map(({id,rev,body,decision}) => {
+    if (rows.length > screenLimit) throw Error("Screen limit reached")
+    return rows.map(({id,rev,body,decision,recordedRev}) => {
+      if (recordedRev !== null && recordedRev !== rev) throw Error("Screen decision revision mismatch")
       const snapshot = read.get(id,rev)
-      if (!snapshot || !Number.isSafeInteger(rev) || rev < 1) throw Error("Missing screen revision")
+      if (!snapshot || !Number.isSafeInteger(rev) || rev < 1 || rev > lastRevision) throw Error("Missing screen revision")
       const key = hash([id,rev,body,decision,new Bun.CryptoHasher("sha256").update(snapshot.snapshot).digest("hex")])
       if (recheck || known.get(id) !== key) {
         const plan = compileSource(version(id,rev).getText("source").toString())
         if (plan.id !== id || JSON.stringify(plan) !== body) throw Error("Screen source and projection disagree")
-        const prior = decision ? JSON.parse(decision) : undefined
+        const prior = decision === null ? undefined : JSON.parse(decision)
+        if (decision !== null && (!prior?.facts || !prior.definitions)) throw Error("Invalid screen decision")
         const base = prior ? prior.facts.base : rev - 1
         const mode = prior ? prior.facts.mode : "apply"
         const audit = policy().check(plan, {base,parent:rev-1,revision:rev,mode})
-        if (prior && (prior.facts.bindings !== audit.facts.bindings || prior.facts.content !== audit.facts.content ||
+        const policyChanged = !!prior && prior.definitions.policy !== audit.definitions.policy
+        if (prior && (hash(prior.definitions) !== prior.facts.bindings ||
+          !/^[a-f0-9]{64}$/.test(prior.definitions.policy) ||
+          hash({...prior.definitions, policy:audit.definitions.policy}) !== audit.facts.bindings ||
+          (policyChanged && prior.definitions.policy !== previousPolicy) ||
           prior.facts.revision !== rev || prior.facts.screen !== id || prior.facts.parent !== rev - 1 ||
-          hash(prior.definitions) !== audit.facts.bindings || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
+          prior.facts.content !== audit.facts.content || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
           throw Error("Screen admission changed")
         known.set(id,key)
-        if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior }
+        if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior, policyChanged }
       }
       return {...JSON.parse(body),revision:rev}
     })
@@ -119,12 +129,16 @@ export function catalog(path: string) {
     return doc
   }
   const apply = db.transaction((source: string, expected: number, merge = false) => {
-    if (!Number.isSafeInteger(expected) || expected < 0 || expected > 2147483646) throw Error("Invalid expected revision")
     let s = compileSource(source)
-    const current = db.query<{rev:number}, [string]>("SELECT rev FROM screens WHERE id=?").get(s.id)?.rev ?? 0
-    if (current !== expected && (!merge || expected >= current || !read.get(s.id, expected)))
-      throw Error("Revision conflict. Current revision is " + current)
-    if (list().length >= 24 && !current) throw Error("Screen limit reached")
+    const screens = list()
+    const current = screens.find(page => page.id === s.id)?.revision ?? 0
+    const available = expected === current || (Number.isSafeInteger(expected) && expected > 0 && !!read.get(s.id, expected))
+    const decide = (same:boolean) => revisionStep(current,expected,merge,available,screens.length,same)
+    switch (decide(false)) {
+      case "invalid": throw Error("Invalid expected revision")
+      case "conflict": throw Error("Revision conflict. Current revision is " + current)
+      case "full": throw Error("Screen limit reached")
+    }
     const doc = version(s.id, expected)
     doc.getText("source").update(source)
     doc.commit()
@@ -138,14 +152,15 @@ export function catalog(path: string) {
     }
     const body = JSON.stringify(s)
     const same = current && db.query("SELECT 1 FROM screens WHERE id=? AND body=?").get(s.id, body)
-    const rev = same ? current : current + 1
-    if (!same) {
-      const decision = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
-      db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
-      db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
-      db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
-      db.run("DELETE FROM screen_source WHERE id=? AND rev<=?", [s.id, rev - 32])
-    }
+    const step = decide(!!same)
+    if (step === "retry") return { id:s.id, revision:current }
+    if (step !== "write") throw Error("Revision limit reached")
+    const rev = current + 1
+    const decision = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
+    db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, body])
+    db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
+    db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
+    db.run("DELETE FROM screen_source WHERE id=? AND rev<=?", [s.id, rev - historyLimit])
     return { id: s.id, revision: rev }
   })
   function source(id: string) {
@@ -314,19 +329,20 @@ async function serve(dir: string, path: string, source?: string) {
   if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
   const host = "127.0.0.1:8765"
   const updates = new EventTarget()
-  const drafts = new Map<string,{code:string; ticket:string; plan:ReturnType<typeof compileSource>}>()
+  type Draft = {id:string; code:string; ticket:string; plan:ReturnType<typeof compileSource>}
+  let drafts: Draft[] = []
   function list() {
     const saved = db.list()
-    for (const page of saved) drafts.delete(page.id)
-    return [...saved, ...Array.from(drafts.values(),d => ({...d.plan,revision:1,ticket:d.ticket}))].slice(0,24)
+    drafts = draftStep(saved.map(page => page.id),drafts,{kind:"refresh"}).drafts
+    return [...saved, ...drafts.map(d => ({...d.plan,revision:1,ticket:d.ticket}))]
   }
   function preview(code: string) {
     const plan = compileSource(code)
     policy().check(plan)
-    const pages = list()
-    if (pages.length >= 24 || pages.some(p=>p.id === plan.id)) throw Error("Page conflict")
-    const ticket = crypto.randomUUID()
-    drafts.set(plan.id,{code,plan,ticket})
+    const next = draftStep(db.list().map(page => page.id),drafts,
+      {kind:"preview",draft:{id:plan.id,code,plan,ticket:crypto.randomUUID()}})
+    drafts = next.drafts
+    if (!next.accepted) throw Error("Page conflict")
     updates.dispatchEvent(new Event("change"))
     return {id:plan.id,title:plan.title,revision:1}
   }
@@ -352,11 +368,13 @@ async function serve(dir: string, path: string, source?: string) {
           const input = await req.json()
           if (typeof input.source === "string" && Object.keys(input).length === 1)
             return Response.json(preview(input.source))
-          const draft = drafts.get(input.id)
-          if (!draft || draft.ticket !== input.ticket || typeof input.save !== "boolean" ||
-              Object.keys(input).sort().join() !== "id,save,ticket") throw Error("Page changed")
-          if (input.save) db.apply(draft.code, 0)
-          drafts.delete(input.id)
+          if (typeof input.save !== "boolean" || Object.keys(input).sort().join() !== "id,save,ticket")
+            throw Error("Page changed")
+          const next = draftStep(db.list().map(page => page.id),drafts,
+            {kind:input.save ? "save" : "dismiss",id:input.id,ticket:input.ticket})
+          if (next.save) db.apply(next.save.code, 0)
+          drafts = next.drafts
+          if (!next.accepted) throw Error("Page changed")
           updates.dispatchEvent(new Event("change"))
           return Response.json({status:input.save ? "saved" : "dismissed"})
         } catch { return new Response(null,{status:409}) }
@@ -460,7 +478,7 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
         .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
       const saved = catalog(file)
       try {
-        return {native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
+        return {laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
       } finally { saved.close() }
     }
     if (cmd === "source" && db && !rev) {

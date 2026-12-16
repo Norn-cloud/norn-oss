@@ -11,7 +11,7 @@ const dir = join(import.meta.dir,"../exact")
 const original = readFileSync(join(dir,"collections.screen.ts"),"utf8")
 
 test("native action checks consecutive revisions, stale merges, widths, bounds and denial", () => {
-  expect(checkScreenChanges(dir)).toEqual({checked:216,accepted:39,refused:177})
+  expect(checkScreenChanges(dir)).toEqual({checked:335,accepted:80,refused:255})
 },30000)
 
 test("typed inputs and OpenUI reach the same native screen decision facts", () => {
@@ -108,3 +108,42 @@ test("only bounded, single-segment deep links receive the application shell", ()
   for (const path of ["/studio/../.gen","/dashboards/","/orders/x","/studio/%2F","/operations/example.js","/dashboards/"+"x".repeat(41)])
     expect(previewRoute(path)).toBe(false)
 })
+
+test("failed snapshot persistence rolls back the projection and decision, stale decisions fail closed", () => {
+  const tmp = mkdtempSync(join(tmpdir(),"screen-rollback-"))
+  const file = join(tmp,"catalog.sqlite")
+  const db = catalog(file)
+  const raw = new Database(file)
+  try {
+    db.apply(original,0)
+    const next = original.replace('"Collections"','"Cash position"')
+    raw.exec("CREATE TRIGGER stop BEFORE INSERT ON screen_source BEGIN SELECT RAISE(ABORT,'storage failed'); END")
+    expect(() => db.apply(next,1)).toThrow("storage failed")
+    expect(db.list()[0]).toMatchObject({title:"Collections",revision:1})
+    expect(db.verify()[0]).toMatchObject({recorded:true,policyChanged:false,revision:1})
+    raw.exec("DROP TRIGGER stop")
+    expect(db.apply(next,1).revision).toBe(2)
+    raw.run("UPDATE screen_decision SET rev=1")
+    expect(() => db.list()).toThrow("decision revision mismatch")
+    raw.run("UPDATE screen_decision SET rev=2,decision='null'")
+    expect(() => db.list()).toThrow("Invalid screen decision")
+  } finally { raw.close(); db.close(); rmSync(tmp,{recursive:true,force:true}) }
+})
+
+test("an expired snapshot cannot be made mergeable by restoring its bytes", () => {
+  const tmp = mkdtempSync(join(tmpdir(),"screen-history-"))
+  const file = join(tmp,"catalog.sqlite")
+  const db = catalog(file)
+  const raw = new Database(file)
+  try {
+    const change = (i:number) => original.replace('"Collections"','"Collections '+i+'"')
+    db.apply(change(1),0)
+    raw.run("CREATE TEMP TABLE first_revision AS SELECT * FROM screen_source")
+    for (let i=2;i<=33;i++) db.apply(change(i),i-1)
+    expect(raw.query("SELECT min(rev) AS first,count(*) AS total FROM screen_source").get()).toEqual({first:2,total:32})
+    raw.run("INSERT INTO screen_source SELECT * FROM first_revision")
+    expect(() => db.apply(change(1),1,true)).toThrow("Revision conflict")
+    expect(db.apply(change(2).replace('"due"','"received"'),2,true).revision).toBe(34)
+    expect(db.list()[0]).toMatchObject({title:"Collections 33",revision:34})
+  } finally { raw.close(); db.close(); rmSync(tmp,{recursive:true,force:true}) }
+},30000)

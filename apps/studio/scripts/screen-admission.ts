@@ -48,7 +48,9 @@ function load(dir: string, name: string) {
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact"]))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
-  return { artifacts, receipt: String(checked.receiptSha256) }
+  if (name === "screen-change" && (checked.lawHonestySummary?.total !== 7 ||
+      checked.lawHonestySummary.byEnforcement?.enforced !== 7)) throw Error("Missing screen law enforcement")
+  return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }
 }
 
 export function checkBindings(artifacts: Artifact[], drawer: boolean) {
@@ -117,8 +119,14 @@ export function admission(dir: string) {
     const blocks = plan.blocks.flatMap(b => b.kind === "columns" ? b.children : [b])
     const count = (kind:string) => blocks.filter(b => b.kind === kind).length
     const width = Math.max(0,...rendered.bands.map(b => b.blocks.reduce((n,block) => n + block.tiles.length,0)))
+    const displayed = rendered.bands.flatMap(band => band.blocks)
+    const keys = blocks.flatMap(block => block.kind === "row" ? block.keys : [])
+    const tiles = displayed.flatMap(block => block.tiles.map(tile => tile.id))
+    if (!isDeepStrictEqual(keys, tiles)) throw Error("Metric bindings changed during layout")
     const facts = { screen:plan.id, content:hash(plan), bindings, ...transition,
       bands:plan.blocks.length, width, card_limit:limits.cards,
+      tables:displayed.filter(block => block.kind === "orders").length,
+      metrics:keys.length, tiles:tiles.length, drawer_position:blocks.findIndex(block => block.kind === "drawer")+1,
       collections:count("orders"), charts:count("chart"), drawers:count("drawer"), reviews:count("review") }
     const key = hash(facts)
     const result = compiled(policy.artifacts, file => run(["perform","studio.admit","--artifacts",file,
@@ -129,5 +137,5 @@ export function admission(dir: string) {
       !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
     return { facts, definitions, receipt: String(result.receipt.receiptHash) }
   }
-  return {check, bindings}
+  return {check, bindings, laws:policy.laws}
 }

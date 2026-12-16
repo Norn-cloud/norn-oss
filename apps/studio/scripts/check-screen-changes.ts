@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 export function checkScreenChanges(dir: string) {
   const valid = { screen:"test",content:"a".repeat(64),bindings:"b".repeat(64),base:0,parent:0,revision:1,mode:"apply",
-    bands:1,width:1,card_limit:4,collections:0,charts:0,drawers:0,reviews:0 }
+    bands:1,width:1,card_limit:4,tables:0,metrics:1,tiles:1,drawer_position:0,collections:0,charts:0,drawers:0,reviews:0 }
   const steps:unknown[] = []
   let accepted = 0
   function add(change:Partial<typeof valid>, code:string, role="designer") {
@@ -28,6 +28,16 @@ export function checkScreenChanges(dir: string) {
     {mode:"replace"},{card_limit:0},{card_limit:7},{base:-1},{width:7},{revision:0}])
     add(invalid,"action.invalid_input")
   add({parent:2147483646,base:2147483646,revision:2147483647,bands:12},"")
+  for (let age=0;age<=33;age++)
+    add({parent:34,base:34-age,revision:35,mode:"merge"}, age<32 ? "" : "studio.screen_change.retained_base")
+  for (let collections=0;collections<=1;collections++) for (let tables=0;tables<=1;tables++)
+    add({collections,tables}, collections===tables ? "" : "studio.screen_change.collection_tables")
+  for (let metrics=0;metrics<=4;metrics++) for (let tiles=0;tiles<=4;tiles++)
+    add({metrics,tiles,width:tiles}, metrics===tiles ? "" : "studio.screen_change.metric_count")
+  for (let drawers=0;drawers<=1;drawers++) for (let drawer_position=0;drawer_position<=24;drawer_position++)
+    add({drawers,drawer_position}, drawers===drawer_position ? "" : "studio.screen_change.drawer_first")
+  for (const invalid of [{tables:2},{metrics:5},{tiles:5},{drawer_position:25},{parent:2147483647},{revision:2147483648}])
+    add(invalid,"action.invalid_input")
   add({},"action.permission_denied","viewer")
   const temp = mkdtempSync(join(tmpdir(),"screen-changes-"))
   try {

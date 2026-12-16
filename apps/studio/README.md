@@ -109,10 +109,33 @@ runs the rules again. An older screen without a saved decision gets a fresh chec
 and is marked unrecorded in the verification report.
 
 `bun run ui verify` checks the built-in layouts, example files and saved revisions.
-It also runs [216 native cases](scripts/check-screen-changes.ts), including every
-combination of apply or merge, base and parent 0–3 and target 1–5, and all widths
-0–6 against card limits 1–6. This is bounded evidence. Rechecking in a fresh cell
-produces a new evaluation receipt. It cannot authenticate a previous local database.
+It also runs these independent checks.
+
+- **Runtime enforcement.** The [seven native invariants](exact/screen-change.norn.ts)
+  require a single revision advance, a current or merged base within the 32 retained
+  revisions, a bounded metric width, matching table and collection counts, matching
+  tile and metric counts, and a leading drawer when present. The adapter compares
+  metric identifiers in order. The [335 native action cases](scripts/check-screen-changes.ts)
+  check successes, individual refusal codes, input bounds and access denial.
+- **Exhaustive finite exploration.** The [explorer](scripts/explore-screens.ts)
+  starts empty and follows 21 events until there are no new states. It tracks three
+  named pages, ordered drafts, current and stale ticket classes, and the number of
+  other saved pages up to capacity 24. It includes refresh, restart and competing
+  saves. It compares the [live preview rules](scripts/screen-state.ts) to independent
+  expectations and returns a shortest failing trace. Other pages can consume slots
+  but have no identity in this model. Restart clears pending drafts by construction.
+- **Bounded checks.** Revision decisions cover parents 0–35 and both upper
+  boundaries, including missing snapshots and retries. The presentation matrix
+  crosses eight views with scalar, collection and fixed sizes 0–200 plus the
+  maximum safe integer under all 36 pill and card limit pairs. The layout check
+  uses every ordered subset of the four metrics, all contiguous row partitions,
+  adjacent two-column groupings and card limits 1–6 in a fixed surrounding page.
+
+These checks do not enumerate arbitrary screen programs, concurrent database
+schedules or browser states. A fresh cell issues a new evaluation receipt and
+cannot authenticate a previous local database. The preceding three-law policy
+can be rechecked under the new rules when its domain pins still match. The
+report marks this as `policyChanged` and leaves the original decision intact.
 
 The screen adapter checks layout structure and binding names. The kernel checks the
 supplied change facts. It does not interpret Exact markup, establish visual quality,
