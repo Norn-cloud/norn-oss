@@ -480,7 +480,9 @@ impl SearchActorService {
             .iter()
             .map(|d| d.object_path.clone())
             .collect();
-        if !live_docs.is_empty() {
+        if live_docs.is_empty() {
+            self.stage_segments(&pending).await?;
+        } else {
             let config = req.build_config.unwrap_or_default();
             let encoded = SegmentBuilder::rebuild_prepared(
                 &seg_id,
@@ -494,8 +496,6 @@ impl SearchActorService {
             pending.push(self.segment_key(&seg_id));
             self.stage_segments(&pending).await?;
             self.publish_segment(&encoded).await?;
-        } else {
-            self.stage_segments(&pending).await?;
         }
 
         let committed = self.advance_manifest(Some(&current), &next).await?;
