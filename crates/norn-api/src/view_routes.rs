@@ -322,7 +322,7 @@ pub fn query_decision<E: SqlEngine>(
             slot = DecisionSlot {
                 actor: actor.to_owned(),
                 view: view_id.to_owned(),
-                cache: Default::default(),
+                cache: norn_checker::decision::DecisionCache::default(),
             };
         }
         let evaluated = slot.cache.evaluate(&goal, view, &rows.rows);

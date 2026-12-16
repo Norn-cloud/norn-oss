@@ -112,6 +112,9 @@ fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error
     let shifted = evaluate(&goal, &view, &rows).map_err(|b| format!("{b:?}"))?;
     assert_eq!(shifted.through, 11);
     assert_eq!(shifted.blocker, Some(Blocker::UnqualifiedForecast));
-    assert!(shifted.frontier.is_empty());
+    assert_eq!(
+        shifted.frontier,
+        [] as [norn_checker::decision::Alternative; 0]
+    );
     Ok(())
 }

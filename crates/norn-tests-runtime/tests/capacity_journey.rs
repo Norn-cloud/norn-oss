@@ -69,7 +69,10 @@ fn authored_attendance_to_closed_periods_and_capacity() -> Result<(), Box<dyn st
                 outcome.blocker,
                 Some(norn_checker::decision::Blocker::UnqualifiedForecast)
             );
-            assert!(outcome.frontier.is_empty());
+            assert_eq!(
+                outcome.frontier,
+                [] as [norn_checker::decision::Alternative; 0]
+            );
         }
     }
     Ok(())

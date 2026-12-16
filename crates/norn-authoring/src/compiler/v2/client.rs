@@ -91,7 +91,10 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             let mut fields = Fields::new();
             for column in view["select"].as_array().map_or(&[][..], Vec::as_slice) {
                 let mut ty = field(&column["ty"])?;
-                if column["value"]["kind"] == "aggregate" && column["value"]["fun"] == "count" {
+                if column.get("value").is_some_and(|value| {
+                    value.get("kind").and_then(Value::as_str) == Some("aggregate")
+                        && value.get("fun").and_then(Value::as_str) == Some("count")
+                }) {
                     let Field::Int(lo, hi) = ty else {
                         return Err("client schema: row count must be an integer".to_owned());
                     };
@@ -649,8 +652,7 @@ fn action_meta(action: &Action, objects: &BTreeMap<String, Object>) -> String {
     let review = action
         .review_subject
         .as_ref()
-        .map(|name| format!(",\"reviewSubject\":{}", quote(name)))
-        .unwrap_or_default();
+        .map_or_default(|name| format!(",\"reviewSubject\":{}", quote(name)));
     format!(
         "{{\"consumption\":{},\"requiredConfirmation\":{}{review}}}",
         quote(CONSUMPTION.get(consumption).copied().unwrap_or_default()),

@@ -469,7 +469,7 @@ impl Model {
                 setting_artifacts,
                 definition_work,
                 pack_dict: std::sync::OnceLock::new(),
-                observations: Default::default(),
+                observations: crate::observation_quality::ObservationCache::default(),
                 has_normalized_keys,
             }),
         })
