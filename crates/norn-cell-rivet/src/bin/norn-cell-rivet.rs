@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
     if let Some(dir) = &lake_dir {
         let store = LocalFsBlobStore::open(PathBuf::from(dir))
             .with_context(|| format!("open NORN_LAKE_DIR `{dir}`"))?;
-        install_blob_store(Arc::new(store));
+        install_blob_store(Arc::new(store))?;
     }
     let secure_transport = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
         uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.authority().is_some()

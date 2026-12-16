@@ -64,7 +64,8 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
     })?;
     if first == Some("v2") && matches!(second, Some("search" | "analytics")) {
         validate_route_path(path)?;
-        if scope.org_id.contains("..") || scope.environment_id.contains("..") {
+        if !safe_route_segment(&scope.org_id, 128) || !safe_route_segment(&scope.environment_id, 64)
+        {
             return Err(RouteError {
                 code: "route.invalid_scope",
                 message: "invalid storage scope".to_owned(),
@@ -281,7 +282,7 @@ fn parse_git_route_target(path: &str) -> Result<RouteTarget, RouteError> {
             message: format!("invalid git environment segment `{env}`"),
         });
     }
-    if !safe_route_segment(repo, 128) || repo == "manifest.json" {
+    if !safe_route_segment(repo, 128) {
         return Err(RouteError {
             code: "route.invalid_repo",
             message: format!("invalid git repo segment `{repo}`"),
@@ -336,6 +337,7 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
         if matches!(
             text,
             "authorization"
+                | "content-encoding"
                 | "content-type"
                 | "if-none-match"
                 | "x-norn-dev-token"
@@ -406,7 +408,9 @@ fn resolve_scope(query: &str) -> Result<CellScope, &'static str> {
 }
 
 fn safe_route_segment(part: &str, max_len: usize) -> bool {
-    !part.contains("..") && scope_part(part, max_len)
+    !part.contains("..")
+        && scope_part(part, max_len)
+        && crate::blob_store::validate_safe_segment("scope", part).is_ok()
 }
 
 pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {

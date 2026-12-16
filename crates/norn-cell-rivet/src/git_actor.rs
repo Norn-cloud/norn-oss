@@ -571,6 +571,21 @@ impl GitRepoService {
         Ok(advertise_refs(service, manifest.hash_format, &refs))
     }
 
+    fn coordination(&self) -> Result<Arc<crate::blob_store::StorageScope>, GitLakeError> {
+        Ok(self.store.storage_scope(&self.manifest_key()?))
+    }
+
+    async fn recover_layers(&self, manifest: &GitRepoManifest) -> Result<(), GitLakeError> {
+        let live = manifest
+            .layers
+            .iter()
+            .map(|layer| layer.object_path.clone())
+            .collect();
+        crate::blob_store::finish_cleanup(self.store.as_ref(), &self.manifest_key()?, &live)
+            .await
+            .map_err(|err| GitLakeError::Storage(err.to_string()))
+    }
+
     #[doc = "`pub async fn receive_pack(&self, actor: &str, body: &[u8], auth_headers: &HeaderMap) -> Result<ReceivePackOutcome, GitLakeError>`\n\n# Errors\n\n`Result<ReceivePackOutcome, GitLakeError>`"]
     pub async fn receive_pack(
         &self,
@@ -586,9 +601,12 @@ impl GitRepoService {
         }
         ensure_unique_command_refs(&req.commands)?;
 
+        let coordination = self.coordination()?;
+        let _writer = coordination.gate.write().await;
         let mut incoming = decode_incoming_pack(&self.config, &req.pack_bytes)?;
         let (current, cas_version, parent_sha256) = self.load_manifest_with_version().await?;
         verify_expected_old_oids(&current, &req.commands)?;
+        check_ref_namespace(&current, &req.commands)?;
         verify_push_reachability(&current, &mut incoming, &req.commands)?;
 
         let scope = self.config.scope();
@@ -637,6 +655,7 @@ impl GitRepoService {
                 ));
             }
         };
+        self.recover_layers(&current).await?;
         let new_layer = self.stage_l0_layer(&current, &incoming, next_gen).await?;
         let layer_id = new_layer.as_ref().map(|meta| meta.layer_id.clone());
         let (next_manifest, updated_refs) =
@@ -662,6 +681,8 @@ impl GitRepoService {
 
     #[doc = "`pub async fn upload_pack(&self, body: &[u8]) -> Result<Vec<u8>, GitLakeError>`\n\n# Errors\n\n`Result<Vec<u8>, GitLakeError>`"]
     pub async fn upload_pack(&self, body: &[u8]) -> Result<Vec<u8>, GitLakeError> {
+        let coordination = self.coordination()?;
+        let _reader = coordination.gate.read().await;
         let req = parse_upload_pack_request(self.config.hash_format, body)?;
         let manifest = self.load_manifest().await?;
         for want in &req.wants {
@@ -694,7 +715,10 @@ impl GitRepoService {
         &self,
         min_l0_layers: usize,
     ) -> Result<Option<CompactionOutcome>, GitLakeError> {
+        let coordination = self.coordination()?;
+        let _writer = coordination.gate.write().await;
         let (manifest, cas_version, parent_sha256) = self.load_manifest_with_version().await?;
+        self.recover_layers(&manifest).await?;
         let l0_layers: Vec<PackLayerMeta> = manifest
             .layers
             .iter()
@@ -741,6 +765,9 @@ impl GitRepoService {
         self.commit_manifest(&next_manifest, cas_version.as_ref())
             .await?;
 
+        if let Err(err) = self.recover_layers(&next_manifest).await {
+            tracing::warn!(error=%err,"pack cleanup pending");
+        }
         Ok(Some(outcome))
     }
 
@@ -759,7 +786,7 @@ impl GitRepoService {
             ("POST", "git-receive-pack") => {
                 self.handle_receive_pack_http(actor, headers, body).await
             }
-            ("POST", "git-upload-pack") => self.handle_upload_pack_http(body).await,
+            ("POST", "git-upload-pack") => self.handle_upload_pack_http(headers, body).await,
             ("POST", "compact") => self.handle_compact_http(body).await,
             _ => json_refusal_rivet_response(
                 404,
@@ -801,6 +828,14 @@ impl GitRepoService {
         headers: &HeaderMap,
         body: &[u8],
     ) -> Response {
+        if body == b"0000" {
+            return git_wire_response(
+                200,
+                GitService::ReceivePack.result_content_type(),
+                None,
+                Vec::new(),
+            );
+        }
         match self.receive_pack(actor, body, headers).await {
             Ok(outcome) if outcome.applied => git_wire_response(
                 200,
@@ -809,7 +844,7 @@ impl GitRepoService {
                 outcome.response_bytes,
             ),
             Ok(outcome) => git_wire_response(
-                403,
+                200,
                 GitService::ReceivePack.result_content_type(),
                 outcome.decision.refusal_code.as_deref(),
                 outcome.response_bytes,
@@ -818,8 +853,44 @@ impl GitRepoService {
         }
     }
 
-    async fn handle_upload_pack_http(&self, body: &[u8]) -> Response {
-        match self.upload_pack(body).await {
+    async fn handle_upload_pack_http(&self, headers: &HeaderMap, body: &[u8]) -> Response {
+        use std::io::Read as _;
+        let mut decoded = Vec::new();
+        let mut encodings = headers.get_all("content-encoding").iter();
+        let payload = match (encodings.next(), encodings.next()) {
+            (None, None) => body,
+            (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"identity") => body,
+            (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => {
+                let mut stream = flate2::read::MultiGzDecoder::new(body).take(
+                    u64::try_from(GIT_MAX_BODY_BYTES)
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1),
+                );
+                if stream.read_to_end(&mut decoded).is_err() {
+                    return json_refusal_rivet_response(
+                        400,
+                        "git.invalid_gzip",
+                        "invalid gzip request",
+                    );
+                }
+                if decoded.len() > GIT_MAX_BODY_BYTES {
+                    return json_refusal_rivet_response(
+                        413,
+                        "git.request_too_large",
+                        "upload-pack exceeds limit",
+                    );
+                }
+                decoded.as_slice()
+            }
+            _ => {
+                return json_refusal_rivet_response(
+                    415,
+                    "git.unsupported_encoding",
+                    "unsupported content encoding",
+                );
+            }
+        };
+        match self.upload_pack(payload).await {
             Ok(bytes) => git_wire_response(
                 200,
                 GitService::UploadPack.result_content_type(),
@@ -975,6 +1046,20 @@ impl GitRepoService {
             .unwrap_or(built.pack_sha256.as_str());
         let layer_id = format!("l{level}-g{next_gen:08}-{short_hash}");
         let object_path = self.layer_key(level, &layer_id)?;
+        let mut pending = vec![object_path.clone()];
+        if level == 1 {
+            pending.extend(
+                self.load_manifest()
+                    .await?
+                    .layers
+                    .into_iter()
+                    .filter(|layer| layer.level == 0)
+                    .map(|layer| layer.object_path),
+            );
+        }
+        crate::blob_store::plan_cleanup(self.store.as_ref(), &self.manifest_key()?, &pending)
+            .await
+            .map_err(|err| GitLakeError::Storage(err.to_string()))?;
         self.publish_immutable_layer(&object_path, &built.pack_bytes, &built.pack_sha256)
             .await?;
         let cache_key = layer_cache_key(&object_path);
@@ -1392,6 +1477,30 @@ fn decode_incoming_pack(
         .into_iter()
         .map(|obj| (obj.oid.clone(), obj))
         .collect())
+}
+
+fn check_ref_namespace(
+    manifest: &GitRepoManifest,
+    commands: &[ReceivePackCommand],
+) -> Result<(), GitLakeError> {
+    let mut names: BTreeSet<_> = manifest.refs.keys().map(String::as_str).collect();
+    for cmd in commands {
+        if cmd.new_oid.is_zero() {
+            names.remove(cmd.ref_name.as_str());
+        } else {
+            names.insert(cmd.ref_name.as_str());
+        }
+    }
+    for name in &names {
+        for (i, _) in name.match_indices('/') {
+            if name.get(..i).is_some_and(|parent| names.contains(parent)) {
+                return Err(GitLakeError::Protocol(format!(
+                    "conflicting ref namespace: {name}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_unique_command_refs(commands: &[ReceivePackCommand]) -> Result<(), GitLakeError> {

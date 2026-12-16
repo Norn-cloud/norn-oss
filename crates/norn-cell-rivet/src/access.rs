@@ -17,6 +17,11 @@ static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client)> = OnceLock::new();
 
 #[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
 pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()> {
+    if resolver.dev_token.is_some() || resolver.jwks.is_none() {
+        return Err(anyhow!(
+            "storage requires JWT authentication without development credentials"
+        ));
+    }
     ACCESS
         .set((resolver, client))
         .map_err(|_existing| anyhow!("storage access already installed"))
@@ -76,17 +81,29 @@ pub async fn authorize(
         body: String::new(),
     };
     for (name, value) in headers {
+        if !matches!(
+            name.as_str(),
+            "authorization"
+                | "x-norn-dev-token"
+                | "x-norn-actor"
+                | "x-norn-roles"
+                | "x-norn-represents-type"
+                | "x-norn-represents-key"
+        ) {
+            continue;
+        }
         request
             .headers
             .entry(name.to_string())
             .or_default()
             .push(value.to_str().ok()?.to_owned());
     }
-    let actor = resolver
-        .resolve_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
+    let caller = resolver
+        .resolve_caller_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
         .await
-        .ok()??;
-    if !actor.is_valid() || actor.is_legacy_static_key() {
+        .ok()?;
+    let actor = caller.actor?;
+    if !caller.via_jwt || !actor.is_valid() {
         return None;
     }
     norn_api::policy::with_actor(Some(&actor), || {

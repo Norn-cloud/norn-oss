@@ -280,6 +280,24 @@ impl AnalyticsActorService {
         )))
     }
 
+    async fn recover_staging(
+        &self,
+        current: Option<&LoadedAnalyticsManifest>,
+    ) -> Result<(), LakeStoreError> {
+        let live = current
+            .into_iter()
+            .flat_map(|m| &m.manifest.segments)
+            .map(|d| self.scoped_key(&d.object_path))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        crate::blob_store::finish_cleanup(
+            self.store.as_ref(),
+            &self.scoped_key(MANIFEST_FILENAME)?,
+            &live,
+        )
+        .await
+        .map_err(|err| LakeStoreError::Storage(err.to_string()))
+    }
+
     #[doc = "`pub async fn publish_segment(&self, req: &PublishSegmentRequest) -> Result<LoadedAnalyticsManifest, LakeStoreError>`\n\n# Errors\n\n`Result<LoadedAnalyticsManifest, LakeStoreError>`"]
     pub async fn publish_segment(
         &self,
@@ -315,6 +333,14 @@ impl AnalyticsActorService {
             .segments
             .last()
             .ok_or_else(|| LakeStoreError::InvalidManifest("missing new segment".to_owned()))?;
+        self.recover_staging(current.as_ref()).await?;
+        crate::blob_store::plan_cleanup(
+            self.store.as_ref(),
+            &self.scoped_key(MANIFEST_FILENAME)?,
+            std::slice::from_ref(&seg_key),
+        )
+        .await
+        .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
         self.publish_immutable_blob(&seg_key, &req.payload, &added.index)
             .await?;
         let next_sha = sha256_hex(&canonical);
@@ -328,30 +354,20 @@ impl AnalyticsActorService {
             .await
         {
             Ok(ver) => ver,
-            Err(BlobError::AlreadyExists(detail) | BlobError::PreconditionFailed(detail)) => {
+            Err(err) => {
                 let latest = self.load_manifest().await?;
-                if !latest.is_some_and(|snapshot| {
-                    snapshot
-                        .manifest
-                        .segments
-                        .iter()
-                        .any(|seg| seg.object_path.eq_ignore_ascii_case(&req.object_path))
-                }) {
-                    self.store
-                        .delete(&seg_key)
-                        .await
-                        .map_err(|err| LakeStoreError::Storage(err.to_string()))?;
-                }
-                return Err(LakeStoreError::ManifestConflict(detail));
+                self.recover_staging(latest.as_ref()).await?;
+                return Err(match err {
+                    BlobError::AlreadyExists(detail) | BlobError::PreconditionFailed(detail) => {
+                        LakeStoreError::ManifestConflict(detail)
+                    }
+                    other @ (BlobError::NotFound(_)
+                    | BlobError::Io(_)
+                    | BlobError::InvalidPath { .. }
+                    | BlobError::Internal(_)) => LakeStoreError::Storage(other.to_string()),
+                });
             }
-            Err(
-                err @ (BlobError::NotFound(_)
-                | BlobError::InvalidPath { .. }
-                | BlobError::Io(_)
-                | BlobError::Internal(_)),
-            ) => return Err(LakeStoreError::Storage(err.to_string())),
         };
-
         Ok(LoadedAnalyticsManifest {
             manifest: next_manifest,
             sha256: next_sha,
@@ -422,7 +438,10 @@ impl AnalyticsActorService {
 
     #[doc = "`pub async fn gc(&self) -> Result<GcResponse, LakeStoreError>`\n\n# Errors\n\n`Result<GcResponse, LakeStoreError>`"]
     pub async fn gc(&self) -> Result<GcResponse, LakeStoreError> {
-        let Some(loaded) = self.load_manifest().await? else {
+        let _writer = self.coordination.gate.write().await;
+        let loaded = self.load_manifest().await?;
+        self.recover_staging(loaded.as_ref()).await?;
+        let Some(loaded) = loaded else {
             return Ok(GcResponse {
                 generation: 0,
                 gc_floor: 0,
@@ -433,6 +452,10 @@ impl AnalyticsActorService {
         current.validate()?;
         let cutoff = self.coordination.pins.advance_gc_floor(current.generation);
 
+        let reclaimed = self
+            .coordination
+            .reclaimed_before
+            .load(std::sync::atomic::Ordering::Acquire);
         let active_paths: BTreeSet<_> = current
             .segments
             .iter()
@@ -447,7 +470,8 @@ impl AnalyticsActorService {
                 continue;
             };
             let identity = candidate.object_path.to_ascii_lowercase();
-            if superseded_at >= cutoff
+            if superseded_at < reclaimed
+                || superseded_at >= cutoff
                 || active_paths.contains(&identity)
                 || !seen_paths.insert(identity)
             {
@@ -464,6 +488,9 @@ impl AnalyticsActorService {
             }
         }
 
+        self.coordination
+            .reclaimed_before
+            .store(cutoff, std::sync::atomic::Ordering::Release);
         Ok(GcResponse {
             generation: current.generation,
             gc_floor: cutoff,

@@ -66,6 +66,7 @@ struct TenantPins(Mutex<BTreeMap<String, Arc<StorageScope>>>);
 pub struct StorageScope {
     pub(crate) pins: ReaderPinRegistry,
     pub(crate) gate: tokio::sync::RwLock<()>,
+    pub(crate) reclaimed_before: std::sync::atomic::AtomicU64,
     pub(crate) revision: std::sync::atomic::AtomicU64,
 }
 
@@ -289,13 +290,13 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[doc = "`pub struct LocalFsBlobStore`"]
 pub struct LocalFsBlobStore {
     root: PathBuf,
-    write_lock: Mutex<u64>,
-    pins: TenantPins,
-    _owner: std::fs::File,
+    write_lock: Arc<Mutex<u64>>,
+    pins: Arc<TenantPins>,
+    _owner: Arc<std::fs::File>,
 }
 
 impl LocalFsBlobStore {
@@ -324,10 +325,10 @@ impl LocalFsBlobStore {
             ));
         }
         Ok(Self {
-            _owner: owner,
-            pins: TenantPins::default(),
+            _owner: Arc::new(owner),
+            pins: Arc::default(),
             root: canonical,
-            write_lock: Mutex::new(0),
+            write_lock: Arc::default(),
         })
     }
 
@@ -372,12 +373,13 @@ impl LocalFsBlobStore {
         let tmp_path = parent.join(tmp_name);
         let mut file =
             std::fs::File::create_new(&tmp_path).map_err(|err| BlobError::Io(err.to_string()))?;
-        let written = file.write_all(bytes).and_then(|()| file.sync_data());
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         if let Err(err) = written.and_then(|()| std::fs::rename(&tmp_path, target)) {
             let _cleanup = std::fs::remove_file(tmp_path);
             return Err(BlobError::Io(err.to_string()));
         }
+        sync_parents(parent)?;
         Ok(content_etag(bytes))
     }
 }
@@ -389,18 +391,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
     }
 
     async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
-        let target = self.resolve_path(key)?;
-        let mut seq = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if target.exists() {
-            return Err(BlobError::AlreadyExists(key.to_owned()));
-        }
-        *seq = seq.saturating_add(1);
-        let version = Self::write_atomic(&target, *seq, &bytes)?;
-        self.pins.invalidate(key);
-        Ok(version)
+        self.put_cas(key, None, bytes).await
     }
 
     async fn put_cas(
@@ -409,49 +400,65 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
         expected: Option<&ObjectVersion>,
         bytes: Vec<u8>,
     ) -> Result<ObjectVersion, BlobError> {
-        let target = self.resolve_path(key)?;
-        let mut seq = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(exp) = expected {
-            let current_bytes = match std::fs::read(&target) {
-                Ok(data) => data,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        let store = self.clone();
+        let owned = key.to_owned();
+        let expected = expected.cloned();
+        tokio::task::spawn_blocking(move || {
+            let key = owned.as_str();
+            let target = store.resolve_path(key)?;
+            let mut seq = store
+                .write_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(exp) = expected {
+                let current_bytes = match std::fs::read(&target) {
+                    Ok(data) => data,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(BlobError::PreconditionFailed(format!(
+                            "key `{key}` does not exist for expected ETag `{}`",
+                            exp.e_tag
+                        )));
+                    }
+                    Err(err) => return Err(BlobError::Io(err.to_string())),
+                };
+                let current_ver = content_etag(&current_bytes);
+                if current_ver.e_tag != exp.e_tag {
                     return Err(BlobError::PreconditionFailed(format!(
-                        "key `{key}` does not exist for expected ETag `{}`",
-                        exp.e_tag
+                        "key `{key}` expected ETag `{}`, found `{}`",
+                        exp.e_tag, current_ver.e_tag
                     )));
                 }
-                Err(err) => return Err(BlobError::Io(err.to_string())),
-            };
-            let current_ver = content_etag(&current_bytes);
-            if current_ver.e_tag != exp.e_tag {
-                return Err(BlobError::PreconditionFailed(format!(
-                    "key `{key}` expected ETag `{}`, found `{}`",
-                    exp.e_tag, current_ver.e_tag
-                )));
+            } else if target.exists() {
+                return Err(BlobError::AlreadyExists(key.to_owned()));
             }
-        } else if target.exists() {
-            return Err(BlobError::AlreadyExists(key.to_owned()));
-        }
-        *seq = seq.saturating_add(1);
-        let version = Self::write_atomic(&target, *seq, &bytes)?;
-        self.pins.invalidate(key);
-        Ok(version)
+            *seq = seq.saturating_add(1);
+            let version = Self::write_atomic(&target, *seq, &bytes);
+            store.pins.invalidate(key);
+            version
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
     }
 
     async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError> {
-        let target = self.resolve_path(key)?;
-        let bytes = match std::fs::read(target) {
-            Ok(data) => data,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(BlobError::NotFound(key.to_owned()));
-            }
-            Err(err) => return Err(BlobError::Io(err.to_string())),
-        };
-        let version = content_etag(&bytes);
-        Ok((bytes, version))
+        let store = self.clone();
+        let owned = key.to_owned();
+
+        tokio::task::spawn_blocking(move || {
+            let key = owned.as_str();
+            let target = store.resolve_path(key)?;
+            let bytes = match std::fs::read(target) {
+                Ok(data) => data,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(BlobError::NotFound(key.to_owned()));
+                }
+                Err(err) => return Err(BlobError::Io(err.to_string())),
+            };
+            let version = content_etag(&bytes);
+            Ok((bytes, version))
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
     }
 
     async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError> {
@@ -487,20 +494,40 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
     }
 
     async fn delete(&self, key: &str) -> Result<bool, BlobError> {
-        let target = self.resolve_path(key)?;
-        let _guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match std::fs::remove_file(target) {
-            Ok(()) => {
-                self.pins.invalidate(key);
-                Ok(true)
+        let store = self.clone();
+        let owned = key.to_owned();
+
+        tokio::task::spawn_blocking(move || {
+            let key = owned.as_str();
+            let target = store.resolve_path(key)?;
+            let _guard = store
+                .write_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match std::fs::remove_file(&target) {
+                Ok(()) => {
+                    store.pins.invalidate(key);
+                    if let Some(parent) = target.parent() {
+                        sync_parents(parent)?;
+                    }
+                    Ok(true)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(BlobError::Io(err.to_string())),
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(BlobError::Io(err.to_string())),
-        }
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
     }
+}
+
+fn sync_parents(parent: &Path) -> Result<(), BlobError> {
+    for dir in parent.ancestors() {
+        std::fs::File::open(dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|err| BlobError::Io(err.to_string()))?;
+    }
+    Ok(())
 }
 
 fn content_etag(bytes: &[u8]) -> ObjectVersion {
@@ -532,9 +559,11 @@ fn slice_verified_range(bytes: &[u8], start: u64, end: u64) -> Result<Vec<u8>, B
 
 static BLOB_STORE: OnceLock<Arc<dyn DisaggregatedBlobStore>> = OnceLock::new();
 
-#[doc = "`pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>)`"]
-pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>) {
-    let _installed = BLOB_STORE.set(store);
+#[doc = "`pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
+pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>) -> Result<(), BlobError> {
+    BLOB_STORE
+        .set(store)
+        .map_err(|_existing| BlobError::Internal("blob store already selected".to_owned()))
 }
 
 #[must_use]
@@ -872,4 +901,54 @@ pub(crate) async fn collect_body(
         }
     }
     None
+}
+
+pub(crate) async fn plan_cleanup(
+    store: &dyn DisaggregatedBlobStore,
+    manifest: &str,
+    paths: &[String],
+) -> Result<(), BlobError> {
+    if !paths.is_empty() {
+        let bytes =
+            serde_json::to_vec(paths).map_err(|err| BlobError::Internal(err.to_string()))?;
+        store
+            .put_create(&format!("pending/{manifest}"), bytes)
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn finish_cleanup(
+    store: &dyn DisaggregatedBlobStore,
+    manifest: &str,
+    live: &std::collections::BTreeSet<String>,
+) -> Result<(), BlobError> {
+    let key = format!("pending/{manifest}");
+    let bytes = match store.get(&key).await {
+        Ok((bytes, _)) => bytes,
+        Err(BlobError::NotFound(_)) => return Ok(()),
+        Err(
+            err @ (BlobError::AlreadyExists(_)
+            | BlobError::PreconditionFailed(_)
+            | BlobError::Io(_)
+            | BlobError::InvalidPath { .. }
+            | BlobError::Internal(_)),
+        ) => return Err(err),
+    };
+    let prefix = manifest
+        .strip_suffix("manifest.json")
+        .ok_or_else(|| BlobError::Internal("invalid manifest path".to_owned()))?;
+    let paths: Vec<String> =
+        serde_json::from_slice(&bytes).map_err(|err| BlobError::Internal(err.to_string()))?;
+    for path in paths {
+        validate_blob_key(&path)?;
+        if path == manifest || !path.starts_with(prefix) {
+            return Err(BlobError::Internal("invalid cleanup path".to_owned()));
+        }
+        if !live.contains(&path) {
+            store.delete(&path).await?;
+        }
+    }
+    store.delete(&key).await?;
+    Ok(())
 }

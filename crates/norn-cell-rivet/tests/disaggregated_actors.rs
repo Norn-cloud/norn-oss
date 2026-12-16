@@ -286,7 +286,11 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
             assert!(parse_route_target(path, query).is_err(), "{path}?{query}");
         }
     }
+    for path in ["/v2/search/index", "/v2/analytics/range"] {
+        assert!(parse_route_target(path, "orgId=manifest.json&environmentId=prod").is_err());
+    }
     for bad_path in [
+        "/git/org_acme/manifest.json/core/info/refs",
         "/git/org_acme/prod/../escape/info/refs",
         "/git/../escape/prod/repo/info/refs",
         "/git/org_acme/prod/repo/../escape",
@@ -434,6 +438,13 @@ async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Re
     assert_eq!(applied1.generation, 1);
     assert!(!service.load_manifest().await?.contains_object(&orphan_oid));
     assert!(applied1.layer_id.is_some());
+    let nested = make_receive_pack_body(&zero, &commit1_oid, "refs/heads/main/topic", &[])?;
+    assert!(matches!(
+        service
+            .receive_pack("alice", &nested, &HeaderMap::new())
+            .await,
+        Err(GitLakeError::Protocol(_))
+    ));
 
     let stale_err = service
         .receive_pack("alice", &push1_body, &HeaderMap::new())
@@ -562,13 +573,24 @@ async fn search_rejects_unqueryable_world_and_reclaims_replaced_segments() -> Re
     ));
     assert!(service.load_manifest().await?.is_none());
     request.world = "main".to_owned();
+    let orphan = service.segment_key("initial");
+    store.put_create(&orphan, b"abandoned".to_vec()).await?;
+    store
+        .put_create(
+            &format!("pending/{}", service.manifest_key()),
+            serde_json::to_vec(&[orphan])?,
+        )
+        .await?;
     service.index_segment(&request).await?;
     let other =
         SearchActorService::new(Arc::clone(&store), demo_scope(), SEARCH_DEFAULT_CACHE_BYTES)?;
-    for (old, new) in [("initial", "second"), ("second", "third")] {
+    for (old, new) in [
+        ("initial", "compact-g00000003"),
+        ("compact-g00000003", "compact-g00000003-1"),
+    ] {
         other
             .compact(&SearchCompactRequest {
-                compacted_segment_id: Some(new.to_owned()),
+                compacted_segment_id: (old == "initial").then(|| new.to_owned()),
                 build_config: Some(search_test_build_config()),
             })
             .await?;
@@ -1026,7 +1048,12 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
             .unwrap_or_default()
             .contains("orgId=org_acme&environmentId=prod")
     );
-    assert_eq!(request.headers()["x-norn-actor"], "alice");
+    assert!(
+        request.headers()["authorization"]
+            .to_str()
+            .unwrap()
+            .starts_with("Bearer ")
+    );
     if let Some((_, id)) = path.split_once("/v1/objects/doc.Note/") {
         let id = norn_api::runtime::percent_decode_path(id).unwrap();
         return axum::Json(
@@ -1058,30 +1085,63 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         return axum::Json(json!({"ok":true}));
     }
     axum::Json(json!({"ok":true,"receiptHash":"hash","output":{"receipt":{
-        "verdict":"allowed","id":ids["receipt"],"actor_id":"alice","pull_request_id":ids["pr"],
+        "verdict":"allowed","id":ids["receipt"],"actor_id":"user:alice","pull_request_id":ids["pr"],
         "ref_name":input["ref_name"],"old_oid":input["old_oid"],"new_oid":input["new_oid"]
     }}}))
 }
 
 #[tokio::test]
 async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use norn_api::http_server::{JwksVerifier, PrincipalResolver};
     use norn_cell_rivet::access;
     use rivetkit::client::{Client, ClientConfig};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let jwks = serde_json::json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"fixture","x":B64.encode(key.verifying_key().as_bytes())}]});
     let server = tokio::spawn(async move {
-        let _served = axum::serve(listener, axum::Router::new().fallback(cell_fixture)).await;
+        let app = axum::Router::new()
+            .route(
+                "/jwks",
+                axum::routing::get(move || async move { axum::Json(jwks) }),
+            )
+            .fallback(cell_fixture);
+        let _served = axum::serve(listener, app).await;
     });
     let client = Client::new(ClientConfig::new(format!("http://default:t@{addr}")));
-    access::install(
-        Arc::new(norn_api::http_server::PrincipalResolver::dev(
-            "token".to_owned(),
-        )),
-        client.clone(),
-    )?;
+    let verifier = JwksVerifier::new(
+        format!("http://{addr}/jwks"),
+        "test-issuer".into(),
+        "test-cell".into(),
+    )
+    .map_err(anyhow::Error::msg)?
+    .with_environment_scope();
+    let resolver = PrincipalResolver::serve(None, Some(verifier)).map_err(anyhow::Error::msg)?;
+    assert!(
+        access::install(
+            Arc::new(PrincipalResolver::dev("token".to_owned())),
+            client.clone()
+        )
+        .is_err()
+    );
+    access::install(Arc::new(resolver), client.clone())?;
     let mut headers = HeaderMap::new();
-    headers.insert("x-norn-actor", "alice".parse()?);
-    headers.insert("x-norn-dev-token", "token".parse()?);
+    headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
+    let issue = |role: &str| {
+        let now = norn_cell_rivet::actor::now_ms() / 1000;
+        let claims = serde_json::json!({"iat":now,"exp":now.saturating_add(120),"iss":"test-issuer","aud":"test-cell","sub":"alice","norn":{"kind":"user","org":"org_acme","env":"prod","role":role,"amr":"password"}});
+        let msg = format!(
+            "{}.{}",
+            B64.encode(br#"{"alg":"EdDSA","kid":"fixture"}"#),
+            B64.encode(claims.to_string())
+        );
+        format!(
+            "Bearer {msg}.{}",
+            B64.encode(key.sign(msg.as_bytes()).to_bytes())
+        )
+    };
     let target = RouteTarget::Search(demo_scope());
     for (role, route, env, expected) in [
         ("viewer", "query", "prod", true),
@@ -1091,7 +1151,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         ("admin", "unknown", "prod", false),
         ("member", "query", "prod", true),
     ] {
-        headers.insert("x-norn-roles", role.parse()?);
+        headers.insert("authorization", issue(role).parse()?);
         let uri = format!("/v2/search/{route}?orgId=org_acme&environmentId={env}").parse()?;
         assert_eq!(
             access::authorize(&target, &http::Method::POST, &uri, &headers)
@@ -1167,17 +1227,27 @@ async fn assert_cell_push_fencing(
         let body = make_receive_pack_body(&old, &new, "refs/heads/main", &[blob, tree, commit])?;
         let before = store.write_count();
         headers.remove("x-norn-git-bindings");
-        assert!(!git.receive_pack("alice", &body, &headers).await?.applied);
+        assert!(
+            !git.receive_pack("user:alice", &body, &headers)
+                .await?
+                .applied
+        );
         headers.insert("x-norn-git-bindings", binding.parse()?);
         assert!(!git.receive_pack("mallory", &body, &headers).await?.applied);
-        let blocked = without_slot.receive_pack("alice", &body, &headers).await?;
+        let blocked = without_slot
+            .receive_pack("user:alice", &body, &headers)
+            .await?;
         assert_eq!(
             blocked.decision.refusal_code.as_deref(),
             Some("governance.publication_refused")
         );
         assert!(!blocked.applied);
         assert_eq!(store.write_count(), before);
-        assert!(git.receive_pack("alice", &body, &headers).await?.applied);
+        assert!(
+            git.receive_pack("user:alice", &body, &headers)
+                .await?
+                .applied
+        );
         old = new;
     }
     Ok(())

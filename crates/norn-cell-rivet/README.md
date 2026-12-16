@@ -13,8 +13,8 @@ Configure an HTTPS Rivet endpoint and set `NORN_LAKE_DIR` to a persistent,
 case-sensitive directory with file locking and one exclusive runner owner.
 Without both settings the storage routes refuse requests. An invalid or
 already owned directory fails startup. The router and each storage actor authenticate
-the caller and check the tenant and route. Legacy static keys cannot access
-storage actors, including read-only requests. Search and analytics require explicit
+the caller and check the tenant and route. Storage requires a JWT verifier and refuses startup with a development token.
+Legacy static keys cannot authorize storage requests, even for reads. Search and analytics require explicit
 `orgId` and `environmentId`. Raw analytics, indexing, raw manifests and
 compaction require admin or owner. Search checks each live document against
 the main world's cell projection before scoring. A stale, masked, withheld or

@@ -264,6 +264,26 @@ impl SearchActorService {
         }))
     }
 
+    async fn recover_segments(
+        &self,
+        current: Option<&LoadedSearchManifest>,
+    ) -> Result<(), SearchError> {
+        let live = current
+            .into_iter()
+            .flat_map(|m| &m.manifest.segments)
+            .map(|d| d.object_path.clone())
+            .collect();
+        crate::blob_store::finish_cleanup(self.store.as_ref(), &self.manifest_key(), &live)
+            .await
+            .map_err(|err| SearchError::Storage(err.to_string()))
+    }
+
+    async fn stage_segments(&self, paths: &[String]) -> Result<(), SearchError> {
+        crate::blob_store::plan_cleanup(self.store.as_ref(), &self.manifest_key(), paths)
+            .await
+            .map_err(|err| SearchError::Storage(err.to_string()))
+    }
+
     #[doc = "`pub async fn index_segment(&self, req: &SearchIndexRequest) -> Result<SearchIndexResponse, SearchError>`\n\n# Errors\n\n`Result<SearchIndexResponse, SearchError>`"]
     pub async fn index_segment(
         &self,
@@ -334,6 +354,9 @@ impl SearchActorService {
         } else {
             next.validate()?;
         }
+        self.recover_segments(current.as_ref()).await?;
+        self.stage_segments(std::slice::from_ref(&entry.object_path))
+            .await?;
         self.publish_segment(&encoded).await?;
         let committed = self.advance_manifest(current.as_ref(), &next).await?;
         Ok(SearchIndexResponse {
@@ -426,10 +449,20 @@ impl SearchActorService {
             .generation
             .checked_add(1)
             .ok_or_else(|| SearchError::InvalidManifest("generation overflow".to_owned()))?;
-        let seg_id = req
-            .compacted_segment_id
-            .clone()
-            .unwrap_or_else(|| format!("compact-g{next_gen:08}"));
+        let seg_id = req.compacted_segment_id.clone().unwrap_or_else(|| {
+            let mut id = format!("compact-g{next_gen:08}");
+            let mut suffix = 0usize;
+            while current
+                .manifest
+                .segments
+                .iter()
+                .any(|entry| entry.segment_id == id)
+            {
+                suffix = suffix.saturating_add(1);
+                id = format!("compact-g{next_gen:08}-{suffix}");
+            }
+            id
+        });
         validate_safe_segment("compacted_segment_id", &seg_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
 
@@ -440,9 +473,16 @@ impl SearchActorService {
             .next_generation(current.manifest.frontier_commit_seq)?;
         next.segments.clear();
 
+        self.recover_segments(Some(&current)).await?;
+        let mut pending: Vec<_> = current
+            .manifest
+            .segments
+            .iter()
+            .map(|d| d.object_path.clone())
+            .collect();
         if !live_docs.is_empty() {
             let config = req.build_config.unwrap_or_default();
-            let encoded = SegmentBuilder::build_with_config(
+            let encoded = SegmentBuilder::rebuild_prepared(
                 &seg_id,
                 current.manifest.analyzer.clone(),
                 current.manifest.embedding.clone(),
@@ -451,22 +491,16 @@ impl SearchActorService {
             )?;
             next.segments.push(self.segment_entry(&encoded)?);
             current.manifest.validate_advance(&next)?;
+            pending.push(self.segment_key(&seg_id));
+            self.stage_segments(&pending).await?;
             self.publish_segment(&encoded).await?;
+        } else {
+            self.stage_segments(&pending).await?;
         }
 
         let committed = self.advance_manifest(Some(&current), &next).await?;
-        for retired in &current.manifest.segments {
-            if !committed
-                .manifest
-                .segments
-                .iter()
-                .any(|entry| entry.object_path == retired.object_path)
-            {
-                self.store
-                    .delete(&retired.object_path)
-                    .await
-                    .map_err(|err| SearchError::Storage(err.to_string()))?;
-            }
+        if let Err(err) = self.recover_segments(Some(&committed)).await {
+            tracing::warn!(error=%err,"search cleanup pending");
         }
         Ok(SearchCompactResponse {
             generation: committed.manifest.generation,
@@ -512,9 +546,7 @@ impl SearchActorService {
             };
             let Some(row) = crate::access::read_object(&self.scope, headers, &ty, &id)
                 .await
-                .map_err(|()| {
-                    SearchError::InvalidSegment("cell disclosure unavailable".to_owned())
-                })?
+                .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
             else {
                 continue;
             };
@@ -1330,12 +1362,18 @@ impl SearchActorService {
             }
         }
         let mut out = BTreeMap::new();
+        let mut blocks = BTreeMap::new();
+        for (seg_idx, seg) in segments.iter().enumerate() {
+            for (idx, entry) in seg.toc.blocks_of_kind(BlockKind::DocStore) {
+                blocks.entry((seg_idx, entry.label.as_str())).or_insert(idx);
+            }
+        }
         for (seg_idx, chunk_index) in chunks_needed {
             let Some(seg) = segments.get(seg_idx) else {
                 continue;
             };
             let label = doc_store_label(chunk_index);
-            if let Some((idx, _)) = seg.toc.find_block(BlockKind::DocStore, &label) {
+            if let Some(&idx) = blocks.get(&(seg_idx, label.as_str())) {
                 let block: DocStoreBlock = self
                     .fetch_verified_block(&seg.object_path, &seg.toc, idx)
                     .await?;
@@ -1641,6 +1679,9 @@ fn search_error_response(err: &SearchError) -> Response {
         | SearchError::InvalidManifest(_)
         | SearchError::PinMismatch(_)
         | SearchError::Codec(_) => (400, "search.invalid_request"),
+        SearchError::Storage(reason) if reason == "cell disclosure unavailable" => {
+            (503, "search.cell_unavailable")
+        }
         SearchError::DigestMismatch { .. }
         | SearchError::MissingBlock(_)
         | SearchError::Storage(_) => (500, "search.storage_error"),
