@@ -410,6 +410,16 @@ fn preflight_reveal_policy_changes(
     candidate: &str,
 ) -> Result<(), CellError> {
     let Some(prev) = previous else { return Ok(()) };
+    let prior = crate::observation_quality::fields(prev)?;
+    let next = crate::observation_quality::fields(candidate)?;
+    if prior.iter().any(|(ty, properties)| {
+        next.get(ty)
+            .is_none_or(|current| !properties.is_subset(current))
+    }) {
+        return Err(CellError::DefinitionMigrationRefused(
+            "cannot remove the quarantine of a review evidence type".into(),
+        ));
+    }
     let old = reveal_roles(prev)?;
     for (marking, new_roles) in reveal_roles(candidate)? {
         if new_roles

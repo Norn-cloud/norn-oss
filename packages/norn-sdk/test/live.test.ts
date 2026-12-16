@@ -1,6 +1,7 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Arbitrary, Effect, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
+import { createHttpTransport, createNornClient, objectDecoder, objectIdOf } from "../../../tools/norn-ts/src/client/index.ts"
 import { LiveClient, type LiveClientRefusal, type LiveRefusal, type SocketLike } from "@norn/sdk/live"
 
 type Listener = (event: { code?: number; data?: unknown }) => void
@@ -67,3 +68,44 @@ test("the encoded frame limit isolates oversize subscriptions from healthy ones"
     stop()
   }),
 )))
+
+test("generated object reads share the scoped live channel and clear stale values", async () => {
+  const { client: live, sockets, flush } = harness()
+  const transport = createHttpTransport({ baseUrl: "https://example.test", orgId: "o", environmentId: "e", live })
+  const client = createNornClient(transport)
+  const Note = objectDecoder<{ title: string }, "sample.Note">("sample.Note", { title: { kind: "text", maxBytes: 64 } })
+  const id = objectIdOf(Note.objectType).parse("n")
+  assert(id)
+  const read = () => client.useNornObject(Note, id)
+  const stop = client.watchObject(Note, id)
+  await flush()
+  const socket = sockets[0]!
+  socket.emit("open")
+  assert.deepEqual(socket.sent, [{ type: "subscribe", id: "s1", path: "/v1/objects/sample.Note/n?orgId=o&environmentId=e" }])
+  socket.snapshot("s1", "one", { objectType: Note.objectType, id, version: 1, withheld: false, values: { title: "First" } })
+  const state = read()
+  assert(state.status === "ready" && state.row.title === "First")
+  socket.emit("close", { code: 1006 })
+  assert.equal(read().status, "withheld")
+  stop()
+})
+
+test("lost authorization and disconnect discard cached snapshots before any new subscription", async () => {
+  const { client, sockets, flush } = harness()
+  const path = "/v1/objects/sample.Note/n"
+  const observed: string[] = []
+  const stop = client.subscribe(path, snapshot => observed.push(snapshot.digest), { onStale: () => observed.push("stale") })
+  await flush()
+  const socket = sockets[0]!
+  socket.emit("open")
+  socket.snapshot("s1", "one", {})
+  socket.refused("s1", "live.denied", "unavailable")
+  assert.equal(client.snapshot(path), undefined)
+  const other = client.subscribe(path, () => assert.fail("stale snapshot"))
+  other()
+  socket.snapshot("s1", "two", {})
+  socket.emit("close", { code: 1006 })
+  assert.equal(client.snapshot(path), undefined)
+  assert.deepEqual(observed, ["one", "two", "stale"])
+  stop()
+})

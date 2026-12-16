@@ -47,6 +47,7 @@ pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
+    pub evidence_fields: super::review::EvidenceFields,
     pub markings: Vec<MarkingIr>,
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
@@ -197,6 +198,7 @@ impl V2Policy {
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         crate::normative::bind_norms(artifacts)?;
         let mut policy = Self {
+            evidence_fields: super::review::evidence_fields(artifacts)?,
             sources: sources(artifacts)
                 .map_err(|(id, path, code)| format!("{id}{path}: {code}"))?,
             ..Self::default()
@@ -389,6 +391,8 @@ pub(super) struct ActionDecl {
     pub(super) scope: Vec<String>,
     #[serde(default)]
     pub(super) confidential_outcome: Option<Vec<MarkingId>>,
+    #[serde(default)]
+    pub(super) review: Option<norn_ir::v2::review::ReviewMapping>,
 }
 
 #[derive(Deserialize)]

@@ -212,7 +212,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         self.authority.check(self.store, DisclosureRole::Read)?;
         Ok(self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
-            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+            let Some(row) = reader.authoritative_object(MAIN_WORLD, object_type, id)? else {
                 return Ok(None);
             };
             let cat = catalog(self.store, &reader)?;
@@ -328,7 +328,13 @@ impl<E: SqlEngine> Projection<'_, E> {
             let Some(last) = page.last() else { break };
             cursor = Some(last.id.clone());
             let done = page.len() < SCAN_PAGE;
-            for raw in page {
+            let held = self
+                .reader
+                .observations_quarantined_batch(MAIN_WORLD, &page.iter().collect::<Vec<_>>())?;
+            for (raw, quarantined) in page.into_iter().zip(held) {
+                if quarantined {
+                    continue;
+                }
                 if let Some(row) = self.row(raw)?
                     && filter
                         .iter()

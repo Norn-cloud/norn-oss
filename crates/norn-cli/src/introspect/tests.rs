@@ -808,3 +808,40 @@ fn drifted_overridden_steward_entries_fail_closed_on_emission() {
         .expect("re-mined law");
     assert!(!ledger2.law_is_active(law));
 }
+
+#[test]
+fn sensitive_keys_propagate_and_do_not_grant_reveal() -> Result<(), String> {
+    let mut people = from_delimited("people", "id\nfirst@example.test\nB\nC\nD\n", ',')?;
+    people.declared_key = vec!["id".into()];
+    let mut visits = from_delimited(
+        "visits",
+        "id,person_id\n1,B\n2,C\n3,D\n4,private-key\n",
+        ',',
+    )?;
+    visits.declared_refs.push(super::sample::DeclaredRef {
+        columns: vec!["person_id".into()],
+        target: "people".into(),
+        target_columns: vec![Some("id".into())],
+    });
+    let report = analyze("example", vec![people, visits])?;
+    assert!(!report.typescript.contains("reveal:"));
+    let doc = report_json(report);
+    let text = doc.to_string();
+    assert!(!text.contains("first@example.test"));
+    assert!(!text.contains("private-key"));
+    assert!(doc["markings"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|m| m["column"] == "person_id" && m["detector"] == "linked_key")
+    }));
+    Ok(())
+}
+
+#[test]
+fn numeric_storage_does_not_authorize_summing_ratios() -> Result<(), String> {
+    let ratios = from_delimited("ratios", "id,rate\na,1\nb,2\nc,3\n", ',')?;
+    let draft = analyze("example", vec![ratios])?;
+    assert!(draft.typescript.contains("Agg.count("));
+    assert!(!draft.typescript.contains("Agg.sum("));
+    Ok(())
+}

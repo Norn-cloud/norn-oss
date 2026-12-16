@@ -38,3 +38,75 @@ if (!closeLot.canRun) return
 // @ts-expect-error a plain string is not an ObjectId<"inventory.Lot">; ids come from reads and SDK calls
 await closeLot.submit({ lot: "L1" }, closeLot.proof)
 ```
+
+## Review a connector observation
+
+The [synthetic allocation example](tests/fixtures/v2/dx/review.ts) stores an OWA claim graph as text on a restricted object. Use one stable object key per observed event. The graph must contain the same subject type and key on every claim. Keep the source reference, evidence digest, UTC occurrence and recording times, and confidence in basis points. Append corrections with a new claim id and a supersedes edge pointing at the old claim. Retain the graph across corrections to preserve queryable history.
+
+Declare `review` on the action whose existing checks should run. Map each binding to a claim predicate or `"$subject"` and each input to one predicate. The independent object's binding determines its type. In the example the extractor provides a payment reference and amount in minor units. Only the stored payment supplies the available balance. If the proposed amount is 7,200,000 and the balance is 72,000, the payment invariant rejects the proposal.
+
+After installing definitions and regenerating the client, call `reviewEvidence(transport, allocate, scanKey, scanVersion, definitionsVersion)` from the client package. The native endpoint accepts a versioned reference only.
+
+```http
+POST /v2/actions/sample.allocate/review?orgId=sample&environmentId=dev
+Content-Type: application/json
+
+{"definitionsVersion":5,"evidence":{"objectType":"sample.Scan","key":"page-1","version":3}}
+```
+
+The reviewer needs action authority, explicit reads, source access and clearance for the participating rows. Unavailable and hidden references share a refusal. A successful response means a proposal was constructed. Inspect `proposal.finding` before using it. Review never commits the action. A mapped action requires review even for preflight. Use the generated action with `reviewEvidence(transport, action, key, version, definitionsVersion)`. Only an explicit `acceptReview(transport, answer)` submits the returned acceptance token to `POST /v2/actions/{actionId}/accept-review`. The native host repeats the checks and binds acceptance to the reviewer, installed definitions, evidence version, independent facts and prepared writes. Refresh the proposal if its token expires or the host key changes.
+
+Use one stable evidence key per subject and action in scope. Corrections retain the original graph and append claims and supersession edges. The mapped source stays quarantined from authoritative queries after acceptance. Acceptance writes the declared target and records the source dependency. Replaying a source at a new version cannot apply a second allocation. Corrections after acceptance require a separate compensating action. This path supports pinned targets on the native host. Series, owned effects, quantities, egress and WebAssembly execution are unsupported.
+
+For an independently confirmed predicate, declare `confirmations: { present: { binding: "attendance", digestProperty: "confirmed_digest" } }`. Restrict writes to that digest to an independent authority. Store the canonical digest of the exact OWA claim, including confidence and source. The Rust proposal provides `history_for` and `confirmed_fact`. Aggregate with `confirmed_facts` to deduplicate repeated subjects in scope and reject conflicting revisions. A confirmed false value still means absent. In TypeScript, use `historyFor(answer, "present")` and `confirmedFacts(answers, "present")` with successful review responses from one authorized scope. Check the aggregate result before counting facts whose value is exactly true. Keep failed responses visible as gaps in coverage.
+
+## Use one model for entry, live reads and questions
+
+Use a property such as `Payment.properties.allocated` as the input definition for an action that sets that property. When implicit input inference encounters incompatible property types or link targets for one input, compilation stops. Resolve the meaning in the model or declare the input explicitly. The generated decoder checks numeric bounds. The host still evaluates action authority and laws.
+
+Create one client per authenticated session. Supply a connected live client for the same actor, cell, organization and environment as the HTTP transport. Dispose subscriptions when the screen closes and discard the client when the session changes.
+
+```ts
+const client = createNornClient(createHttpTransport({ baseUrl, orgId, environmentId, headers, live }))
+const id = Payment.id.parse(paymentKey)
+if (id === null) throw new Error("Invalid payment key")
+const stop = client.watchObject(Payment.decoder, id)
+const read = () => client.useNornObject(Payment.decoder, id)
+```
+
+Subscribe to client changes and call `read()` on each update. Render withheld and loading states explicitly. Call `stop()` on disposal. A watched update invalidates prior action checks. Run `client.check(action, input)` again before submission. The HTTP transport uses v2 preflight and submission. A receipt with status `accepted` can represent a replay. Retain the same prepared intent for retries.
+
+For a mapped action, use `client.review(allocate, scanKey, scanVersion, definitionsVersion)`, display the finding, then call `client.accept(answer)` only on explicit approval of a successful proposal.
+
+A direct `Agg.count()` over Payment generates `RowCount<"sample.Payment">`. For a workspace metric, declare the required population separately in the question to `norn_check_answerable`, for example `{"rowCounts":{"cinema.scans":"cinema.Person"},"requireClosedWorld":true}`. A metric counting Scan rows cannot satisfy that request. A matching row type alone cannot establish that every visitor was recorded exactly once. Model group admissions and attendance explicitly before using attendance to plan staffing.
+
+## Plan capacity from a live count view
+
+The [capacity example](tests/fixtures/v2/dx/capacity.ts) defines an admission per visitor, a closed-period count view and an action that respects available staff. Compile it with client generation. Import `view`, `AttendanceViewRow` and `staff` from the generated module and `CapacityGoal` from `@norn/authoring/client`.
+
+```ts
+const counts = view.attendance()
+const goal = {
+  population: "cinema.Admission", period: "period", count: "visitors",
+  through: 10, advance: true, horizon: 2, historyBlocks: 5,
+  maxMae: 5, minCoverageBps: 8000, capacityPerUnit: 10,
+  unitCost: 20, changeCost: 1, maxCost: 100,
+  current: [2, 1], committed: [null, null],
+  alternatives: [[2, 1], [2, 2], [3, 2]],
+  recourse: [{ after: 1, atLeast: 15, units: [2, 2] }, null, null],
+} as const satisfies CapacityGoal<AttendanceViewRow>
+
+const result = await client.planCapacity(counts, goal)
+```
+
+A native host with DataFusion accepts this goal at `POST /v1/views/cinema.attendance/decision` in the same scope as the view. Its cell MCP tool is `norn_plan_capacity` with arguments `{ viewId, goal }`. Only the host reads observations. The view must select one direct integer group key and one count. The default limit must include the complete requested window. Supply consecutive period numbers and publish only completed periods. A gap blocks planning, including zero attendance when no row exists. A matching population and consecutive buckets cannot establish unique enrollment, full visibility or real-world completeness. Compare results only within the authorized population. Keep the certificate with the goal and protect it with the returned markings and purposes.
+
+The example uses five historical blocks of two periods. Each block is one equally weighted scenario for the next two periods. Choose a repeating block length that fits the business. The first three blocks seed an expanding historical evaluation. Each later period compares the earlier median with the realized count and a repeat-last-block baseline. Any step exceeding the specified mean absolute error or losing to the baseline withholds the frontier. The scores use current revisions of visible history. They cannot reconstruct knowledge at past decision times.
+
+For automatic local alternatives, import `capacitySchedules` from `@norn/authoring/client`. Use `capacitySchedules(staff, "units", current, committed, 1)` to enumerate every schedule within one unit of the current assignment per step, intersected with the generated integer input bounds and commitments. Omit the optional branch list when changing the candidate set unless it is realigned to those indices. Infeasible or oversized ranges fail explicitly.
+
+The engine accepts 5–64 blocks, 1–64 steps and 1–256 distinct candidate schedules. All costs use the same minor unit. A non-null commitment fixes a step. With `advance`, the newest visible period at or after `through` becomes the cutoff. This requires descending period order, a reusable relative schedule and no pinned commitments. Otherwise the cutoff stays fixed. An optional branch changes only steps after the indicated observation. Both branches must fit the budget and commitments. The example changes the second assignment when the first observed count reaches 15.
+
+Each frontier entry indexes the submitted alternatives. Cost and disruption use the worse branch for each measure. Divide `uncovered` by the path count for mean shortfall. `worstShortfall` is the maximum total shortage on a single path. `coveredPaths` counts paths with no shortage at any step. The coverage threshold in basis points applies to the historical scenarios. It does not guarantee future service levels. The search is exhaustive only over the supplied schedules, assuming decisions do not change arrivals.
+
+Use `client.watchCapacity(counts, goal, render)` with a live transport and dispose the returned subscription on exit. Clear prior choices on refusal, refresh or disconnect. Check both `certificate.blocker` and `certificate.forecast?.blocker`. The client can re-read the certificate and preflight a selected first step with `client.checkCapacity(counts, goal, certificate, index, staff, call, "units")`. Supply the generated action call with the correct shift ID and selected units. The app owns the mapping to the shift. Follow ordinary confirmation and submission requirements. The certificate is a scoped digest for comparison. It grants no authority and does not lock the state between preflight and commit. Enforce all binding business rules on the action.

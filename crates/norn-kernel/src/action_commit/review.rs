@@ -1,0 +1,744 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::provenance::FactRef;
+use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::owa::{OpenWorldFrontier, OwaClaim, OwaClaimGraph};
+use norn_ir::v2::review::{KeySource, ReviewMapping};
+use norn_ir::{MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceReadPolicy};
+use serde::Serialize;
+
+use super::super::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
+use super::{
+    ActionAuthorizer, ActionCall, ActionRefusal, CellHost, FactEvent, FactKey, JsonObject,
+    RefusalCategory, TypeCatalog, V2_EXTENSION, cached_label_catalog, cached_v2_action,
+    declares_v2, resolve_clearance,
+};
+
+pub struct ScopedEvidence<'a> {
+    pub scope: &'a BTreeMap<String, String>,
+    pub subject_id: &'a str,
+    pub graph: &'a OwaClaimGraph,
+    pub markings: &'a [MarkingId],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Finding {
+    InvalidMapping,
+    InvalidEvidence,
+    Missing(PropertyId),
+    Ambiguous(PropertyId),
+    ContradictoryEvidence,
+    Unavailable,
+    InvalidInput,
+    Contradiction { code: String },
+    InsufficientEvidence,
+    ApprovalRequired,
+    StaleEvidence,
+    Replay,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub scope: BTreeMap<String, String>,
+    pub subject_type: ObjectTypeName,
+    pub subject_id: String,
+    pub markings: Vec<MarkingId>,
+    pub action_id: String,
+    pub action_version: String,
+    pub input: JsonObject,
+    pub facts: BTreeMap<String, FactRef>,
+    history: OwaClaimGraph,
+    confirmed: BTreeMap<PropertyId, String>,
+    pub frontier: OpenWorldFrontier,
+    pub finding: Option<Finding>,
+    pub acceptance: Option<String>,
+    #[serde(skip)]
+    intent: Option<String>,
+}
+
+impl Proposal {
+    pub fn history_for<'a>(
+        &'a self,
+        predicate: &'a PropertyId,
+    ) -> impl Iterator<Item = &'a OwaClaim> {
+        self.history
+            .claims
+            .iter()
+            .filter(move |claim| claim.predicate == predicate.as_str())
+    }
+
+    #[must_use]
+    pub fn confirmed_fact(&self, predicate: &PropertyId) -> Option<&OwaClaim> {
+        let id = self.confirmed.get(predicate)?;
+        self.history
+            .claims
+            .iter()
+            .find(|claim| claim.claim_id == *id && claim.predicate == predicate.as_str())
+    }
+}
+
+pub fn confirmed_facts<'a>(
+    proposals: impl IntoIterator<Item = &'a Proposal>,
+    predicate: &PropertyId,
+) -> Result<Vec<&'a OwaClaim>, Finding> {
+    let mut events = BTreeMap::new();
+    for proposal in proposals {
+        let key = (
+            &proposal.scope,
+            &proposal.subject_type,
+            &proposal.subject_id,
+        );
+        let claim = proposal.confirmed_fact(predicate);
+        if events
+            .insert(key, claim)
+            .is_some_and(|prior| prior != claim)
+        {
+            return Err(Finding::Ambiguous(predicate.clone()));
+        }
+    }
+    Ok(events.into_values().flatten().collect())
+}
+
+pub fn evidence_history(
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    evidence: &ScopedEvidence<'_>,
+    subject: &ObjectTypeName,
+) -> Result<OwaClaimGraph, Finding> {
+    if template.scope.is_empty()
+        || template.scope != *evidence.scope
+        || template.scope.values().any(|value| value.trim().is_empty())
+        || template
+            .action
+            .scope_required
+            .iter()
+            .any(|name| !template.scope.contains_key(name))
+        || !visible(template, auth, evidence.markings)
+    {
+        return Err(Finding::Unavailable);
+    }
+    checked_history(evidence.graph, evidence.subject_id, subject)
+}
+
+fn checked_history(
+    graph: &OwaClaimGraph,
+    id: &str,
+    subject: &ObjectTypeName,
+) -> Result<OwaClaimGraph, Finding> {
+    let mut claims = BTreeMap::new();
+    if id.trim().is_empty() {
+        return Err(Finding::InvalidEvidence);
+    }
+    for claim in &graph.claims {
+        if claim.subject_type != subject.as_str()
+            || claim.subject_id != id
+            || claim.validate().is_err()
+            || [
+                &claim.claim_id,
+                &claim.predicate,
+                &claim.source_ref.system,
+                &claim.source_ref.record,
+                &claim.evidence_digest,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
+            || claim.source_ref.system.contains('/')
+            || [&claim.occurred_on, &claim.recorded_at].iter().any(|time| {
+                !time.as_str().ends_with('Z')
+                    || norn_expr::temporal::timestamp_ordering_key(time.as_str()).is_err()
+            })
+            || norn_expr::temporal::timestamp_ordering_key(claim.occurred_on.as_str()).ok()
+                > norn_expr::temporal::timestamp_ordering_key(claim.recorded_at.as_str()).ok()
+            || claims
+                .insert(&claim.claim_id, claim)
+                .is_some_and(|prior| prior != claim)
+        {
+            return Err(Finding::InvalidEvidence);
+        }
+    }
+    for edge in &graph.edges {
+        let (Some(from), Some(to)) = (
+            claims.get(&edge.from_claim_id),
+            claims.get(&edge.to_claim_id),
+        ) else {
+            return Err(Finding::InvalidEvidence);
+        };
+        if from.predicate != to.predicate || from.claim_id == to.claim_id {
+            return Err(Finding::InvalidEvidence);
+        }
+    }
+    let mut rows: Vec<_> = claims.into_values().cloned().collect();
+    rows.sort_by_key(|row| {
+        norn_expr::temporal::timestamp_ordering_key(row.recorded_at.as_str()).ok()
+    });
+    Ok(OwaClaimGraph {
+        claims: rows,
+        edges: graph.edges.clone(),
+    })
+}
+
+fn unique<'a>(
+    graph: &'a OwaClaimGraph,
+    retired: &BTreeSet<&str>,
+    predicate: &PropertyId,
+) -> Result<&'a OwaClaim, Finding> {
+    let mut active = graph.claims.iter().filter(|claim| {
+        claim.predicate == predicate.as_str() && !retired.contains(claim.claim_id.as_str())
+    });
+    let first = active
+        .next()
+        .ok_or_else(|| Finding::Missing(predicate.clone()))?;
+    if active.next().is_some() {
+        return Err(Finding::Ambiguous(predicate.clone()));
+    }
+    Ok(first)
+}
+
+fn project(
+    mapping: &ReviewMapping,
+    subject: &str,
+    graph: &OwaClaimGraph,
+) -> Result<JsonObject, Finding> {
+    if !graph.unresolved_contradictions().is_empty() {
+        return Err(Finding::ContradictoryEvidence);
+    }
+    let retired = graph.superseded_claim_ids();
+    let mut ids = JsonObject::new();
+    for (name, key) in &mapping.keys {
+        let id = match key {
+            KeySource::Subject => subject,
+            KeySource::Predicate(p) => unique(graph, &retired, p)?
+                .value
+                .as_str()
+                .ok_or(Finding::InvalidInput)?,
+        };
+        if id.trim().is_empty() {
+            return Err(Finding::InvalidInput);
+        }
+        ids.insert(name.clone(), RuntimeValue::String(id.to_owned()));
+    }
+    let mut input = JsonObject::new();
+    for (name, predicate) in &mapping.inputs {
+        input.insert(
+            name.clone(),
+            unique(graph, &retired, predicate)?.value.clone(),
+        );
+    }
+    Ok(JsonObject::from([
+        ("ids".into(), RuntimeValue::Object(ids)),
+        ("input".into(), RuntimeValue::Object(input)),
+    ]))
+}
+
+fn visible(call: &ActionCall<'_>, auth: &dyn ActionAuthorizer, markings: &[MarkingId]) -> bool {
+    let Some(policy) = auth.v2_policy() else {
+        return false;
+    };
+    let labels = cached_label_catalog(&policy.markings);
+    let Ok(clearance) = resolve_clearance::<()>(call, auth, &labels, policy, false) else {
+        return false;
+    };
+    labels
+        .label(markings)
+        .is_ok_and(|label| labels.flows_to(&label, &clearance))
+}
+
+struct ReadFact {
+    reference: FactRef,
+    values: JsonObject,
+    markings: Vec<MarkingId>,
+}
+
+fn read_fact<H: CellHost + ?Sized>(
+    host: &H,
+    types: &TypeCatalog<'_>,
+    call: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    key: &FactKey,
+    trusted: bool,
+) -> Result<ReadFact, Finding> {
+    crate::check_fact_key_identity::<()>(key).map_err(|_| Finding::InvalidInput)?;
+    let mut action = call.action.clone();
+    action.slice_read_policy = SliceReadPolicy::ExplicitGrant;
+    auth.authorize_read_type(&ActionReadTypeAuthzRequest {
+        action: &action,
+        scope: &call.scope,
+        actor: &call.actor,
+        input: &call.input,
+        object_type: &key.object_type,
+    })
+    .map_err(|_| Finding::Unavailable)?;
+    let state = host.load(key).map_err(|_| Finding::Unavailable)?;
+    let values = state.values.ok_or(Finding::Unavailable)?;
+    auth.authorize_read(&ActionReadAuthzRequest {
+        action: &action,
+        scope: &call.scope,
+        actor: &call.actor,
+        input: &call.input,
+        declared_type: &key.object_type,
+        target: key,
+        target_values: Some(&values),
+    })
+    .map_err(|_| Finding::Unavailable)?;
+    let dynamic = host
+        .fact_property_markings(key, state.version, None)
+        .ok()
+        .flatten()
+        .ok_or(Finding::Unavailable)?;
+    let policy = auth.v2_policy().ok_or(Finding::Unavailable)?;
+    let mut labels: Vec<_> = dynamic.into_iter().map(MarkingId).collect();
+    let lineage = types.lineage(&key.object_type);
+    for ty in &lineage {
+        labels.extend(policy.objects.get(ty).into_iter().flatten().cloned());
+    }
+    for ((ty, _), ids) in &policy.properties {
+        if lineage.contains(ty) {
+            labels.extend(ids.iter().cloned());
+        }
+    }
+    let catalog = cached_label_catalog(&policy.markings);
+    if lineage.is_empty()
+        || trusted
+            && lineage
+                .iter()
+                .any(|ty| policy.evidence_fields.contains_key(ty))
+        || state.version.0 == 0
+        || !visible(call, auth, &labels)
+        || trusted
+            && !catalog
+                .label(&labels)
+                .is_ok_and(|label| label.integrity == norn_ir::v2::label::IntegrityLevel::Trusted)
+    {
+        return Err(Finding::Unavailable);
+    }
+    Ok(ReadFact {
+        reference: FactRef::new(key.object_type.as_str(), &key.key, state.version.0),
+        values,
+        markings: labels,
+    })
+}
+
+fn refusal<X>(error: ActionRefusal<X>) -> Finding {
+    match error {
+        ActionRefusal::ApprovedIntentChanged | ActionRefusal::StalePreconditionRead { .. } => {
+            Finding::StaleEvidence
+        }
+        ActionRefusal::InvalidInput { .. } => Finding::InvalidInput,
+        ActionRefusal::V2Domain {
+            category: RefusalCategory::Precondition,
+            refusal,
+        } => match refusal.code.as_str() {
+            "law.evidence_missing" => Finding::InsufficientEvidence,
+            "law.needs_approval" => Finding::ApprovalRequired,
+            _ => Finding::Contradiction { code: refusal.code },
+        },
+        _ => Finding::Unavailable,
+    }
+}
+
+fn validate_mapping(
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+) -> Result<std::sync::Arc<super::CompiledV2Action>, Finding> {
+    if !declares_v2(template)
+        || template.turn.world != crate::World::Main
+        || template.turn.consumes.is_some()
+        || !template.input.is_empty()
+        || template.approved_intent.is_some()
+    {
+        return Err(Finding::InvalidMapping);
+    }
+    let raw = template
+        .action
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(V2_EXTENSION))
+        .ok_or(Finding::InvalidMapping)?;
+    let compiled = cached_v2_action::<()>(&template.action.action_id, raw)
+        .map_err(|_| Finding::InvalidMapping)?;
+    let decl = &compiled.ext.action;
+    let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
+    if decl.confidential_outcome.is_some()
+        || decl.contract.action_id != template.action.action_id
+        || decl.contract.bindings.iter().any(|b| {
+            !catalog.contains(&b.object_type)
+                || catalog
+                    .lineage(&b.object_type)
+                    .contains(&mapping.subject_type)
+                || catalog
+                    .lineage(&mapping.subject_type)
+                    .contains(&b.object_type)
+        })
+    {
+        return Err(Finding::InvalidMapping);
+    }
+    mapping.validate(&decl.contract, decl.input_schema.keys(), |ty, id| {
+        catalog.effective_type(ty).is_some_and(|object| object.properties.iter().any(|p| {
+            p.id == *id && !p.is_computed() && matches!(&p.kind, norn_checker::EffectiveKind::Base(t) if t.kind() == norn_ir::PropertyKind::Text)
+        }))
+    }).map_err(|_| Finding::InvalidMapping)?;
+    Ok(compiled)
+}
+
+pub fn propose_stored<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+) -> Result<Proposal, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let compiled = validate_mapping(catalog, template)?;
+    let mapping = compiled
+        .ext
+        .action
+        .review
+        .as_ref()
+        .ok_or(Finding::InvalidMapping)?;
+    if mapping.subject_type != source.object_type {
+        return Err(Finding::Unavailable);
+    }
+    let key = FactKey::new(source.object_type.as_str(), &source.key);
+    let row = read_fact(host, catalog, template, auth, &key, false)?;
+    if row.reference != *source {
+        return Err(Finding::StaleEvidence);
+    }
+    let graph = decode_graph(&row.values, &mapping.graph_property)?;
+    let evidence = ScopedEvidence {
+        scope: &template.scope,
+        subject_id: &source.key,
+        graph: &graph,
+        markings: &row.markings,
+    };
+    let call = stored_call(template, source)?;
+    let result = propose_inner(host, catalog, &call, auth, &evidence, Some(source));
+    if host.load(&key).map_err(|_| Finding::Unavailable)?.version.0 != source.version {
+        return Err(Finding::StaleEvidence);
+    }
+    result
+}
+
+pub fn propose<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    evidence: &ScopedEvidence<'_>,
+) -> Result<Proposal, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    propose_inner(host, catalog, template, auth, evidence, None)
+}
+
+fn propose_inner<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    evidence: &ScopedEvidence<'_>,
+    source: Option<&FactRef>,
+) -> Result<Proposal, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let compiled = validate_mapping(catalog, template)?;
+    let decl = &compiled.ext.action;
+    let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
+    let graph = evidence_history(template, auth, evidence, &mapping.subject_type)?;
+    let mut frontier = OpenWorldFrontier::from_claim_graph(&graph);
+    frontier.needs_review_count = 1;
+    let mut call = template.clone();
+    call.input = project(mapping, evidence.subject_id, &graph)?;
+    let (ids, _) = super::split_input::<()>(&call).map_err(refusal)?;
+    let mut facts = BTreeMap::new();
+    let mut confirmed = BTreeMap::new();
+    let mut markings: BTreeSet<_> = evidence.markings.iter().cloned().collect();
+    let retired = graph.superseded_claim_ids();
+    for binding in &decl.contract.bindings {
+        if binding.mode == BindingMode::Produce {
+            continue;
+        }
+        let id = ids.get(&binding.name).ok_or(Finding::InvalidMapping)?;
+        let key = FactKey::new(binding.object_type.as_str(), id);
+        let ReadFact {
+            reference,
+            values,
+            markings: bound,
+        } = read_fact(host, catalog, &call, auth, &key, true)?;
+        markings.extend(bound);
+        facts.insert(binding.name.clone(), reference);
+        for (predicate, c) in &mapping.confirmations {
+            if c.binding == binding.name
+                && let Ok(claim) = unique(&graph, &retired, predicate)
+                && let Some(RuntimeValue::String(digest)) = values.get(c.digest_property.as_str())
+                && claim
+                    .canonical_digest()
+                    .is_ok_and(|expected| expected == *digest)
+            {
+                confirmed.insert(predicate.clone(), claim.claim_id.clone());
+            }
+        }
+    }
+    let markings: Vec<_> = markings.into_iter().collect();
+    let admission = Admission {
+        source,
+        mapping,
+        facts: &facts,
+        markings: &markings,
+    };
+    let mut captured = None;
+    let (finding, intent, acceptance) = match super::commit_v2_action(
+        host,
+        catalog,
+        &call,
+        auth,
+        Some(&mut captured),
+        Some(&admission),
+    ) {
+        Err(ActionRefusal::TargetNotFound) if captured.is_some() => {
+            let intent = captured.ok_or(Finding::Unavailable)?.digest;
+            let acceptance = source
+                .map(|source| {
+                    norn_ir::canonical::domain_hash_hex(
+                        b"norn.review.accept.v1\0",
+                        &(&intent, &call.actor, source, &facts, &markings),
+                    )
+                })
+                .transpose()
+                .map_err(|_| Finding::InvalidEvidence)?;
+            (None, Some(intent), acceptance)
+        }
+        Ok(_) => (Some(Finding::Replay), None, None),
+        Err(error) => match refusal(error) {
+            Finding::Unavailable => return Err(Finding::Unavailable),
+            other => (Some(other), None, None),
+        },
+    };
+    for fact in facts.values() {
+        let key = FactKey::new(fact.object_type.as_str(), &fact.key);
+        if host.load(&key).map_err(|_| Finding::Unavailable)?.version.0 != fact.version {
+            return Err(Finding::StaleEvidence);
+        }
+    }
+    if finding.is_some() && finding != Some(Finding::Replay) {
+        confirmed.clear();
+    }
+    Ok(Proposal {
+        scope: template.scope.clone(),
+        subject_type: mapping.subject_type.clone(),
+        subject_id: evidence.subject_id.to_owned(),
+        markings,
+        action_id: template.action.action_id.clone(),
+        action_version: template.action_version.to_owned(),
+        input: call.input,
+        facts,
+        history: graph,
+        confirmed,
+        frontier,
+        finding,
+        acceptance,
+        intent,
+    })
+}
+
+fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<ActionCall<'a>, Finding> {
+    let mut call = template.clone();
+    call.idempotency_key = norn_ir::canonical::domain_hash_hex(
+        b"norn.review.event.v1\0",
+        &(
+            &call.scope,
+            &call.action.action_id,
+            &source.object_type,
+            &source.key,
+        ),
+    )
+    .map_err(|_| Finding::InvalidEvidence)?;
+    call.turn.id = format!("{}/{}", call.action.action_id, call.idempotency_key);
+    Ok(call)
+}
+
+pub(in crate::action_commit) struct Admission<'a> {
+    source: Option<&'a FactRef>,
+    mapping: &'a ReviewMapping,
+    facts: &'a BTreeMap<String, FactRef>,
+    pub(super) markings: &'a [MarkingId],
+}
+
+impl Admission<'_> {
+    pub(super) fn check_bound<X>(&self, bound: &[super::Bound]) -> Result<(), ActionRefusal<X>> {
+        for row in bound {
+            if row.mode != BindingMode::Pin {
+                return Err(super::invalid("review.binding"));
+            }
+            if self.facts.get(&row.name).is_none_or(|fact| {
+                fact.object_type != row.key.object_type
+                    || fact.key != row.key.key
+                    || fact.version != row.state.version.0
+            }) {
+                return Err(ActionRefusal::ApprovedIntentChanged);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn attach<X>(
+        &self,
+        snapshot: &mut super::Snapshot,
+        summary: &mut norn_ir::v2::label::IfcSummary,
+        labels: &super::LabelCatalog,
+    ) -> Result<(), ActionRefusal<X>> {
+        use norn_ir::v2::label::LabelExpr;
+        let Some(source) = self.source else {
+            return Ok(());
+        };
+        let mut path = super::liveness_path("$review");
+        path.property = self.mapping.graph_property.clone();
+        let key = FactKey::new(source.object_type.as_str(), &source.key);
+        if snapshot
+            .0
+            .insert(path.clone(), (key, crate::FactVersion(source.version)))
+            .is_some()
+        {
+            return Err(super::invalid("review.path"));
+        }
+        let label = labels
+            .label(self.markings)
+            .map_err(|_| ActionRefusal::TargetNotFound)?;
+        summary.write_set_pc = LabelExpr::Join {
+            parts: vec![
+                summary.write_set_pc.clone(),
+                LabelExpr::Static { label },
+                LabelExpr::RowMarkings { path },
+            ],
+        };
+        Ok(())
+    }
+}
+
+pub fn accept_stored<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+    acceptance: &str,
+) -> Result<super::ActionOutcome, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let proposal = propose_stored(host, catalog, template, auth, source)?;
+    if let Some(finding) = proposal.finding {
+        return Err(finding);
+    }
+    if proposal.acceptance.as_deref() != Some(acceptance) {
+        return Err(Finding::StaleEvidence);
+    }
+    let compiled = validate_mapping(catalog, template)?;
+    let mapping = compiled
+        .ext
+        .action
+        .review
+        .as_ref()
+        .ok_or(Finding::InvalidMapping)?;
+    let mut call = stored_call(template, source)?;
+    call.input = proposal.input;
+    call.approved_intent = Some(proposal.intent.ok_or(Finding::ApprovalRequired)?);
+    let admission = Admission {
+        source: Some(source),
+        mapping,
+        facts: &proposal.facts,
+        markings: &proposal.markings,
+    };
+    super::commit_v2_action(host, catalog, &call, auth, None, Some(&admission)).map_err(refusal)
+}
+
+pub type EvidenceFields = BTreeMap<ObjectTypeName, BTreeSet<PropertyId>>;
+
+pub fn evidence_fields(artifacts: &[norn_ir::ArtifactEnvelope]) -> Result<EvidenceFields, String> {
+    let mut fields = EvidenceFields::new();
+    for artifact in artifacts
+        .iter()
+        .filter(|a| a.kind() == norn_ir::ArtifactKind::Action)
+    {
+        let payload = artifact.payload.to_json_value();
+        let mut current = Some(&payload);
+        for name in ["extensions", V2_EXTENSION, "action", "review"] {
+            current = current.and_then(|v| v.as_object()?.get(name));
+        }
+        if let Some(raw) = current {
+            let mapping: ReviewMapping = raw.decode()?;
+            fields
+                .entry(mapping.subject_type)
+                .or_default()
+                .insert(mapping.graph_property);
+        }
+    }
+    Ok(fields)
+}
+
+fn decode_graph(row: &JsonObject, property: &PropertyId) -> Result<OwaClaimGraph, Finding> {
+    let text = row
+        .get(property.as_str())
+        .and_then(RuntimeValue::as_str)
+        .ok_or(Finding::InvalidEvidence)?;
+    let encoded = RuntimeValue::from_json_text(text).map_err(|_| Finding::InvalidEvidence)?;
+    norn_ir::runtime::decode(&encoded).map_err(|_| Finding::InvalidEvidence)
+}
+
+pub(super) fn check_correction<X>(
+    catalog: &TypeCatalog<'_>,
+    fields: &EvidenceFields,
+    row: &super::Bound,
+    after: &JsonObject,
+) -> Result<(), ActionRefusal<X>> {
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let properties = catalog
+        .lineage(&row.key.object_type)
+        .into_iter()
+        .filter_map(|ty| fields.get(&ty))
+        .flatten();
+    let Some(before) = row.state.values.as_ref() else {
+        return Ok(());
+    };
+    for property in properties {
+        let error = || super::invalid("review.history");
+        let prior = decode_graph(before, property).map_err(|_| error())?;
+        let updated = decode_graph(after, property).map_err(|_| error())?;
+        let graph =
+            checked_history(&updated, &row.key.key, &row.key.object_type).map_err(|_| error())?;
+        let claims: BTreeMap<_, _> = graph
+            .claims
+            .iter()
+            .map(|claim| (&claim.claim_id, claim))
+            .collect();
+        let edges: BTreeSet<_> = graph.edges.iter().collect();
+        if prior
+            .claims
+            .iter()
+            .any(|claim| claims.get(&claim.claim_id).copied() != Some(claim))
+            || prior.edges.iter().any(|edge| !edges.contains(edge))
+        {
+            return Err(error());
+        }
+    }
+    Ok(())
+}

@@ -14,13 +14,15 @@ import {
   maskedValue,
   revealed,
 } from "../v2/hooks.ts"
-import { NornRequestError, type NornTransport, type ObjectQueryWire } from "./http.ts"
+import { NornRequestError, type NornTransport, type ObjectQueryWire, transportFor } from "./http.ts"
+import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
+import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, field, isRecord, maskMode } from "./wire.ts"
 
 export type CoreTypeJson =
   | { readonly kind: "bool" | "currency" | "instant" | "date" | "duration" | "json-ext" }
-  | { readonly kind: "int"; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
+  | { readonly kind: "int"; readonly rowType?: string; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
   | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string }
   | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string } }
   | { readonly kind: "text"; readonly maxBytes: number }
@@ -62,10 +64,22 @@ export const parseDate = (raw: string): CalendarDate | null => {
 const fail = <V>(pointer: string, expected: string): Decoded<V> => ({ ok: false, pointer, expected })
 const pass = <V>(value: unknown): Decoded<V> => ({ ok: true, value: mint<V>(value) })
 
-const decimalFits = (value: unknown, scale: number): boolean => {
-  if (typeof value !== "string") return false
+const scaled = (value: unknown, scale: number): bigint | null => {
+  if (typeof value !== "string" || !Number.isInteger(scale) || scale < 0 || scale > 28 || value.length > 31) return null
   const match = DECIMAL.exec(value)
-  return match !== null && (match[1]?.length ?? 0) <= scale
+  if (!match || match[0] !== value) return null
+  const digits = match[1]?.length ?? 0
+  if (digits > scale) return null
+  const mantissa = BigInt(value.replace(".", "")) * 10n ** BigInt(scale - digits)
+  const max = (1n << 96n) - 1n
+  return mantissa < -max || mantissa > max ? null : mantissa
+}
+
+const decimalFits = (value: unknown, bounds: { readonly scale: number; readonly lo: string; readonly hi: string }): boolean => {
+  const amount = scaled(value, bounds.scale)
+  const lo = scaled(bounds.lo, bounds.scale)
+  const hi = scaled(bounds.hi, bounds.scale)
+  return amount !== null && lo !== null && hi !== null && lo <= amount && amount <= hi
 }
 
 export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): Decoded<unknown> {
@@ -77,11 +91,13 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
     case "bool":
       return typeof value === "boolean" ? pass(value) : fail(pointer, "a boolean")
     case "int":
-      return Number.isSafeInteger(value) ? pass(value) : fail(pointer, "an integer")
+      return typeof value === "number" && Number.isSafeInteger(value) &&
+        BigInt(value) >= BigInt(schema.lo) && BigInt(value) <= BigInt(schema.hi)
+        ? pass(value) : fail(pointer, `an integer in [${schema.lo}, ${schema.hi}]`)
     case "decimal":
-      return decimalFits(value, schema.scale) ? pass(value) : fail(pointer, `an exact decimal with at most ${schema.scale} fraction digits`)
+      return decimalFits(value, schema) ? pass(value) : fail(pointer, `a decimal in [${schema.lo}, ${schema.hi}] with at most ${schema.scale} fraction digits`)
     case "quantity":
-      return decimalFits(value, schema.amount.scale) ? pass(value) : fail(pointer, "an exact quantity")
+      return decimalFits(value, schema.amount) ? pass(value) : fail(pointer, "an exact quantity")
     case "date":
       return typeof value === "string" && parseDate(value) !== null ? pass(value) : fail(pointer, "a YYYY-MM-DD date")
     case "currency":
@@ -164,8 +180,9 @@ function decodeValues(
     const marks = marked.get(name) ?? []
     const shown = hidden.get(name)
     const mask = marks.length > 0 ? maskOf(marks, shown, value, allowWrapped) : null
-    if (mask !== null || shown !== undefined) {
-      row[name] = mask ?? value ?? null
+    if (shown !== undefined && mask === null) return fail(`/${name}`, "a declared masked field")
+    if (mask !== null) {
+      row[name] = mask
       continue
     }
     const decoded = decodeField(schema, value, `/${name}`)
@@ -194,9 +211,10 @@ export const objectDecoder = <Row, const T extends string = string>(
   decode: (raw) => mint<Decoded<Row>>(decodeValues(fields, markings, raw, new Map(), true)),
 })
 
-/** Required fields: `viewId`, `limit`, `decode`. */
+/** Required fields: `viewId`, `rowCounts`, `limit`, `decode`. */
 export interface ViewRead<Id extends string, Row> {
   readonly viewId: Id
+  readonly rowCounts: Readonly<Record<string, string>>
   readonly limit: number
   readonly decode: (raw: unknown) => Decoded<Row>
 }
@@ -206,24 +224,28 @@ export const viewQuery =
   (params: { readonly limit?: number } = {}): ViewRead<Id, Row> => Result.getOrThrowWith(Result.gen(function* () {
       const limit = params.limit ?? defaultLimit
       if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) return yield* Result.fail(new RangeError(`view ${viewId}: limit must be an integer in 1..${maxLimit}`))
-      return { viewId, limit, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
+      const rowCounts = Object.fromEntries(Object.entries(fields).flatMap(([name, field]) =>
+        field.kind === "int" && field.rowType !== undefined ? [[name, field.rowType] as const] : []))
+      return { viewId, limit, rowCounts, decode: (raw) => mint<Decoded<Row>>(decodeRecord(fields, raw)) }
     }), error => error)
 
 export type RequiredConfirmation = "none" | "click" | "typed"
 
-/** Optional fields: `consumption`, `requiredConfirmation`. */
+/** Optional fields: `reviewSubject`, `consumption`, `requiredConfirmation`. */
 export interface ActionMeta {
+  readonly reviewSubject?: string
   readonly consumption?: Consumption
   readonly requiredConfirmation?: RequiredConfirmation
 }
 
-/** Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. */
+/** Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. Optional fields: `reviewSubject`. */
 export interface ActionCaller<Id extends string, In, Out, Refused extends { readonly code: string } = { readonly code: string }> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
   readonly refusals: Readonly<Record<string, Readonly<Record<string, FieldSchema>>>>
   readonly consumption: Consumption
   readonly requiredConfirmation: RequiredConfirmation
+  readonly reviewSubject?: string
   readonly refusalCodes: ReadonlyArray<string>
   readonly encode: (call: In) => Decoded<unknown>
   readonly refused: (refusal: Refusal) => Refused | null
@@ -242,6 +264,7 @@ export const actionCaller = <In, Out, const Id extends string = string, Refused 
     ids,
     input,
     refusals,
+    ...(meta.reviewSubject === undefined ? {} : { reviewSubject: meta.reviewSubject }),
     consumption: meta.consumption ?? "unrestricted",
     requiredConfirmation: meta.requiredConfirmation ?? "none",
     refusalCodes: Object.keys(refusals).sort(),
@@ -278,19 +301,8 @@ export function hostedTransport(base: string, send: Send = (url, init) => fetch(
     return mint<A>(answer)
   }))
   return {
+    ...transportFor({ baseUrl: base, fetch: (url, init) => send(url, init) }, {}),
     authorize: (actionId, body) => post<CapabilityToken>(route(actionId, "/capability"), body),
-    preflight: (actionId, body) => post<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>(route(actionId, "/preflight"), body),
-    submit: (actionId, body, options) => post<SubmitResult<unknown>>(
-      route(actionId),
-      options?.idempotencyKey !== undefined && isRecord(body) && !("idempotencyKey" in body)
-        ? { ...body, idempotencyKey: options.idempotencyKey }
-        : body,
-    ),
-    load: (objectType, id) => Effect.runPromise(Effect.gen(function* () {
-      const response = yield* Effect.promise(() => send(`${base}/v1/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(id)}`))
-      if (!response.ok) return yield* new HostResponseError({ message: `${objectType}/${id}: ${response.status}` })
-      return yield* Effect.promise(() => response.json())
-    })),
   }
 }
 
@@ -366,8 +378,17 @@ export interface PreparedIntent<Id extends string> {
   readonly body: string
 }
 
-/** Required fields: `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. */
+/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. */
 export interface NornClient {
+  readonly planCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>) => Promise<DecisionResult>
+  readonly watchCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, receive: (result: DecisionResult) => void) => () => void
+  readonly checkCapacity: <Row, Id extends string, In, Out>(
+    view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, certificate: DecisionCertificate, index: number,
+    action: ActionCaller<Id, In, Out>, call: In, input: keyof (In extends { readonly input: infer Fields } ? Fields : never) & string,
+  ) => Promise<ActionHookState<In, Out, Id>>
+  readonly review: (action: Parameters<typeof reviewEvidence>[1], key: string, version: number, definitionsVersion: number) => Promise<ReviewAnswer>
+  readonly accept: (answer: ReviewAnswer) => Promise<ReviewCommit>
+  readonly watchObject: <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>) => () => void
   readonly prepare: <Id extends string, In, Out>(
     action: ActionCaller<Id, In, Out>,
     call: In,
@@ -451,6 +472,9 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   const now = options.now ?? Date.now
   const calls = new Map<string, { readonly actionId: string; readonly state: unknown }>()
   const latest = new Map<string, string>()
+  const checks = new Map<string, symbol>()
+  const reviewRequired = () => clientRefusal("review.required", "Use a pinned evidence reference for this action.", "precondition", false)
+  const stale = () => clientRefusal("norn.preflight.stale", "Check the current action and input again.", "precondition", true)
   const tokens = new Map<string, CapabilityToken>()
   const fetchToken = (key: string, actionId: string, body: unknown) => {
     const authorize = transport.authorize
@@ -487,9 +511,21 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   const notify = (): void => {
     for (const listener of listeners) listener()
   }
+  let latestDecision: symbol | undefined
+  const clearChecks = (): void => {
+    latestDecision = undefined
+    checks.clear()
+    calls.clear()
+    latest.clear()
+    tokens.clear()
+  }
   const invalidate = (scope: InvalidateScope = {}): void => {
-    const callScoped = scope.actionId !== undefined || scope.objectType === undefined
-    for (const [key, entry] of calls) if (callScoped && (scope.actionId === undefined || scope.actionId === entry.actionId)) calls.delete(key)
+    if (scope.actionId === undefined || scope.objectType !== undefined) clearChecks()
+    else {
+      latest.delete(scope.actionId)
+      for (const key of checks.keys()) if (key.startsWith(`${scope.actionId}\u0000`)) checks.delete(key)
+      for (const [key, entry] of calls) if (entry.actionId === scope.actionId) calls.delete(key)
+    }
     const objectScoped = scope.actionId === undefined || scope.objectType !== undefined
     for (const [key, entry] of objects) {
       const typed = scope.objectType === undefined || scope.objectType === entry.objectType
@@ -499,9 +535,10 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   }
   const callKey = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): string => {
     const encoded = action.encode(call)
-    return encoded.ok ? canonical(encoded.value) : `${action.actionId}\u0000invalid\u0000${canonical(call)}`
+    return encoded.ok ? `${action.actionId}\u0000${canonical(encoded.value)}` : `${action.actionId}\u0000invalid\u0000${canonical(call)}`
   }
   const useNornAction = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call?: In): ActionHookState<In, Out, Id> => {
+    if (action.reviewSubject !== undefined) return blocked(reviewRequired())
     const key = call === undefined ? latest.get(action.actionId) : callKey(action, call)
     const known = key === undefined ? undefined : calls.get(key)
     return known === undefined
@@ -509,13 +546,16 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       : mint<ActionHookState<In, Out, Id>>(known.state)
   }
   const settleAction = <Id extends string, In, Out>(key: string, actionId: Id, state: ActionHookState<In, Out, Id>, settlement: Settlement<Out>): void => {
-    calls.set(key, { actionId, state: { ...state, settlement } })
+    const settled = settlement.status === "committed" || settlement.status === "accepted" || settlement.status === "refused"
+    const current = settled ? blocked<In, Out, Id>(settlement.status === "refused" ? settlement.refusal : stale()) : state
+    calls.set(key, { actionId, state: { ...current, settlement } })
     latest.set(actionId, key)
     notify()
   }
   const runnable = <Id extends string, In, Out>(
     action: ActionCaller<Id, In, Out>,
     key: string,
+    ticket: symbol,
     checkedBody: string | null,
     checkedKey: string | null,
     local: LocalPreflight | null,
@@ -523,12 +563,13 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     const keys = new Map<string, string>()
     const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
     const submitWire = (body: string, requestedKey?: string): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
+        if (body !== checkedBody) return { ok: false, status: "refused", refusal: stale() }
         const idempotencyKey =
           requestedKey ?? (checkedKey !== null && body === checkedBody ? checkedKey : (keys.get(body) ?? newKey()))
         const reused = bind(idempotencyKey, action.actionId, body)
         if (reused !== null) return { ok: false, status: "refused", refusal: reused }
         keys.set(body, idempotencyKey)
-        if (local !== null) settleAction(key, action.actionId, state, { status: "pending", idempotencyKey })
+        if (local !== null && checks.get(key) === ticket) settleAction(key, action.actionId, state, { status: "pending", idempotencyKey })
         const frozenValue: unknown = JSON.parse(body)
         const wireBody = local !== null ? { ...mint<object>(frozenValue), idempotencyKey } : frozenValue
         const submitted = yield* Effect.option(Effect.tryPromise(() =>
@@ -536,23 +577,27 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         const result = Option.isSome(submitted) ? mint<SubmitResult<Out>>(submitted.value) : null
         if (result === null) {
           const unknown = clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
-          if (local !== null) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
+          if (local !== null && checks.get(key) === ticket) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
           return { ok: false, status: "refused", refusal: unknown }
         }
         if (!result.ok && result.refusal.category === "permission") tokens.clear()
-        if (local !== null) {
-          if (result.ok) objects.clear()
+        if (local !== null && checks.get(key) === ticket) {
+          if (result.ok) {
+            objects.clear()
+            clearChecks()
+          } else if (result.refusal.code !== "norn.submit.unknown") checks.delete(key)
           settleAction(
             key,
             action.actionId,
             state,
             result.ok
-              ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && idempotencyKey === checkedKey ? canonical(preview.output) === canonical(result.output) : null }
+              ? { status: result.status === "accepted" ? "accepted" : "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && idempotencyKey === checkedKey ? canonical(preview.output) === canonical(result.output) : null }
               : { status: "refused", refusal: result.refusal },
           )
         } else if (result.ok) invalidate()
-        else if (result.status === "pending") {
-          calls.delete(key)
+        else if (checks.get(key) === ticket && result.refusal.code !== "norn.submit.unknown") {
+          checks.delete(key)
+          calls.set(key, { actionId: action.actionId, state: blocked(result.refusal) })
           notify()
         }
         return result
@@ -561,7 +606,8 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       canRun: true,
       refusal: null,
       proof: mint<RunProof<Id>>({ run: action.actionId }),
-      submit: (input, _proof, submitOptions) => Effect.runPromise(Effect.suspend(() => {
+      submit: (input, proof, submitOptions) => Effect.runPromise(Effect.suspend(() => {
+        if (checks.get(key) !== ticket || proof !== state.proof) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: stale() })
         const encoded = action.encode(input)
         if (!encoded.ok) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: invalidInput(encoded) })
         return Effect.promise(() => submitWire(canonical(encoded.value), submitOptions?.idempotencyKey))
@@ -575,7 +621,11 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     return state
   }
   const check = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<ActionHookState<In, Out, Id>> {
+      if (action.reviewSubject !== undefined) return blocked<In, Out, Id>(reviewRequired())
       const key = callKey(action, call)
+      const ticket = Symbol()
+      checks.set(key, ticket)
+      calls.delete(key)
       const body = action.encode(call)
       const checkedBody = body.ok ? canonical(body.value) : null
       const checkedKey = body.ok && options.local !== undefined ? newKey() : null
@@ -588,13 +638,15 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
               ok: false as const,
               refusal: clientRefusal("transport.unreachable", `the preflight failed: ${reason(error.cause)}`, "internal"),
             }))
-      const state: ActionHookState<In, Out, Id> = verdict.ok ? runnable(action, key, checkedBody, checkedKey, local) : blocked(verdict.refusal, local)
+      if (checks.get(key) !== ticket) return blocked<In, Out, Id>(stale())
+      const state: ActionHookState<In, Out, Id> = verdict.ok ? runnable(action, key, ticket, checkedBody, checkedKey, local) : blocked(verdict.refusal, local)
       calls.set(key, { actionId: action.actionId, state })
       latest.set(action.actionId, key)
       notify()
       return state
   }))
   const prepare: NornClient["prepare"] = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In) => {
+    if (action.reviewSubject !== undefined) return { ok: false, refusal: reviewRequired() }
     const encoded = action.encode(call)
     if (!encoded.ok) return { ok: false, refusal: invalidInput(encoded) }
     const body = canonical(encoded.value)
@@ -628,6 +680,36 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   }))
   const settle = <Row>(key: string, objectType: string, state: ObjectState<Row>): void => {
     objects.set(key, { objectType, state })
+  }
+  const watchObject: NornClient["watchObject"] = <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>) => {
+    const key = `${decoder.objectType}/${id}`
+    let active = true
+    const update = (state: ObjectState<Row>) => {
+      if (!active) return
+      clearChecks()
+      settle(key, decoder.objectType, state)
+      notify()
+    }
+    const unavailable = () => update({ status: "withheld", row: null, error: null })
+    if (!transport.watch) {
+      update({ status: "error", row: null, error: "Live reads are unavailable on this transport." })
+      return () => { active = false }
+    }
+    update({ status: "loading", row: null, error: null })
+    const stop = transport.watch(decoder.objectType, id, raw => {
+      const envelope = decodeEnvelope(raw, decoder.objectType, id)
+      if (!envelope || envelope.objectType !== decoder.objectType || envelope.id !== id ||
+          field(raw, "objectType") !== decoder.objectType || field(raw, "id") !== id || typeof field(raw, "withheld") !== "boolean") {
+        unavailable()
+        return
+      }
+      update(decodeRow<Row>(decoder, envelope))
+    }, unavailable)
+    return () => {
+      if (!active) return
+      active = false
+      stop()
+    }
   }
   const useNornObject = <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>): ObjectState<Row> => {
     const key = `${decoder.objectType}/${id}`
@@ -697,6 +779,35 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       return { ok: true as const, rows }
   }))
   return {
+    planCapacity: (view, goal) => planCapacity(transport, view, goal),
+    watchCapacity: (view, goal, receive) => watchCapacity(transport, view, goal, receive, () => {
+      clearChecks()
+      notify()
+    }),
+    checkCapacity: (view, goal, certificate, index, action, call, input) => Effect.runPromise(Effect.gen(function* () {
+      invalidate({ actionId: action.actionId })
+      const ticket = Symbol()
+      latestDecision = ticket
+      const requested = canonical(goal)
+      const current = yield* Effect.promise(() => planCapacity(transport, view, goal))
+      if (latestDecision !== ticket || canonical(goal) !== requested) return blocked(stale())
+      if (!current.ok) return blocked(current.refusal)
+      const { forecast, snapshotVersion } = current.certificate
+      const encoded = action.encode(call)
+      if (current.certificate.certificateId !== certificate.certificateId || current.certificate.scope !== certificate.scope ||
+          !forecast || forecast.blocker !== null || forecast.evidenceDigest !== certificate.forecast?.evidenceDigest ||
+          snapshotVersion !== certificate.snapshotVersion || !forecast.frontier.some(a => a.index === index) ||
+          !encoded.ok || action.input[input]?.kind !== "int" ||
+          field(field(encoded.value, "input"), input) !== goal.alternatives[index]?.[0]) return blocked(stale())
+      return yield* Effect.promise(() => check(action, call))
+    })),
+    review: (action, key, version, definitionsVersion) => reviewEvidence(transport, action, key, version, definitionsVersion),
+    accept: answer => Effect.runPromise(Effect.gen(function* () {
+      const result = yield* Effect.promise(() => acceptReview(transport, answer))
+      invalidate()
+      return result
+    })),
+    watchObject,
     prepare,
     submit,
     useNornAction,
@@ -716,14 +827,18 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   }
 }
 
+export { reviewEvidence, acceptReview, historyFor, confirmedFacts, type ReviewedClaim, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 export { createHttpTransport, NornRequestError } from "./http.ts"
-export type { FetchLike, HttpTransportOptions, NornTransport, ObjectQueryWire } from "./http.ts"
+export type { FetchLike, HttpTransportOptions, LiveSource, NornTransport, ObjectQueryWire } from "./http.ts"
 export { clientRefusal, decodeEnvelope, decodePage, decodePending, decodeReceipt, decodeRefusal } from "./wire.ts"
 export type { ActionReceipt, EnvelopePage, ObjectEnvelope, QueryTotal } from "./wire.ts"
 export type { MaskMode, Masked, MaskedField, PendingDecision, Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 export { isMasked, maskedValue, revealed } from "../v2/hooks.ts"
 export type { Consumption }
 export type { CalendarDate, Decimal, ObjectId }
+export { capacitySchedules } from "./decision.ts"
+export type { CapacityGoal, DecisionCertificate, DecisionResult } from "./decision.ts"
+export type { RowCount } from "../v2/brand.ts"
 export { wasmLocalCell } from "./local-cell.ts"
 export type { CapabilityToken, CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 export type { Settlement } from "../v2/hooks.ts"

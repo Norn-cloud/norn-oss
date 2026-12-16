@@ -86,6 +86,10 @@ fn warnings(
     let mut warnings = vec![format!(
         "Types, keys, links, laws and markings are inferred from at most {SAMPLE_LIMIT} sampled rows per dataset. Review every proposal."
     )];
+    warnings.push(
+        "Draft summaries count rows. Declare grain, units and additivity before summing a measure."
+            .into(),
+    );
     warnings.extend(tables.iter().filter(|t| t.truncated).map(|table| {
         format!(
             "{} has more rows than the sample; evidence counts cover the sample only.",
@@ -140,21 +144,49 @@ fn warnings(
     warnings
 }
 
-fn redact_pii_samples(tables: &mut [TableProfile], markings: &[MarkingProposal]) {
+fn redact_pii_samples(
+    tables: &mut [TableProfile],
+    markings: &[MarkingProposal],
+    links: &mut [LinkDraft],
+) -> BTreeSet<String> {
+    let mut private_keys = BTreeSet::new();
+    let mut sensitive = BTreeSet::new();
     for marking in markings {
         if marking.category != "pii" {
             continue;
         }
         let (table_idx, col_idx) = marking.source;
-        if let Some(column) = tables
-            .get_mut(table_idx)
-            .and_then(|table| table.columns.get_mut(col_idx))
+        sensitive.insert(marking.source);
+        let Some(table) = tables.get_mut(table_idx) else {
+            continue;
+        };
+        if table.key_index == Some(col_idx) || table.primary_key.contains(&marking.column) {
+            private_keys.insert(table.dataset.clone());
+        }
+        if table
+            .lifecycle
+            .as_ref()
+            .is_some_and(|l| l.column == marking.column)
         {
+            table.lifecycle = None;
+        }
+        if let Some(column) = table.columns.get_mut(col_idx) {
+            column.numeric_stats = None;
             column.top_values.clear();
             column.sample_outlier_values.clear();
             column.literals.clear();
         }
     }
+    for link in links {
+        if link
+            .source_columns
+            .iter()
+            .any(|&col| sensitive.contains(&(link.source.0, col)))
+        {
+            link.sample_orphan_values.clear();
+        }
+    }
+    private_keys
 }
 
 fn analyze_inner(
@@ -182,12 +214,22 @@ fn analyze_inner(
         .filter(|link| !link.is_composite() && link.confidence == "high")
         .map(|link| link.source)
         .collect();
-    let laws = mine_laws(&tables, &linked);
-    let markings = markings::detect(namespace, &tables, &linked);
-    redact_pii_samples(&mut tables, &markings);
+    let markings = markings::detect(namespace, &tables, &links);
+    let private_keys = redact_pii_samples(&mut tables, &markings, &mut links);
+    let mut laws = mine_laws(&tables, &linked);
+    for law in &mut laws {
+        if private_keys.contains(&law.dataset) {
+            law.sample_violation_ids.clear();
+        }
+    }
     let mut quarantine = laws::quarantine(&laws);
     quarantine.extend(laws::orphans(&links));
     quarantine.extend(laws::type_outliers(&tables));
+    for candidate in &mut quarantine {
+        if private_keys.contains(&candidate.dataset) {
+            candidate.row_ids.clear();
+        }
+    }
     let steward = if steward_mode {
         let ledger = steward::reconcile(
             namespace,

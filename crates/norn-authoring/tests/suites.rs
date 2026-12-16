@@ -35,3 +35,65 @@ fn bounded_vfs_rejects_traversal_and_enforces_limits() {
     assert!(vfs.add_file("/b.ts", "export const b = 2").is_err());
     assert!(vfs.quota_breached());
 }
+
+#[test]
+fn review_uses_the_action_contract_and_a_declared_evidence_property() -> Result<(), String> {
+    let source = include_str!("fixtures/v2/dx/review.ts");
+    let compile = |text: &str| {
+        v2::compile_source("/app/review.ts", text, &v2::Options::default())
+            .map_err(|e| format!("{e:?}"))
+    };
+    let v2::Outcome::Ok(output) = compile(source)? else {
+        return Err("review fixture rejected".into());
+    };
+    let artifacts = v2::envelopes(&output, &EnvelopeOptions::default())?;
+    let mapping = artifacts
+        .iter()
+        .find_map(|doc| doc.pointer("/payload/extensions/norn.v2~11.0.0/action/review"))
+        .ok_or("missing review mapping")?;
+    assert_eq!(mapping["keys"]["payment"]["predicate"], "reference");
+    assert_eq!(mapping["subjectType"], "sample.Scan");
+    let client = v2::render_client(&artifacts, "review.ts")?;
+    assert!(client.contains(r#"RowCount<"sample.Payment">"#));
+    assert!(client.contains(r#""rowType":"sample.Payment""#));
+    assert!(client.contains(r#""reviewSubject":"sample.Scan""#));
+    for invalid in [
+        source.replace("graphProperty: \"graph\"", "graphProperty: \"missing\""),
+        source.replace("keys: { payment:", "keys: { unknown:"),
+        source.replace("inputs: { amount:", "inputs: { other:"),
+    ] {
+        assert!(matches!(compile(&invalid)?, v2::Outcome::Err { .. }));
+    }
+    Ok(())
+}
+
+#[test]
+fn inferred_inputs_are_independent_of_write_order() -> Result<(), String> {
+    let source = include_str!("fixtures/v2/dx/review.ts");
+    for writes in [
+        "allocated: ctx.input.amount, available: ctx.input.amount",
+        "available: ctx.input.amount, allocated: ctx.input.amount",
+    ] {
+        let identical = source
+            .replace("input: { amount: Payment.properties.allocated },", "")
+            .replace("allocated: ctx.input.amount", writes);
+        let compile = |text: &str| {
+            v2::compile_source("/review.ts", text, &v2::Options::default())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert!(matches!(compile(&identical)?, v2::Outcome::Ok(_)));
+        let different = identical.replace(
+            "available: T.int({ lo: 0, hi: 10000000 })",
+            "available: T.int({ lo: 0, hi: 50000 })",
+        );
+        assert!(
+            matches!(compile(&different)?, v2::Outcome::Err { diagnostics } if diagnostics.iter().any(|d| d.code == "NORN-V2-INPUT"))
+        );
+        let explicit = different.replace(
+            "pins: { payment: Payment },",
+            "pins: { payment: Payment }, input: { amount: Payment.properties.available },",
+        );
+        assert!(matches!(compile(&explicit)?, v2::Outcome::Ok(_)));
+    }
+    Ok(())
+}

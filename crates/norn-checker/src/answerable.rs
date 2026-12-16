@@ -26,6 +26,7 @@ const MAX_UNIT_PARSE_DEPTH: usize = 64;
 pub struct AnswerabilityRequest {
     pub object_types: Vec<String>,
     pub metrics: Vec<String>,
+    pub row_counts: BTreeMap<String, String>,
     pub dimensions: Vec<String>,
     pub equality_filters: Vec<String>,
     pub filter_dimensions: Vec<String>,
@@ -93,6 +94,11 @@ pub enum AnswerabilityBlocker {
         property: Option<String>,
         markings: Vec<String>,
     },
+    PopulationMismatch {
+        metric: String,
+        expected: String,
+        counted: Option<String>,
+    },
     UnitConflict {
         metric: String,
         object_type: String,
@@ -142,7 +148,12 @@ pub fn check_answerable(
 ) -> AnswerabilityReport {
     let metric_index = collect_metrics(ctx.metrics);
     let req_objects: BTreeSet<&str> = request.object_types.iter().map(String::as_str).collect();
-    let req_metrics: BTreeSet<&str> = request.metrics.iter().map(String::as_str).collect();
+    let req_metrics: BTreeSet<&str> = request
+        .metrics
+        .iter()
+        .chain(request.row_counts.keys())
+        .map(String::as_str)
+        .collect();
     let partition_dims: BTreeSet<&str> = request
         .dimensions
         .iter()
@@ -225,10 +236,17 @@ pub fn check_answerable(
 
 fn collect_metrics(metrics: &[MetricDefinition]) -> BTreeMap<String, MetricDefinition> {
     let mut index = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
     for definition in metrics {
-        index
-            .entry(definition.name.clone())
-            .or_insert_with(|| definition.clone());
+        if index
+            .insert(definition.name.clone(), definition.clone())
+            .is_some()
+        {
+            ambiguous.insert(&definition.name);
+        }
+    }
+    for name in ambiguous {
+        index.remove(name);
     }
     index
 }
@@ -388,9 +406,19 @@ struct MetricUnitSignature {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum CountSubject {
+    Rows(String),
+    Property {
+        root: String,
+        aggregate: MeasureAggregate,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum MetricUnitExpr {
     Dimensionless,
-    Count(String),
+    Count(CountSubject),
     Simple(Box<MetricUnitSignature>),
     Ratio { num: Box<Self>, den: Box<Self> },
     Unknown,
@@ -434,6 +462,21 @@ fn grade_metric(
         state,
         blockers,
     )?;
+    if let Some(expected) = env.request.row_counts.get(metric_name) {
+        let metric = env.metric_index.get(metric_name)?;
+        let counted = match (&metric.metric_type, &graded.unit_expr) {
+            (MetricType::Simple, MetricUnitExpr::Count(CountSubject::Rows(root))) => Some(root),
+            _ => None,
+        };
+        if counted != Some(expected) {
+            blockers.insert(AnswerabilityBlocker::PopulationMismatch {
+                metric: metric_name.to_owned(),
+                expected: expected.clone(),
+                counted: counted.cloned(),
+            });
+            return None;
+        }
+    }
     let primary_object = graded.roots.iter().next().cloned()?;
     Some(ResolvedItem {
         kind: ResolvedItemKind::Metric,
@@ -886,7 +929,17 @@ fn simple_unit_expr(metric: &MetricDefinition, catalog: &EffectiveCatalog) -> Me
         agg.agg,
         MeasureAggregate::Count | MeasureAggregate::CountDistinct
     ) {
-        return MetricUnitExpr::Count(root.to_owned());
+        let root = root.to_owned();
+        let subject = match (agg.agg, metric.type_params.expr.as_deref()) {
+            (MeasureAggregate::Count, None | Some("*")) => CountSubject::Rows(root),
+            (_, None | Some("*")) => return MetricUnitExpr::Unknown,
+            (aggregate, Some(name)) => CountSubject::Property {
+                root,
+                aggregate,
+                name: name.to_owned(),
+            },
+        };
+        return MetricUnitExpr::Count(subject);
     }
     let Some(prop_name) = metric
         .type_params
@@ -2082,6 +2135,16 @@ fn blocker_to_json(blocker: &AnswerabilityBlocker) -> Value {
             "kind": "missing_object_type",
             "objectType": object_type,
         }),
+        AnswerabilityBlocker::PopulationMismatch {
+            metric,
+            expected,
+            counted,
+        } => json!({
+            "kind": "population_mismatch",
+            "metric": metric,
+            "expectedRowType": expected,
+            "countedRowType": counted,
+        }),
         AnswerabilityBlocker::MissingMetric { metric } => json!({
             "kind": "missing_metric",
             "metric": metric,
@@ -2630,6 +2693,65 @@ mod tests {
             mode,
             envelope,
         }
+    }
+
+    #[test]
+    fn expected_population_requires_an_unambiguous_row_count() {
+        let catalog = linked_catalog();
+        let lcwa = closed_lcwa();
+        let row = simple_metric("orders", "commerce.Order", "*", "count", "order_date");
+        let metrics = [
+            row.clone(),
+            simple_metric(
+                "regions",
+                "commerce.Order",
+                "region",
+                "count_distinct",
+                "order_date",
+            ),
+            simple_metric(
+                "contacts",
+                "commerce.Order",
+                "customer_email",
+                "count",
+                "order_date",
+            ),
+            simple_metric("values", "commerce.Order", "region", "count", "order_date"),
+        ];
+        let ctx = test_ctx(&catalog, &metrics, &lcwa, None);
+        let request = |name: &str, ty: &str| AnswerabilityRequest {
+            row_counts: BTreeMap::from([(name.to_owned(), ty.to_owned())]),
+            require_closed_world: true,
+            ..AnswerabilityRequest::default()
+        };
+        let orders = request("orders", "commerce.Order");
+        assert!(check_answerable(&orders, &ctx).answerable);
+        let mismatch = check_answerable(&request("orders", "commerce.Customer"), &ctx);
+        assert_eq!(mismatch.coverage_bps, 0);
+        assert_eq!(
+            mismatch.to_json_value()["blockers"][0]["countedRowType"],
+            "commerce.Order"
+        );
+        for name in ["regions", "values", "missing"] {
+            assert!(!check_answerable(&request(name, "commerce.Order"), &ctx).answerable);
+        }
+        let hidden = check_answerable(&request("contacts", "commerce.Customer"), &ctx);
+        assert!(
+            hidden
+                .blockers
+                .iter()
+                .any(|b| matches!(b, AnswerabilityBlocker::PolicyMarkedField { .. }))
+        );
+        assert!(
+            !hidden
+                .blockers
+                .iter()
+                .any(|b| matches!(b, AnswerabilityBlocker::PopulationMismatch { .. }))
+        );
+        let duplicate = [row.clone(), row];
+        assert!(
+            !check_answerable(&orders, &test_ctx(&catalog, &duplicate, &lcwa, None)).answerable
+        );
     }
 
     #[test]

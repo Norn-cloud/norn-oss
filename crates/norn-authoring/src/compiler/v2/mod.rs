@@ -11,6 +11,7 @@ mod dx_effects;
 mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
+mod dx_review;
 mod dx_rows;
 mod dx_sod;
 mod dx_view;

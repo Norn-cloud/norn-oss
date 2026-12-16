@@ -9,6 +9,11 @@ use super::envelope::EXTENSION_KEY;
 enum Field {
     Plain(String),
     Int(String, String),
+    Count {
+        root: String,
+        lo: String,
+        hi: String,
+    },
     Decimal(Bounds),
     Quantity(Bounds),
     Text(u64),
@@ -40,6 +45,7 @@ struct Action {
     refusals: BTreeMap<String, Fields>,
     consumes: Vec<String>,
     confirmation: usize,
+    review_subject: Option<String>,
 }
 
 const CONSUMPTION: [&str; 3] = ["unrestricted", "affine", "linear"];
@@ -58,7 +64,7 @@ const RESERVED: &str = "arguments await break case catch class const continue de
     this throw true try typeof var void while with yield";
 
 const IMPORTED: &str =
-    "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId";
+    "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId RowCount";
 
 #[allow(
     clippy::too_many_lines,
@@ -84,10 +90,18 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         for view in extension["views"].as_array().map_or(&[][..], Vec::as_slice) {
             let mut fields = Fields::new();
             for column in view["select"].as_array().map_or(&[][..], Vec::as_slice) {
-                fields.insert(
-                    text(&column["name"], "a view column")?,
-                    field(&column["ty"])?,
-                );
+                let mut ty = field(&column["ty"])?;
+                if column["value"]["kind"] == "aggregate" && column["value"]["fun"] == "count" {
+                    let Field::Int(lo, hi) = ty else {
+                        return Err("client schema: row count must be an integer".to_owned());
+                    };
+                    ty = Field::Count {
+                        root: text(&view["from"], "the counted object type")?,
+                        lo,
+                        hi,
+                    };
+                }
+                fields.insert(text(&column["name"], "a view column")?, ty);
             }
             views.insert(
                 text(&view["viewId"], "a view id")?,
@@ -170,6 +184,10 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                     input,
                     refusals,
                     consumes,
+                    review_subject: action
+                        .pointer("/review/subjectType")
+                        .map(|v| text(v, "review subject"))
+                        .transpose()?,
                     confirmation: if typed { 2 } else { usize::from(effects) },
                 },
             );
@@ -456,6 +474,10 @@ fn literal(field: &Field) -> String {
     match field {
         Field::Plain(kind) => format!("{{\"kind\":{}}}", quote(kind)),
         Field::Int(lo, hi) => format!("{{\"kind\":\"int\",\"lo\":{lo},\"hi\":{hi}}}"),
+        Field::Count { root, lo, hi } => format!(
+            "{{\"kind\":\"int\",\"lo\":{lo},\"hi\":{hi},\"rowType\":{}}}",
+            quote(root)
+        ),
         Field::Decimal(b) => format!("{{\"kind\":\"decimal\",{}}}", bounds(b)),
         Field::Quantity(b) => format!("{{\"kind\":\"quantity\",\"amount\":{{{}}}}}", bounds(b)),
         Field::Text(max) => format!("{{\"kind\":\"text\",\"maxBytes\":{max}}}"),
@@ -502,6 +524,10 @@ fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
             _ => "string".to_owned(),
         },
         Field::Int(..) => "number".to_owned(),
+        Field::Count { root, .. } => {
+            uses.insert("RowCount");
+            format!("RowCount<{}>", quote(root))
+        }
         Field::Decimal(_) | Field::Quantity(_) => {
             uses.insert("Decimal");
             "Decimal".to_owned()
@@ -620,8 +646,13 @@ fn action_meta(action: &Action, objects: &BTreeMap<String, Object>) -> String {
     } else {
         action.confirmation
     };
+    let review = action
+        .review_subject
+        .as_ref()
+        .map(|name| format!(",\"reviewSubject\":{}", quote(name)))
+        .unwrap_or_default();
     format!(
-        "{{\"consumption\":{},\"requiredConfirmation\":{}}}",
+        "{{\"consumption\":{},\"requiredConfirmation\":{}{review}}}",
         quote(CONSUMPTION.get(consumption).copied().unwrap_or_default()),
         quote(CONFIRMATION.get(confirmation).copied().unwrap_or_default())
     )

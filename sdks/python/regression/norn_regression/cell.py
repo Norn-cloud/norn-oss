@@ -114,7 +114,8 @@ class Cell:
             raise Refused(f"exporting {object_type} ({answer.status_code}): {answer.text}")
         frame = pd.read_parquet(io.BytesIO(answer.content))
         frame.attrs["snapshot"] = answer.headers.get("Norn-Snapshot")
-        frame.attrs["withheld"] = int(answer.headers.get("Norn-Withheld-Rows", "0"))
+        withheld = answer.headers.get("Norn-Withheld-Rows")
+        frame.attrs["withheld"] = int(withheld) if withheld is not None else None
         frame.attrs["read_path"] = "export"
         return frame
 
@@ -135,7 +136,7 @@ class Cell:
                 if record.withheld:
                     continue
                 values = record.values.to_dict() if record.values else {}
-                rows.append({"id": record.id, "version": record.version, **values})
+                rows.append({**values, "id": record.id, "version": record.version})
             after = page.next_
             if not after:
                 return pd.DataFrame(rows)
@@ -184,6 +185,7 @@ def check_regression(object_type: str, target: str, features: list[str], *, cell
                      request: str | None = None) -> RegressionChecks:
     """Run the assumption suite on one object type and record the results in the cell.
     `request`: the stats.CheckRequest this run answers (the worker passes it); the spec links to it."""
+    features = sorted(features)
     wanted = [target, *features, *([order] if order else [])]
     rows = cell.rows(object_type, wanted)
     missing = [name for name in wanted if name not in rows.columns]
@@ -191,7 +193,7 @@ def check_regression(object_type: str, target: str, features: list[str], *, cell
         raise ValueError(f"{object_type} has no field {', '.join(missing)} (fields: {', '.join(c for c in rows.columns if c not in ('id', 'version'))})")
     dataset = rows.attrs.get("snapshot") or revision(rows)
     read_path = rows.attrs.get("read_path", "paged")
-    identity = json.dumps([object_type, target, sorted(features), order, SUITE_VERSION, dataset, *([request] if request else [])], separators=(",", ":"))
+    identity = json.dumps([object_type, target, features, order, SUITE_VERSION, dataset, *([request] if request else [])], separators=(",", ":"))
     spec_id = "ms-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
     checks, plots = assumption_suite(rows, target, list(features), order)
     spec = {"spec": spec_id, "object_type": object_type, "target": target, "features": ",".join(features),

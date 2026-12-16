@@ -184,12 +184,15 @@ pub struct ActionDef {
     system_params: usize,
     #[serde(default)]
     confidential_outcome: Option<Vec<IgnoredAny>>,
+    #[serde(default)]
+    review: Option<norn_ir::v2::review::ReviewMapping>,
 }
 
 impl ActionDef {
     #[must_use]
     pub(crate) fn unsupported_wasm_clause(&self) -> Option<&'static str> {
         [
+            (self.review.is_some(), "review"),
             (!self.owned_rows.is_empty(), "ownedRows"),
             (!self.timers.is_empty(), "timers"),
             (!self.commands.is_empty(), "commands"),

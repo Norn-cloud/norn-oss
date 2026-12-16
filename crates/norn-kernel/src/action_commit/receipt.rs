@@ -186,7 +186,7 @@ impl ActionReferenceReads {
     }
 
     pub(super) fn with_action_call_markings(mut self, markings: BTreeSet<String>) -> Self {
-        self.action_call_markings = markings;
+        self.action_call_markings.extend(markings);
         self
     }
 

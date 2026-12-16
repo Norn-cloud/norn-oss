@@ -100,7 +100,8 @@ impl Modify for RouteEffects {
         crate::object_routes::get_object_query,
         crate::object_routes::get_queried_object,
         crate::privacy::reveal,
-        crate::view_routes::query_view
+        crate::view_routes::query_view,
+        crate::view_routes::query_decision
     ),
     components(schemas(
         crate::privacy::NornRevealRequest,

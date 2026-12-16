@@ -1,10 +1,33 @@
 import { Context, Effect, Layer, Queue, Stream } from "effect"
 import type { ActionHookState, SubmitResult } from "../v2/hooks.ts"
-import type { ActionCaller, NornClient } from "./index.ts"
+import type { ActionCaller, NornClient, ObjectDecoder, ObjectId, ObjectState } from "./index.ts"
 
 export class NornActions extends Context.Service<NornActions, NornClient>()("@norn/authoring/client/NornActions") {}
 
 export const nornActionsLayer = (client: NornClient): Layer.Layer<NornActions> => Layer.succeed(NornActions, client)
+
+export const objectStates = <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>): Stream.Stream<ObjectState<Row>, never, NornActions> =>
+  Stream.unwrap(
+    NornActions.useSync(client =>
+      Stream.callback<ObjectState<Row>>(queue =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const stop = client.watchObject(decoder, id)
+            let previous: ObjectState<Row> | undefined
+            const emit = () => {
+              const state = client.useNornObject(decoder, id)
+              if (state !== previous) Queue.offerUnsafe(queue, state)
+              previous = state
+            }
+            const unsubscribe = client.subscribe(emit)
+            emit()
+            return () => { unsubscribe(); stop() }
+          }),
+          release => Effect.sync(release),
+        ),
+      ),
+    ),
+  )
 
 export const actionStates = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>): Stream.Stream<ActionHookState<In, Out, Id>, never, NornActions> =>
   Stream.unwrap(

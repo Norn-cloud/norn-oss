@@ -19,8 +19,9 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 14] = [
+const ACTION_MEMBERS: [&str; 15] = [
     "id",
+    "review",
     "ownedRows",
     "consumes",
     "pins",
@@ -134,7 +135,7 @@ pub(super) fn action(
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let confidential_outcome = parse_confidential_outcome(scope, &record)?;
-    let decl = ActionDecl {
+    let mut decl = ActionDecl {
         contract: ActionContractV2 {
             action_id: action_id.clone(),
             action_version: ActionVersionV2::V2,
@@ -157,7 +158,9 @@ pub(super) fn action(
         owned_rows,
         distinct_from,
         confidential_outcome,
+        review: None,
     };
+    decl.review = super::dx_review::review(scope, registry, &record, &decl)?;
     Ok((action_id, decl, finished.cores))
 }
 
@@ -609,15 +612,32 @@ fn inputs(
             }
         }
     }
+    let mut inferred = BTreeMap::new();
     for target in targets {
         if let Some(segments) = decide.ctx_path(target.value)
             && let ["input", name] = segments.as_slice()
+            && !schema.contains_key(*name)
         {
-            schema
-                .entry((*name).to_owned())
-                .or_insert_with(|| target.ty.clone());
+            let signature = (&target.ty, &target.link);
+            if inferred
+                .insert(*name, signature)
+                .is_some_and(|prior| prior != signature)
+            {
+                return Err(CompileError::new(
+                    "NORN-V2-INPUT",
+                    format!(
+                        "ctx.input.{name} writes to incompatible property definitions. Declare input: {{ {name}: Object.properties.<property> }} to select the source type"
+                    ),
+                    target.value,
+                ));
+            }
         }
     }
+    schema.extend(
+        inferred
+            .into_iter()
+            .map(|(name, (ty, _))| (name.to_owned(), ty.clone())),
+    );
     for (name, node) in input_uses(decide) {
         if !schema.contains_key(name) {
             return Err(CompileError::new(

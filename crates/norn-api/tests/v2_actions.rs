@@ -114,6 +114,68 @@ mod declassify {
         }
         Ok(docs)
     }
+    #[test]
+    fn decisions_use_the_same_disclosure_boundary_as_views()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut docs: Vec<Value> = serde_json::from_str(
+            &serde_json::to_string(&hr_docs("band", 0)?)?.replace("\"salary\"", "\"period\""),
+        )?;
+        let view = docs
+            .get_mut(1)
+            .and_then(|d| d.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0"))
+            .ok_or("view")?;
+        view["groupBy"] = json!(["period"]);
+        view["orderBy"] = json!([{"column":"bucket","direction":"desc"}]);
+        view["select"] = json!([
+            {"name":"bucket","ty":{"kind":"int","lo":0,"hi":1000000},"value":{"kind":"field","path":{"property":"period"}}},
+            {"name":"n","ty":{"kind":"int","lo":0,"hi":9007199254740991_i64},"value":{"kind":"aggregate","fun":"count"}}
+        ]);
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+        let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
+        let inst = retained(serde_json::to_string(&docs)?, "bucket-v1", 1);
+        let mut store =
+            HostStore::provision_definitions(NativeEngine::open_in_memory()?, model, &inst, SCOPE)?;
+        let rows = (1_i64..=5)
+            .map(|p| {
+                put_row(
+                    "hr.Employee",
+                    &format!("e{p}"),
+                    [("dept", "eng".into()), ("period", p.into())],
+                )
+            })
+            .collect();
+        store.commit(&writes(SCOPE.into(), 2, rows))?;
+        let host = dev_host(
+            store,
+            demo_scope(),
+            Grants([[true, false, false], [false; 3]]),
+        )?;
+        let query = demo_query();
+        let body=json!({"population":"hr.Employee","count":"n","period":"bucket","through":5,"historyBlocks":5,"horizon":1,
+            "maxMae":0,"minCoverageBps":10000,"capacityPerUnit":1,"unitCost":1,"changeCost":0,"maxCost":1,
+            "current":[0],"committed":[null],"alternatives":[[0],[1]]}).to_string();
+        let run = |actor| {
+            norn_api::view_routes::query_decision(
+                &host,
+                (&query, Some(actor)),
+                "hr.v",
+                &body,
+                &super::super::hosted_read::Mapping,
+            )
+        };
+        let answer = run("a").map_err(super::refused)?;
+        assert_eq!(
+            answer.pointer("/forecast/frontier/0/index"),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            run("b").err().map(|e| e.code),
+            Some("view.withheld".to_owned())
+        );
+        assert_eq!(run("a").map_err(super::refused)?, answer);
+        Ok(())
+    }
+
     #[hegel::test(crate::hegel_cases(8))]
     fn a_view_answers_iff_reveal_or_a_granted_declassify_covers_every_salary_read(
         tc: hegel::TestCase,

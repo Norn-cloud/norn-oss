@@ -10,6 +10,7 @@ mod code_registry;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;
+mod decision;
 #[path = "incremental.rs"]
 mod incremental;
 #[path = "support/ir_fixture.rs"]

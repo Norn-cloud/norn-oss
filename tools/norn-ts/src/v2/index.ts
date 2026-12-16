@@ -44,6 +44,7 @@ export type {
   OwnedRows,
   Pattern,
   ReceiptSpec,
+  ReviewSpec,
   RefuseIf,
   RefusalDef,
   RowWrites,

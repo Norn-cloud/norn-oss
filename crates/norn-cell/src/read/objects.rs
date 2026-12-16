@@ -408,7 +408,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         object_type: &str,
         id: &str,
     ) -> Result<Option<ObjectRecord>, CellError> {
-        self.object(world, object_type, id)
+        let Some(row) = self.object(world, object_type, id)? else {
+            return Ok(None);
+        };
+        Ok((!self.observation_is_quarantined(world, &row)?).then_some(row))
     }
 
     pub fn list_after(

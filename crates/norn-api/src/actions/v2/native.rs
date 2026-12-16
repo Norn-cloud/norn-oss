@@ -1,3 +1,5 @@
+pub(super) mod review;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -223,15 +225,10 @@ fn pinned_receipt<E: SqlEngine>(
     })
 }
 
-pub(crate) fn run<E: SqlEngine>(
+fn verified_subject<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
-    action_id: &str,
-    body: &str,
-    now: u64,
-    preview: bool,
-    version: Option<u64>,
-) -> Result<Option<ActionReceipt>, Refusal> {
+) -> Result<String, Refusal> {
     let actor = actor
         .and_then(|id| host.authorizer.verified_principal(id))
         .filter(|principal| !crate::principal::is_reserved_principal(&principal.subject))
@@ -243,6 +240,19 @@ pub(crate) fn run<E: SqlEngine>(
                 "sign in before calling an action",
             )
         })?;
+    Ok(actor.subject)
+}
+
+pub(crate) fn run<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    action_id: &str,
+    body: &str,
+    now: u64,
+    preview: bool,
+    version: Option<u64>,
+) -> Result<Option<ActionReceipt>, Refusal> {
+    let subject = verified_subject(host, actor)?;
     let msg = request(action_id, body, preview)?;
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let _epoch = host.definition_read()?;
@@ -259,7 +269,7 @@ pub(crate) fn run<E: SqlEngine>(
             "use an installed action id",
         )
     })?;
-    let call = build_call(host, artifact, action, msg, actor.subject, now);
+    let call = build_call(host, artifact, action, msg, subject, now);
     if !preview {
         cell.advance_to(call.turn.now);
     }

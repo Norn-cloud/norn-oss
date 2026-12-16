@@ -513,6 +513,9 @@ impl<'a> Module<'a> {
                     .iter()
                     .map(|binding| (binding.object_type.0.as_str(), "entity")),
             );
+            if let Some(review) = &action.review {
+                targets.insert((review.subject_type.as_str(), "entity"));
+            }
             targets.insert((action.access.as_str(), "policy"));
         }
         targets

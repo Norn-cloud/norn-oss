@@ -1,7 +1,7 @@
 import { Data, Effect, Result } from "effect"
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 import type { CapabilityToken } from "./local-cell.ts"
-import { clientRefusal, decodePending, decodeReceipt, decodeRefusal, field } from "./wire.ts"
+import { clientRefusal, decodePending, decodeRefusal, field, isRecord } from "./wire.ts"
 
 export type FetchLike = (
   url: string,
@@ -16,14 +16,32 @@ export interface ObjectQueryWire {
   readonly after?: string
 }
 
-/** Required fields: `preflight`, `submit`, `load`. Optional fields: `authorize`, `query`, `queryView`. */
+/** Required fields: `preflight`, `submit`, `load`. Optional fields: `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`. */
 export interface NornTransport {
+  readonly decision?: (viewId: string, goal: unknown) => Promise<unknown>
+  readonly watchView?: (viewId: string, changed: () => void, unavailable: () => void) => () => void
+  readonly watch?: (objectType: string, id: string, receive: (body: unknown) => void, unavailable: () => void) => () => void
+  readonly review?: (actionId: string, body: unknown, verb?: "review" | "accept-review") => Promise<unknown>
   readonly authorize?: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown, options?: SubmitOptions) => Promise<SubmitResult<unknown>>
   readonly load: (objectType: string, id: string) => Promise<unknown>
   readonly query?: (objectType: string, query: ObjectQueryWire) => Promise<unknown>
   readonly queryView?: (viewId: string, limit: number) => Promise<unknown>
+}
+
+/** Required fields: `subscribe`. */
+export interface LiveSource {
+  readonly subscribe: (
+    path: string,
+    listener: (snapshot: { readonly status: number; readonly body: unknown }) => void,
+    options: { readonly onRefused: () => void; readonly onStale: () => void },
+  ) => () => void
+}
+
+function preflightVerdict(raw: unknown, success: boolean) {
+  if (success && field(raw, "ok") === true && field(raw, "refusal") === undefined) return { ok: true as const }
+  return { ok: false as const, refusal: decodeRefusal(field(raw, "refusal") ?? raw) }
 }
 
 export class NornRequestError extends Data.TaggedError("NornRequestError")<{ message: string }> {
@@ -35,8 +53,9 @@ export class NornRequestError extends Data.TaggedError("NornRequestError")<{ mes
   }
 }
 
-/** Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `headers`, `fetch`, `newIdempotencyKey`. */
+/** Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. */
 export interface HttpTransportOptions {
+  readonly live?: LiveSource
   readonly baseUrl: string
   readonly orgId: string
   readonly environmentId: string
@@ -49,14 +68,19 @@ const unreachable = (error: unknown): Refusal =>
   clientRefusal("transport.unreachable", `the host could not be reached: ${error instanceof Error ? error.message : String(error)}`, "internal", true)
 
 export function createHttpTransport(options: HttpTransportOptions): NornTransport {
+  return transportFor(options, { orgId: options.orgId, environmentId: options.environmentId })
+}
+
+export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "environmentId">, scope: Record<string, string>): NornTransport {
   const fetcher: FetchLike = options.fetch ?? globalThis.fetch
   const base = options.baseUrl.replace(/\/+$/u, "")
   const newKey = options.newIdempotencyKey ?? (() => globalThis.crypto.randomUUID())
-  const url = (path: string, query: ReadonlyArray<readonly [string, string]> = []): string => {
-    const params = new URLSearchParams({ orgId: options.orgId, environmentId: options.environmentId })
+  const scoped = (path: string, query: ReadonlyArray<readonly [string, string]> = []): string => {
+    const params = new URLSearchParams(scope)
     for (const [name, value] of query) params.append(name, value)
-    return `${base}${path}?${params.toString()}`
+    return params.size === 0 ? path : `${path}?${params.toString()}`
   }
+  const url = (path: string, query?: ReadonlyArray<readonly [string, string]>): string => base + scoped(path, query)
   const headers = (json: boolean) => Effect.map(Effect.tryPromise(() => Promise.resolve(
     typeof options.headers === "function" ? options.headers() : (options.headers ?? {}),
   )), extra => json ? { accept: "application/json", "content-type": "application/json", ...extra } : { accept: "application/json", ...extra })
@@ -73,23 +97,68 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
     return raw
   }))
   const segment = (value: string): string => encodeURIComponent(value)
+  const objectPath = (type: string, id: string) => `/v1/objects/${segment(type)}/${segment(id)}`
+  const live = options.live
+  const watch: NornTransport["watch"] = live === undefined ? undefined : (type, id, receive, unavailable) =>
+    live.subscribe(scoped(objectPath(type, id)), snapshot => {
+      if (snapshot.status === 200) receive(snapshot.body)
+      else unavailable()
+    }, { onRefused: unavailable, onStale: unavailable })
   return {
-    preflight: () => Effect.runPromise(Effect.succeed({ ok: true as const })),
-    submit: (actionId, encoded, submitOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<unknown>> {
-      const call = { ids: field(encoded, "ids") ?? {}, input: field(encoded, "input") ?? {} }
-      const payload = JSON.stringify({ input: call, idempotencyKey: submitOptions?.idempotencyKey ?? newKey() })
+    ...(watch === undefined ? {} : { watch }),
+    ...(live === undefined ? {} : {
+      watchView: (viewId: string, changed: () => void, unavailable: () => void) =>
+        live.subscribe(scoped(`/v1/views/${segment(viewId)}`), snapshot => {
+          if (snapshot.status === 200 && field(snapshot.body, "viewId") === viewId) changed()
+          else unavailable()
+        }, { onRefused: unavailable, onStale: unavailable }),
+    }),
+    decision: (viewId, goal) => Effect.runPromise(Effect.gen(function* () {
+      const requestHeaders = yield* headers(true)
+      const response = yield* Effect.tryPromise(() => fetcher(url(`/v1/views/${segment(viewId)}/decision`), {
+        method: "POST", headers: requestHeaders, body: JSON.stringify(goal),
+      }))
+      const raw = yield* body(response)
+      return response.status === 200 ? raw : { refusal: field(raw, "refusal") ?? raw }
+    })),
+    review: (actionId, request, verb = "review") => Effect.runPromise(Effect.gen(function* () {
+      const requestHeaders = yield* headers(true)
+      const response = yield* Effect.tryPromise(() => fetcher(url(`/v2/actions/${segment(actionId)}/${verb}`), {
+        method: "POST", headers: requestHeaders, body: JSON.stringify(request),
+      }))
+      const raw = yield* body(response)
+      return response.status === 200 ? raw : { ok: false, refusal: field(raw, "refusal") ?? raw }
+    })),
+    preflight: (actionId, request) => Effect.runPromise(Effect.gen(function* () {
       const sent = yield* Effect.result(Effect.flatMap(headers(true), requestHeaders =>
-        Effect.tryPromise(() => fetcher(url(`/v1/actions/${segment(actionId)}`), {
+        Effect.tryPromise(() => fetcher(url(`/v2/actions/${segment(actionId)}/preflight`), {
+          method: "POST", headers: requestHeaders, body: JSON.stringify(request),
+        }))))
+      if (Result.isFailure(sent)) return { ok: false as const, refusal: unreachable(sent.failure.cause) }
+      return preflightVerdict(yield* body(sent.success), sent.success.status === 200)
+    })),
+    submit: (actionId, encoded, submitOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<unknown>> {
+      const idempotencyKey = submitOptions?.idempotencyKey ?? field(encoded, "idempotencyKey") ?? newKey()
+      if (!isRecord(encoded) || typeof idempotencyKey !== "string" ||
+          (encoded.idempotencyKey !== undefined && encoded.idempotencyKey !== idempotencyKey)) {
+        return { ok: false, status: "refused", refusal: clientRefusal("norn.intent.mismatch", "Invalid action or conflicting idempotency key.", "invalid", false) }
+      }
+      const payload = JSON.stringify({ ...encoded, idempotencyKey })
+      const sent = yield* Effect.result(Effect.flatMap(headers(true), requestHeaders =>
+        Effect.tryPromise(() => fetcher(url(`/v2/actions/${segment(actionId)}`), {
           method: "POST", headers: requestHeaders, body: payload,
         }))))
-      if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: unreachable(sent.failure.cause) }
+      const unknown = clientRefusal("norn.submit.unknown", "Check the outcome or retry the same intent.", "internal", true)
+      if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: unknown }
       const response = sent.success
       const raw = yield* body(response)
-      if (response.status === 200) {
-        const receipt = decodeReceipt(raw)
-        return receipt === null
-          ? { ok: false, status: "refused", refusal: clientRefusal("transport.malformed_receipt", "the host committed but its receipt did not decode", "internal", false) }
-          : { ok: true, status: receipt.outcome, output: receipt, receiptHash: receipt.receiptHash }
+      if (response.status === 200 && field(raw, "ok") !== false) {
+        const receiptHash = field(raw, "receiptHash")
+        const output = field(raw, "output")
+        if (field(raw, "ok") !== true || typeof receiptHash !== "string" || !receiptHash.trim() || output === undefined || field(raw, "refusal") !== undefined) {
+          return { ok: false, status: "refused", refusal: unknown }
+        }
+        return { ok: true, status: "accepted", output, receiptHash }
       }
       if (response.status === 202) {
         const decision = decodePending(raw)
@@ -98,9 +167,9 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
           return { ok: false, status: "pending", decision, refusal }
         }
       }
-      return { ok: false, status: "refused", refusal: decodeRefusal(raw) }
+      return { ok: false, status: "refused", refusal: decodeRefusal(field(raw, "refusal") ?? raw) }
     })),
-    load: (objectType, id) => read(url(`/v1/objects/${segment(objectType)}/${segment(id)}`)),
+    load: (objectType, id) => read(url(objectPath(objectType, id))),
     query: (objectType, query) => {
       const params: Array<readonly [string, string]> = []
       if (query.limit !== undefined) params.push(["limit", String(query.limit)])

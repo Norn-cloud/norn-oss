@@ -203,6 +203,14 @@ export type ActionCtx<In, C, Pi> = {
 
 type BindingName<B> = keyof B & string
 
+export type ReviewSpec<In, B> = {
+  readonly subjectType: ObjectRef
+  readonly graphProperty: string
+  readonly keys: Readonly<Record<BindingName<B>, string>>
+  readonly inputs: Readonly<Record<keyof In & string, string>>
+  readonly confirmations?: Readonly<Record<string, { readonly binding: BindingName<B>; readonly digestProperty: string }>>
+}
+
 /** Required fields: `ledger`, `from`, `to`, `amount`. */
 export interface Transfer<B> {
   readonly ledger: LedgerDef | QualifiedId
@@ -271,7 +279,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `review`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown> {
   readonly kind: "action"
   readonly actionId: Id
@@ -286,6 +294,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: RowWrites<C & Pi & Pr>
+  readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
 }
 
@@ -514,6 +523,7 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
+      readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
@@ -530,6 +540,7 @@ export const Define = {
     timers: spec.timers ?? [],
     acceptReceipt: spec.acceptReceipt ?? null,
     ownedRows: spec.ownedRows ?? {},
+    ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(

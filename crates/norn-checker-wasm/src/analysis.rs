@@ -249,6 +249,8 @@ struct AnswerableWireRequest {
     #[serde(default)]
     metrics: Vec<String>,
     #[serde(default)]
+    row_counts: BTreeMap<String, String>,
+    #[serde(default)]
     dimensions: Vec<String>,
     #[serde(default)]
     equality_filters: Vec<String>,
@@ -436,6 +438,7 @@ pub fn check_answerable_json(
     let req = norn_checker::AnswerabilityRequest {
         object_types: wire_req.object_types,
         metrics: wire_req.metrics,
+        row_counts: wire_req.row_counts,
         dimensions: wire_req.dimensions,
         equality_filters: wire_req.equality_filters,
         filter_dimensions: wire_req.filter_dimensions,

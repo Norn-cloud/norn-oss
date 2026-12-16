@@ -1,8 +1,8 @@
-use super::exact::at_least;
-use super::profiler::{ColumnProfile, Kind, TableProfile, count};
+use super::profiler::{ColumnProfile, TableProfile, count};
+use super::relations::LinkDraft;
 use super::snake;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PII_TOKENS: [&str; 10] = [
     "email",
@@ -91,7 +91,10 @@ fn iso_date(value: &str) -> bool {
 }
 
 fn is_phone(value: &str) -> bool {
-    if dotted_quad(value) || iso_date(value) {
+    if dotted_quad(value)
+        || iso_date(value)
+        || super::exact::parse_dec(value).is_some() && !value.starts_with('+')
+    {
         return false;
     }
     let digits = value.chars().filter(char::is_ascii_digit).count();
@@ -172,16 +175,13 @@ fn is_national_id(value: &str) -> bool {
 }
 
 fn by_value(column: &ColumnProfile) -> Option<(&'static str, u32)> {
-    let present = column.present_rows;
-    let scan = column.kind == Kind::Text || column.kind == Kind::Int;
     VALUE_DETECTORS
         .iter()
-        .filter(|(name, _)| scan && (column.kind == Kind::Text || *name == "payment_card"))
         .map(|(name, test)| {
             let matched = count(column.values.iter().flatten().filter(|v| test(v)).count());
             (*name, matched)
         })
-        .find(|(_, matched)| *matched > 0 && at_least(*matched, present, 80))
+        .find(|(_, matched)| *matched > 0)
 }
 
 fn by_name(column: &ColumnProfile) -> Option<(&'static str, &'static str, String)> {
@@ -202,14 +202,11 @@ fn by_name(column: &ColumnProfile) -> Option<(&'static str, &'static str, String
 pub(super) fn detect(
     namespace: &str,
     tables: &[TableProfile],
-    excluded: &BTreeSet<(usize, usize)>,
+    links: &[LinkDraft],
 ) -> Vec<MarkingProposal> {
     let mut proposals = Vec::new();
     for (table_index, table) in tables.iter().enumerate() {
         for (column_index, column) in table.columns.iter().enumerate() {
-            if BTreeSet::contains(excluded, &(table_index, column_index)) {
-                continue;
-            }
             let (category, detector, matched_rows, reason) =
                 if let Some((detector, matched)) = by_value(column) {
                     let reason = format!(
@@ -235,5 +232,56 @@ pub(super) fn detect(
             });
         }
     }
+    let mut neighbors = BTreeMap::<_, BTreeSet<_>>::new();
+    for link in links {
+        let Some(target) = tables.get(link.target_index) else {
+            continue;
+        };
+        for (&index, name) in link.source_columns.iter().zip(&link.target_columns) {
+            let Some(other) = target.column(name) else {
+                continue;
+            };
+            let a = (link.source.0, index);
+            let b = (link.target_index, other);
+            neighbors.entry(a).or_default().insert(b);
+            neighbors.entry(b).or_default().insert(a);
+        }
+    }
+    let mut pii: BTreeSet<_> = proposals
+        .iter()
+        .filter(|m| m.category == "pii")
+        .map(|m| m.source)
+        .collect();
+    let mut pending: Vec<_> = pii.iter().copied().collect();
+    while let Some(node) = pending.pop() {
+        for &peer in neighbors.get(&node).into_iter().flatten() {
+            if pii.insert(peer) {
+                pending.push(peer);
+            }
+        }
+    }
+    proposals.retain(|m| m.category == "pii" || !pii.contains(&m.source));
+    for marking in &proposals {
+        pii.remove(&marking.source);
+    }
+    for source in pii {
+        let Some(table) = tables.get(source.0) else {
+            continue;
+        };
+        let Some(column) = table.columns.get(source.1) else {
+            continue;
+        };
+        proposals.push(MarkingProposal {
+            dataset: table.dataset.clone(),
+            column: column.name.clone(),
+            marking: format!("{namespace}.pii"),
+            category: "pii",
+            detector: "linked_key",
+            matched_rows: 0,
+            reason: "a related key has a sensitivity proposal".into(),
+            source,
+        });
+    }
+    proposals.sort_by_key(|m| m.source);
     proposals
 }

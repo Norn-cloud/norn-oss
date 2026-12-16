@@ -174,6 +174,24 @@ impl Emitter<'_> {
             "  implements: [\"source.Synced\"],".to_owned(),
             "  properties: {".to_owned(),
         ]);
+        let row_markings: BTreeSet<_> = marked
+            .iter()
+            .filter_map(|(&i, &id)| {
+                let column = table.columns.get(i)?;
+                (table.key_index == Some(i)
+                    || table.primary_key.contains(&column.name)
+                    || self
+                        .links_of(index)
+                        .any(|link| link.source_columns.contains(&i)))
+                .then_some(id)
+            })
+            .collect();
+        if !row_markings.is_empty() {
+            lines.insert(
+                lines.len().saturating_sub(1),
+                format!("  markings: {},", literal(&row_markings)?),
+            );
+        }
         let mut has_id = false;
         for (column_index, column) in table.columns.iter().enumerate() {
             if BTreeSet::contains(&linked, &column_index)
@@ -349,7 +367,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn actions_and_view(&mut self, index: usize, table: &TableProfile) {
+    fn actions_and_view(&mut self, table: &TableProfile) {
         let entity = table.snake_entity();
         let mut select = Vec::new();
         let mut grouping = String::new();
@@ -366,17 +384,6 @@ impl Emitter<'_> {
             "groupBy: [\"status\"], ".clone_into(&mut grouping);
         }
         select.push("rows: Agg.count()".to_owned());
-        let linked = self.single_linked_columns(index);
-        if let Some(column) = table.columns.iter().enumerate().find_map(|(i, c)| {
-            (c.kind.numeric()
-                && !c.nullable()
-                && Some(i) != table.key_index
-                && !linked.contains(&i)
-                && !self.draft.markings.iter().any(|m| m.source == (index, i)))
-            .then_some(c)
-        }) {
-            select.push(format!("sum_{0}: Agg.sum(\"{0}\")", column.property));
-        }
         let order = if grouping.is_empty() {
             String::new()
         } else {
@@ -391,23 +398,9 @@ impl Emitter<'_> {
         ));
     }
 
-    fn access(&mut self) -> Result<(), String> {
-        let markings: BTreeSet<&str> = self
-            .draft
-            .markings
-            .iter()
-            .map(|m| m.marking.as_str())
-            .collect();
+    fn access(&mut self) {
         let binding = self.binding("operator_access");
-        self.out.push(if markings.is_empty() {
-            format!("export const {binding} = Norn.access(domain, {{ id: \"operator\", roles: [\"operator\"] }})")
-        } else {
-            format!(
-                "export const {binding} = Norn.access(domain, {{ id: \"operator\", roles: [\"operator\", \"auditor\"], reveal: {{ auditor: {} }} }})",
-                literal(&markings)?
-            )
-        });
-        Ok(())
+        self.out.push(format!(r#"export const {binding} = Norn.access(domain, {{ id: "operator", roles: ["operator"] }})"#));
     }
 }
 
@@ -442,10 +435,10 @@ pub(super) fn emit(draft: &Draft<'_>) -> Result<String, String> {
     emitter.quarantine()?;
     emitter.link_reviews();
     emitter.laws();
-    for (index, table) in draft.tables.iter().enumerate() {
-        emitter.actions_and_view(index, table);
+    for table in draft.tables {
+        emitter.actions_and_view(table);
     }
-    emitter.access()?;
+    emitter.access();
     let mut text = emitter.out.join("\n\n");
     text.push('\n');
     Ok(text)
