@@ -54,10 +54,10 @@ fn readable<E: SqlEngine>(
     let reader = cell.owner().read();
     let row = reader
         .object(MAIN_WORLD, fact.object_type.as_str(), &fact.key)
-        .map_err(|_| not_found())?
+        .map_err(|_error| not_found())?
         .ok_or_else(not_found)?;
     let (row, sources) = rows_with_sources(&reader, Ok(vec![row]))
-        .map_err(|_| not_found())?
+        .map_err(|_error| not_found())?
         .pop()
         .ok_or_else(not_found)?;
     if !row_and_sources_readable(host, access, actor, &row, &sources)
@@ -86,7 +86,7 @@ fn review<E: SqlEngine>(
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(Refusal::invalid("review request too large"));
     }
-    let request: Request = serde_json::from_str(body).map_err(|_| {
+    let request: Request = serde_json::from_str(body).map_err(|_error| {
         Refusal::invalid("expected definitionsVersion and a versioned evidence reference")
     })?;
     if accept != request.acceptance.is_some()
@@ -199,7 +199,7 @@ fn review<E: SqlEngine>(
                     .owner()
                     .read()
                     .receipt_at(receipt.seq.0)
-                    .map_err(|_| super::receipt_unavailable())?
+                    .map_err(|_error| super::receipt_unavailable())?
                     .ok_or_else(super::receipt_unavailable)?;
                 Ok(
                     json!({"ok":true,"receiptHash": format!("sha256:{}",keyed_receipt_handle(key.as_slice(), &stored.hash))}),

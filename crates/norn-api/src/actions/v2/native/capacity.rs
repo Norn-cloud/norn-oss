@@ -43,8 +43,8 @@ fn checked<E: SqlEngine>(
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(Refusal::invalid("capacity selection too large"));
     }
-    let selection: Selection =
-        serde_json::from_str(body).map_err(|_| Refusal::invalid("invalid capacity selection"))?;
+    let selection: Selection = serde_json::from_str(body)
+        .map_err(|_error| Refusal::invalid("invalid capacity selection"))?;
     let msg = super::request(action, selection.call.get(), false)?;
     let target = selection
         .goal

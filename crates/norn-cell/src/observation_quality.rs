@@ -36,7 +36,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             cache
                 .0
                 .lock()
-                .map_err(|_| CellError::Engine("observation cache poisoned".into()))
+                .map_err(|_error| CellError::Engine("observation cache poisoned".into()))
         };
         if let Some(entry) = lock()?.as_ref().filter(|entry| entry.identity == identity) {
             return Ok(Arc::clone(&entry.fields));

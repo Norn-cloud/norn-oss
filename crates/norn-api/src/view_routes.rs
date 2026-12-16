@@ -314,7 +314,7 @@ pub fn query_decision<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<Value, Refusal> {
     let goal: norn_ir::v2::decision::CapacityGoal =
-        serde_json::from_str(body).map_err(|_| Refusal::invalid("invalid capacity goal"))?;
+        serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
     with_view(host, caller, view_id, None, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
         let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);

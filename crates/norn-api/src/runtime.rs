@@ -1260,7 +1260,7 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
         if name == crate::mcp::CAPACITY_TOOL {
             let request: crate::mcp::CapacityRequest =
                 norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments))
-                    .map_err(|_| Refusal::invalid("invalid capacity request"))?;
+                    .map_err(|_error| Refusal::invalid("invalid capacity request"))?;
             let body = serde_json::to_string(&request.goal).map_err(Refusal::host)?;
             let answer =
                 self.runtime

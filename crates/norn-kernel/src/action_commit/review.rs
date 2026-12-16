@@ -259,7 +259,7 @@ fn read_fact<H: CellHost + ?Sized>(
     key: &FactKey,
     trusted: bool,
 ) -> Result<ReadFact, Finding> {
-    crate::check_fact_key_identity::<()>(key).map_err(|_| Finding::InvalidInput)?;
+    crate::check_fact_key_identity::<()>(key).map_err(|_error| Finding::InvalidInput)?;
     let mut action = call.action.clone();
     action.slice_read_policy = SliceReadPolicy::ExplicitGrant;
     auth.authorize_read_type(&ActionReadTypeAuthzRequest {
@@ -269,8 +269,8 @@ fn read_fact<H: CellHost + ?Sized>(
         input: &call.input,
         object_type: &key.object_type,
     })
-    .map_err(|_| Finding::Unavailable)?;
-    let state = host.load(key).map_err(|_| Finding::Unavailable)?;
+    .map_err(|_error| Finding::Unavailable)?;
+    let state = host.load(key).map_err(|_error| Finding::Unavailable)?;
     let values = state.values.ok_or(Finding::Unavailable)?;
     auth.authorize_read(&ActionReadAuthzRequest {
         action: &action,
@@ -281,7 +281,7 @@ fn read_fact<H: CellHost + ?Sized>(
         target: key,
         target_values: Some(&values),
     })
-    .map_err(|_| Finding::Unavailable)?;
+    .map_err(|_error| Finding::Unavailable)?;
     let dynamic = host
         .fact_property_markings(key, state.version, None)
         .ok()
@@ -357,7 +357,7 @@ fn validate_mapping(
         .and_then(|ext| ext.get(V2_EXTENSION))
         .ok_or(Finding::InvalidMapping)?;
     let compiled = cached_v2_action::<()>(&template.action.action_id, raw)
-        .map_err(|_| Finding::InvalidMapping)?;
+        .map_err(|_error| Finding::InvalidMapping)?;
     let decl = &compiled.ext.action;
     let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
     if decl.confidential_outcome.is_some()
@@ -378,7 +378,7 @@ fn validate_mapping(
         catalog.effective_type(ty).is_some_and(|object| object.properties.iter().any(|p| {
             p.id == *id && !p.is_computed() && matches!(&p.kind, norn_checker::EffectiveKind::Base(t) if t.kind() == norn_ir::PropertyKind::Text)
         }))
-    }).map_err(|_| Finding::InvalidMapping)?;
+    }).map_err(|_error| Finding::InvalidMapping)?;
     Ok(compiled)
 }
 
@@ -419,7 +419,13 @@ where
     };
     let call = stored_call(template, source)?;
     let result = propose_inner(host, catalog, &call, auth, &evidence, Some(source));
-    if host.load(&key).map_err(|_| Finding::Unavailable)?.version.0 != source.version {
+    if host
+        .load(&key)
+        .map_err(|_error| Finding::Unavailable)?
+        .version
+        .0
+        != source.version
+    {
         return Err(Finding::StaleEvidence);
     }
     result
@@ -519,7 +525,7 @@ where
                     )
                 })
                 .transpose()
-                .map_err(|_| Finding::InvalidEvidence)?;
+                .map_err(|_error| Finding::InvalidEvidence)?;
             (None, Some(intent), acceptance)
         }
         Ok(_) => (Some(Finding::Replay), None, None),
@@ -530,7 +536,13 @@ where
     };
     for fact in facts.values() {
         let key = FactKey::new(fact.object_type.as_str(), &fact.key);
-        if host.load(&key).map_err(|_| Finding::Unavailable)?.version.0 != fact.version {
+        if host
+            .load(&key)
+            .map_err(|_error| Finding::Unavailable)?
+            .version
+            .0
+            != fact.version
+        {
             return Err(Finding::StaleEvidence);
         }
     }
@@ -566,7 +578,7 @@ fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<Action
             &source.key,
         ),
     )
-    .map_err(|_| Finding::InvalidEvidence)?;
+    .map_err(|_error| Finding::InvalidEvidence)?;
     call.turn.id = format!("{}/{}", call.action.action_id, call.idempotency_key);
     Ok(call)
 }
@@ -617,7 +629,7 @@ impl Admission<'_> {
         }
         let label = labels
             .label(self.markings)
-            .map_err(|_| ActionRefusal::TargetNotFound)?;
+            .map_err(|_error| ActionRefusal::TargetNotFound)?;
         summary.write_set_pc = LabelExpr::Join {
             parts: vec![
                 summary.write_set_pc.clone(),
@@ -698,8 +710,8 @@ fn decode_graph(row: &JsonObject, property: &PropertyId) -> Result<OwaClaimGraph
         .get(property.as_str())
         .and_then(RuntimeValue::as_str)
         .ok_or(Finding::InvalidEvidence)?;
-    let encoded = RuntimeValue::from_json_text(text).map_err(|_| Finding::InvalidEvidence)?;
-    norn_ir::runtime::decode(&encoded).map_err(|_| Finding::InvalidEvidence)
+    let encoded = RuntimeValue::from_json_text(text).map_err(|_error| Finding::InvalidEvidence)?;
+    norn_ir::runtime::decode(&encoded).map_err(|_error| Finding::InvalidEvidence)
 }
 
 pub(super) fn check_correction<X>(
@@ -721,10 +733,10 @@ pub(super) fn check_correction<X>(
     };
     for property in properties {
         let error = || super::invalid("review.history");
-        let prior = decode_graph(before, property).map_err(|_| error())?;
-        let updated = decode_graph(after, property).map_err(|_| error())?;
-        let graph =
-            checked_history(&updated, &row.key.key, &row.key.object_type).map_err(|_| error())?;
+        let prior = decode_graph(before, property).map_err(|_error| error())?;
+        let updated = decode_graph(after, property).map_err(|_error| error())?;
+        let graph = checked_history(&updated, &row.key.key, &row.key.object_type)
+            .map_err(|_error| error())?;
         let claims: BTreeMap<_, _> = graph
             .claims
             .iter()
